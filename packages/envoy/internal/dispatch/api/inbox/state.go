@@ -279,36 +279,36 @@ func (s *Server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, state)
 }
 
-func (s *Server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (core.UserAgentState, error) {
+func (s *Server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (UserAgentState, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return core.UserAgentState{}, err
+		return UserAgentState{}, err
 	}
 	defer tx.Rollback(ctx)
 	if err := core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksAlone); err != nil {
-		return core.UserAgentState{}, err
+		return UserAgentState{}, err
 	}
 	announce, err := s.writeUserAgentStateIn(ctx, tx, actor, sessionID, write)
 	if err != nil {
-		return core.UserAgentState{}, err
+		return UserAgentState{}, err
 	}
 	if !announce {
 		if err := tx.Rollback(ctx); err != nil {
-			return core.UserAgentState{}, err
+			return UserAgentState{}, err
 		}
 	} else {
 		event, err := s.AppendEvent(ctx, tx, userAgentStateEvent(actor, sessionID))
 		if err != nil {
-			return core.UserAgentState{}, err
+			return UserAgentState{}, err
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return core.UserAgentState{}, err
+			return UserAgentState{}, err
 		}
 		s.Publish(ctx, event)
 	}
 	states, err := s.LoadUserAgentStates(ctx, actor.ID, &sessionID)
 	if err != nil {
-		return core.UserAgentState{}, err
+		return UserAgentState{}, err
 	}
 	return states[sessionID], nil
 }
@@ -349,7 +349,48 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 	return userAgentStateWrite{clearedBefore: clearedBefore, readThrough: readThrough, readReplies: readReplies, pinned: input.Pinned}, nil
 }
 
+func requireMarkableAgent(ctx context.Context, q core.Queryer, sessionID string, readReplies []string) error {
+	if err := requireMarkableSession(ctx, q, sessionID); err != nil {
+		return err
+	}
+	return requireOwnReplies(ctx, q, sessionID, readReplies)
+}
+
+func requireMarkableSession(ctx context.Context, q core.Queryer, sessionID string) error {
+	viewer, _ := core.ViewerFrom(ctx)
+	if !core.ViewerHidesRows(ctx) || core.CallerAtOwnSignIn(ctx) {
+		return nil
+	}
+	_, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathSession, core.StepPath{"session_id": sessionID}, viewer)
+	if err != nil || sees {
+		return err
+	}
+	return core.Errorf(apicode.SessionScope,
+		"this request's credential does not reach session %s; the person writes their mark on it at their own sign-in", sessionID)
+}
+
+func requireOwnReplies(ctx context.Context, q core.Queryer, sessionID string, replies []string) error {
+	if len(replies) == 0 {
+		return nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	statement, args := core.HeldStatement(ctx, foreignReplySQL(""),
+		foreignReplySQL(" and "+access.MessageClause("messages", "$3")), replies, sessionID)
+	var foreign string
+	err := q.QueryRow(ctx, statement, args...).Scan(&foreign)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return core.Errorf(apicode.InvalidState, "read_replies: %s is not a message session %s wrote", foreign, sessionID)
+}
+
 func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, sessionID string, write userAgentStateWrite) (bool, error) {
+	if err := requireMarkableAgent(ctx, tx, sessionID, write.readReplies); err != nil {
+		return false, err
+	}
 	clearedBefore, readThrough, readReplies := write.clearedBefore, write.readThrough, write.readReplies
 	announce := clearedBefore != nil || readThrough != nil || write.pinned != nil
 	if clearedBefore != nil {
@@ -385,17 +426,6 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		}
 	}
 	if len(readReplies) > 0 {
-		var foreign string
-		statement, args := core.HeldStatement(ctx, foreignReplySQL(""),
-			foreignReplySQL(" and "+access.MessageClause("messages", "$3")), readReplies, sessionID)
-		err := tx.QueryRow(ctx, statement, args...).Scan(&foreign)
-		if err == nil {
-			return false, core.Errorf(apicode.InvalidState,
-				"read_replies: %s is not a message session %s wrote", foreign, sessionID)
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return false, err
-		}
 		inserted, err := tx.Exec(ctx, `
 			insert into user_agent_reply_read (login, session_id, reply_id)
 			select $1, $2, wanted.id
@@ -448,3 +478,67 @@ const pruneAgentReplies = `
 	delete from user_agent_reply_read
 	using locked
 	where user_agent_reply_read.login = $1 and user_agent_reply_read.reply_id = locked.reply_id`
+
+type UserAgentState struct {
+	ClearedBefore *string `json:"cleared_before,omitempty"`
+	ReadThrough   *string `json:"read_through,omitempty"`
+	UnreadReplies int     `json:"unread_replies"`
+	PinnedAt      *string `json:"pinned_at,omitempty"`
+}
+
+type UserAgentStates map[string]UserAgentState
+
+var everyUserAgentStates, seenUserAgentStates = userAgentStatesQuery(""), userAgentStatesQuery("$4")
+
+func userAgentStatesQuery(viewer string) string {
+	return `
+	with recursive` + core.UnreadDirectRepliesCTE(viewer) + `,
+	unread as (
+		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
+	),
+	pinned as (
+		select session_id, pinned_at from user_agent_pin
+		where login = $1 and ($3::text is null or session_id = $3::text)
+	)
+	select coalesce(direct_marks.session_id, unread.session_id, pinned.session_id),
+	       direct_marks.cleared_before, direct_marks.read_through,
+	       coalesce(unread.unread, 0), pinned.pinned_at
+	from direct_marks
+	full join unread on unread.session_id = direct_marks.session_id
+	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
+	order by 1
+`
+}
+
+func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionID *string) (UserAgentStates, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	statement, args := everyUserAgentStates, core.UnreadDirectRepliesArgs(login, sessionID)
+	if !access.SeesEveryRow(viewer) {
+		statement, args = seenUserAgentStates, append(args, access.VisibilityArgument(viewer))
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	states := UserAgentStates{}
+	for rows.Next() {
+		var session string
+		var clearedBefore, readThrough, pinnedAt *time.Time
+		var state UserAgentState
+		if err := rows.Scan(&session, &clearedBefore, &readThrough, &state.UnreadReplies, &pinnedAt); err != nil {
+			return nil, err
+		}
+		state.ClearedBefore = apiform.TimestampPtr(clearedBefore)
+		state.ReadThrough = apiform.TimestampPtr(readThrough)
+		state.PinnedAt = apiform.TimestampPtr(pinnedAt)
+		states[session] = state
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return s.LeaveOutUnseenAgents(ctx, states)
+}

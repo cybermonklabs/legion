@@ -22,67 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// AskSnoozeInput says until when a person puts an ask off.
-type AskSnoozeInput struct {
-	SnoozedUntil *string `json:"snoozed_until" required:"true"`
-}
-
-// UserAskSnooze says until when a person put an ask off.
-type UserAskSnooze struct {
-	SnoozedUntil string `json:"snoozed_until"`
-}
-
-// PutSnooze puts an ask off for the person who asks.
-func (h *Routes) PutSnooze(w http.ResponseWriter, r *http.Request) {
-	person, ok := h.person(w, r)
-	if !ok {
-		return
-	}
-	id, ok := h.askID(w, r)
-	if !ok {
-		return
-	}
-	var input AskSnoozeInput
-	if !h.decode(w, r, &input) {
-		return
-	}
-	if input.SnoozedUntil == nil {
-		h.refuse(w, r, apicode.SnoozeInput, "snoozed_until is required")
-		return
-	}
-	until, err := time.Parse(time.RFC3339, *input.SnoozedUntil)
-	if err != nil {
-		h.refuse(w, r, apicode.SnoozeInput, "snoozed_until must be an RFC3339 timestamp")
-		return
-	}
-	stored, events, err := h.Asks.Snooze(r.Context(), id, &until, person)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	h.Kit.Wrote(r.Context(), id, nil, events...)
-	h.Kit.Answer(w, http.StatusOK, UserAskSnooze{SnoozedUntil: apiform.Timestamp(stored)})
-}
-
-// DeleteSnooze takes back that the person who asks put an ask off.
-func (h *Routes) DeleteSnooze(w http.ResponseWriter, r *http.Request) {
-	person, ok := h.person(w, r)
-	if !ok {
-		return
-	}
-	id, ok := h.askID(w, r)
-	if !ok {
-		return
-	}
-	_, events, err := h.Asks.Snooze(r.Context(), id, nil, person)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	h.Kit.Wrote(r.Context(), id, nil, events...)
-	w.WriteHeader(http.StatusNoContent)
-}
-
 // AnswerAgreementInput marks an answer that a person agrees with, or takes the mark off.
 type AnswerAgreementInput struct {
 	AnswerEventID *int64 `json:"answer_event_id" required:"true"`

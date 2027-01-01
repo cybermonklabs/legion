@@ -20,13 +20,12 @@ readonly base="${DISPATCH_URL%/}"
 
 work_dir
 trap 'rm -rf "$work"' EXIT
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 q() { jq -rn --arg v "$1" '$v|@uri'; }
 
 get() {
   local status
-  status="$(curl -sS -o "$2" -w '%{http_code}' -H "@$work/auth" "$base$1" 2>"$work/curl")" ||
+  status="$(curl -sS -o "$2" -w '%{http_code}' -H @- "$base$1" 2>"$work/curl" < <(bearer))" ||
     status="curl failed: $(<"$work/curl")"
   if [[ "$status" != 200 ]]; then
     printf 'GET %s: HTTP %s: %s\n' "$1" "$status" "$(head -c 600 "$2" 2>/dev/null)" >&2

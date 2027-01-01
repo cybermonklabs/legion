@@ -24,9 +24,11 @@ var (
 // internal/intake holds the cases (reach.go those whose calls reach a request and are no site),
 // internal/kv implements intake's leaderReader, and internal/unbuilt, which no program
 // builds, prints nothing; in envoy, internal/store calls the bus's helpers, directly and through
-// interfaces. A program the module does not hold is an UNKNOWN line that names it. An overlay that
-// replaces cmd/legiond/main.go with a copy that drops its line and imports internal/unbuilt adds
-// unbuilt's site and makes both sites MISSING, since go list and the type-check both read the copy.
+// interfaces, and internal/cistore holds a site that testdata's exceptions do not name and
+// jsapi-exceptions.txt does (TestJSAPIExceptionsExceptThePreparedPublicationsCreate). A program the
+// module does not hold is an UNKNOWN line that names it. An overlay that replaces
+// cmd/legiond/main.go with a copy that drops its line and imports internal/unbuilt adds unbuilt's
+// site and makes both sites MISSING, since go list and the type-check both read the copy.
 func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOPROXY", "off")
@@ -74,6 +76,7 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 		"SITE internal/bus/raw.go:31 subjectsPage nats.Conn.RequestWithContext",
 		"SITE internal/bus/served.go:14 keepStream bus.readStreamServed",
 		"SITE internal/bus/served.go:20 gate bus.readStreamServed",
+		"SITE internal/cistore/verify.go:17 Store.preparePublication bus.KeyValue.CreateWithin",
 		"SITE internal/store/store.go:22 read store.getter.Get",
 		"SITE internal/store/store.go:39 readDirect bus.KeyValue.Get",
 		"SITE internal/store/store.go:45 stop bus.KeyWatcher.Stop",
@@ -81,6 +84,7 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 		`INNER internal/bus/bus.go:73 refusalReads.AddConsumer eventline.APIError "refusalReads.AddConsumer"`,
 		`UNTRACED internal/bus/raw.go:55 subjectListed eventline.APIError "subjectListed"`,
 		"MISSING internal/bus/served.go:20 gate bus.readStreamServed",
+		"MISSING internal/cistore/verify.go:17 Store.preparePublication bus.KeyValue.CreateWithin",
 		"MISSING internal/store/store.go:39 readDirect bus.KeyValue.Get",
 		`STRAY internal/bus/bus.go:80 refusalReads.DeleteConsumer eventline.APIError "refusalReads.AddConsumer"`,
 		`STRAY internal/bus/raw.go:62 putRecord eventline.APIError "putRecord"`,
@@ -186,10 +190,39 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 	})
 }
 
+// TestJSAPIExceptionsExceptThePreparedPublicationsCreate runs -jsapi over envoy's
+// internal/cistore in testdata/jsapi with jsapi-exceptions.txt, the exceptions the census reads
+// when it is given none. Its Store.preparePublication calls bus.KeyValue.CreateWithin, as Envoy's
+// does, and the line of jsapi-exceptions.txt that names that site, a key-value write, excepts it:
+// the census prints it EXCEPTED with the line's reason and exits 0. Without that line it prints
+// the site MISSING and exits 1.
+func TestJSAPIExceptionsExceptThePreparedPublicationsCreate(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOPROXY", "off")
+	root, err := filepath.Abs(filepath.Join("testdata", "jsapi", "envoy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const at = "internal/cistore/verify.go:17 Store.preparePublication bus.KeyValue.CreateWithin"
+	want := []string{
+		"SITE " + at,
+		"EXCEPTED " + at + " a KV write, whose answer is its publish's acknowledgement, which the census leaves out with the publishes; the bus helper handles the answers of its own reads inside it",
+	}
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"-jsapi", root, "./internal/cistore"}, []programModule{envoyFixture, daemonFixture}, &stdout, &stderr)
+	if got, want := stdout.String(), strings.Join(want, "\n")+"\n"; got != want {
+		t.Errorf("census -jsapi printed\n%s\nwant\n%s\nstderr:\n%s", got, want, stderr.String())
+	}
+	if code != 0 {
+		t.Errorf("census -jsapi exited %d, want 0 for a site jsapi-exceptions.txt excepts; stderr:\n%s", code, stderr.String())
+	}
+}
+
 // TestTheProgramsModePrintsTheLinesThatFailEachModule runs -programs over testdata/jsapi, with a
-// module table that names its modules and jsapi-exceptions.txt, which excepts no site of them: it
-// prints each MISSING, STRAY and UNKNOWN line of each module after the module's directory, and no
-// other line, and exits 1 for MISSING and STRAY lines and 2 for an UNKNOWN line.
+// module table that names its modules and jsapi-exceptions.txt, which excepts one site of them
+// alone, envoy's internal/cistore: it prints each MISSING, STRAY and UNKNOWN line of each module
+// after the module's directory, and no other line, and exits 1 for MISSING and STRAY lines and 2
+// for an UNKNOWN line.
 func TestTheProgramsModePrintsTheLinesThatFailEachModule(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOPROXY", "off")

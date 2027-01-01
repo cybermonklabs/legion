@@ -1,0 +1,43 @@
+package asks
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/me/answers", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:      core.SightOpenOnlyForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsOwnAnswerTokenScopes, store.OwnerReadsOwnAgreementTokenNames},
+		Read:       core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+		Description: "The caller's own answers and replies on asks across issues and project documents, newest " +
+			"first, keyed by kind: an answer item carries the ask.answered event's answer, whether it is still the " +
+			"ask's current one, event_id and answer_event_id, each the id of that event, through_token, the personal token it was made through " +
+			"(its session, the token's name and its scopes), null for an answer given in the browser, and agreement, the " +
+			"caller's agree mark on it, null where they made none; a reply item carries the reply. Each item has the " +
+			"ask's question, kind, state, owner and deep link, and waiting_on_person, the person whom the ask waits on, " +
+			"null where it names nobody. Needs the person scope. An answer comes from an ask.answered event whose actor " +
+			"is the user named in the answer, and restoring an answered block adds no item. An item of an issue carries " +
+			"project and root: the topmost issue above it before the first one that the caller may not read, and the " +
+			"issue itself where it has no parent that they may read. It is the same where the root filter names an " +
+			"intermediate issue. What stands in a project that the caller's credential may not read, or on an ask that it " +
+			"may not read, is in neither items nor total. The root filter stops at an issue there and leaves out everything below it, and root= of such an " +
+			"issue answers as for an issue that does not exist. The items, their total, the caller's marks and what the " +
+			"credential reads are read in one snapshot. " + ownhistory.V2QueryDescription + " limit is an integer from 1 to 200 " +
+			"(default 50) and offset an integer of 0 or more, and any other value is 400 INVALID_LIMIT or INVALID_OFFSET. " +
+			"The answer is {items, total, limit, offset}, total exact also on a page past the last item.",
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			(&Server{Server: s}).AskRoutes().ListMyAnswersV2(w, r, core.V2Query[ownhistory.V2Query](r))
+		},
+		Resource: "answers", Kind: core.KindCollectionForAPI,
+		Query:    ownhistory.V2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[askroutes.MyAnswerItemV2]{}},
+		List:     core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
+		Refusals: core.ListRefusals(ownhistory.V2FiltersRefusal),
+	}
+})

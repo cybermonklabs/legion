@@ -412,7 +412,7 @@ func TestAStoredOldFormTopicIsCountedEachTimeTheRowIsReadIntoTheFilter(t *testin
 	}
 	deps := *rig.deps
 	deps.registry = counting
-	if _, finding, _ := rig.deps.consumers.registeredTarget(context.Background(), &deps, sessionID, 0, repairAfterRegistration); finding != registeredTargetBuilt {
+	if _, finding, _ := rig.deps.consumers.registeredTarget(context.Background(), &deps, sessionID, repairFloor{}, repairAfterRegistration); finding != registeredTargetBuilt {
 		t.Fatalf("the repair's target = %v, want it built", finding)
 	}
 	if got := counter.counted(); !slices.Equal(got, []string{"interest", "interest"}) {

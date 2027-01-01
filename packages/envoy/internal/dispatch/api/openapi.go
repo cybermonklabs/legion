@@ -38,8 +38,12 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -755,7 +759,7 @@ func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
 		e.declaredAs[openAPIIndirect(schema.ReflectType)] = name
 	}
 	if name == documentSchemaName(reflect.TypeFor[model.WriteRecipients]()) {
-		simple["description"] = core.WriteRecipientAnswerDescription
+		simple["description"] = conversations.WriteRecipientAnswerDescription
 	}
 	e.reflector.SpecEns().ComponentsEns().WithSchemasItem(name, simple)
 }
@@ -839,14 +843,14 @@ type RouteFacts struct {
 }
 
 func Extensions(p core.Policy, facts RouteFacts) map[string]any {
-	extensions := map[string]any{"x-auth": callerRuleAuth(p.Caller)}
+	extensions := map[string]any{"x-auth": requestkit.CallerRuleAuth(p.Caller)}
 	if p.Scope != "" {
 		extensions["x-write-scope"] = string(p.Scope)
 	}
-	if scopes := callerRuleScopes(p.Caller); len(scopes) > 0 {
+	if scopes := requestkit.CallerRuleScopes(p.Caller); len(scopes) > 0 {
 		extensions["x-oauth-scopes"] = []string(scopes)
 	}
-	if alternative := callerRuleAlternative(p.Caller); alternative != core.NoScopeRule {
+	if alternative := requestkit.CallerRuleAlternative(p.Caller); alternative != core.NoScopeRule {
 		extensions["x-oauth-alternative"] = alternative.String()
 	}
 	if facts.Problem {
@@ -949,7 +953,7 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	if p.Caller.Kind == core.CallerBrowserSignIn || p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
-	gated := len(callerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0
+	gated := len(requestkit.CallerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0
 	if facts.List != nil {
 		codes = append(codes, apicode.InvalidLimit)
 	}
@@ -977,14 +981,14 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 		codes = append(codes, apicode.RestrictedMember)
 		fallthrough
 	case core.SightPathForAPI:
-		notFound, _ := core.SightNotFound(p.ProjectOf, p.IDs)
+		notFound, _ := access.SightNotFound(p.ProjectOf, p.IDs)
 		codes = append(codes, notFound)
 	case core.SightUntilPrivateForAPI, core.SightOpenOnlyForAPI:
 		codes = append(codes, apicode.RestrictedMember)
 	}
 	tooLarge := p.BodyLimit.Code
 	if facts.Method != http.MethodGet {
-		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
+		// or not the caller's, with the one answer a run's stream gives (WithinGoingRun).
 		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound)
 		if !p.CallerIntrospection {
 			codes = append(codes, apicode.SignInRequired)
@@ -998,7 +1002,7 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 		if !tooLarge.IsZero() {
 			codes = append(codes, tooLarge)
 		}
-		if !callerRuleRaisesFence(p.Caller) {
+		if !requestkit.CallerRuleRaisesFence(p.Caller) {
 			codes = append(codes, apicode.StaleEpoch, apicode.EpochNotRaised, apicode.EpochInput)
 		}
 	}
@@ -1050,9 +1054,9 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 	facts := RouteFacts{
 		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(),
 		ApproveStates: route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
-		Body: route.Body.Kind, BodyNamesWriter: bodyDeclaresMember(route.Body, "actor"),
-		AddressesSessions: core.AddressesOneSession(route) || core.AddressesSessions(route.Body),
-		ActsAsPerson:      slices.Contains(callerRuleScopes(route.Caller), model.ScopePerson), Keyed: core.KeyedMethod(route),
+		Body: route.Body.Kind, BodyNamesWriter: usecases.BodyDeclaresMember(route.Body, "actor"),
+		AddressesSessions: access.AddressesOneSession(route) || access.AddressesSessions(route.Body),
+		ActsAsPerson:      slices.Contains(requestkit.CallerRuleScopes(route.Caller), model.ScopePerson), Keyed: usecases.KeyedMethod(route),
 		Tagged: route.TagsItsAnswers(), ReportsRecipients: core.ReportsWriteRecipients(route), AmbiguousID: route.AnswersAmbiguousID(),
 		DeletedDocument: route.AnswersDeletedDocument(),
 		Problem:         route.RefusalFormForAPI() == apirefusal.V2Problem,
@@ -1149,7 +1153,7 @@ func (e *openAPIEmitter) parameters(
 		return nil, err
 	}
 	parameters = append(parameters, query...)
-	if route.Version == core.ApiV2 && core.KeyedMethod(route) {
+	if route.Version == core.ApiV2 && usecases.KeyedMethod(route) {
 		keyPattern := strings.TrimSuffix(strings.TrimPrefix(contracts.IdempotencyKeyPattern, "^"), "$")
 		keyUse := "Required with invocation headers; otherwise optional."
 		if route.RequiresRequestKey {
@@ -1874,7 +1878,7 @@ const openAPICallerHeaderText = "The identity and cut GET /api/v2/me answers for
 
 func openAPIAnswerHeaders() map[string]openapi31.HeaderOrReference {
 	header := (&openapi31.Header{}).WithDescription(openAPICallerHeaderText).WithSchema(map[string]any{"type": "string"})
-	return map[string]openapi31.HeaderOrReference{callerHeader: {Header: header}}
+	return map[string]openapi31.HeaderOrReference{requestkit.CallerHeader: {Header: header}}
 }
 
 func AdvisedV1(payload, advice map[string]any) map[string]any {
