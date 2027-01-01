@@ -277,9 +277,7 @@ func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
 		// A held launch is retried for whoever may ask a retry, the controller's too: askedRetry leaves a failed
 		// controller to the keeper, but the keeper retries only a failed controller, and the hold is all that stands
 		// between a held controller and its next launch (holdPastBudget). A refused asker leaves the hold as it stands.
-		if err := askedBy(m, "retry", ev.By); err != nil {
-			return true, err
-		}
+		again = askedRetry
 		m.log.Info("supervise: a retry a person or the controller asked reached a claim whose launch waits out its failed launches; the retry starts their count over",
 			"until", m.relaunch.until, "by", ev.By)
 	case RequestRetry:
