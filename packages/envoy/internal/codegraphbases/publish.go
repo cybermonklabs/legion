@@ -110,7 +110,9 @@ func (s Store) WriteIndex(ctx context.Context, bucket, repo string, repositoryID
 }
 
 // UpdateIndex reapplies edit to a fresh index whenever a conditional write loses a race.
-// An absent index is refused. The edit can return false to skip the write.
+// An absent index is refused with storage.ErrObjectNotExist. An index that is absent on the reread
+// after a lost conditional write existed before, so that refusal wraps ErrObjectIntegrity instead
+// (ruling 104). The edit can return false to skip the write.
 func (s Store) UpdateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, edit func(*Index) (bool, error)) error {
 	return s.updateIndex(ctx, bucket, repo, repositoryID, engine, false, edit)
 }
@@ -122,10 +124,10 @@ func (s Store) updateIndex(ctx context.Context, bucket, repo string, repositoryI
 	}
 	return retryStoreCAS(func(afterWriteConflict bool) (bool, error) {
 		index, generation, err := s.ReadIndex(ctx, bucket, repo, repositoryID, engine.Hash)
+		if afterWriteConflict && errors.Is(err, storage.ErrObjectNotExist) {
+			return false, initializedIndexError(err)
+		}
 		if createIfMissing && errors.Is(err, storage.ErrObjectNotExist) {
-			if afterWriteConflict {
-				return false, initializedIndexError(err)
-			}
 			index, generation, err = Index{Engine: engine}, 0, nil
 		}
 		if err != nil {
@@ -176,6 +178,8 @@ func (s Store) InitializeIndex(ctx context.Context, bucket, repo string, reposit
 
 // WithdrawFromExistingIndex records a generation ID, also one the index never listed, in an existing
 // index. It never creates an index: a missing index returns storage.ErrObjectNotExist (spec v32 line 516).
+// An index that vanishes after a lost conditional write is UNKNOWN (ruling 104): the error wraps
+// ErrObjectIntegrity and not storage.ErrObjectNotExist.
 func (s Store) WithdrawFromExistingIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, generation string) error {
 	if !ValidGeneration(generation) {
 		return fmt.Errorf("invalid withdrawn generation %q", generation)
