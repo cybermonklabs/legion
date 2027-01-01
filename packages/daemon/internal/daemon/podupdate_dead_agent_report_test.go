@@ -138,7 +138,9 @@ func podOfRealLaunchers(t *testing.T, rig *podUpdateRig, runs *taskwayRuns, stat
 	cluster.onPodReady = func(pod, uid string, keys map[string]string) {
 		if key := keys[string(claim.RoleImplementer)]; key != "" {
 			ready <- readyPod{pod, uid, keys}
-			go func() { _ = readImplementerOrder(first, pods, pod, uid, key, make(chan shimwire.LauncherStart, 1)) }()
+			go func() {
+				_ = readAgentOrder(first, pods, pod, uid, key, claim.RoleImplementer, make(chan shimwire.LauncherStart, 1))
+			}()
 		}
 	}
 	cluster.run(t)

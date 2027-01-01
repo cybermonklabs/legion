@@ -67,7 +67,7 @@ func TestOnlyAnOperatorReplacesAnOhMyPiConversationThatTheLauncherDoesNotFind(t 
 			return
 		}
 		go func() {
-			_ = serveImplementerLauncher(ctx, pods, pod, uid, key, func(start shimwire.LauncherStart, write *shimwire.Writer) error {
+			_ = serveAgentLauncher(ctx, pods, pod, uid, key, claim.RoleImplementer, func(start shimwire.LauncherStart, write *shimwire.Writer) error {
 				wanted := "no order of an agent"
 				if start.Agent != nil {
 					wanted = start.Agent.Program + " " + start.Agent.Conversation
