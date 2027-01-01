@@ -900,6 +900,12 @@ class WorkflowTest(unittest.TestCase):
         # A draft's run skips every job: the wait must not take it for the ready pull request's run.
         self.assertNotEqual(rollback.run_title(5, "a" * 40), title(True))
 
+    def test_the_wrapper_finds_the_migrations_the_plan_selects_by(self):
+        # plan selects the migration jobs by a change under MIGRATIONS; the wrapper they run finds the new
+        # migrations by its own glob.
+        globs = re.findall(r"^path=':\(glob\)([^']*)'$", WRAPPER.read_text(), re.M)
+        self.assertEqual([rollback.MIGRATIONS + "*.up.sql"], globs)
+
     def test_each_output_a_job_reads_has_a_producer(self):
         workflow = yaml.safe_load((WORKFLOWS / rollback.WORKFLOW).read_text())
         jobs = workflow["jobs"]
