@@ -699,6 +699,30 @@ func TestASessionUsesAnEarlierConsumerOfAnotherCallWhileItsOwnCreateIsUnderWay(t
 	}
 }
 
+func TestAReturnUsesTheConsumerThatStandsBesideACreateWhoseStartItsMoveTook(t *testing.T) {
+	t.Parallel()
+	c := startCutOffCreate(t, "ses_back_beside_its_create", true, nil)
+	c.makeAt(t, c.asked)
+	consumers := c.deps.consumers.consumers
+	if noted, err := consumers.NoteStart(testwait.Context(t), c.sessionID, c.later); !noted || err != nil {
+		t.Fatalf("the note of the create's start = %t, %v", noted, err)
+	}
+	if start, underWay := consumers.StartUnderWay(c.sessionID); !underWay || start.StartSeq != 0 {
+		t.Fatalf("control: the create of %s starts at %d, under way: %t; want it under way with no start", c.sessionID, start.StartSeq, underWay)
+	}
+	registered := c.entry(t, c.sessionID)
+	registered.ConsumerStart, registered.ConsumerCreatedAt, registered.ConsumerUnconfirmed = c.asked, c.created(t, c.sessionID), ""
+	if err := c.harness.sessions.Put(c.sessionID, registered); err != nil {
+		t.Fatal(err)
+	}
+
+	again := c.subscribe(t, consumerRegistration(c.sessionID, "epoch-2"))
+	requireLateCreateAnswer(t, again, c.sessionID, c.streamID, c.asked)
+	if slices.ContainsFunc(again.Warnings, warnsStarting) {
+		t.Errorf("the return that found the consumer of %s warned %q", c.sessionID, again.Warnings)
+	}
+}
+
 func TestARegistrationWhoseCreateMeetsALaterConsumerIsToldThatItsOwnIsStarting(t *testing.T) {
 	t.Parallel()
 	c := startCutOffCreate(t, "ses_cut_off_beside_a_later_one", false, func(c *cutOffCreate) { c.makeAt(t, c.later) })
