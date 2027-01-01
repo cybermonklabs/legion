@@ -74,8 +74,13 @@ func (q strandedRoutineSideQuestion) age(t *testing.T, by time.Duration) {
 
 func (q strandedRoutineSideQuestion) answer(t *testing.T, body string) (int, string, string) {
 	t.Helper()
-	response := apitest.SessionRequest(t, q.rig.Handler, http.MethodPost, "/api/v2/messages/"+q.id+"/replies", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": routineSideQuestionWriter}, "attempt": 1, "body": body,
+	return answerSideQuestionAs(t, q.rig.Handler, q.id, routineSideQuestionWriter, body)
+}
+
+func answerSideQuestionAs(t *testing.T, handler http.Handler, id, writer, body string) (int, string, string) {
+	t.Helper()
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/messages/"+id+"/replies", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": writer}, "attempt": 1, "body": body,
 	})
 	var read struct{ State, Body string }
 	if response.Code == http.StatusAccepted {
@@ -84,6 +89,39 @@ func (q strandedRoutineSideQuestion) answer(t *testing.T, body string) (int, str
 		}
 	}
 	return response.Code, read.State, response.Body.String()
+}
+
+type sideQuestionSend struct{ target, body string }
+
+func sideQuestionSends(listener *apitest.RewriteListener, id string) []sideQuestionSend {
+	listener.Mu.Lock()
+	defer listener.Mu.Unlock()
+	var sends []sideQuestionSend
+	for _, send := range listener.Sends {
+		payload, _ := send["payload"].(string)
+		var frame struct {
+			Event struct {
+				Payload struct {
+					ID   string `json:"id"`
+					Body string `json:"body"`
+				} `json:"payload"`
+			} `json:"event"`
+		}
+		if json.Unmarshal([]byte(payload), &frame) == nil && frame.Event.Payload.ID == id {
+			target, _ := send["target_session"].(string)
+			sends = append(sends, sideQuestionSend{target: target, body: frame.Event.Payload.Body})
+		}
+	}
+	return sends
+}
+
+func sweepSideQuestions(t *testing.T, served *api.ServerForTest, passes int) {
+	t.Helper()
+	for range passes {
+		if err := api.ServerSettleOwedDeliveriesForTest(served, t.Context()); err != nil {
+			t.Fatalf("run the delivery sweep: %v", err)
+		}
+	}
 }
 
 func (q strandedRoutineSideQuestion) requireSettledUnsent(t *testing.T, when string) {
@@ -516,4 +554,74 @@ func TestASideQuestionStaysOwedWhenAGatewayAnswersWithoutTheRoutineHeader(t *tes
 			t.Fatalf("after a listener's uncoded 503 with the routine header: %v, want the question and writer cleared", stored)
 		}
 	})
+}
+
+func TestASideQuestionWhoseProcessStoppedBeforeItsFirstSendIsSentOnceAfterAnOlderReleasesLapse(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
+	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
+	api.ServerDetachedForTest(rig.Served).Stop()
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
+		map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("alice's Define: %d %s", response.Code, response.Body.String())
+	}
+	defined := apitest.DecodeBody[core.DefinitionReadForTest](t, response)
+	writer, asked := defined.Agent.Session, defined.Agent.Question
+	if defined.Agent.State != core.DefinitionAgentWaiting || writer != apitest.AskWriter || asked == "" {
+		t.Fatalf("alice's Define answered the agent %+v, want a side question to %s", defined.Agent, apitest.AskWriter)
+	}
+	if sent := sideQuestionSends(rig.Listener, defined.ID); len(sent) != 0 {
+		t.Fatalf("the stopped process sent the side question %+v, want no send", sent)
+	}
+	rig.EndSideQuestionWait(defined.ID)
+	if agent := rig.AgentOf(defined.ID); agent.State != core.DefinitionAgentWaiting || agent.Until == nil ||
+		!agent.Until.After(time.Now().Add(model.IntentMaxRetryAge/2)) {
+		t.Errorf("past the 60 s wait with no send result the definition's agent reads %+v, want waiting until the intent day after its creation", agent)
+	}
+	lapseAsRelease82(t, strandedRoutineSideQuestion{rig: rig, id: defined.ID})
+	nextURL, next := testserver.NewRewriteListener(t, "btw", "steer")
+	nextHandler, _, _, nextServed := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Store: rig.Database, EnvoyURL: nextURL, EnvoyTimeout: 2 * time.Second,
+	})
+	sweepSideQuestions(t, nextServed, 2)
+	if stopped, sent := sideQuestionSends(rig.Listener, defined.ID), sideQuestionSends(next, defined.ID); len(stopped) != 0 ||
+		len(sent) != 1 || sent[0] != (sideQuestionSend{target: writer, body: asked}) {
+		t.Fatalf("after the lapse of legion-envoy-v84.0.0 (466738af, the same statements as b19cafb0) the next process's sweep sent %+v (the stopped one %+v), want %q to %s once",
+			sent, stopped, asked, writer)
+	}
+	if stored := rig.StoredSideQuestion(defined.ID); stored.Owed || !stored.Asks(writer, asked) {
+		t.Fatalf("after the late send: %v, want %s's question %q back with the debt settled", stored, writer, asked)
+	}
+	if status, state, body := answerSideQuestionAs(t, nextHandler, defined.ID, writer, apitest.AgentAnswer); status != http.StatusAccepted || state != core.DefinitionAgentAnswered {
+		t.Fatalf("the writer's answer within 60 s of the late send: %d %s, want 202 with state answered", status, body)
+	}
+}
+
+func TestASideQuestionSentOnItsPlainPathIsNotSentAgainAfterTheClaimBound(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
+	defined, asked := rig.SentSideQuestion(rig.Ask(apitest.RewriteQuestion + " The store holds it."))
+	ctx := t.Context()
+	var copied bool
+	if err := rig.Database.Pool.QueryRow(ctx, `select side_question_writer is not null or side_question_text is not null
+		from definitions where id = $1::uuid`, defined.ID).Scan(&copied); err != nil || copied {
+		t.Fatalf("after the plain path's send the definition keeps its copy (%v, %v), want none: the copy marks a question no send settled", copied, err)
+	}
+	if _, err := rig.Database.Pool.Exec(ctx, `update definitions set created_at = created_at - $2::interval,
+		side_question_claimed_at = side_question_claimed_at - $2::interval where id = $1::uuid`,
+		defined.ID, core.IntervalOfForTest(core.SideQuestionWaitForTest+core.SideQuestionClaimBound+time.Second)); err != nil {
+		t.Fatalf("age definition %s past its wait and the claim bound: %v", defined.ID, err)
+	}
+	if settled, err := rig.Database.Pool.Exec(ctx, release82SettleLapsedSideQuestions, core.IntervalOfForTest(core.SideQuestionWaitForTest), 100,
+		core.IntervalOfForTest(core.SideQuestionClaimBound)); err != nil || settled.RowsAffected() != 0 {
+		t.Fatalf("the lapse of legion-envoy-v84.0.0 settled %d questions (%v), want none: the plain path settled its question", settled.RowsAffected(), err)
+	}
+	sweepSideQuestions(t, rig.Served, 2)
+	if sent := sideQuestionSends(rig.Listener, defined.ID); len(sent) != 1 || sent[0] != (sideQuestionSend{target: apitest.AskWriter, body: asked}) {
+		t.Fatalf("the sends of the side question were %+v, want the plain path's one send of %q to %s alone", sent, asked, apitest.AskWriter)
+	}
+	if stored := rig.StoredSideQuestion(defined.ID); stored.Owed || !stored.Asks(apitest.AskWriter, asked) {
+		t.Fatalf("after the sweeps: %v, want %s's sent question %q, settled", stored, apitest.AskWriter, asked)
+	}
 }
