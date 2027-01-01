@@ -168,10 +168,13 @@ async function forward(
   requests.push(forwarded);
   if (capture !== undefined) return forwardWhole(request, forwarded, capture, url, headers, body);
   try {
+    if (upstream === "b" && url.pathname.startsWith("/assets/")) await Bun.sleep(40);
     const response = await relayHttp(request, url, headers, body);
+    if (response.status >= 500 || url.pathname.startsWith('/assets/') && stopped.size > 0 && upstream === 'b') console.log(`PLANT ${new Date().toISOString()} ${upstream} answered ${forwarded.path} ${response.status} ${response.status >= 500 ? (await response.clone().text()).trim() : ''}`);
     return attributed(response, response.body, forwarded);
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
+    console.log(`PLANT ${new Date().toISOString()} ${upstream} gave no answer to ${forwarded.path}: ${why}`);
     return unreachable(upstream, "E2E_PROCESS_UNREACHABLE", `did not answer: ${why}`);
   }
 }
@@ -298,6 +301,7 @@ function answerStoppedToggle(
       { status: 400 }
     );
   }
+  console.log(`PLANT ${new Date().toISOString()} ${action} ${target}`);
   if (action === "stopped") stopped.add(target);
   else stopped.delete(target);
   return new Response(null, { status: 204 });
