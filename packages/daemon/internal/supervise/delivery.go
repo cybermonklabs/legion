@@ -1839,9 +1839,13 @@ func abandonedTask(c Claim, d *Delivery, last bool) string {
 	if c.Role == claim.RoleController {
 		return controllerAbandonedTask(c, last)
 	}
-	read := fmt.Sprintf("read the issue, then your branch %s and the handoff records its phases wrote on "+
+	branch := ""
+	if d.RetroRun == 0 {
+		branch = "your branch " + d.BranchOf(c.Issue) + " and "
+	}
+	read := fmt.Sprintf("read the issue, then %sthe handoff records its phases wrote on "+
 		"the issue, which `dispatch handoff-read --issue %s --phase <word>` reads (%s)",
-		d.BranchOf(c.Issue), c.Issue, handoffWords())
+		branch, c.Issue, handoffWords())
 	another := c.Abandoned.OfAnotherAgent(c.SessionAgent)
 	var sentence string
 	if another {
