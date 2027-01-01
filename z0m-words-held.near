@@ -1,0 +1,8 @@
+file held.py 831ba6f125f35b840edb09cffc647bd277164249306502f3f8a5572109863f97
+file autovac.sql 77f3f27726e27dcc6d6ef5b6e41b647894e9482c2c585fcaa0e51a7594107db9
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=2095995
+step script held.py holds start db=z_own_copied table=search_text_versions wait=45
+step lane copiedheld copied 2 slots=8
+step script held.py held stop db=z_own_copied table=search_text_versions
+step sql autovac.sql z_own_copied
+step sql autovac.sql z_fill_a
