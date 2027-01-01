@@ -343,3 +343,41 @@ func TestARequestIsSentWhileTheRefusalOfTheRequestBeforeItIsStillBeingReported(t
 		t.Fatalf("the second request sent %d messages, want 1: it took the refusal of the first, which that request had already answered with, as its own", sent)
 	}
 }
+
+func TestARequestIsSentWhenTheRefusalBeforeItIsNotedAfterItsStart(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.CONSUMER.LIST.envoy"
+	conn := answeringServer(t, subject, "")
+	client := &Client{Conn: conn}
+	reports := make(chan error, 2)
+	conn.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { reports <- err })
+	ctx, cancel := clock.WithShownDeadline(t.Context())
+	defer cancel()
+	if err := conn.Publish(subject, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	earlier := testwait.Receive(t, "nats.go to report the refusal of the earlier send", reports)
+	heardAt := client.heard.hear(conn, earlier)
+	noteAndRecord := func(requestCtx context.Context) {
+		begun := time.Now()
+		client.noteDenialReadBeforeItsReport(&publishDenied{subject: subject, violation: earlier})
+		client.recordPublishDenial(conn, earlier, heardAt)
+		client.mu.Lock()
+		older := slices.ContainsFunc(client.deniedPublishes[subject], func(denial publishViolation) bool { return denial.at.Before(begun) })
+		client.mu.Unlock()
+		if !older {
+			<-requestCtx.Done()
+		}
+	}
+	client.beforeConfirmedPublish.Store(&noteAndRecord)
+	before := conn.Stats().OutMsgs
+	if _, err := client.requestConfirmed(ctx, subject, nil); !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the request answered %v, want the server's refusal", err)
+	}
+	if sent := conn.Stats().OutMsgs - before; sent != 1 {
+		t.Fatalf("the request sent %d messages, want 1: it took a refusal that the connection reported before its start as its own", sent)
+	}
+}

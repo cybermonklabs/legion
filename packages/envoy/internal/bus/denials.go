@@ -92,7 +92,9 @@ func (c *Client) recordPublishDenial(nc *nats.Conn, violation error, at time.Tim
 		}
 	}
 	if read := indexOfDenial(c.readDenials, violation); read >= 0 {
-		at = c.readDenials[read].at
+		if noted := c.readDenials[read].at; noted.Before(at) {
+			at = noted
+		}
 		c.readDenials = slices.Delete(c.readDenials, read, read+1)
 	}
 	c.insertDeniedPublish(subject, publishViolation{violation: violation, at: at})

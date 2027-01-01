@@ -484,6 +484,38 @@ func (b *emptyReplicaBucket) Get(string) ([]byte, uint64, error) {
 	return nil, 0, nats.ErrKeyNotFound
 }
 
+func TestAPushMarksARecordThatIsTooLargeOnlyInAReplicasOldCopy(t *testing.T) {
+	t.Parallel()
+	bucket := newMemBucket()
+	seedRecord(t, bucket, Record{PullRequest: testPR, Base: "main", Queued: []Delivery{{Event: Event{Head: "h", Base: "main"}, Session: strings.Repeat("s", 1000)}}})
+	large := bucket.values[Key(testPR)]
+	seedRecord(t, bucket, Record{PullRequest: testPR, Base: "main"})
+	replica := &laggingBucket{memBucket: bucket, behind: map[string]memValue{Key(testPR): large}}
+	limited := &limitedBucket{laggingBucket: replica, limit: len(large.value)}
+	listener := listenerOn(limited, staticSubscribers{})
+	answerPush(t, listener, "main")
+	if err := listener.WorkPushes(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if limited.refused != 1 {
+		t.Fatalf("the bucket refused %d values for their size, want 1: the mark on the replica's old copy", limited.refused)
+	}
+	requireMarked(t, bucket, map[PullRequest]bool{testPR: true})
+}
+
+type limitedBucket struct {
+	*laggingBucket
+	limit, refused int
+}
+
+func (b *limitedBucket) Update(key string, value []byte, last uint64) (uint64, error) {
+	if len(value) > b.limit {
+		b.refused++
+		return 0, fmt.Errorf("%w: a value of %d bytes", bus.ErrTooLarge, len(value))
+	}
+	return b.laggingBucket.Update(key, value, last)
+}
+
 func TestRunPushesTriesAFailedPushAgainAndListsOnceForThePushesThatWaited(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
@@ -591,7 +623,7 @@ func TestEachPushIsNotedUnderOneOfTheFixedKeys(t *testing.T) {
 		for _, branch := range []string{"team/fix *>. é", "main"} {
 			note := pushNote{Owner: "a.b", Repo: fmt.Sprintf("c%d", n), Branch: branch}
 			later := note
-			later.ID, later.PushedAt = "later", 1
+			later.ID = "later"
 			if key := note.key(); !keys[key] || later.key() != key {
 				t.Fatalf("%+v has the key %s and a later push to its branch %s, want one of the %d keys for both", note, key, later.key(), pushKeys)
 			}
@@ -898,6 +930,44 @@ func TestAScanWhosePushWorkFailsRenewsTheSubscribedAndSaysSo(t *testing.T) {
 	}
 	if r, _ := readRecord(t, bucket, elsewhere); r.InterestUntil == 0 {
 		t.Error("the scan did not renew the subscribed pull request of another repository")
+	}
+}
+
+func TestAScanRenewsTheSubscribedBeforeItsWorkOnPushes(t *testing.T) {
+	t.Parallel()
+	bucket := newMemBucket()
+	elsewhere := PullRequest{Owner: "other", Repo: "repo", Number: "9"}
+	seedRecord(t, bucket, Record{PullRequest: elsewhere, Base: "main"})
+	worked := false
+	listener := listenerOn(&hookedBucket{memBucket: bucket, scan: func(_ context.Context, filter string) error {
+		if filter == RepositoryKeys(testPR.Owner, testPR.Repo) {
+			worked = true
+			if r, _ := readRecord(t, bucket, elsewhere); r.InterestUntil == 0 {
+				t.Error("the scan began its work on the push before it renewed the subscribed pull request of another repository")
+			}
+		}
+		return nil
+	}}, staticSubscribers{elsewhere: {"s1"}})
+	answerPush(t, listener, "main")
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if !worked {
+		t.Fatal("the scan did not work on the push")
+	}
+}
+
+func TestAScanCopiesNoConflictThatANotedPushMayHaveCleared(t *testing.T) {
+	t.Parallel()
+	listener, bucket, stream := newTestListener(staticSubscribers{testPR: {"s1", "s2"}})
+	seedRecord(t, bucket, confirmedRecord(time.Unix(100, 0)))
+	answerPush(t, listener, "main")
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	requireMarked(t, bucket, map[PullRequest]bool{testPR: true})
+	if len(stream.stored) != 0 {
+		t.Errorf("the scan stored %d copies of the conflict confirmed before the push, want none until the next read", len(stream.stored))
 	}
 }
 

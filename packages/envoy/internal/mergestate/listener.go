@@ -196,7 +196,7 @@ func (l *Listener) oweEach(pulls []PullRequest) error {
 			return nil
 		}
 		_, owed, err := update(l.Bucket, p, false, owe)
-		if err == nil && !owed {
+		if err == nil && !owed || errors.Is(err, bus.ErrTooLarge) {
 			_, _, err = update(leaderBucket{l.Bucket}, p, false, owe)
 		}
 		if errors.Is(err, bus.ErrTooLarge) {
@@ -224,7 +224,7 @@ func (l *Listener) leaseEnd(p PullRequest) int64 {
 
 func onEachKey(pulls []PullRequest, work func(PullRequest) error) error {
 	named := map[string]bool{}
-	pulls = slices.DeleteFunc(pulls, func(p PullRequest) bool {
+	pulls = slices.DeleteFunc(slices.Clone(pulls), func(p PullRequest) bool {
 		key := Key(p)
 		again := named[key]
 		named[key] = true
@@ -252,14 +252,14 @@ func (l *Listener) Scan() error {
 	if err != nil {
 		return err
 	}
-	_, worked := l.workPushes(context.Background(), notes)
-	return errors.Join(worked, l.scanSubscribed(subscriptions, recs))
+	return l.scanSubscribed(subscriptions, recs, notes)
 }
 
-func (l *Listener) scanSubscribed(subscriptions []Subscription, recs []Record) error {
+func (l *Listener) scanSubscribed(subscriptions []Subscription, recs []Record, notes []pushNote) error {
 	recs, err := l.prepareMoves(context.Background(), recs)
 	if err != nil {
-		return err
+		_, worked := l.workPushes(context.Background(), notes)
+		return errors.Join(err, worked)
 	}
 	byTopic := map[string][]PullRequest{}
 	for _, r := range recs {
@@ -288,14 +288,16 @@ func (l *Listener) scanSubscribed(subscriptions []Subscription, recs []Record) e
 			}
 		}
 	}
-	err = onEachKey(pulls, func(p PullRequest) error {
-		err := l.scanOne(p)
+	renewed := onEachKey(pulls, l.scanOne)
+	// A push may have cleared a standing conflict, so its mark comes before the copies.
+	_, worked := l.workPushes(context.Background(), notes)
+	copied := onEachKey(pulls, func(p PullRequest) error {
 		if p.TopicOnly {
-			return err
+			return nil
 		}
-		return errors.Join(err, l.copyOne(p, sessions[Key(p)]))
+		return l.copyOne(p, sessions[Key(p)])
 	})
-	return errors.Join(err, l.pruneRecords(recs))
+	return errors.Join(renewed, worked, copied, l.pruneRecords(recs))
 }
 
 func (l *Listener) pruneRecords(recs []Record) error {

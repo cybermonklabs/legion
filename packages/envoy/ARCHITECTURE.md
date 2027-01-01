@@ -1259,7 +1259,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The work after the answer uses the index of open pull requests only after the listener has read the whole bucket once and caught up with the stream leader.
   The listener copies the selected pull requests, applied sequence, and count of all watched subjects before asking the leader.
   When the leader confirms the sequence, each stored subject also appears in the watch, and the bucket holds one message per subject, including delete markers.
-  Equal counts prove that the watch holds the same subjects, so an ordinary push needs one leader reply.
+  Equal counts prove that the watch holds the same subjects, so a push needs one leader reply once the watch has applied the push's own note.
+  Where the watch has not applied the note yet, the listener waits for it and asks the leader again.
   A physical purge sends no watch entry and can leave an extra subject in the watch.
   Once a full watch read finishes, it can credit the stream sequence at the start of that read, including a purged tail.
   A purge can leave that sequence beyond the last entry JetStream delivers during the full read.

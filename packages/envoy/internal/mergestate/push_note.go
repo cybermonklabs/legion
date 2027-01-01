@@ -26,11 +26,10 @@ const (
 )
 
 type pushNote struct {
-	ID       string `json:"id"`
-	Owner    string `json:"owner"`
-	Repo     string `json:"repo"`
-	Branch   string `json:"branch"`
-	PushedAt int64  `json:"pushed_at"`
+	ID     string `json:"id"`
+	Owner  string `json:"owner"`
+	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
 }
 
 func (n pushNote) key() string {
@@ -83,7 +82,7 @@ func (n *notedPushes) take() []pushNote {
 }
 
 func (l *Listener) notePush(ctx context.Context, owner, repo, branch string) error {
-	note := pushNote{ID: id.New(), Owner: owner, Repo: repo, Branch: branch, PushedAt: ms(l.now())}
+	note := pushNote{ID: id.New(), Owner: owner, Repo: repo, Branch: branch}
 	written := make(chan error, 1)
 	go func() {
 		written <- l.rewritePushes(ctx, note.key(), l.Bucket.Get, func(kept []pushNote) []pushNote {
