@@ -208,7 +208,7 @@ func testShapeTable() map[string]any {
 	}
 	pdSSD := func(name, c, tier string) map[string]any {
 		return withLimits(map[string]any{"name": name, "case": c, "layout": "A", "copy": "prepared", "tier": tier, "edition": "ENTERPRISE",
-			"disk_type": "PD_SSD", "storage_gb": 6426, "scope": "graphs", "dispatch_env": map[string]any{tableVectorArmsEnv: "on"}, "restarts": []any{"restart"}})
+			"disk_type": "PD_SSD", "storage_gb": 6426, "scope": "graphs", "dispatch_env": map[string]any{tableVectorArmsEnv: "on", campaignFileSearchEnv: copyFileSearchAll}, "restarts": []any{"restart"}})
 	}
 	n4 := pdSSD("n4-48", "alone", "db-custom-N4-48-393216")
 	n4["copy"], n4["disk_type"], n4["iops"], n4["throughput_mibps"] = "derived", "HYPERDISK_BALANCED", 70000, 1200

@@ -780,9 +780,10 @@ from+=(--private-projects none --public-projects "$public_projects")
 held_identity_controls "tenfold --from-snapshot" "${from[@]}"
 ! grep -qF 'loadgen copy: copy was scrubbed' "$tmp/out" || fail "tenfold --from-snapshot prints what loadgen said of a copy that came from a dump: $(grep -F 'loadgen copy:' "$tmp/out")"
 grep -qF 'HOLD: step start failed with status 1' "$tmp/out" || fail "tenfold --from-snapshot does not name the step that refused the copy: $(grep -F HOLD: "$tmp/out")"
-run_cluster "${from[@]}" --hold-before-window
+FAKE_COPY_FILE_SEARCH=all FAKE_BUILD_SETTINGS=DISPATCH_FILE_SEARCH run_cluster "${from[@]}" --hold-before-window
 { grep -qF 'HOLD: the copy is ready' "$tmp/out" && [ -s "$fake/reuse-checks" ]; } || fail "tenfold --from-snapshot with every project of the copy public was not held before its window: $(tail -n 4 "$tmp/out")"
-pass "tenfold --from-snapshot is refused with no --private-projects before it creates anything and with a project that turned private or other rules before it scales a server, and starts the copy once every project of it is public"
+in_order "file-search=$(kline 'set env deployment/dispatch DISPATCH_FILE_SEARCH=all')" "serves=$(kline 'scale deployment dispatch --replicas 1')"
+pass "tenfold --from-snapshot is refused with no --private-projects before it creates anything and with a project that turned private or other rules before it scales a server, and starts the copy once every project of it is public, its servers with DISPATCH_FILE_SEARCH=all where the copy's record has file_search all"
 }
 
 part_scrub_identity_take_over() {

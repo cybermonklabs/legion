@@ -20,6 +20,7 @@ STUB_LEGION_DIR=/work/stub-legion
 STUB_LEGION_TRIES=40
 STUB_LEGION_ACTOR='loadgen-legion'
 STUB_FILE_STORE_PORT=8446
+SESSION_LIST_PORT=8783
 STUB_FILE_STORE_BUCKET=dispatch-copy-files
 STUB_FILE_STORE_CERT_TRIES=40
 STUB_FILE_STORE_DIR=/work/stub-file-store
@@ -426,25 +427,28 @@ github_fake_start() {
 }
 
 replay_stand_ins() {
-  local start end traffic
-  start=$(cat -- "$1/stand-ins-served-start.json" 2>/dev/null) || start='{}'
+  local before start end traffic
+  before=$(cat -- "$1/stand-ins-served-before.json" 2>/dev/null) || before='{}'
+  start=$(runner_exec cat "/work/steps/${1##*/}/stand-ins-served-start.json" 2>/dev/null) || start='{}'
   end=$(cat -- "$1/stand-ins-served-end.json" 2>/dev/null) || end='{}'
   traffic=null
   if [ -n "$(state '.session_list // empty')" ]; then
     traffic=$(runner_exec cat "/work/steps/${1##*/}/summary.json" 2>/dev/null | jq -c '.mix.session_traffic // null') || traffic=null
   fi
-  jq --argjson traffic "${traffic:-null}" --argjson start "$start" --argjson end "$end" '["answered", "refused", "abandoned", "failed_publishes"] as $counts
-    | {merge_window: (if .github_fake.merge_window != null then .stub_merge_window else null end), chat: .stub_chat,
+  jq --argjson traffic "${traffic:-null}" --argjson before "${before:-null}" --argjson start "${start:-null}" --argjson end "${end:-null}" '["answered", "refused", "abandoned", "failed_publishes"] as $counts
+    | def counted: .alive == true and ([.[$counts[]] | type] | all(. == "number"));
+      def since($from): . as $to
+        | if ($from | counted) and ($to | counted) and all($counts[]; $to[.] >= $from[.]) and ($to.published // 0) >= ($from.published // 0)
+          then {alive: true} + ([$counts[] | {(.): ($to[.] - $from[.])}] | add) + (if $to.published then {published: ($to.published - ($from.published // 0))} else {} end)
+          else null end;
+      {merge_window: (if .github_fake.merge_window != null then .stub_merge_window else null end), chat: .stub_chat,
       model_gateway: .stub_model_gateway, identity: .stub_identity, secrets_broker: .stub_broker, embed: .stub_embed,
       embed_documents: .stub_embed_documents, legion: .stub_legion, file_store: .stub_file_store, session_list: .session_list}
     | with_entries(select(.value != null))
     | if .session_list then .session_list.sessions.traffic = $traffic else . end
-    | with_entries(.key as $k | $start[$k] as $s | $end[$k] as $e
-        | .value.served = (if $s.alive == true and $e.alive == true
-              and all($counts[]; ($s[.] | type) == "number" and ($e[.] | type) == "number" and $e[.] >= $s[.])
-              and ($e.published // 0) >= ($s.published // 0)
-            then {alive: true} + ([$counts[] | {(.): ($e[.] - $s[.])}] | add) + (if $e.published then {published: ($e.published - ($s.published // 0))} else {} end)
-            else {alive: false} + ([$counts[] | {(.): 0}] | add) end))' "$STATE"
+    | with_entries(.key as $k
+        | .value.served = (($end[$k] | since($start[$k])) // {alive: false} + ([$counts[] | {(.): 0}] | add)
+            + (if $start[$k] | counted then {} else $end[$k] | since($before[$k]) | if . then {from_before_warmup: .} else {} end end)))' "$STATE"
 }
 
 stand_in_served_rows() {
@@ -462,11 +466,30 @@ stand_in_served_rows() {
   [ -z "$(state '.session_list // empty')" ] || printf 'session_list http://%ssession-list.%s.svc:9020\n' "$P" "$NS"
 }
 
+stand_in_flag() {
+  local rows key url at=""
+  STAND_IN_FLAG=()
+  rows=$(stand_in_served_rows) || {
+    note "replay-mix $1: reading the run's stand-ins from $STATE failed, so what they had served as the window opened is not read"
+    return 0
+  }
+  while read -r key url; do
+    case $key in
+      merge_window) ;;
+      file_store) url=https://127.0.0.1:$STUB_FILE_STORE_PORT ;;
+      session_list) url=http://127.0.0.1:$SESSION_LIST_PORT ;;
+      *) url=${url%%://*}://127.0.0.1:${url##*:} ;;
+    esac
+    at+=",$key=$url"
+  done <<<"$rows"
+  STAND_IN_FLAG=(-stand-ins "${at#,}")
+}
+
 stand_in_served() {
   local name=$1 phase=$2 pod key url rows out n=0 filter='{}' args=()
   local -A answers=()
   rows=$(stand_in_served_rows) || {
-    note "replay-mix $name: reading the run's stand-ins from $STATE failed, so what they served at the window's $phase is not read"
+    note "replay-mix $name: reading the run's stand-ins from $STATE failed, so their count at the reading '$phase' is not taken"
     return 0
   }
   pod=$(find_pod dispatch || true)
@@ -772,7 +795,7 @@ session_list_start() {
     [[ $rc =~ ^[0-9]+$ ]] || die "replay-mix $name: the preceding session-list still holds its port"
   fi
   apply_manifest session-list.yaml
-  runner_start "session-list-$name" /work/loadgen roster-front -listen 0.0.0.0:8783 \
+  runner_start "session-list-$name" /work/loadgen roster-front -listen "0.0.0.0:$SESSION_LIST_PORT" \
     -upstream "http://${P}dispatch-listener.$NS.svc:9020" -sessions "$dir/roster-sessions.json"
   # shellcheck disable=SC2016 # $s and $j are jq's variables
   state_set '.session_list = {answer_time: "listener", sessions: $s} | .session_list_job = $j' \

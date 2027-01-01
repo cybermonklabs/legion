@@ -111,6 +111,7 @@ type runConfig struct {
 	editors                          editorConfig
 	probe                            string
 	githubFake                       string
+	standIns                         []standInAddress
 	merges                           mergesConfig
 	stepParts                        []string
 	attributionStage                 int
@@ -338,7 +339,7 @@ Other environment:
 
 	human := fs.Float64("human", 0.1, "share of writes made by a person")
 	live := fs.Int("live", -1, fmt.Sprintf("dashboard live sockets (default: max(1, round(requests × the highest -schedule factor / %d)) for synthetic steps; %d for replay; saved-mix steps use the mix)", requestsPerLive, replayDefaultLive))
-	liveResume := fs.Bool("live-resume", false, "each dashboard live socket reopens subscribing with since its last event id, after the dashboard's backoff, and its reconnects are recorded")
+	liveResume := fs.Bool("live-resume", false, "each dashboard live socket reopens subscribing with since its last event id, after the dashboard's backoff, and its reconnects are recorded; an event that the server sends again then is delivered, and one that it does not is missed")
 	liveStale := fs.Int("live-stale", 0, fmt.Sprintf("live sockets that reopen once, at the restart, with since the event %d rows below the event log's newest (needs -live-resume and -restart-at)", staleBacklog))
 	restartAt := fs.Duration("restart-at", 0, "restart Dispatch (stack.sh restart-dispatch) this long into the window; 0 restarts nothing")
 	mentionFrac := fs.Float64("mention-frac", 0, "share of comment writes that mention -mentions live sessions")
@@ -383,6 +384,7 @@ Other environment:
 	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix), "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go) or "+sourceMix+" (a saved mix of loadgen mix-fetch on the copy of loadgen copy, mix_replay.go)")
 	probe := fs.String("probe", "", "access probe of the measured window (Part E, needs -source mix): "+string(probeModeOne)+" reads as "+probeReaderA+" (a member of "+probeProjectA+" alone), "+string(probeModeBoth)+" as "+probeReaderAB+" (of both); each foreign item, count, rank or event it sees is a leak in the step's probe.json")
 	githubFake := fs.String("github-fake", "", "the GitHub fake's base URL (loadgen github-fake, which the server's DISPATCH_GITHUB_API_BASE names): its counts at the window's start and end go into the step's "+githubFakeFile+", from which the judge reads the GitHub budgets and judges the requests of each results read")
+	standInsFlag := fs.String("stand-ins", "", "the stand-ins that serve the server, KEY=URL separated by commas: what each had served when the window opens goes into the step's "+standInsServedStartFile+", so that the warm-up's calls are not in what the window served")
 	mergesPerDay := fs.Float64("merges-per-day", 0, fmt.Sprintf("merges a day the merges driver publishes in the measured window, open loop with exponential gaps (0: none; %d is ten times the live hub's window): each a pull request envelope closing an open head of -merge-heads as merged by an author of the copy's delivery population, which -github-fake's fake is told of first, and the completed run of the copy's deploy workflow, on the notification stream of -nats; its counts go into the step's %s", mergesPerDayTenfold, mergesFile))
 	mergeHeadsPath := fs.String("merge-heads", "", "seeded-heads.json of loadgen pr-heads, whose open heads of the copy's deploy repository the merges close (required with -merges-per-day)")
 	mergeSettingsPath := fs.String("merge-settings", "", "delivery-settings.json of loadgen delivery-settings, which says whether the load test gave the copy the delivery settings the merges name, as the step's "+mergesFile+" settings_given then says (required with -merges-per-day)")
@@ -793,6 +795,10 @@ Other environment:
 	if *liveStale < 0 || *liveStale > *live || (*liveStale > 0 && (!*liveResume || *restartAt == 0)) {
 		return fmt.Errorf("-live-stale must be 0 to -live (%d), and needs -live-resume and -restart-at", *live)
 	}
+	standIns, err := parseStandIns(*standInsFlag)
+	if err != nil {
+		return err
+	}
 	switch {
 	case *mergesPerDay < 0 || *mergeViews < 0:
 		return fmt.Errorf("-merges-per-day %g and -merge-views %d may not be negative", *mergesPerDay, *mergeViews)
@@ -864,6 +870,7 @@ Other environment:
 		mixReplay:        ms,
 		probe:            *probe,
 		githubFake:       *githubFake,
+		standIns:         standIns,
 		merges:           mergesConfig{perDay: *mergesPerDay, headsPath: *mergeHeadsPath, heads: heads, views: *mergeViews, settingsGiven: settingsGiven},
 		stepParts:        stepParts,
 		attributionStage: *attributionStage,
@@ -1400,6 +1407,13 @@ func execute(cfg runConfig, sf seedFile) error {
 			githubFake <- readGitHubFakeWindow(ctx, shortClient, cfg.githubFake, st.winStart, st.winEnd, st.windowEnd.waitUntil)
 		}()
 	}
+	var standInsServed chan map[string]json.RawMessage
+	if len(cfg.standIns) > 0 {
+		standInsServed = make(chan map[string]json.RawMessage, 1)
+		go func() {
+			standInsServed <- readStandInsServedAt(ctx, standInsClient(), cfg.standIns, st.winStart, st.windowEnd.waitUntil)
+		}()
+	}
 	if merges != nil {
 		merges.publish(winCtx, st.winStart, st.winEnd)
 	}
@@ -1462,6 +1476,9 @@ func execute(cfg runConfig, sf seedFile) error {
 			lg.Printf("the GitHub fake's counts: %s; the GitHub budgets are unmeasured", window.Error)
 		}
 		writeJSONFile(filepath.Join(cfg.out, githubFakeFile), window, 0o644, lg)
+	}
+	if standInsServed != nil {
+		writeJSONFile(filepath.Join(cfg.out, standInsServedStartFile), <-standInsServed, 0o644, lg)
 	}
 	if merges != nil {
 		merges.finish(cfg.out, lg)
@@ -2126,7 +2143,10 @@ type dashboard struct {
 }
 
 func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboard {
-	d := &dashboard{frames: newCollector[liveFrame](1 << 14), refetch: refetchRoutes(st.cfg.routes), head: &eventHead{url: st.cfg.ep.pg}}
+	d := &dashboard{frames: newCollector[liveFrame](1 << 14), head: &eventHead{url: st.cfg.ep.pg}}
+	if st.mix == nil {
+		d.refetch = refetchRoutes(st.cfg.routes)
+	}
 	onFrame := func(f liveFrame) {
 		at := time.Unix(0, f.at)
 		if winStart, winEnd, ok := st.windowAt(at); ok && inWindow(at, winStart, winEnd.Add(st.cfg.receiptDeadline)) {

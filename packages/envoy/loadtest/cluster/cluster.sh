@@ -172,6 +172,12 @@
 #       digit, each NAME once) is set on every Dispatch Deployment of the run as it is applied at 0
 #       replicas (dispatch-rank and a --fleet build's among them), so no pod serves without it;
 #       state.json keeps the pairs (dispatch_env) for every later start of the run.
+#       A finished copy whose copy.json has file_search all takes servers with DISPATCH_FILE_SEARCH=all
+#       alone. tenfold --reuse-copy, shape, failover and a run-job of these refuse such a copy by their own
+#       flags, before they create anything, and start, redeploy, rollout and replay-mix by the run's
+#       state.json, before they start or stop a server. copy, tenfold and prepare, which make such a
+#       copy, set it on the copy's servers once the copy is multiplied, where the build lists it, and
+#       refuse another value; so does tenfold --from-snapshot before it starts the snapshot's copy.
 #       Each --production-env NAME=VALUE, a setting production's deployment sets (the campaign
 #       gives each run at the head's build its shape's), is set as --dispatch-env is where the
 #       build's `envoy-dispatch settings` (the migrate probe's, above) lists NAME, and on no pod
@@ -2483,11 +2489,16 @@
 # measured build) and window ({at, mode: legacy|serving,
 # check_runs}), which the report's ci_lane.mode line gives; ci-backfill.log, a switch's backfill
 # log, kept on the worker;
-# stand-ins.json, each stand-in's answer time and what it served in the window (replay_stand_ins:
+# stand-ins.json, each stand-in's answer time and what it served in the window, from the window's
+# opening (loadgen run -stand-ins, which reads each stand-in of the runner pod at 127.0.0.1, since
+# that pod does not reach itself through its own Services) to the replay's end (stand_in_served);
+# where the opening's count is missing, served is not alive, and its from_before_warmup holds the
+# counts from before the warm-up to that end (replay_stand_ins:
 # merge_window, chat, model_gateway, identity, secrets_broker, embed, embed_documents, legion,
-# file_store and session_list, each {answer_time: "sample", day, source, answers, p50_seconds, p95_seconds} or
-# {answer_time: "listener", sessions}, session_list's own, or {answer_time: "fallback", latency, why[, query_delays: {sha256, lines}]}, with served: {alive, answered, refused, abandoned,
-# failed_publishes}, a stand-in the run did not
+# file_store and session_list, each {answer_time: "sample", day, source, answers, p50_seconds,
+# p95_seconds}, {answer_time: "listener", sessions}, session_list's own, or {answer_time: "fallback",
+# latency, why[, query_delays: {sha256, lines}]}, with served: {alive, answered, refused, abandoned,
+# failed_publishes}, and published for one that publishes (legion), a stand-in the run did not
 # start absent); hub-store.json, each hub pod's claim and its peak use (The hub's data volumes,
 # above); pods-window-start.json and pods-window-end.json, kubectl's -o json List of every pod of
 # the run as loadgen run starts and after the drain, before Dispatch is scaled to 0, which
@@ -5222,6 +5233,44 @@ dispatch_env_compatible() {
   fi
 }
 
+given_settings() {
+  jq -cn --argjson d "$DISPATCH_ENV_JSON" --argjson p "$PRODUCTION_ENV_JSON" --argjson s "${1:-null}" '$d + $p + $s'
+}
+
+run_settings() { jq -c '((.production_env // {}) | map_values(.value)) + (.dispatch_env // {})' "$STATE"; }
+
+file_search_of() { jq -rs 'if length == 1 and (.[0] | type) == "object" then .[0].file_search // "" else error("not one JSON object") end'; }
+
+file_search_fits() {
+  local what=$1 settings=$2 record=${3:-} give=${4:-give} given value=all
+  given=$(jq -r '.DISPATCH_FILE_SEARCH // "unset"' <<<"$settings") || die "$what: reading the servers' DISPATCH_FILE_SEARCH failed"
+  if [ -n "$record" ]; then
+    value=$(file_search_of <"$record" 2>/dev/null) ||
+      die "$what: the copy's record is not one JSON object, so whether its servers need DISPATCH_FILE_SEARCH=all is unknown; give the copy.json of a finished copy"
+  elif [ "$given" = unset ]; then
+    return 0
+  fi
+  [ "$value" = all ] && [ "$given" != all ] || return 0
+  die "$what: the copy's record has file_search all, and the servers' DISPATCH_FILE_SEARCH is $given: at off, its default, a server takes the row of each file that changes out of search_items, and the copy is no longer what its record says; $give --dispatch-env DISPATCH_FILE_SEARCH=all (--production-env, for a build that may not have the setting)"
+}
+
+copy_file_search_set() {
+  local value d
+  value=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | file_search_of) ||
+    die "copy: reading file_search from $COPY_DIR/copy.json in the runner failed; no server was started"
+  [ "$value" = all ] && ! state_is '.dispatch_env.DISPATCH_FILE_SEARCH == "all"' || return 0
+  if state_is '.file_search_in_build // false'; then
+    note "copy: copy.json has file_search all, so the copy's servers take DISPATCH_FILE_SEARCH=all"
+    state_set '.dispatch_env.DISPATCH_FILE_SEARCH = "all"'
+    for d in $(dispatch_replicas | cut -d' ' -f1); do dispatch_env_set "$d"; done
+  else
+    note "copy: copy.json has file_search all, and the build lists no DISPATCH_FILE_SEARCH, so its servers run without it"
+    # shellcheck disable=SC2016 # $w is jq's variable
+    state_set '.production_env.DISPATCH_FILE_SEARCH = {value: "all", set: false, why: $w}' \
+      --arg w "the build $(state .images.dispatch) lists no DISPATCH_FILE_SEARCH in its envoy-dispatch settings, so no pod of the run carries it"
+  fi
+}
+
 production_env_place() {
   local record listed line
   listed=$(grep -c . <<<"$BUILD_SETTINGS") || true
@@ -5232,7 +5281,8 @@ production_env_place() {
     die "$CMD: recording the run's --production-env failed"
   # shellcheck disable=SC2016 # $r and $l are jq's variables
   state_set '.production_env = $r | .dispatch_env = (.dispatch_env // {}) + ($r | with_entries(select(.value.set) | .value |= .value))
-    | .index_upkeep_in_build = ($l | split("\n") | any(. == "DISPATCH_INDEX_UPKEEP_TABLES"))' --argjson r "$record" --arg l "$BUILD_SETTINGS"
+    | .index_upkeep_in_build = ($l | split("\n") | any(. == "DISPATCH_INDEX_UPKEEP_TABLES"))
+    | .file_search_in_build = ($l | split("\n") | any(. == "DISPATCH_FILE_SEARCH"))' --argjson r "$record" --arg l "$BUILD_SETTINGS"
   while IFS= read -r line; do
     [ -z "$line" ] || note "$CMD: $line"
   done < <(jq -r 'to_entries[] | select(.value.set | not) | "--production-env \(.key) is not set: \(.value.why)"' <<<"$record")
@@ -6559,6 +6609,7 @@ copy_run() {
   [ -n "$finished" ] || ! "$resume" || reuse_check_complete "$RUN" "copy --resume"
   pg_as_production
 
+  copy_file_search_set
   github_fake_start
   COPY_DISPATCH_STARTED=$(utc_ms)
   dispatch_start
@@ -9530,9 +9581,10 @@ redeploy_apply() {
   dispatch_stop
   migrate_probe_start "$image"
   migrate_probe_result "$image"
-  # shellcheck disable=SC2016 # $c, $i, $s, $f and $t are jq's variables
-  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s | .final_metrics_log = ($f != "") | .settings_table = $t' \
-    --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG" --argjson t "$PROBE_SETTINGS"
+  # shellcheck disable=SC2016 # $c, $i, $s, $f, $t and $l are jq's variables
+  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s | .final_metrics_log = ($f != "") | .settings_table = $t
+    | .file_search_in_build = ($l | split("\n") | any(. == "DISPATCH_FILE_SEARCH"))' \
+    --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG" --argjson t "$PROBE_SETTINGS" --arg l "$BUILD_SETTINGS"
   apply_dispatch
   apply_manifest dispatch-listener.yaml
   note "Dispatch and dispatch-listener now run $image (commit $commit)"
@@ -10137,6 +10189,7 @@ cmd_copy() {
   fi
   use_run
   require_own_issuer
+  file_search_fits copy "$(run_settings)" "" "bring the run up with up"
   copy_migrate_image
   snapshot=$(copy_snapshot copy)
   build_start=$(copy_build_start copy)
@@ -11687,7 +11740,8 @@ replay_mix_run() {
   replay_deleted_watch_start "$name" "$dir"
   replay_pod_clocks_start "$name" "$dir"
   session_list_registry_live "$name"
-  stand_in_served "$name" start
+  stand_in_served "$name" before
+  stand_in_flag "$name"
   local pg_log_since
   pg_log_since=$(utc_now)
   pg_log_start "$dir/postgres.log"
@@ -11698,14 +11752,14 @@ replay_mix_run() {
   [ -z "$REPLAY_WARMUP_FROM" ] || REPLAY_WINDOW_START_S=$((($(date -d "$REPLAY_WARMUP_FROM" +%s) + warmup) / 60 * 60 + 60))
   REPLAY_WINDOW_END_S=$((REPLAY_WINDOW_START_S + $(duration_seconds "$duration")))
   runner_start "$REPLAY_LOGIN" "$JOB_SECRETS" "replay-mix-$name" \
-    "${REPLAY_LOADGEN[@]}" -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
+    "${REPLAY_LOADGEN[@]}" -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 -live-resume \
     -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
     "${REPLAY_CREDENTIAL_FLAGS[@]}" \
     ${REPLAY_SESSION_FLAGS[@]+"${REPLAY_SESSION_FLAGS[@]}"} \
     -rate-multiple "$rate" -session-multiple "$sess" ${OPT[registered-session-multiple]:+-registered-session-multiple "${OPT[registered-session-multiple]}"} -duration "$duration" ${window_end[@]+"${window_end[@]}"} -warmup "${warmup}s" ${warmup_end[@]+"${warmup_end[@]}"} -grace 20s \
     -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts "$step_parts" \
     -harness-image-ref "${LOADTEST_IMAGE_REF:-}" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" \
-    ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
+    ${probe_args[@]+"${probe_args[@]}"} ${STAND_IN_FLAG[@]+"${STAND_IN_FLAG[@]}"} "${ENDPOINTS[@]}"
   [ -z "${OPT[webhook-rates]:-}" ] ||
     replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "/work/steps/$name/$base" "$hour" "${run_seconds}s" -rate-multiple "$rate" \
       -nats "nats://${P}nats.$NS.svc:4222" ${OPT[share]:+-share "${OPT[share]}"}
@@ -12237,6 +12291,14 @@ run_job_public_check() {
   [ -z "$needs$file" ] || public_projects_check "run-job: $cmd" "$file" "$copy" "$instance"
 }
 
+run_job_file_search_check() {
+  local i record=""
+  case $1 in tenfold | shape | failover | prepare) ;; *) return 0 ;; esac
+  for ((i = 2; i < $#; i++)); do [ "${!i}" != --reuse-copy ] || record=${*:i + 1:1}; done
+  dispatch_env_split "$@"
+  file_search_fits "run-job: $1" "$(given_settings)" "$record"
+}
+
 cmd_run_job() {
   local -a outer=() inner=()
   local a seen=0
@@ -12359,6 +12421,7 @@ cmd_run_job() {
     esac
   done
   run_job_public_check "${inner[@]}"
+  run_job_file_search_check "${inner[@]}"
   if [ -n "${LOADTEST_LOG_RUN:-}" ]; then
     valid log_run "$LOADTEST_LOG_RUN" || die "run-job: LOADTEST_LOG_RUN '$LOADTEST_LOG_RUN' is not i<4 digits>-<number>: the run that the servers' lines name"
     rewritten+=(--log-run "$LOADTEST_LOG_RUN")
@@ -12464,6 +12527,7 @@ cmd_start() {
   use_run
   require_own_issuer
   public_projects_check start "${OPT[public-projects]:-}" "$file" "$(state '.cloudsql.instance // empty')"
+  file_search_fits "start --reuse-copy" "$(run_settings)" "$file" "bring the run up with up"
   reuse_copy_run "$file"
 }
 
@@ -12517,13 +12581,20 @@ made_up_data() {
 }
 
 production_copy_check() {
-  local cmd=$1 copy_id
+  local cmd=$1 copy_id record settings
   ! made_up_data || return 0
   copy_id=$(state '.checked_copy // empty') || die "$cmd: reading the run's copy from state.json failed, so no server was started or stopped"
   [ -n "$copy_id" ] ||
     die "$cmd: run $RUN holds production's data and no copy that this run made or checked, so no server was started or stopped; run cluster.sh copy or start --reuse-copy first"
   put_loadgen
   reuse_check_complete "$copy_id" "$cmd"
+  record=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json") ||
+    die "$cmd: reading the copy's record $COPY_DIR/copy.json in the runner failed, so no server was started or stopped"
+  case $cmd in
+    redeploy | rollout) settings=$(state '.dispatch_env // {}') ;;
+    *) settings=$(run_settings) ;;
+  esac
+  file_search_fits "$cmd" "$settings" <(printf '%s\n' "$record") "bring the run up with up"
 }
 
 cmd_tenfold() {
@@ -12635,6 +12706,7 @@ cmd_tenfold() {
     valid rfc3339 "$write_from" || die "tenfold: --mix '$mix' source.from is not an RFC3339 timestamp"
     valid rfc3339 "$write_to" || die "tenfold: --mix '$mix' source.to is not an RFC3339 timestamp"
   fi
+  file_search_fits tenfold "$(given_settings)" "$reuse"
   if [ -n "$reuse" ]; then
     if [ -n "${OPT[background-multiple]:-}" ]; then
       copy_multiple=$(jq -er '.multiple | numbers' "$reuse") ||

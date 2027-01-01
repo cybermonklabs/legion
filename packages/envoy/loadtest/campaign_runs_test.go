@@ -407,7 +407,7 @@ func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
 		if want := j.Kind != shapeKindControl; rec.IndexUpkeep == nil || rec.IndexUpkeep.InBuild != want || rec.IndexUpkeep.RebuilderStarted != want {
 			t.Errorf("%s's run.json carries the index upkeep %+v, want shape.json's, in the build and its rebuilder started %t", j.Name, rec.IndexUpkeep, want)
 		}
-		want, settings := map[string]string{}, 1
+		want, settings := map[string]string{}, 2
 		if j.Kind != shapeKindControl {
 			settings = 6
 		}

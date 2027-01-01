@@ -42,6 +42,11 @@ func standInMeasure(key string, s standIn, in judgeInput) measure {
 	case served == nil:
 		m.Reason = "the step read nothing it served"
 		return m
+	case !served.Alive && served.FromBeforeWarmup != nil:
+		all := served.FromBeforeWarmup
+		m.Reason = fmt.Sprintf("its count as the window opened is missing; from before the warm-up to the replay's end, the warm-up's calls among them, it holds %d answers, %d requests it refused, %d calls whose caller left before an answer was written and %d messages it failed to publish",
+			all.Answered, all.Refused, all.Abandoned, all.FailedPublishes)
+		return m
 	case !served.Alive:
 		m.Reason = "it did not answer at the window's start or end"
 		return m

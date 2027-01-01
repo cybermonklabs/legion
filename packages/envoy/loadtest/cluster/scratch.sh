@@ -741,6 +741,7 @@ cmd_prepare() {
   fi
   copy_check_opts prepare true
   [ -n "$SEED_MANIFEST" ] || public_projects_check prepare "${OPT[public-projects]:-}"
+  file_search_fits prepare "$(given_settings)"
   scratch_free prepare
   OPT[db-empty]=1
   HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI HUB_CLAIM_WHY="; prepare replays no load, so each hub claim is the floor"

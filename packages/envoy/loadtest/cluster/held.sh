@@ -583,6 +583,7 @@ held_copy_up() {
   postgres_up
   kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" >"$file" ||
     die "tenfold: reading the finished copy's record $COPY_DIR/copy.json from the runner failed, so Dispatch was not started"
+  copy_file_search_set
   reuse_copy_run "$file"
   held_priorities_vacuum
   state_set '.copy_up = true'

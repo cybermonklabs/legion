@@ -15,6 +15,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -250,6 +252,86 @@ func TestTheDashboardReadsTheReceiptDeadlinePastTheWindowsEnd(t *testing.T) {
 	}
 	if !got.LastAt.After(st.winEnd) {
 		t.Errorf("the frame got arrived at %s, not after the window's end %s", got.LastAt, st.winEnd.UTC())
+	}
+}
+
+// TestAReopenedSocketGetsTheEventsOfItsGap: the server ends a standing socket at its greatest age, and
+// the socket reopens as the web app does, with since its last event. An event of the gap that the
+// server sends again is delivered, not missed; one that the server never sends stays missed.
+func TestAReopenedSocketGetsTheEventsOfItsGap(t *testing.T) {
+	t.Parallel()
+	st := &step{cfg: runConfig{live: 1, duration: 10 * time.Second}, lg: newLogger("test", io.Discard)}
+	st.mix = newMixRun(&mixSetup{}, st.lg)
+	st.mix.deadline = time.Second
+	st.openWindow(time.Now())
+	asked := make(chan string, 2)
+	var dials atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var subscribe struct {
+			Resume struct {
+				Since string `json:"since"`
+			} `json:"resume"`
+		}
+		if conn.ReadJSON(&subscribe) != nil {
+			return
+		}
+		asked <- subscribe.Resume.Since
+		send := func(frame string) { _ = conn.WriteMessage(websocket.TextMessage, []byte(frame)) }
+		event := func(id int) {
+			send(fmt.Sprintf(`{"type":"event","sub":"events","id":"%d","event":{"id":%d,"issue_key":"ACME-1","type":"comment.created"}}`, id, id))
+		}
+		send(`{"type":"events_start","sub":"events","since":"","replay_complete":true}`)
+		if dials.Add(1) == 1 {
+			event(501)
+			_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(4001, "max age"))
+			return
+		}
+		event(502)
+		event(504)
+		_, _, _ = conn.ReadMessage()
+	}))
+	defer srv.Close()
+	url, err := liveSocketURL(srv.URL, liveSocketDevBuild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := newCollector[liveFrame](8)
+	sockets := &liveSockets{url: url, resume: true, standing: 1, frame: frames.add,
+		head: func(context.Context) (int64, error) { return 503, nil }, restartBegun: func() bool { return false }}
+	for sockets.jitter(0).Float64() > 0.01 {
+		sockets.seed++
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var done sync.WaitGroup
+	defer func() {
+		cancel()
+		done.Wait()
+	}()
+	sockets.stand(ctx, &done)
+	mr := st.mix
+	mr.live = sockets
+	var commits []commitRow
+	for m := range int64(4) {
+		mr.writes.add(mixWrite{marker: m + 1, entry: "POST /api/v1/issues/{key}/comments", status: 201, inWindow: true,
+			sent: st.winStart.Add(time.Second).UnixNano(), acked: st.winStart.Add(2 * time.Second).UnixNano()})
+		commits = append(commits, commitRow{EventID: 501 + m, Type: "comment.created", Marker: m + 1})
+	}
+	testwait.Until(t, "the reopened socket held event 504", func() (string, bool) {
+		held := frames.snapshot()
+		return fmt.Sprintf("%d frames held", len(held)), slices.ContainsFunc(held, func(f liveFrame) bool { return f.id == 504 })
+	})
+	if first, second := <-asked, <-asked; first != "" || second != "501" {
+		t.Errorf("the socket subscribed with since %q and then %q, want none and then its last event, 501", first, second)
+	}
+	got := mr.framesOf(commits, frames.snapshot(), 1)
+	want := []effectsMissedEvent{{EventID: 503, Type: "comment.created", Write: "POST /api/v1/issues/{key}/comments", SocketsOwed: 1}}
+	if got.Expected != 4 || got.Got != 3 || got.Missed != 1 || !reflect.DeepEqual(got.MissedEvents, want) {
+		t.Errorf("frames %+v, want 4 owed, the gap's 502 got by the replay, and 503, which the server never sent, missed", got)
 	}
 }
 

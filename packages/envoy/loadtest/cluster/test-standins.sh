@@ -402,7 +402,7 @@ pass "up places Service stub-identity before any Dispatch render and keeps its c
 
 part_stand_ins_legion_file_store() {
 
-local start state account tokens dispatch want rewrite_at legion_at bg_at served_at run_at bad flags big=$tmp/legion-sample-big.json
+local start state account tokens dispatch want rewrite_at legion_at bg_at served_at run_at other bad flags big=$tmp/legion-sample-big.json
 replay_mix_setup "$tmp/root-stand-ins-legion"
 state=$run_dir/state.json
 start=$(grep '^stub-file-store ' "$fake/runner-starts") || fail "up started no loadgen stub-file-store in the runner"
@@ -459,17 +459,34 @@ served_at=$(rline "storage.$ns.svc.cluster.local/loadgen/served") run_at=$(rline
   ((rewrite_at < legion_at && legion_at < settings_at && settings_at < bg_at && bg_at < served_at && served_at < run_at)); } ||
   fail "replay-mix's order is not the rewrite, the Legion stand-in, its settings, the first count, the served read and the run (lines $rewrite_at $legion_at $settings_at $bg_at $served_at $run_at)"
 (($(grep -c "storage.$ns.svc.cluster.local/loadgen/served" "$fake/kubectl.log") == 2)) || fail "replay-mix did not read what the file store served once before and once after the run"
+start=$(grep '^replay-mix-lf ' "$fake/runner-starts") || fail "replay-mix started no loadgen run"
+[[ $start == *" -stand-ins chat=https://127.0.0.1:8444,model_gateway=https://127.0.0.1:8444,identity=https://127.0.0.1:8445,secrets_broker=http://127.0.0.1:8781,file_store=https://127.0.0.1:8446,"*"legion=http://127.0.0.1:8782 "* ]] ||
+  fail "the run was not told to read what each stand-in had served as its window opens: $start"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  set_run "$run"
+  jq '.github_fake.merge_window = {} | .stub_embed.answer_time = "fallback" | .session_list = {}' "$state" >"$tmp/every-stand-in.json"
+  P=own7- STATE=$tmp/every-stand-in.json
+  stand_in_flag every
+  [ "$(tr , '\n' <<<"${STAND_IN_FLAG[1]}" | wc -l)" = 10 ] || fail "the run is not told of each of the ten stand-ins: ${STAND_IN_FLAG[*]}"
+  other=$(tr , '\n' <<<"${STAND_IN_FLAG[1]}" | grep -vE "^[a-z_]+=https?://(127\.0\.0\.1|own7-[-a-z0-9]+\.$ns\.svc):[0-9]+$" || true)
+  [ -z "$other" ] || fail "own7's runner reads a stand-in at a host that is neither its own pod nor of its run: $other"
+)
 grep -qx 'stub-legion-lf' "$fake/runner-stops" || fail "replay-mix did not stop the Legion stand-in: $(cat "$fake/runner-stops" 2>/dev/null)"
 jq -e --slurpfile st "$state" '.legion == $st[0].stub_legion + {served: {alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 0}}
   and .file_store == $st[0].stub_file_store + {served: {alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 0}}
   and .chat.served == {alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 0}' "$run_dir/steps/lf/stand-ins.json" >/dev/null ||
   fail "the step's stand-ins.json does not name the Legion and file store stand-ins and what each served: $(cat "$run_dir/steps/lf/stand-ins.json")"
 
-FAKE_SERVED_REFUSED=2 FAKE_SERVED_DOWN=stub-chat run_cluster replay-mix --namespace "$ns" lg --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+FAKE_SERVED_REFUSED=2 FAKE_SERVED_DOWN=stub-chat FAKE_SERVED_DOWN_AT_START=stub-broker run_cluster replay-mix --namespace "$ns" lg --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix with a stand-in not reached exited $RC: $(cat "$tmp/out")"
 jq -e '.file_store.served == {alive: true, answered: 10, refused: 2, abandoned: 0, failed_publishes: 0} and .chat.served == {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0}
-  and .model_gateway.served == {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0}' "$run_dir/steps/lg/stand-ins.json" >/dev/null ||
-  fail "the step's stand-ins.json does not count the file store's refusals and mark the stand-in it could not reach: $(cat "$run_dir/steps/lg/stand-ins.json")"
+  and .model_gateway.served == {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0}
+  and .secrets_broker.served == {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0,
+    from_before_warmup: {alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 0}}' "$run_dir/steps/lg/stand-ins.json" >/dev/null ||
+  fail "the step's stand-ins.json does not count the file store's refusals, mark the stand-in it could not reach and keep the counts since before the warm-up of the one with no count as the window opened: $(cat "$run_dir/steps/lg/stand-ins.json")"
 FAKE_LEGION_SETTINGS_FAIL=1 run_cluster replay-mix --namespace "$ns" lh --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 { ((RC != 0)) && grep -qF 'loadgen legion-settings did not name the Legion daemons'"'"' stand-in in each project'"'"'s Legion setting' "$tmp/out"; } ||
   fail "replay-mix went on past a refused Legion setting: exit $RC: $(tail -n 3 "$tmp/out")"

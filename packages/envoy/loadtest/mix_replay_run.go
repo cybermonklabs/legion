@@ -1326,7 +1326,7 @@ func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int
 	var gotPairs []uint64
 	for _, f := range frames {
 		i, ok := index[f.id]
-		if f.replay || !ok || !owed.owes(f.socket, bySent[i]) {
+		if !ok || !owed.owes(f.socket, bySent[i]) {
 			continue
 		}
 		gotPairs = append(gotPairs, uint64(i)<<32|uint64(f.socket))

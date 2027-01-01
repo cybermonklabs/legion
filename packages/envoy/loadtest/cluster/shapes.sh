@@ -22,6 +22,7 @@ cmd_shape() {
   [ -f "$reuse" ] || die "shape: --reuse-copy '$reuse' is not a file"
   private_projects_check shape
   public_projects_check shape "${OPT[public-projects]:-}" "$reuse" "$prepared"
+  file_search_fits shape "$(given_settings)" "$reuse"
   search_index_rule shape
   replay_mix_check_opts shape
   [ -n "${OPT[legion-sample]:-}" ] ||
@@ -31,6 +32,9 @@ cmd_shape() {
   shape_headroom_opts
   shape_hub_bytes_opt
   shape_prewarm_opts
+  for f in ${PREWARM_LIST[@]+"${PREWARM_LIST[@]}"}; do
+    file_search_fits "shape --prewarm ${PREWARM_ITEM[$f]}" "$(given_settings "$(prewarm_settings_json "${PREWARM_SETTING[$f]}")")" "$reuse"
+  done
   SHAPE_PAUSE_MAX_SECONDS=0
   if [ -n "${OPT[pause-after-measured]:-}" ]; then
     valid duration "${OPT[pause-max]:-}" ||

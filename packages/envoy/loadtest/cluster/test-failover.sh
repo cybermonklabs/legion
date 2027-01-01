@@ -42,10 +42,11 @@ export FAKE_SCRATCH_AVAILABILITY=REGIONAL
 failover_args+=(--drop-neighbours)
 public_projects_refused "failover" "$reuse" "${failover_args[@]}"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "failover ran the tool before its list of the public projects held"
+file_search_opts_refused "failover" "$reuse" "${failover_args[@]}"
 identity_controls "failover" "$run_inst" "${failover_args[@]}"
-run_cluster_override 'shape_drop_neighbours() { note "the copy is up"; exit 0; }' "${failover_args[@]}"
+run_cluster_override 'shape_drop_neighbours() { note "the copy is up"; exit 0; }' "${failover_args[@]/#$reuse/$reuse.all}" --dispatch-env DISPATCH_FILE_SEARCH=all
 { ((RC == 0)) && grep -qF 'the copy is up' "$tmp/out"; } || fail "failover with every project of the copy public exited $RC or started no copy: $(tail -n 4 "$tmp/out")"
-pass "failover is refused before the tool runs by a list of the public projects that does not hold or lacks a project of the copy's record, and before it scales a server by the copy's own projects or other rules, and starts the copy once every project of it is public"
+pass "failover is refused before the tool runs by a list of the public projects that does not hold or lacks a project of the copy's record, and before it scales a server by the copy's own projects or other rules, and before the tool runs by a record with file_search all where its servers would not have DISPATCH_FILE_SEARCH=all, and starts the copy with that setting once every project of it is public"
 }
 
 part_failover_refusals() {

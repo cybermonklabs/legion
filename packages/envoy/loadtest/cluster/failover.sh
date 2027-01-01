@@ -32,6 +32,7 @@ cmd_failover() {
   [ -f "$reuse" ] || die "failover: --reuse-copy '$reuse' is not a file: the copy.json of the copy that the instance holds"
   private_projects_check failover
   public_projects_check failover "${OPT[public-projects]:-}" "$reuse" "$inst"
+  file_search_fits failover "$(given_settings)" "$reuse"
   [ -n "${OPT[legion-sample]:-}" ] ||
     die "failover: --legion-sample FILE is required: its replay of production's day runs the Legion daemons' stand-in on that day's whole read lines"
   valid commit "${OPT[harness-commit]:-}" ||
