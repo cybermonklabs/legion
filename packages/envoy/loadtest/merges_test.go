@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -333,5 +336,37 @@ func TestMergesJSONSaysTheSettingsGivenAsTheDeliverySettingsRecordSays(t *testin
 	}
 	if _, err := readMergeSettings(notRecord); err == nil || !strings.Contains(err.Error(), notRecord) {
 		t.Errorf("a run whose -merge-settings is no record answered %v, want a refusal naming %s", err, notRecord)
+	}
+}
+
+// Each viewer opens the Legion state of an issue that an open head's pull request belongs to and that
+// the merge actor reads: a head with no issue, one of an issue Dispatch does not show it and a second
+// head of one issue give no viewer an issue, and the reads stop at the last viewer's. Heads that give
+// no issue at all are refused, since the viewers would hold nothing.
+func TestTheViewersOpenTheOpenHeadsIssues(t *testing.T) {
+	t.Parallel()
+	var read []string
+	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.URL.Path, "/api/v2/issues/")
+		read = append(read, key)
+		if strings.HasPrefix(key, "HIDE-") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(dispatch.Close)
+	a := newAPI(dispatch.URL, "", 1)
+	heads := []prHead{{Number: 1}, {Number: 2, IssueKey: "HIDE-1"}, {Number: 3, IssueKey: "ACME-1"}, {Number: 4, IssueKey: "ACME-1"}, {Number: 5, IssueKey: "ACME-2"}, {Number: 6, IssueKey: "ACME-3"}}
+	issues, err := viewedIssues(t.Context(), a, heads, 2)
+	if err != nil || !slices.Equal(issues, []string{"ACME-1", "ACME-2"}) || !slices.Equal(read, []string{"HIDE-1", "ACME-1", "ACME-2"}) {
+		t.Fatalf("two viewers open %v, %v after the reads %v; want ACME-1 and ACME-2, with ACME-3 not read", issues, err, read)
+	}
+	if issues, err := viewedIssues(t.Context(), a, heads[:2], 2); err == nil {
+		t.Fatalf("heads whose one issue is hidden gave the viewers %v; want a refusal", issues)
+	}
+	frame, err := json.Marshal(issueViewFrame(3, "ACME-1"))
+	if want := `{"sub":"merges-3","type":"subscribe","view":{"issue":"ACME-1","kind":"legion_issue"}}`; err != nil || string(frame) != want {
+		t.Fatalf("viewer 3 subscribes with %s, %v; want %s", frame, err, want)
 	}
 }

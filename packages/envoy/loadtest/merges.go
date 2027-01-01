@@ -18,7 +18,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
 
-	dispatchlive "github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 	"github.com/sjawhar/envoy/natsconn"
@@ -29,8 +28,6 @@ const mergesFile = "merges.json"
 const mergesPerDayTenfold = 1450
 
 const mergeViewsPerMultiple = 20
-
-const mergeViewDays = 7
 
 const mergeAckWait = time.Minute
 
@@ -378,33 +375,55 @@ func deliverySettingsOf(ctx context.Context, a *api) (deliverySettings, error) {
 	}
 	switch {
 	case settings.DeployRepo == "" || settings.DeployWorkflowPath == "":
-		return deliverySettings{}, errors.New("the copy has no delivery settings, so no merge marks a delivery view")
+		return deliverySettings{}, errors.New("the copy has no delivery settings, so intake would complete no merge")
 	case len(settings.PopulationAuthors) == 0:
 		return deliverySettings{}, errors.New("the copy's delivery settings name no population author, so intake would complete no merge")
 	}
 	return settings, nil
 }
 
-func deliveryViewFrame(i int, repo string, start time.Time) map[string]any {
-	from := start.Add(-mergeViewDays*24*time.Hour - time.Duration(i)*time.Second).UTC().Format(time.RFC3339)
-	to := start.Add(24 * time.Hour).UTC().Format(time.RFC3339)
-	query := "repo=" + repo
-	return map[string]any{"type": "subscribe", "sub": fmt.Sprintf("merges-%d", i), "view": dispatchlive.DeliveryLiveView{
-		Kind: "timeline", Window: &dispatchlive.DeliveryLiveWindow{From: &from, To: &to}, Query: &query,
-	}}
+func viewedIssues(ctx context.Context, a *api, heads []prHead, n int) ([]string, error) {
+	var issues []string
+	tried := map[string]bool{}
+	for _, head := range heads {
+		if len(issues) == n {
+			break
+		}
+		if head.IssueKey == "" || tried[head.IssueKey] {
+			continue
+		}
+		tried[head.IssueKey] = true
+		res := a.call(ctx, http.MethodGet, "/api/v2/issues/"+head.IssueKey, who{person: mergeActor}, nil)
+		switch {
+		case res.err != nil:
+			return nil, fmt.Errorf("read %s for a viewer: %w", head.IssueKey, res.err)
+		case res.status == http.StatusOK:
+			issues = append(issues, head.IssueKey)
+		case res.status != http.StatusNotFound:
+			return nil, fmt.Errorf("read %s for a viewer: HTTP %d %s", head.IssueKey, res.status, trunc(res.body))
+		}
+	}
+	if len(issues) == 0 && n > 0 {
+		return nil, fmt.Errorf("%s reads none of the %d issues of the open heads, so no viewer has one to open", mergeActor, len(tried))
+	}
+	return issues, nil
 }
 
-type deliveryViews struct {
+func issueViewFrame(i int, issue string) map[string]any {
+	return map[string]any{"type": "subscribe", "sub": fmt.Sprintf("merges-%d", i), "view": map[string]any{"kind": "legion_issue", "issue": issue}}
+}
+
+type issueViews struct {
 	answered atomic.Int64
 	done     sync.WaitGroup
 }
 
-func openDeliveryViews(ctx context.Context, dispatch, repo string, n int, start time.Time) (*deliveryViews, error) {
+func openIssueViews(ctx context.Context, dispatch string, issues []string, n int) (*issueViews, error) {
 	url, err := liveSocketURL(dispatch)
 	if err != nil {
 		return nil, err
 	}
-	v := &deliveryViews{}
+	v := &issueViews{}
 	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}
 	for i := range n {
 		v.done.Go(func() {
@@ -424,7 +443,7 @@ func openDeliveryViews(ctx context.Context, dispatch, repo string, n int, start 
 					continue
 				}
 				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-				if err := conn.WriteJSON(deliveryViewFrame(i, repo, start)); err == nil {
+				if err := conn.WriteJSON(issueViewFrame(i, issues[i%len(issues)])); err == nil {
 					for {
 						var frame struct {
 							Type string `json:"type"`
@@ -474,7 +493,7 @@ type mergesConfig struct {
 
 type mergesRun struct {
 	driver      *mergesDriver
-	views       *deliveryViews
+	views       *issueViews
 	count       int
 	record      chan mergesRecord
 	endViews    context.CancelFunc
@@ -519,14 +538,19 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 		}
 		driver.copies = copies
 	}
+	viewed, err := viewedIssues(ctx, a, heads, cfg.views)
+	if err != nil {
+		closeNATS()
+		return nil, err
+	}
 	viewsCtx, endViews := context.WithCancel(ctx)
-	views, err := openDeliveryViews(viewsCtx, st.cfg.ep.dispatch, repo, cfg.views, time.Now())
+	views, err := openIssueViews(viewsCtx, st.cfg.ep.dispatch, viewed, cfg.views)
 	if err != nil {
 		endViews()
 		closeNATS()
 		return nil, err
 	}
-	st.lg.Printf("merges: %g a day of %s's %d open heads by %d population authors, deploy workflow %s, %d delivery views, %d copies of each", cfg.perDay, repo, len(heads), len(settings.PopulationAuthors), settings.DeployWorkflowPath, cfg.views, driver.copies)
+	st.lg.Printf("merges: %g a day of %s's %d open heads by %d population authors, deploy workflow %s, %d views of %d issues, %d copies of each", cfg.perDay, repo, len(heads), len(settings.PopulationAuthors), settings.DeployWorkflowPath, cfg.views, len(viewed), driver.copies)
 	return &mergesRun{
 		driver: driver,
 		views:  views, count: cfg.views, record: make(chan mergesRecord, 1), endViews: endViews, close: closeNATS, tailReceipt: tailReceipt,

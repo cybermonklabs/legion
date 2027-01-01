@@ -294,7 +294,7 @@ func TestTheMergeReportBoundsPublisherWritesThroughItsFinalClose(t *testing.T) {
 	var finalWrite time.Time
 	run := &mergesRun{
 		driver: &mergesDriver{receipts: receipts, lastSent: trace.lastSent},
-		views:  &deliveryViews{}, record: record, tailReceipt: tail,
+		views:  &issueViews{}, record: record, tailReceipt: tail,
 		close: func() {
 			finalWrite = time.Now()
 			trace.wrote(finalWrite)

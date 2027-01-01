@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -32,16 +33,15 @@ const (
 	mergesE2ERepo     = "acme/widgets"
 	mergesE2EWorkflow = ".github/workflows/deploy.yml"
 	mergesE2EAuthor   = "alice"
+	mergesE2EProject  = "ACME"
 	mergesE2EViews    = 3
 	mergesE2EMerges   = 5
+	mergesE2ERest     = 4 * time.Second
 )
 
-func hubSeriesCounts(base string) (dirty, recompute float64, err error) {
+func hubRecomputes(base string) (float64, error) {
 	series, err := scrapeEnvoyMetrics(base)
-	if err != nil {
-		return 0, 0, err
-	}
-	return series[core.DeliveryViewDirtyAgeMetric+"_count"], series[core.DeliveryViewRecomputeMetric+"_count"], nil
+	return series[core.DeliveryViewRecomputeMetric+"_count"], err
 }
 
 func startMergesE2EDispatch(t *testing.T, databaseURL, natsURL, github string) (string, *cmdtest.Process) {
@@ -112,12 +112,45 @@ func putMergesE2ESettings(t *testing.T, base string) {
 	}
 }
 
+func mergesE2EHeads() []prHead {
+	heads := make([]prHead, mergesE2EMerges)
+	for i := range heads {
+		heads[i] = prHead{Repo: mergesE2ERepo, Number: i + 1, SHA: githubfake.HeadSHA(mergesE2ERepo, i+1), State: "open", IssueKey: fmt.Sprintf("%s-%d", mergesE2EProject, i+1)}
+	}
+	return heads
+}
+
+func createMergesE2EIssues(t *testing.T, a *api, heads []prHead) {
+	t.Helper()
+	post := func(path string, body map[string]any) []byte {
+		res := a.call(t.Context(), http.MethodPost, path, who{person: mergeActor}, body)
+		if res.err != nil || res.status != http.StatusCreated {
+			t.Fatalf("POST %s: status %d %s: %v", path, res.status, trunc(res.body), res.err)
+		}
+		return res.body
+	}
+	post("/api/v1/projects", map[string]any{"key": mergesE2EProject, "name": "Merges"})
+	for _, head := range heads {
+		var made struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(post("/api/v1/issues", map[string]any{"project": mergesE2EProject, "title": "the issue of " + head.IssueKey, "repo": mergesE2ERepo}), &made); err != nil || made.Key != head.IssueKey {
+			t.Fatalf("the created issue is %q, %v; want %s", made.Key, err, head.IssueKey)
+		}
+	}
+}
+
 //nolint:paralleltest // it sends on http.DefaultTransport (http.Get, http.DefaultClient, shortClient in scrapeEnvoyMetrics), whose idle connections another test's httptest.Server.Close closes.
-func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
+func TestTheMergesCompleteAndTheirViewersReadTheirIssues(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	fake, err := githubfake.New(githubfake.Options{Repositories: []string{mergesE2ERepo}, Latency: githubfake.LatencyNone})
+	heads := mergesE2EHeads()
+	served := make([]githubfake.Head, len(heads))
+	for i, head := range heads {
+		served[i] = githubfake.Head{Repository: head.Repo, Number: head.Number, SHA: head.SHA, State: head.State, IssueKey: head.IssueKey}
+	}
+	fake, err := githubfake.New(githubfake.Options{Repositories: []string{mergesE2ERepo}, Latency: githubfake.LatencyNone, Heads: served})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +158,8 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 	t.Cleanup(github.Close)
 	base, process := startMergesE2EDispatch(t, database.Pool.Config().ConnString(), natsURL, github.URL)
 	putMergesE2ESettings(t, base)
+	a := newAPI(base, "", 1)
+	createMergesE2EIssues(t, a, heads)
 
 	observer, err := bus.Connect([]string{natsURL})
 	if err != nil {
@@ -140,13 +175,18 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
-	views, err := openDeliveryViews(ctx, base, mergesE2ERepo, mergesE2EViews, time.Now())
+	viewed, err := viewedIssues(ctx, a, heads, mergesE2EViews)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	views, err := openIssueViews(ctx, base, viewed, mergesE2EViews)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cancel(); views.done.Wait() })
-	testwait.Until(t, "each delivery view to be answered its snapshot", func() (int64, bool) {
+	testwait.Until(t, "each issue view to be answered its snapshot", func() (int64, bool) {
 		answered := views.answered.Load()
 		return answered, answered == mergesE2EViews
 	})
@@ -158,12 +198,7 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 	t.Cleanup(closeNATS)
 	run := time.Now().Unix()
 	for n := range mergesE2EMerges {
-		_, before, err := hubSeriesCounts(base)
-		if err != nil {
-			t.Fatalf("read /metrics before merge %d: %v", n, err)
-		}
-		head := prHead{Repo: mergesE2ERepo, Number: n + 1, SHA: githubfake.HeadSHA(mergesE2ERepo, n+1), State: "open"}
-		merge := mergeOf{head: head, author: mergesE2EAuthor, workflowPath: mergesE2EWorkflow, at: time.Now(), n: n, run: run}
+		merge := mergeOf{head: heads[n], author: mergesE2EAuthor, workflowPath: mergesE2EWorkflow, at: time.Now(), n: n, run: run}
 		if err := githubfake.TellMerge(context.Background(), http.DefaultClient, github.URL, merge.told()); err != nil {
 			t.Fatalf("tell the fake of merge %d: %v", n, err)
 		}
@@ -182,33 +217,6 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 				t.Fatalf("the stream refused merge %d's %s: %v", n, m.subject, err)
 			}
 		}
-		last := ""
-		testwait.Eventually(t, fmt.Sprintf("%s_count on /metrics to pass %g, a recompute of a delivery view after merge %d", core.DeliveryViewRecomputeMetric, before, n), func() bool {
-			select {
-			case <-process.Exited:
-				t.Fatal("envoy-dispatch exited")
-			default:
-			}
-			_, recomputes, err := hubSeriesCounts(base)
-			reading := fmt.Sprintf("%g recomputes", recomputes)
-			if err != nil {
-				reading = err.Error()
-			}
-			if reading != last {
-				t.Logf("after merge %d /metrics reads %s", n, reading)
-				last = reading
-			}
-			return err == nil && recomputes > before
-		})
-	}
-
-	dirty, recompute, err := hubSeriesCounts(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("after %d merges on %d views /metrics counts %g dirty ages and %g recompute times", mergesE2EMerges, mergesE2EViews, dirty, recompute)
-	if dirty < mergesE2EMerges || recompute < mergesE2EMerges {
-		t.Errorf("after %d merges /metrics counts %g dirty ages and %g recompute times, want at least %d each", mergesE2EMerges, dirty, recompute, mergesE2EMerges)
 	}
 	testwait.Eventually(t, fmt.Sprintf("delivery_pull_requests to hold each of the %d merges complete", mergesE2EMerges), func() bool {
 		var complete int
@@ -216,5 +224,28 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 			where repo = $1 and number between 1 and $2 and not partial and author = $3 and merged_at is not null`,
 			mergesE2ERepo, mergesE2EMerges, mergesE2EAuthor).Scan(&complete)
 		return err == nil && complete == mergesE2EMerges
+	})
+
+	var before float64
+	restedSince := time.Now()
+	testwait.Eventually(t, fmt.Sprintf("%s_count on /metrics to rest, past the recompute of each view that the hub's first LISTEN owes", core.DeliveryViewRecomputeMetric), func() bool {
+		recomputes, err := hubRecomputes(base)
+		if err != nil || recomputes != before {
+			before, restedSince = recomputes, time.Now()
+		}
+		return time.Since(restedSince) > mergesE2ERest
+	})
+	if err := legion.NotifyRead(t.Context(), database.Pool, mergesE2EProject); err != nil {
+		t.Fatal(err)
+	}
+	want := before + float64(len(viewed))
+	testwait.Eventually(t, fmt.Sprintf("%s_count on /metrics to reach %g, a recompute of each of the %d issues' views after a report of %s's Legion daemon", core.DeliveryViewRecomputeMetric, want, len(viewed), mergesE2EProject), func() bool {
+		select {
+		case <-process.Exited:
+			t.Fatal("envoy-dispatch exited")
+		default:
+		}
+		recomputes, err := hubRecomputes(base)
+		return err == nil && recomputes >= want
 	})
 }

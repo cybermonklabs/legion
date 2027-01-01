@@ -154,7 +154,7 @@ func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
 // a Dispatch whose GitHub is the fake: the copy's delivery settings name a deploy repository whose
 // open heads seeded-heads.json lists and the fake serves, each source head with its replica's for
 // the phase's copies, the driver reads them as the load test's by delivery-settings' record
-// (merges.json's settings_given), the delivery views are each answered their snapshot, and a merge
+// (merges.json's settings_given), the issue views are each answered their snapshot, and a merge
 // the driver tells the fake of, by an author of the settings' population, is one the server's
 // intake completes. Before delivery-settings the copy holds no delivery settings, and the driver is
 // refused, naming them.
@@ -243,7 +243,7 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 	if !run.driver.settingsGiven {
 		t.Error("the merges driver read the settings delivery-settings gave the copy as the copy's own; want them read as given, which merges.json records")
 	}
-	testwait.Until(t, "each delivery view to be answered its snapshot", func() (int64, bool) {
+	testwait.Until(t, "each issue view to be answered its snapshot", func() (int64, bool) {
 		answered := run.views.answered.Load()
 		return answered, answered == views
 	})
