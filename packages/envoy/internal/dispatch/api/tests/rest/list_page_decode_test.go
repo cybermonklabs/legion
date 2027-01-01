@@ -111,7 +111,13 @@ func TestTheV2DecoderOpensThePageOfAListThatDeclaresItsOrders(t *testing.T) {
 // name, and a page_token that does not fit keeps the code of its own case.
 func TestAListThatFollowsTheCasesRefusesABadPageInTheirCodes(t *testing.T) {
 	t.Parallel()
-	route := pagedWidgetRoute(func(*core.RouteRowForTest) {})
+	route := pagedWidgetRoute(func(row *core.RouteRowForTest) {
+		row.Refusals = []apicode.Refusal{
+			{Condition: apicode.OffsetBesideContinuation, Code: apicode.PageTokenOffset},
+			{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
+			{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
+		}
+	})
 	handler := api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, api.ServerReadV2QueryForTest(
 		&api.ServerForTest{Server: &core.Server{}}, usecases.MustV2DecoderForTest(route),
 		func(_ http.ResponseWriter, r *http.Request) { t.Errorf("GET %s: the handler ran", r.URL) }))
