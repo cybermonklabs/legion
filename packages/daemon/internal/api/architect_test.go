@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -130,6 +131,8 @@ type statusRecorder struct {
 	plans            map[string]dispatch.DocumentVersion
 	planErr          error
 	taskPlans        map[string]*dispatch.WorkflowPlan
+	workflows        map[string]dispatch.WorkflowSnapshot
+	credited         map[string][]dispatch.IssuePullRequest
 	reads            []string
 	t                testing.TB
 	events           map[string][]statusEvent
@@ -439,8 +442,8 @@ func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, err
 func (r *statusRecorder) DeliveryRank(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
 	return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
 }
-func (r *statusRecorder) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (r *statusRecorder) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (r *statusRecorder) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil

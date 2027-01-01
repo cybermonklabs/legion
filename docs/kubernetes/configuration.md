@@ -657,6 +657,7 @@ While that read gets no answer, recovery changes nothing and tries again.
 The daemon checks the Dispatch consumer's position against that target before releasing held roots.
 If the consumer reports no work but its delivered sequence is short of the target, a leader probe can confirm that no matching message is left before the target.
 A failed probe leaves the hold in place until the consumer reaches the target or a later read confirms coverage.
+A user whose grant leaves out the create of these probes (`$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-probe-leader` and `-probe-empty`) gets no answer to them, so recovery tries again without end, and a hold that already stands lasts longer, until the consumer itself reaches its target.
 With `scoped_nats_intake`, the daemon uses probes scoped to each consumer's filter, and `legion state` can report the age of an event only while the daemon holds it.
 The daemon never asks for the stream's info, although the user's grant holds `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`; the grant of a `daemon/-/-` entry does not.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
@@ -715,14 +716,37 @@ the wide grant may create such a consumer under any name, and it goes on deliver
 Keep `listener-<machine id>`, which each listener has, and `delivery-events`, `legion-state-events` and `delivery-jobs`, which are Dispatch's: an older Dispatch needs `delivery-jobs` during a roll and after a rollback.
 Where you do not know who owns another one, ask first, and delete it only once you know that no service uses it.
 The broker lets no login delete a consumer that has one of the daemon's own names (`packages/envoy/natsgrant/protected.go`), so such a one stays until a login from outside the broker that may delete it does so.
+The one exception is `legion-go-<KEY>-dispatch-server`, which the project's own daemon may delete once its entry is `-`.
 Then list the stream's consumers named `legion-go-<KEY>-*` and `legion-go-<token>-answers`, `<token>` the key's letters and digits in lower case, with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
-Each filter must be one of those that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name:
-the scoped grant fixes the filter of each consumer that the daemon creates, but one that the wide grant made with another project's filter keeps it, and the daemon may pull it.
-`DaemonConsumers` gives `legion-go-<KEY>-github` no filter: only an earlier release opened that consumer, and the scoped grant lets the daemon read none of it.
+Each filter must be one of those that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name.
+At each start the daemon sets the filter of every consumer that its release opens, and the consumer keeps its place in the stream.
+A consumer that its release does not open keeps the filter that it has, another project's included, and the scoped grant lets the daemon pull every consumer that the broker's release lists.
+Where such a filter differs, run a daemon release that opens the consumer.
+No daemon release opens `legion-go-<token>-answers` yet.
+Where that consumer exists with another filter, set the one that `DaemonConsumers` gives it by one consumer update, and do not delete the consumer.
+Send the update under the daemon's own account, with replies below that account's own inbox prefix (`natsgrant.InboxPrefix`): its login may set that filter and no other.
+Leave the consumer's other fields as they are, and read its filter and its place back.
+Try this on a staging hub first, with messages that wait and messages in hand.
+The start under `-` is finished once each of these filters fits and `legion-go-<KEY>-dispatch-server` is gone.
+Each start asks the hub to delete that consumer, so restart the daemon where the list still shows it.
+A `legion-go-<KEY>-github` that an earlier release left does not keep the start open: `DaemonConsumers` gives it no filter, and the scoped grant lets the daemon read none of it.
 The broker builds the scoped grant from the consumers that its own release lists (`natsgrant.DaemonConsumers`).
 So while the entry is `-`, upgrade the broker before a daemon release that opens a new consumer, as the release that opens `legion-go-<project>-kept` does: a daemon that is refused the create of one of its consumers does not start.
 Where the daemon must go first, restore the entry to `*` until the broker runs an Envoy release that lists the new consumer.
-A daemon of a release that opens `legion-go-<project>-github` does not start while the entry is `-`, so upgrade that daemon before the broker.
+Before the entry becomes `-`, the broker must run `legion-envoy-v74.0.0` or later, and the daemon `legion-v42.0.12` or later.
+An earlier broker still lets a daemon at `-` read `legion-go-<KEY>-github`.
+An earlier daemon can open that consumer at its start, or read the info of `ENVOY_NOTIFICATIONS`.
+At `-`, a broker of `legion-envoy-v74.0.0` or later refuses it the consumer, and one whose scoped grant does not hold `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` refuses it the info too.
+A daemon that is refused either does not start, so upgrade the daemon before the broker.
+Before a daemon goes back to an earlier release, restore its entry to `*`.
+
+A project whose daemon does not run on the hub needs none of the steps under an entry that is still `*`.
+Give the broker the entry `daemon/-/-` first, with the broker and the daemon at the releases above, and the broker on an Envoy release that lists each consumer of the daemon's release.
+Then start the daemon with its own service token and `scoped_nats_intake: true`, and check as above that the start is finished.
+Where an older daemon of the project ran on that hub before, this start takes over its consumers, and opens the new Dispatch consumers as below.
+The start also deletes `legion-go-<KEY>-dispatch-server`, so do not start the daemon where messages wait in that consumer which `legion-go-<KEY>-dispatch` will not deliver.
+That is so where they are older than the place of `legion-go-<KEY>-dispatch`, and where neither the hub nor the daemon's database has a place for it, since it then begins at the next message.
+
 With `role_service: true`, the daemon starts only with `scoped_nats_intake: true` and its own service token, and its error names the setting that is missing: only a `daemon/-/-` entry lets it send to the role service.
 So take `role_service` out before anything else that this section puts back.
 For rollback, restore the broker entry to `*` and reconnect the daemon before disabling `scoped_nats_intake`.
@@ -734,9 +758,12 @@ If the publishers cannot stop or a consumer has work left, keep scoped intake on
 Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> --context <kube-context> --daemon <namespace>/<deployment> <first-scoped-release-commit>`.
 It checks the image pin and the image that each pod of the daemon's Deployment runs.
 Opt in only on `GATE OPEN` (exit 0): `GATE SHUT` (exit 1) means the pin or a running daemon is older than the commit, and `UNKNOWN` (exit 3) means one of them could not be read.
+A project whose daemon runs no pod gives `GATE SHUT` where its pin is too old, and `UNKNOWN` where its pin passes.
+For a project with `replicas: 0` or `daemon: false` in the project manifest, the gate does not read the pin and gives `UNKNOWN` whatever the pin is.
+On either `UNKNOWN`, before the first start, read from the commit of the pinned image that it holds the first scoped release's commit.
 Its [guide](../../packages/envoy/scripts/README.md#daemon-release-gatesh) names the project manifest and the renderer that it needs.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
-The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, when another client of the daemon's account is connected, or when the hub refused a check at the second try alone.
+The proof exits 0 when every check passed, 1 when a check failed or neither try of a refusal check completed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, when another client of the daemon's account is connected, or when the hub refused a check at the second try alone.
 Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
 Keep it the only client of its account there: a second one could acknowledge the proof's wake in its place, so the proof then answers `UNKNOWN`.
 The proof checks one of the daemon's two readers of its project's own wakes.
@@ -762,14 +789,25 @@ The scoped grant names two readers of a project's own wakes, one for each subjec
 It lets the daemon make each with its own subject alone, and delete, pause or reset neither.
 Each daemon opens both at each start, whatever its project's privacy and its grant, beside `legion-go-<KEY>-wake` for the shared subject.
 A new or lost reader of a project's own wakes starts at the beginning of its subject, and a wake that the daemon applied or somebody discarded does nothing when it is read again.
-Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
+Boot creates each new Dispatch consumer at the place that the daemon's database holds for it.
+Where the database holds none, the consumer begins at the old Dispatch consumer's acknowledgement floor plus one, or at the first message of its own subject where the old consumer already has its scoped filter.
 A daemon that has no old consumer starts them at the next message.
-Boot then updates the Dispatch filter without changing its position.
 To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
 The grant also allows the daemon to publish GitHub rate telemetry.
-Before turning private project intake on, move every daemon sharing the account off the `*` grant.
-A daemon still on `*` can read other clients' replies through `_INBOX.>`.
-The listener family retains that access until its account is separate.
+Before the first private project of a stack turns private intake on, all of these must hold:
+
+- The start of its daemon under `-` is finished, as above.
+
+- No daemon of the stack still has an entry with `*`, or the person who answers for the private projects has accepted that.
+  Such a daemon can read every message of `ENVOY_NOTIFICATIONS`, and other clients' replies through `_INBOX.>`.
+  It can also take messages from the consumers of another project's daemon and acknowledge them, so that the other daemon never gets them.
+  The listeners keep that right to `_INBOX.>` until their account is separate.
+
+- You have looked at each consumer of `ENVOY_NOTIFICATIONS` that has a delivery subject, as above, and at each `legion-go-<KEY>-github` that an earlier release left.
+
+Keep private intake off while a consumer with a delivery subject has no known owner.
+Keep it off too while a `legion-go-<KEY>-github` has a delivery subject, no filter, or a filter outside `notifications.github.>`.
+A login from outside the broker must first correct or remove such a consumer: the daemon's own login may not.
 
 The broker also requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` while its auth service runs.
 Set the former to every project key on the hub and the latter to every configured listener machine id, including each listener, webhook-listener, dispatch, dispatch-listener and edge-listener service entry's id.

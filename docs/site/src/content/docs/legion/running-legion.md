@@ -1223,9 +1223,12 @@ What each part is for:
   `NATS_DAEMON_SERVICE_TOKEN_FILE`, `scoped_nats_intake: true`, a `daemon/-/-` entry of the broker,
   and the daemon's row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES`. Set it only on a daemon
   image whose label `org.cybermonklabs.envoy.role-rules` says 2 or more: the label says that the
-  image's daemon was tested against the role service itself. The daemon asks one question at its start:
-  a missing row ends the start with an error that names that setting, and no answer keeps the daemon
-  waiting and not ready.
+  image's daemon was tested against the role service itself. Its release also has to hold the migration
+  whose name ends in `readmitted_approval_step_key`: without it, the daemon can lose an approval.
+  The daemon asks one question at its start: a missing row ends the start with an error that names
+  that setting, and no answer keeps the daemon waiting and not ready.
+  [Sending role messages through the role service](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/sending-role-messages-through-the-role-service.md#sending-role-messages-through-the-role-service)
+  has the steps and the alerts.
 - **`consumer_names`** (optional) accepts only `fixed`, the default.
   The daemon uses `legion-go-<project>-dispatch`, `-wake` and `-kept`, and the two readers of the project's own wakes, `-wake-project` and `-private-wake`.
   With `scoped_nats_intake`, it also opens `-project`, `-project-access`, `-private-dispatch` and `-private-project`.

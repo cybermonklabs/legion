@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -618,6 +617,8 @@ const (
 
 const stepModelsTask = "a"
 
+const stepModelsVerification = "implementation-proof"
+
 const stepModelsCheckTask = "t"
 
 const stepModelsChainBound = 75 * time.Second
@@ -1014,6 +1015,7 @@ func (r *stepModelsLive) setUpDispatch() {
 		issue.implementer = r.token(issue.key, claim.RoleImplementer)
 		issue.tester = r.token(issue.key, claim.RoleTester)
 		issue.architect = r.token(issue.key, claim.RoleArchitect)
+		r.dispatch.approveTesterCheck(issue.key, stepModelsVerification)
 		r.issues = append(r.issues, issue)
 		r.note("issue %s: %s, %q, spec %s, pull request #%d", name, issue.key, issue.title, issue.spec, issue.number)
 	}
@@ -1271,8 +1273,13 @@ func (p stepModelsPull) answer() string {
 
 func (r *stepModelsLive) serveGitHub() {
 	g := &stepModelsGitHub{}
+	base := r.workspaceJJ(r.issues[0], "log", "-r", "main@origin", "--no-graph", "-T", "commit_id")
 	for _, issue := range r.issues {
-		g.pulls = append(g.pulls, stepModelsPull{number: issue.number, branch: "legion/" + issue.key, head: issue.head})
+		branch := claim.IssueBranch(issue.key)
+		g.pulls = append(g.pulls, stepModelsPull{number: issue.number, branch: branch, head: issue.head})
+		r.dispatch.seedCheckPull(r.budget, r.cfg.Project, issue.key, handoffRecordsPull{
+			number: issue.number, branch: branch, head: issue.head, base: base,
+		})
 	}
 	r.githubAPI = githubtest.Server(r.t, githubtest.Spec{Handle: g.ServeHTTP})
 }
@@ -1572,9 +1579,6 @@ func (r *stepModelsLive) blockOf(issue *stepModelsIssue, task string) string {
 func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	r.t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	if err := registerGateFact(r.t.Context(), r.apply, r.dispatch.base, r.dispatch.token, issue.key, record.DesignStepSpec, issue.spec, 1); err != nil {
-		r.fails("the gate's registration", "%v", err)
-	}
 	launched := testwait.Holds(r.bound(stepModelsWait), 100*time.Millisecond, func() bool {
 		return len(r.rt.LaunchesOf(issue.implementer)) > 0 || len(r.rt.LaunchesOf(issue.tester)) > 0
 	})
@@ -1624,6 +1628,15 @@ func (r *stepModelsLive) driveTurns() {
 			if event.report != nil {
 				r.settleIssue(issue, event.token)
 				report := r.stepReport(issue, event)
+				if event.token == issue.tester {
+					shell := r.personsShell()
+					shell.session, shell.token = r.seen[event.token].Session, r.dispatch.token
+					verdict := r.panes[event.token].steps[event.step].verdict
+					if verdict == "" {
+						verdict = "pass"
+					}
+					shell.recordTesterCheck(r.root, issue.key, stepModelsVerification, issue.head, verdict)
+				}
 				r.reported[event.token] = append(r.reported[event.token], time.Now())
 				event.report <- report
 				continue
@@ -1784,7 +1797,20 @@ func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEven
 	r.keepSession(event.token, held)
 	r.note("%s's step %d calls handoff_complete next, as session %s, with a %s report naming head %s",
 		event.token, event.step+1, held.Session, word, issue.head)
-	return string(headBody(issue.key, word, issue.head))
+	body := headBody(issue.key, word, issue.head)
+	if event.token == issue.implementer {
+		var withPull map[string]any
+		if err := json.Unmarshal(body, &withPull); err != nil {
+			r.fails("the implementation report", "decode %s's report: %v", issue.key, err)
+		}
+		withPull["pull_request"] = map[string]any{"repository": liveRepo, "number": issue.number}
+		var err error
+		body, err = json.Marshal(withPull)
+		if err != nil {
+			r.fails("the implementation report", "encode %s's report: %v", issue.key, err)
+		}
+	}
+	return string(body)
 }
 
 func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue) {

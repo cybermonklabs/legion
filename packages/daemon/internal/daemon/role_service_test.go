@@ -241,6 +241,9 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 					t.Fatalf("the send went out %d times and the row waits: %t; want one send and the row finished", len(sends), r.waits(t))
 				}
 				for _, event := range seen.events {
+					if reply.Name != serviceStored().Name {
+						t.Errorf("the worker lane tells of a send that the service ended: %+v", event)
+					}
 					if event.Session != "" {
 						t.Errorf("the worker lane says that %s has the message: %+v", event.Session, event)
 					}
@@ -1067,7 +1070,7 @@ func (a *alertRig) at(after time.Duration) {
 
 func (a *alertRig) opened() []map[string]any {
 	a.t.Helper()
-	return slices.DeleteFunc(loggedLines(a.t, a.logs.String(), fleetalert.Prefix), func(line map[string]any) bool { return line["probe"] != nil })
+	return loggedLines(a.t, a.logs.String(), fleetalert.Prefix)
 }
 
 func (a *alertRig) wantOpened(when string, want int) {
@@ -1077,19 +1080,26 @@ func (a *alertRig) wantOpened(when string, want int) {
 	}
 }
 
+func (a *alertRig) openNames(fault string) []string {
+	alert, _ := sendFaultAlert(fault)
+	var names []string
+	a.alerts.CloseEnded(alert, func(name string) bool {
+		names = append(names, name)
+		return true
+	})
+	return names
+}
+
 func (a *alertRig) wantClosed(when, fault string) {
 	a.t.Helper()
-	alert, _ := sendFaultAlert(fault)
-	if !a.alerts.Open(alert, "", "probe", true) {
-		a.t.Fatalf("%s the alert for %s is still open", when, fault)
+	if names := a.openNames(fault); len(names) != 0 {
+		a.t.Fatalf("%s the alert for %s is still open, under the names %q", when, fault, names)
 	}
-	a.alerts.Close(alert, "")
 }
 
 func (a *alertRig) wantStillOpen(when, fault string) {
 	a.t.Helper()
-	alert, _ := sendFaultAlert(fault)
-	if a.alerts.Open(alert, "", "probe", true) {
+	if !slices.Contains(a.openNames(fault), "") {
 		a.t.Fatalf("%s the alert for %s is closed", when, fault)
 	}
 }
@@ -1180,6 +1190,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 	}
 
 	const normal, short = 0, 300 * time.Millisecond
+	const saidHolder, saidNoHolder = "role service: it said who holds", "role service: it answers, and does not say who holds"
 	startOn := func(t *testing.T, service *rolestandin.Service, limit time.Duration) (ended chan error, logs *syncBuffer) {
 		t.Helper()
 		ended, logs = make(chan error, 1), &syncBuffer{}
@@ -1264,16 +1275,37 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			if err := testwait.Receive(t, "the start to go on", ended); err != nil {
 				t.Fatalf("the start = %v once an answer comes, want it to go on", err)
 			}
+			if said := logs.String(); strings.Count(said, saidHolder) != 1 || strings.Contains(said, saidNoHolder) {
+				t.Fatalf("the start said %s, want once that the service said who holds the role", said)
+			}
 		})
 	}
-	for name, lease := range map[string]*native.RoleLeaseRead{"unavailable": leaseUnavailable, "no lease": nil} {
+	broken := func(reply rolestandin.Reply) func(*rolestandin.Service) {
+		return func(s *rolestandin.Service) { s.BreaksEachQuestion(reply) }
+	}
+	for name, start := range map[string]struct {
+		answers      func(*rolestandin.Service)
+		said, unsaid string
+	}{
+		"a holder": {func(s *rolestandin.Service) {
+			s.Holds(string(claim.ControllerToken("legion")), "ses_controller", notify.StateLive, 0)
+		}, saidHolder + ` the controller's role","holder":"ses_controller"`, saidNoHolder},
+		"no lease":                      {func(s *rolestandin.Service) { s.AnswersEachQuestion(nil) }, saidHolder, saidNoHolder},
+		"unavailable":                   {func(s *rolestandin.Service) { s.AnswersEachQuestion(leaseUnavailable) }, saidNoHolder, saidHolder},
+		"the error 400":                 {broken(rolestandin.Reply{Code: http.StatusBadRequest}), saidNoHolder, saidHolder},
+		"the error 500":                 {broken(rolestandin.Reply{Code: http.StatusInternalServerError}), saidNoHolder, saidHolder},
+		"an answer that cannot be read": {broken(rolestandin.Reply{Unheard: true}), saidNoHolder, saidHolder},
+	} {
 		t.Run("a start on "+name, func(t *testing.T) {
 			t.Parallel()
 			service := rolestandin.New(t, "legion", serviceStored())
-			service.AnswersEachQuestion(lease)
-			ended, _ := startOn(t, service, normal)
+			start.answers(service)
+			ended, logs := startOn(t, service, normal)
 			if err := testwait.Receive(t, "the start to go on", ended); err != nil || service.Asked() != 1 {
 				t.Fatalf("the start = %v after %d questions, want it to go on after one", err, service.Asked())
+			}
+			if lines := logs.String(); strings.Count(lines, start.said) != 1 || strings.Contains(lines, start.unsaid) {
+				t.Fatalf("the start said %s, want %q once and not %q", lines, start.said, start.unsaid)
 			}
 		})
 	}
