@@ -6,10 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,19 +36,28 @@ const (
 	// main's conditionalEntrySize charged each answer it kept (main's conditionalEntryBytes).
 	validatorEntryBytes = 256
 	// validatorPages bounds the pages kept. Main charged each page it kept its whole answer plus
-	// its key and conditionalEntryBytes, about 356 bytes (main's conditionalEntrySize), and the
+	// its key and conditionalEntryBytes (main's conditionalEntrySize) and counted no pages; the
 	// index charges each page the same (githubapp.DurableCharge), within validatorBytes, main's
-	// largest budget. Where a Save would keep more pages than this, it evicts the page used least
-	// recently of those that charge at most validatorBytes/validatorPages, 16 KiB (place): the pages
-	// kept charge at most validatorBytes, so more than validatorPages of them cannot all charge more,
-	// and such a page is always there. Each page the sweep reads but a listing's last holds 100
-	// deliveries, over 25 KiB of JSON, so the count never evicts a full page, whatever pages share
-	// the bucket. Named limit: a listing's last page, partly filled, charges less, so the count can
-	// evict such a page that main's cache would still have held: past 65,536 kept pages, at most 1
-	// charged full GET per evicted partly-filled last page at its next read, on the listing's App
-	// JWT (TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull,
-	// TestTheCountEvictsAPartlyFilledPageBeforeAFullOneUsedLessRecently).
+	// largest budget, and keeps at most validatorPages pages as well. Where a Save would keep more
+	// pages than this, it evicts, of the pages it keeps, the page used least recently that its Save
+	// marked evictable (evictable, place): the listing's last page, whose answer names no next
+	// page, a partly filled page, whose answer holds fewer than validatorFullPage deliveries, and an
+	// answer the validator cannot read as one. So the count evicts no full page that names a next
+	// page while an evictable page is kept, whatever the pages charge. Named limit: the count can
+	// evict an evictable page that main's cache would still have held: past 65,536 kept pages, at
+	// most 1 charged full GET per evicted last or partly filled page at its next read, on the
+	// listing's App JWT (TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull,
+	// TestTheCountEvictsAPartlyFilledPageBeforeAFullOneUsedLessRecently,
+	// TestTheCountKeepsAFullPageThatChargesUnderTheShareOfAPage). Named limit, a proposal for the
+	// architect: where the pages kept number more than 65,536, none of them evictable, within
+	// validatorBytes, the count evicts the page used least recently of them all: at most 1 charged
+	// full GET per page so evicted at its next read, on the listing's App JWT
+	// (TestTheCountEvictsThePageUsedLeastRecentlyWhereNoneIsEvictable). More than 65,536 pages
+	// within validatorBytes charge 16 KiB a page or less on average.
 	validatorPages = 1 << 16
+	// validatorFullPage is the count of deliveries a full page of the listing holds: the per_page
+	// each read of it asks for (githubapp's deliveriesPerPage).
+	validatorFullPage = 100
 	// validatorPartBytes bounds the share of a value one key holds, well within the NATS server's
 	// max payload, 1 MiB by default; the bucket sets no max value size of its own.
 	validatorPartBytes = 256 << 10
@@ -52,24 +65,43 @@ const (
 	// client's conditional reads keep (a body of at most 1 MiB, with its headers), packed.
 	validatorParts = 8
 	// validatorIndexEntryBytes is the size of a page's entry in the index: its ID, its charge, the
-	// revision of its first key and the minute of its last Save.
-	validatorIndexEntryBytes = 8 + 4 + 8 + 4
+	// revision of its first key, the minute of its last Save and whether the count may evict it.
+	validatorIndexEntryBytes = 8 + 4 + 8 + 4 + 1
 	// validatorIndexParts bounds the keys of the index, which names at most validatorPages pages.
 	validatorIndexParts = (1 + validatorPages*validatorIndexEntryBytes + validatorPartBytes - 1) / validatorPartBytes
-	// validatorIndexVersion is 4 since an entry charges its page as main charged it; an index of an
-	// earlier version reads as none, which the next Save replaces.
-	validatorIndexVersion = 4
-	// validatorIndexTries bounds the writes of the index one Save makes: its first and at most 3
-	// more, each after another writer's index write won the compare-and-set, over the index read
-	// again.
+	// validatorIndexVersion is 5 since an entry says whether the count may evict its page; an index
+	// of an earlier version reads as none, which the next Save replaces.
+	validatorIndexVersion = 5
+	// validatorIndexTries bounds the writes of the index one Save makes to place its page: its
+	// first and at most 3 more, each after another writer's index write won the compare-and-set,
+	// over the index read again.
 	validatorIndexTries = 1 + 3
 	// validatorRefreshAge is how old a kept answer may be at a Load before the Load saves it again,
 	// the same answer with fresh keys, so that a page GitHub keeps answering 304, which saves
-	// nothing, is not removed by the bucket's TTL, 72 hours (topology/topology.go). Named limit: a
-	// page no Load reads in the 71 hours between validatorRefreshAge and that TTL after its last
-	// Save loses its answer to the TTL, so the listener sends at most 1 charged full GET per page
-	// after 71 h without a read, where main's memory kept the answer for the life of its process.
+	// nothing, is not removed by the bucket's TTL, 72 hours (topology/topology.go). The age runs
+	// from the time the NATS server stored the page's first key, on the server's clock, the clock
+	// that runs the TTL, to the loading process's clock; the saving process's clock plays no part.
+	// Named limit: a page no Load saves again in the 71 hours between validatorRefreshAge and that
+	// TTL after its last Save loses its answer to the TTL, so the listener sends at most 1 charged
+	// full GET per page after 71 h without a read, where main's memory kept the answer for the life
+	// of its process. A refresh that fails counts as a failed save (limit C, ListingValidator's
+	// named limits) and is logged: a page whose every refresh fails in those 71 hours loses its
+	// answer 72 hours after its last Save however often it is read, at most 1 charged full GET at
+	// its next read (TestAFailedRefreshIsLoggedAndItsAnswerLoaded). A loading process whose clock
+	// runs d behind the NATS server's refreshes a page d late, so the 71 hours are 71 h - d; one
+	// whose clock runs d ahead refreshes d early, and, where d is an hour or more, at every Load, at
+	// most 1 refresh a Load (TestARefreshAgeRunsFromTheBucketsTime,
+	// TestAPageNoListenerReadsFor71HoursIsReadInFullOnce).
 	validatorRefreshAge = time.Hour
+	// validatorUsedEvery is how long after a Load notes its page as used the process writes the
+	// pages it noted since its last Save to validator.used (flushUsed): at most one write per
+	// validatorUsedEvery while Loads find answers.
+	validatorUsedEvery = 10 * time.Second
+	// validatorUsedPages bounds the pages validator.used names: as many 8-byte IDs as one key holds
+	// after its version byte, the newest.
+	validatorUsedPages = (validatorPartBytes - 1) / 8
+	// validatorUsedVersion is the version byte of validator.used.
+	validatorUsedVersion = 1
 )
 
 var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps")
@@ -81,25 +113,24 @@ var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps
 // App's rate limit, as main's Dispatch, which ran the sweep, kept every page's answer in memory.
 //
 // Each page's answer is kept under hook's key validator.<page>, where page is the hex of the first
-// 8 bytes of the SHA-256 of the page's read key, and, past validatorPartBytes, under
-// validator.<page>.<gen>.<part>, at most validatorParts keys a page, where gen is the hex of the
-// answer's generation, 8 random bytes each Save draws. The first key holds the read key, the count
-// of keys, the generation, the time of the Save and the SHA-256 of the whole answer, so a page
-// another read key shares an ID with, or an answer whose later keys a newer Save deleted between a
-// Load's reads, loads as no answer. The index, under hook's key validator and, past
+// 8 bytes of the SHA-256 of the page's read key, the key the client names for the answer, and,
+// past validatorPartBytes, under validator.<page>.<gen>.<part>, at most validatorParts keys a page,
+// where gen is the hex of the answer's generation, 8 random bytes each Save draws. The first key
+// holds the read key, the count of keys, the generation and the SHA-256 of the whole answer, so a
+// page another read key shares an ID with, or an answer whose later keys a newer Save deleted
+// between a Load's reads, loads as no answer. The index, under hook's key validator and, past
 // validatorPartBytes, validator.index.<gen>.<part>, names each page kept with its charge, what
-// main charged the answer it kept (githubapp.DurableCharge: the answer unpacked, its key and
-// validatorEntryBytes; a value the client did not pack charges its own length in place of the
-// answer's), the revision of its first key and the minute of its last Save; the pages are named
-// most recently used first. A Save puts the pages loaded since the last Save first, the newest
-// first, and the page it saves before them, then keeps the longest run of pages from the front
-// within validatorBytes charged, as main's byte LRU kept, and, past validatorPages pages, evicts
-// of those the page used least recently that charges at most validatorBytes/validatorPages (place,
-// validatorPages), and deletes the keys of the pages it evicts: so it evicts a page the last sweep
-// read only where the pages used since charge past validatorBytes, past what main's cache kept, or
-// past the count, a partly filled last page alone. It drops from the index, with no delete, each
-// page last saved more than 72 hours ago, whose keys the bucket's TTL has removed
-// (topology/topology.go).
+// main charged the answer it kept (githubapp.DurableCharge: the capacity main gave the encoded
+// answer, its key and validatorEntryBytes; a value the client did not pack charges its own length
+// in place of the answer's), the revision of its first key, the minute of its last Save and
+// whether the count may evict it (evictable); the pages are named most recently used first. A Save
+// puts the pages loaded since the last Save first, the newest first, and the page it saves before
+// them, then keeps the longest run of pages from the front within validatorBytes charged, as main's
+// byte LRU kept, and, past validatorPages pages, evicts of those the evictable page used least
+// recently (place, validatorPages), and deletes the keys of the pages it evicts: so it evicts a page
+// the last sweep read only where the pages used since charge past validatorBytes, past what main's
+// cache kept, or past the count. It drops from the index, with no delete, each page last saved more
+// than 72 hours ago, whose keys the bucket's TTL has removed (topology/topology.go).
 //
 // Compare-and-set: a Save is made over last, the revision of the page's first key its caller last
 // loaded or saved, 0 for none (githubapp.DurableRead). It writes the later keys of its own
@@ -117,61 +148,101 @@ var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps
 // key holds the Save's generation the write landed and the Save goes on; otherwise the Save
 // deletes nothing, since the write may yet land and name its later keys, and answers the error. A
 // Load takes an answer only where every key it names holds it whole: a later key missing, or one
-// short, or a value whose SHA-256 is not the first key's, loads as no answer.
+// short, or a value whose SHA-256 is not the first key's, loads as no answer, and is logged.
 //
-// The index is written the same way, over the revision the Save read: where another writer's
-// index write wins first, the Save reads the index again and places its page in that one, at most
-// validatorIndexTries writes; where that index already names the page at a later revision, a
-// later Save's, it keeps that entry. A Save whose index write fails deletes the first key it wrote,
-// by compare-and-set over the revision it wrote, and its later keys, so that no page lives that the
-// index does not name; where those deletes are made, it then writes the index without the page,
-// the same way, where the index names the page at that revision or an earlier one, whose keys are
-// gone, the answer the Save replaced among them. An eviction reads the evicted page's first key and
-// deletes the page's keys only where that key is still at the revision the index names, by
-// compare-and-set over it, so a page another process saved since the index was read keeps its
-// keys. So the index names each page's live answer, at the revision it holds, and the pages it
-// names are the pages the bucket keeps, but for the keys and entries a failure leaves (the named
-// limits).
+// The index is written the same way, over the revision the Save read, and names a page only at
+// the revision the bucket holds: after each read of the index, and before its write, the Save
+// reads the page's first key again and places the page only while that key is still at the
+// revision its own write answered; where it is not, another Save replaced or withdrew the answer
+// since, and the Save writes no index and answers an error that wraps
+// githubapp.ErrDurableSaveStale. Where another writer's index write wins first, the Save reads the
+// index and the page's first key again, at most validatorIndexTries writes. A Save whose index
+// write fails deletes the first key it wrote, by compare-and-set over the revision it wrote, and
+// its later keys (withdraw), so that no page lives that the index does not name; where those
+// deletes are made, it then writes the index once, by compare-and-set over the revision it read
+// (dropFromIndex): without the page where the index names it at that revision or an earlier one,
+// whose keys are gone, the answer the Save replaced among them, and otherwise as it read it. So a
+// Save that read the index before that write, and the page's first key before the withdraw, loses
+// its compare-and-set, reads both again and finds the page gone. An eviction reads the evicted
+// page's first key and deletes the page's keys only where that key is still at the revision the
+// index names, by compare-and-set over it, so a page another process saved since the index was read
+// keeps its keys. So the index names each page's live answer, at the revision it holds, and the
+// pages it names are the pages the bucket keeps, but for the keys and entries a failure leaves (the
+// named limits).
+//
+// Recency: a Load that finds an answer notes its page as used, in memory (use). validatorUsedEvery
+// after the first page it noted since its last write, the process writes the pages it noted since
+// its last Save, the oldest first, to hook's key validator.used (flushUsed), by compare-and-set over
+// the revision it read, after the pages that key names that it did not note, which another process,
+// stopped since perhaps, wrote; at most validatorUsedPages, the newest. A Save reads that key, puts
+// its pages first in the index, then its own process's, and, once the index is written, deletes the
+// key by compare-and-set over the revision it read; a Save that fails keeps its process's pages
+// noted. A process writes the key only while none of its Saves runs (usedMu), so the key names no
+// page a Save placed once that Save deleted it. So a page read since the last Save keeps its place
+// across a restart, as main's LRU, which outlived the listener, kept it, but for the named limit.
 //
 // Bounds: at most validatorPages pages and validatorBytes charged, in at most validatorIndexParts+
-// validatorPages+validatorBytes/validatorPartBytes live keys (69,639) between Saves, each value at
+// validatorPages+validatorBytes/validatorPartBytes+1 live keys (69,640) between Saves, each value at
 // most validatorPartBytes plus its head. Each Load reads the page's keys: at most validatorParts
 // reads, 1 for an answer of one key, and no other. Each Save reads the page's first key; writes the
 // page's keys, at most validatorParts, and reads the first key back where its write's outcome is
 // unknown; deletes the later keys of the answer it replaced, or, where it loses, those it wrote,
-// each key at most once after its write; reads the index, at most validatorIndexParts reads (1 for
-// at most 10,922 pages), and writes it, at most validatorIndexParts writes, at most
-// validatorIndexTries times, or, where that fails, deletes the page's keys and reads and writes
-// the index again as many times, without the page; and reads the first key of each page evicted
-// and deletes its keys, at most validatorParts each. For pages of one key, at
-// most 10,922 of them, with no other writer, a Load is 1 read and a Save 2 reads and 2 writes, so a
-// sweep that reads P pages and saves S of them makes P+2*S reads and 2*S writes of these keys. It
-// keeps in memory the IDs of the pages loaded since its last Save, at most validatorPages.
+// each key at most once after its write; reads validator.used; reads the index, at most
+// validatorIndexParts reads (1 for at most 10,485 pages), and the page's first key, and writes the
+// index, at most validatorIndexParts writes, at most validatorIndexTries times, or, where that
+// fails, deletes the page's keys and reads and writes the index once more, without the page;
+// deletes validator.used where it held pages; and reads the first key of each page evicted and
+// deletes its keys, at most validatorParts each. Each write of validator.used is 1 read and 1
+// write, at most one per validatorUsedEvery while Loads find answers. For pages of one key, at most
+// 10,485 of them, with no other writer, a Load is 1 read and a Save 4 reads and 2 writes, so a
+// sweep that reads P pages, saves S of them and lasts D makes P+4*S reads and 2*S writes of these
+// keys, and at most D/validatorUsedEvery+1 reads and as many writes of validator.used, and at most
+// as many deletes of it, and one more for a key an earlier process left. It keeps in memory the IDs
+// of the pages loaded since its last Save, at most validatorPages.
 //
-// Refresh: a Load that finds a page's answer saved validatorRefreshAge ago or more saves it again,
+// Refresh: a Load that finds a page's answer stored validatorRefreshAge ago or more saves it again,
 // over the revision it read, the same answer under fresh keys, before the client sends the page's
 // conditional read, so that an answer GitHub keeps confirming with 304s, which save nothing
 // (githubapp.KeepDurably), outlives the bucket's TTL as main's memory did. It sends GitHub nothing.
-// A refresh is a Save of the first key the Load read: typically 1 read and 2 writes, at most the
+// A refresh is a Save of the first key the Load read: typically 3 reads and 2 writes, at most the
 // Save bounds above; it happens at most once per page per validatorRefreshAge, so a sweep that
 // reads P pages makes at most P refreshes, and a page read every sweep at most one an hour. A
-// refresh that fails leaves the answer loaded, and the next Load tries again.
+// refresh that fails leaves the answer loaded and is logged, at WARN but where another process
+// saved the page since; the next Load tries again.
 //
-// Named limits: a page no Load reads in the 71 hours between validatorRefreshAge and the bucket's
-// 72-hour TTL after its last Save loses its answer to the TTL, and its next read is answered in
-// full: at most 1 charged full GET per page after 71 h without a read. After a restart the pages
-// the last process loaded since its last Save keep the places its last Save gave them, which
-// matters only past the bounds. A Save whose index write another writer overtakes
-// validatorIndexTries times, or fails, keeps nothing; where its index write without the page fails
-// too, the index names the page, whose keys are gone, until a Save of the page replaces the entry,
-// an eviction drops it or 72 hours pass, holding one place and its charge, so at the bounds a Save
-// may evict one page more in its stead. Keys a writer could not delete, because it stopped
-// mid-Save or the delete failed, and the later keys of a first key's write whose outcome was
-// unknown and that did not land, stay until the TTL. The handle open answers is kept until a read
-// or write of it fails.
+// Named limits. A page no Load saves again in the 71 hours between validatorRefreshAge and the
+// bucket's 72-hour TTL after its last Save loses its answer to the TTL, and its next read is
+// answered in full: at most 1 charged full GET per page after 71 h without a read; a refresh that
+// fails counts as a failed save (validatorRefreshAge, which states what the clocks change). Limit
+// C: a failed validator load or save gives at most 1 charged full GET per page per failed load, and
+// per failed save at most 1 at a later load of that page plus, when its index clean-up also fails,
+// at most 1 for one page the stale entry displaces; on the listing's App JWT. A Load that fails is
+// logged by the client, a Load that finds keys it cannot read whole and a refresh that fails here,
+// one line each (TestAFailedValidatorLoadCostsOneChargedFullGetThenNone,
+// TestAnUnreadableKeptPageIsLogged, TestAFailedRefreshIsLoggedAndItsAnswerLoaded). A stale entry is
+// left only where a Save's index write fails and then the clean-up's one index write fails too or
+// loses its compare-and-set to another writer of the index
+// (TestASaveCannotNameAPageWithdrawnBeforeItsIndexWrite); it is logged, and the index names the
+// page, whose keys are gone, until a Save of the page replaces the entry, the byte bound or the
+// count evicts it or 72 hours pass, holding one place and its charge, at most what main charged one
+// answer. Proposal for the architect, the stale entry's bound in bytes: at the count it displaces
+// one page; at the byte bound it displaces, at a Save, pages that, but the first of them, charge
+// less in all than it does, so that in a 64 KiB bound a stale entry of 32 KiB ahead of four pages
+// of 8 KiB displaces three of them at a Save of 24 KiB, where none is displaced without it
+// (TestAStaleIndexEntryDisplacesPagesWithinItsCharge); at most 1 charged full GET per page it
+// displaces, each page at most once, since a page read again is placed ahead of the entry, on the
+// listing's App JWT. Recency, a proposal for the architect: a page loaded less than
+// validatorUsedEvery, 10 seconds, before its listener stops, and not loaded since, and, of more
+// than validatorUsedPages, 32,767, pages loaded since the last Save, each but the newest
+// validatorUsedPages, keep the places the last Save gave them: at most 1 charged full GET per such
+// page at its next read, only where the byte bound or the count evicts it before that read, on the
+// listing's App JWT (TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound). Keys a writer could
+// not delete, because it stopped mid-Save or the delete failed, and the later keys of a first key's
+// write whose outcome was unknown and that did not land, stay until the TTL. The handle open
+// answers is kept until a read or write of it fails.
 func ListingValidator(open func(context.Context) (bus.KeyValue, error), hook string) githubapp.DurableRead {
 	return &listingValidator{open: open, key: (&Sweeper{Hook: hook}).key(validatorKey), maxPages: validatorPages, maxBytes: validatorBytes,
-		refreshAge: validatorRefreshAge, now: time.Now}
+		refreshAge: validatorRefreshAge, usedEvery: validatorUsedEvery, now: time.Now}
 }
 
 type listingValidator struct {
@@ -179,25 +250,39 @@ type listingValidator struct {
 	key      string
 	maxPages int
 	maxBytes int64
-	// refreshAge is validatorRefreshAge, and now the clock a save's time is read from.
+	// refreshAge is validatorRefreshAge, and now the clock the age of a kept answer and a save's
+	// minute are read from.
 	refreshAge time.Duration
 	now        func() time.Time
+	// usedEvery is validatorUsedEvery; where it is 0 the pages loaded since the last Save are noted
+	// in memory alone.
+	usedEvery time.Duration
+	// log is where the validator logs, slog.Default where nil.
+	log *slog.Logger
+
+	// usedMu keeps this process's writes of validator.used (flushUsed) and its Saves from running
+	// at once.
+	usedMu sync.Mutex
 
 	mu     sync.Mutex
 	kv     bus.KeyValue
 	opened bool
 	// used names the pages loaded since the last Save, oldest first (use), which that Save moves to
-	// the front of the index so that a page read unchanged keeps its place.
-	used []uint64
+	// the front of the index so that a page read unchanged keeps its place; flush is the pending
+	// write of them to validator.used, nil where none is pending.
+	used  []uint64
+	flush *time.Timer
 }
 
 // validatorEntry is a page the index names: its ID (readID), its charge, the revision of its first
-// key, as the Save that wrote it answered, and the minute of its last Save.
+// key, as the Save that wrote it answered, the minute of its last Save, and whether the count may
+// evict it (evictable).
 type validatorEntry struct {
-	page     uint64
-	charge   uint32
-	revision uint64
-	savedAt  uint32
+	page      uint64
+	charge    uint32
+	revision  uint64
+	savedAt   uint32
+	evictable bool
 }
 
 func readID(read string) uint64 {
@@ -242,6 +327,16 @@ func (v *listingValidator) indexKeys(gen uint64, part int) string {
 	return v.key + ".index." + generationText(gen) + "." + strconv.Itoa(part)
 }
 
+// usedKey is validator.used, which names the pages loaded since the last Save (flushUsed).
+func (v *listingValidator) usedKey() string { return v.key + ".used" }
+
+func (v *listingValidator) logger() *slog.Logger {
+	if v.log != nil {
+		return v.log
+	}
+	return slog.Default()
+}
+
 func (v *listingValidator) bucket(ctx context.Context) (bus.KeyValue, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -262,6 +357,7 @@ func (v *listingValidator) forget() {
 	v.mu.Unlock()
 }
 
+// use notes page as loaded since the last Save and sets a write of the pages noted (armFlush).
 func (v *listingValidator) use(page uint64) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -270,6 +366,15 @@ func (v *listingValidator) use(page uint64) {
 		v.used = slices.Delete(v.used, 0, len(v.used)-v.maxPages+1)
 	}
 	v.used = append(v.used, page)
+	v.armFlush()
+}
+
+// armFlush sets flushUsed to run usedEvery from now, where usedEvery is set and no write is
+// pending. The caller holds v.mu.
+func (v *listingValidator) armFlush() {
+	if v.usedEvery > 0 && v.flush == nil {
+		v.flush = time.AfterFunc(v.usedEvery, v.flushUsed)
+	}
 }
 
 func (v *listingValidator) takeUsed() []uint64 {
@@ -280,20 +385,126 @@ func (v *listingValidator) takeUsed() []uint64 {
 	return used
 }
 
-// get reads key, answering a nil value where the bucket holds none.
-func (v *listingValidator) get(ctx context.Context, kv bus.KeyValue, key string) ([]byte, uint64, error) {
+// restoreUsed notes pages again, the oldest first, before the pages noted since they were taken,
+// where the Save that took them placed none of them, and sets a write of them (armFlush).
+func (v *listingValidator) restoreUsed(pages []uint64) {
+	if len(pages) == 0 {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	since := make(map[uint64]bool, len(v.used))
+	for _, page := range v.used {
+		since[page] = true
+	}
+	v.used = append(slices.DeleteFunc(slices.Clone(pages), func(page uint64) bool { return since[page] }), v.used...)
+	if over := len(v.used) - max(v.maxPages, 1); over > 0 {
+		v.used = slices.Delete(v.used, 0, over)
+	}
+	v.armFlush()
+}
+
+// flushUsed writes the pages this process loaded since its last Save to validator.used, after the
+// pages the key names that it did not load, by compare-and-set over the revision it read, so that a
+// process started later puts them first in the index at its next Save, as this one would (save). It
+// writes nothing where it noted no page. A write that fails, or that another writer's overtakes, is
+// logged and set to run again usedEvery later while pages stay noted.
+func (v *listingValidator) flushUsed() {
+	v.usedMu.Lock()
+	defer v.usedMu.Unlock()
+	v.mu.Lock()
+	v.flush = nil
+	noted := slices.Clone(v.used)
+	v.mu.Unlock()
+	if len(noted) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), githubapp.DurableReadTimeout)
+	defer cancel()
+	err := v.writeUsed(ctx, noted)
+	if err == nil {
+		return
+	}
+	v.logger().Warn("listing validator: the pages loaded since the last save were not written to the bucket; a listener started before the next save places them where the last save did",
+		"key", v.usedKey(), "pages", len(noted), "error", err)
+	v.mu.Lock()
+	if len(v.used) > 0 {
+		v.armFlush()
+	}
+	v.mu.Unlock()
+}
+
+// writeUsed writes noted to validator.used after the pages the key names that noted does not, by
+// compare-and-set over the revision it read.
+func (v *listingValidator) writeUsed(ctx context.Context, noted []uint64) error {
+	kv, err := v.bucket(ctx)
+	if err != nil {
+		return err
+	}
+	value, revision, _, err := v.get(ctx, kv, v.usedKey())
+	if err != nil {
+		return err
+	}
+	ours := make(map[uint64]bool, len(noted))
+	for _, page := range noted {
+		ours[page] = true
+	}
+	pages := slices.DeleteFunc(decodeUsed(value), func(page uint64) bool { return ours[page] })
+	_, err = v.swap(ctx, kv, v.usedKey(), encodeUsed(append(pages, noted...)), revision)
+	return err
+}
+
+// readUsed answers the pages validator.used names and, where it holds a value, its revision, over
+// which a Save deletes it once the index names those pages; none and 0 where it holds no value or
+// the read fails, which leaves the key to the next Save.
+func (v *listingValidator) readUsed(ctx context.Context, kv bus.KeyValue) ([]uint64, uint64) {
+	value, revision, _, err := v.get(ctx, kv, v.usedKey())
+	if err != nil || value == nil {
+		return nil, 0
+	}
+	return decodeUsed(value), revision
+}
+
+// encodeUsed encodes the pages validator.used names, the oldest first: validatorUsedVersion, then
+// each page's 8-byte ID, at most validatorUsedPages, the newest.
+func encodeUsed(pages []uint64) []byte {
+	pages = pages[max(0, len(pages)-validatorUsedPages):]
+	out := make([]byte, 1, 1+8*len(pages))
+	out[0] = validatorUsedVersion
+	for _, page := range pages {
+		out = binary.BigEndian.AppendUint64(out, page)
+	}
+	return out
+}
+
+// decodeUsed answers the pages validator.used names, none for a value it cannot read.
+func decodeUsed(data []byte) []uint64 {
+	if len(data) == 0 || data[0] != validatorUsedVersion || (len(data)-1)%8 != 0 {
+		return nil
+	}
+	pages := make([]uint64, 0, (len(data)-1)/8)
+	for rest := data[1:]; len(rest) > 0; rest = rest[8:] {
+		pages = append(pages, binary.BigEndian.Uint64(rest))
+	}
+	return pages
+}
+
+// get reads key: its value, nil where the bucket holds none; its revision, 0 where the bucket holds
+// nothing under it; and when the NATS server stored that revision, from which the bucket's TTL
+// runs, zero where it holds nothing.
+func (v *listingValidator) get(ctx context.Context, kv bus.KeyValue, key string) ([]byte, uint64, time.Time, error) {
 	entry, err := kv.GetWithin(ctx, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return nil, 0, nil
+		return nil, 0, time.Time{}, nil
 	}
 	if err != nil {
 		v.forget()
-		return nil, 0, fmt.Errorf("read the listing's validator %s: %w", key, bucketErr(err))
+		return nil, 0, time.Time{}, fmt.Errorf("read the listing's validator %s: %w", key, bucketErr(err))
 	}
 	if entry.Operation() != nats.KeyValuePut {
-		return nil, entry.Revision(), nil
+		return nil, entry.Revision(), entry.Created(), nil
 	}
-	return entry.Value(), entry.Revision(), nil
+	return entry.Value(), entry.Revision(), entry.Created(), nil
 }
 
 func (v *listingValidator) put(ctx context.Context, kv bus.KeyValue, key string, value []byte) (uint64, error) {
@@ -348,9 +559,9 @@ func (v *listingValidator) removeAt(ctx context.Context, kv bus.KeyValue, key st
 }
 
 // splitParts splits value into the values of at most limit keys: the first holds read, the count
-// of keys, gen, savedAt in Unix milliseconds and the SHA-256 of value, then value's first
-// validatorPartBytes; each later key holds value's next validatorPartBytes.
-func splitParts(read string, value []byte, limit int, gen uint64, savedAt time.Time) ([][]byte, error) {
+// of keys, gen and the SHA-256 of value, then value's first validatorPartBytes; each later key
+// holds value's next validatorPartBytes.
+func splitParts(read string, value []byte, limit int, gen uint64) ([][]byte, error) {
 	count := max(1, (len(value)+validatorPartBytes-1)/validatorPartBytes)
 	if count > limit {
 		return nil, fmt.Errorf("%w: %d bytes, past %d keys of %d", errValidatorTooLarge, len(value), limit, validatorPartBytes)
@@ -360,7 +571,6 @@ func splitParts(read string, value []byte, limit int, gen uint64, savedAt time.T
 	head = append(head, read...)
 	head = binary.AppendUvarint(head, uint64(count))
 	head = binary.BigEndian.AppendUint64(head, gen)
-	head = binary.AppendUvarint(head, uint64(max(savedAt.UnixMilli(), 0)))
 	head = append(head, digest[:]...)
 	parts := make([][]byte, count)
 	for i := range count {
@@ -374,73 +584,92 @@ func splitParts(read string, value []byte, limit int, gen uint64, savedAt time.T
 }
 
 // cutHead reads a first key's value: the read it keeps, its count of keys, the generation of its
-// later keys, when it was saved, the SHA-256 of the whole value and the first key's share of it.
-func cutHead(head []byte, limit int) (read string, count int, gen uint64, savedAt time.Time, digest [sha256.Size]byte, data []byte, ok bool) {
+// later keys, the SHA-256 of the whole value and the first key's share of it.
+func cutHead(head []byte, limit int) (read string, count int, gen uint64, digest [sha256.Size]byte, data []byte, ok bool) {
 	length, n := binary.Uvarint(head)
 	if n <= 0 || length > uint64(len(head)-n) {
-		return "", 0, 0, savedAt, digest, nil, false
+		return "", 0, 0, digest, nil, false
 	}
 	read, head = string(head[n:n+int(length)]), head[n+int(length):]
 	parts, n := binary.Uvarint(head)
-	if n <= 0 || parts < 1 || parts > uint64(limit) || len(head)-n < 8 {
-		return "", 0, 0, savedAt, digest, nil, false
+	if n <= 0 || parts < 1 || parts > uint64(limit) || len(head)-n < 8+sha256.Size {
+		return "", 0, 0, digest, nil, false
 	}
 	gen, head = binary.BigEndian.Uint64(head[n:]), head[n+8:]
-	millis, n := binary.Uvarint(head)
-	if n <= 0 || millis > 1<<50 || len(head)-n < sha256.Size {
-		return "", 0, 0, savedAt, digest, nil, false
-	}
-	head = head[n:]
 	copy(digest[:], head[:sha256.Size])
-	return read, int(parts), gen, time.UnixMilli(int64(millis)), digest, slices.Clone(head[sha256.Size:]), true
+	return read, int(parts), gen, digest, slices.Clone(head[sha256.Size:]), true
 }
 
 // keptValue is what readParts read of a value's keys: the value, nil where the first key holds
 // none, holds another read's, or the keys do not hold it whole; the first key's revision, 0 where
-// the bucket holds nothing under it; and, where the first key holds a head cutHead reads, the
-// count of keys it names, the generation of its later keys and when it was saved.
+// the bucket holds nothing under it, and when the NATS server stored it (savedAt), from which the
+// bucket's TTL runs; and, where the first key holds a head cutHead reads, the count of keys it
+// names and the generation of its later keys.
 type keptValue struct {
 	value    []byte
 	revision uint64
+	savedAt  time.Time
 	count    int
 	gen      uint64
-	savedAt  time.Time
 }
 
 // readParts reads the value keys keeps for read; with whole false it reads the first key alone,
-// and answers no value.
+// and answers no value. With whole true, a value it reads as none though the first key holds one,
+// whose head it cannot read, that holds another read's value, whose later key is missing or short,
+// or whose keys do not hold the value the first key's SHA-256 names, is logged (missed).
 func (v *listingValidator) readParts(ctx context.Context, kv bus.KeyValue, keys partKeys, read string, limit int, whole bool) (keptValue, error) {
-	head, revision, err := v.get(ctx, kv, keys(0, 0))
+	head, revision, savedAt, err := v.get(ctx, kv, keys(0, 0))
 	if err != nil {
 		return keptValue{}, err
 	}
-	kept := keptValue{revision: revision}
+	kept := keptValue{revision: revision, savedAt: savedAt}
 	if head == nil {
 		return kept, nil
 	}
-	owner, count, gen, savedAt, digest, value, ok := cutHead(head, limit)
+	owner, count, gen, digest, value, ok := cutHead(head, limit)
 	if !ok {
+		if whole {
+			v.missed(keys(0, 0), "its first key holds no head the validator can read")
+		}
 		return kept, nil
 	}
-	kept.count, kept.gen, kept.savedAt = count, gen, savedAt
-	if !whole || owner != read {
+	kept.count, kept.gen = count, gen
+	if !whole {
+		return kept, nil
+	}
+	if owner != read {
+		v.missed(keys(0, 0), "its first key holds the answer of another read whose key has the same ID")
 		return kept, nil
 	}
 	for part := 1; part < count; part++ {
-		data, _, err := v.get(ctx, kv, keys(gen, part))
+		data, _, _, err := v.get(ctx, kv, keys(gen, part))
 		if err != nil {
 			return kept, err
 		}
 		// A later key missing, or a key before it short of validatorPartBytes, is no answer.
-		if data == nil || len(value) != part*validatorPartBytes {
+		switch {
+		case data == nil:
+			v.missed(keys(0, 0), fmt.Sprintf("its key %d of %d is missing", part+1, count))
+			return kept, nil
+		case len(value) != part*validatorPartBytes:
+			v.missed(keys(0, 0), fmt.Sprintf("a key before its key %d of %d is short", part+1, count))
 			return kept, nil
 		}
 		value = append(value, data...)
 	}
-	if sha256.Sum256(value) == digest {
-		kept.value = value
+	if sha256.Sum256(value) != digest {
+		v.missed(keys(0, 0), "its keys do not hold the value its first key's SHA-256 names")
+		return kept, nil
 	}
+	kept.value = value
 	return kept, nil
+}
+
+// missed logs a kept value that reads as none though its first key, key, holds one: one WARN line
+// a miss, naming the key and why.
+func (v *listingValidator) missed(key, reason string) {
+	v.logger().Warn("listing validator: a kept value could not be read whole and is taken as none: a page's read goes out without its validator, or the next Save writes the index anew",
+		"key", key, "reason", reason)
 }
 
 // writeValue writes parts, a value of generation gen, under keys: the later keys first, then the
@@ -505,42 +734,94 @@ func encodeIndex(entries []validatorEntry) []byte {
 		out = binary.BigEndian.AppendUint32(out, entry.charge)
 		out = binary.BigEndian.AppendUint64(out, entry.revision)
 		out = binary.BigEndian.AppendUint32(out, entry.savedAt)
+		var evictable byte
+		if entry.evictable {
+			evictable = 1
+		}
+		out = append(out, evictable)
 	}
 	return out
 }
 
-// decodeIndex answers the pages an index names, none for an index it cannot read, which the next
-// Save replaces, leaving out an entry whose page an earlier entry names.
-func decodeIndex(data []byte) []validatorEntry {
-	if len(data) == 0 || data[0] != validatorIndexVersion || (len(data)-1)%validatorIndexEntryBytes != 0 {
-		return nil
+// decodeIndex answers the pages an index names, leaving out an entry whose page an earlier entry
+// names, and false for an index of another version or size, which names none and which the next
+// Save replaces. No index, an empty value, names none.
+func decodeIndex(data []byte) ([]validatorEntry, bool) {
+	if len(data) == 0 {
+		return nil, true
+	}
+	if data[0] != validatorIndexVersion || (len(data)-1)%validatorIndexEntryBytes != 0 {
+		return nil, false
 	}
 	var entries []validatorEntry
 	seen := map[uint64]bool{}
 	for rest := data[1:]; len(rest) > 0 && len(entries) < validatorPages; rest = rest[validatorIndexEntryBytes:] {
 		entry := validatorEntry{page: binary.BigEndian.Uint64(rest), charge: binary.BigEndian.Uint32(rest[8:]),
-			revision: binary.BigEndian.Uint64(rest[12:]), savedAt: binary.BigEndian.Uint32(rest[20:])}
+			revision: binary.BigEndian.Uint64(rest[12:]), savedAt: binary.BigEndian.Uint32(rest[20:]), evictable: rest[24] != 0}
 		if seen[entry.page] {
 			continue
 		}
 		seen[entry.page] = true
 		entries = append(entries, entry)
 	}
-	return entries
+	return entries, true
 }
 
-// place answers the index to write once saved is saved, and the pages it evicts: saved first, or
-// the entry entries name for saved's page where its revision is later, a later Save's of the page,
-// then the pages used since the last Save, the most recent first, then the rest in their order,
-// less each page saved before cutoff. It cuts that to the longest run from the front within
-// v.maxBytes charged, as main's byte LRU kept. Then, while the run names more than v.maxPages
-// pages, it evicts of them the page used least recently that charges at most v.maxBytes/
-// v.maxPages, never saved: the run charges at most v.maxBytes, so more than v.maxPages pages of it
-// cannot all charge more, and such a page is always there (validatorPages).
-func (v *listingValidator) place(entries []validatorEntry, saved validatorEntry, used []uint64, cutoff uint32) (kept, evicted []validatorEntry) {
-	if at := slices.IndexFunc(entries, func(entry validatorEntry) bool { return entry.page == saved.page }); at >= 0 && entries[at].revision > saved.revision {
-		saved = entries[at]
+// readIndex reads the index: what readParts read of its keys, and the pages it names, none for an
+// index it cannot read, which is logged (missed) and which the next Save replaces.
+func (v *listingValidator) readIndex(ctx context.Context, kv bus.KeyValue) (keptValue, []validatorEntry, error) {
+	index, err := v.readParts(ctx, kv, v.indexKeys, "", validatorIndexParts, true)
+	if err != nil {
+		return keptValue{}, nil, err
 	}
+	entries, ok := decodeIndex(index.value)
+	if !ok {
+		v.missed(v.indexKeys(0, 0), "the index is not of version "+strconv.Itoa(validatorIndexVersion)+" or not of whole entries")
+	}
+	return index, entries, nil
+}
+
+// evictable reports whether the count may evict the page whose answer value holds (validatorPages):
+// where the answer's Link names no rel="next", the listing's last page; where its body holds fewer
+// than validatorFullPage deliveries, a partly filled page; and where value holds no answer the
+// client saved (githubapp.DurableAnswer) or a body that is no JSON array.
+func evictable(value []byte) bool {
+	header, body, ok := githubapp.DurableAnswer(value)
+	if !ok || !namesNextPage(header) {
+		return true
+	}
+	var deliveries []json.RawMessage
+	if err := json.Unmarshal(body, &deliveries); err != nil {
+		return true
+	}
+	return len(deliveries) < validatorFullPage
+}
+
+// namesNextPage reports whether header's Link names a page with rel="next", as the client reads the
+// next page's link (githubapp's checkPageRelation).
+func namesNextPage(header http.Header) bool {
+	for _, field := range header.Values("Link") {
+		for part := range strings.SplitSeq(field, ",") {
+			_, params, _ := strings.Cut(part, ";")
+			for param := range strings.SplitSeq(params, ";") {
+				if strings.TrimSpace(param) == `rel="next"` {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// place answers the index to write once saved is saved, and the pages it evicts: saved first, then
+// the pages used since the last Save, the most recent first, then the rest in their order, less
+// each page saved before cutoff and any other entry of saved's page, which names an earlier
+// revision, since placeIndex places saved only while its page's first key is at saved's revision.
+// It cuts that to the longest run from the front within v.maxBytes charged, as main's byte LRU
+// kept. Then, while the run names more than v.maxPages pages, it evicts of them, never saved, the
+// evictable page used least recently, or, where none is evictable, the page used least recently
+// (validatorPages).
+func (v *listingValidator) place(entries []validatorEntry, saved validatorEntry, used []uint64, cutoff uint32) (kept, evicted []validatorEntry) {
 	fresh := slices.DeleteFunc(slices.Clone(entries), func(entry validatorEntry) bool {
 		return entry.page == saved.page || entry.savedAt < cutoff
 	})
@@ -560,11 +841,10 @@ func (v *listingValidator) place(entries []validatorEntry, saved validatorEntry,
 		}
 	}
 	pages := max(v.maxPages, 1)
-	share := v.maxBytes / int64(pages)
 	for len(kept) > pages {
 		at := len(kept) - 1
 		for i := len(kept) - 1; i > 0; i-- {
-			if int64(kept[i].charge) <= share {
+			if kept[i].evictable {
 				at = i
 				break
 			}
@@ -576,23 +856,35 @@ func (v *listingValidator) place(entries []validatorEntry, saved validatorEntry,
 }
 
 // placeIndex writes the index with saved placed in it (place), by compare-and-set over the
-// revision it read: where another writer's index write wins first, it reads the index again and
-// places saved in that one, at most validatorIndexTries writes in all. It answers the pages the
-// index it wrote evicts. racing, where set, runs once, after the first read of the index and
-// before its write, as another writer that writes the index between them does (a test's).
-func (v *listingValidator) placeIndex(ctx context.Context, kv bus.KeyValue, saved validatorEntry, used []uint64, now time.Time, racing func()) ([]validatorEntry, error) {
+// revision it read, while the page's first key, under keys, is at saved's revision: it reads that
+// key after each read of the index and before each write, and, where the key holds another
+// revision, another Save's or a withdraw's, it writes nothing and answers an error that wraps
+// githubapp.ErrDurableSaveStale. Where another writer's index write wins first, it reads the index
+// and the page's first key again, at most validatorIndexTries writes in all. It answers the pages
+// the index it wrote evicts. racing, where set, runs once, after the first reads of the index and
+// of the page's first key and before the index's write, as another writer that writes between them
+// does (a test's).
+func (v *listingValidator) placeIndex(ctx context.Context, kv bus.KeyValue, keys partKeys, saved validatorEntry, used []uint64, now time.Time, racing func()) ([]validatorEntry, error) {
 	cutoff := minuteOf(now.Add(-retention))
 	for try := 1; ; try++ {
-		index, err := v.readParts(ctx, kv, v.indexKeys, "", validatorIndexParts, true)
+		index, entries, err := v.readIndex(ctx, kv)
 		if err != nil {
 			return nil, err
 		}
-		kept, evicted := v.place(decodeIndex(index.value), saved, used, cutoff)
+		head, err := v.readParts(ctx, kv, keys, "", validatorParts, false)
+		if err != nil {
+			return nil, err
+		}
+		if head.revision != saved.revision {
+			return nil, fmt.Errorf("%w: the listing's validator %s is at revision %d, not %d, which its Save wrote and the index would name",
+				githubapp.ErrDurableSaveStale, keys(0, 0), head.revision, saved.revision)
+		}
+		kept, evicted := v.place(entries, saved, used, cutoff)
 		gen, err := newGeneration()
 		if err != nil {
 			return nil, err
 		}
-		parts, err := splitParts("", encodeIndex(kept), validatorIndexParts, gen, now)
+		parts, err := splitParts("", encodeIndex(kept), validatorIndexParts, gen)
 		if err != nil {
 			return nil, err
 		}
@@ -646,11 +938,26 @@ func (v *listingValidator) Load(ctx context.Context, read string) ([]byte, uint6
 	}
 	v.use(page)
 	if v.refreshAge > 0 && v.now().Sub(kept.savedAt) >= v.refreshAge {
-		if revision, err := v.save(ctx, read, kept.value, kept.revision, &kept, nil); err == nil {
+		revision, err := v.save(ctx, read, kept.value, kept.revision, &kept, nil)
+		if err == nil {
 			return kept.value, revision, nil
 		}
+		v.refreshFailed(v.pageKeys(page)(0, 0), kept.savedAt, err)
 	}
 	return kept.value, kept.revision, nil
+}
+
+// refreshFailed logs a refresh that did not save a kept answer again (Load): at Info where another
+// process wrote the page since; otherwise at WARN, a failed save (the named limits), since the
+// bucket's TTL removes the answer 72 hours after savedAt unless a later Load saves it again.
+func (v *listingValidator) refreshFailed(key string, savedAt time.Time, err error) {
+	if errors.Is(err, githubapp.ErrDurableSaveStale) {
+		v.logger().Info("listing validator: a kept answer past its refresh age was not saved again: another process wrote the page since",
+			"key", key, "error", err)
+		return
+	}
+	v.logger().Warn("listing validator: a kept answer past its refresh age was not saved again; it is loaded as it is, and the bucket's TTL removes it 72 hours after its last save unless a later load saves it again",
+		"key", key, "stored_at", savedAt.UTC().Format(time.RFC3339), "error", err)
 }
 
 func (v *listingValidator) Save(ctx context.Context, read string, value []byte, last uint64) (uint64, error) {
@@ -666,7 +973,7 @@ func (v *listingValidator) save(ctx context.Context, read string, value []byte, 
 	if err != nil {
 		return 0, err
 	}
-	parts, err := splitParts(read, value, validatorParts, gen, now)
+	parts, err := splitParts(read, value, validatorParts, gen)
 	if err != nil {
 		return 0, err
 	}
@@ -697,13 +1004,25 @@ func (v *listingValidator) save(ctx context.Context, read string, value []byte, 
 	if !packed {
 		charge = int64(len(read) + len(value) + validatorEntryBytes)
 	}
-	saved := validatorEntry{page: page, charge: uint32(charge), revision: revision, savedAt: minuteOf(now)}
-	evicted, err := v.placeIndex(ctx, kv, saved, v.takeUsed(), now, racing)
+	saved := validatorEntry{page: page, charge: uint32(charge), revision: revision, savedAt: minuteOf(now), evictable: evictable(value)}
+	// The pages used since the last Save go first in the index: those validator.used names, which
+	// another process, stopped since perhaps, or this one wrote (flushUsed), then this process's.
+	// No write of validator.used by this process runs until this Save has deleted the key.
+	v.usedMu.Lock()
+	defer v.usedMu.Unlock()
+	own := v.takeUsed()
+	noted, usedRevision := v.readUsed(ctx, kv)
+	used := append(noted, own...)
+	evicted, err := v.placeIndex(ctx, kv, keys, saved, used, now, racing)
 	if err != nil {
+		v.restoreUsed(own)
 		if v.withdraw(ctx, kv, keys, revision, gen, len(parts)) {
-			_ = v.dropFromIndex(ctx, kv, page, revision, now)
+			_ = v.dropFromIndex(ctx, kv, page, revision)
 		}
 		return 0, err
+	}
+	if usedRevision > 0 {
+		_, _ = v.removeAt(ctx, kv, v.usedKey(), usedRevision)
 	}
 	// An eviction that fails leaves the evicted page's keys to the bucket's TTL (the named limits);
 	// the answer saved is kept and named, so the Save stands.
@@ -729,37 +1048,38 @@ func (v *listingValidator) withdraw(ctx context.Context, kv bus.KeyValue, keys p
 	return true
 }
 
-// dropFromIndex writes the index without page's entry where that entry names revision or an
-// earlier one, once withdraw deleted the page's first key at revision: the page's keys hold none of
-// those revisions, neither the answer withdrawn nor the one its Save replaced. It writes by
-// compare-and-set over the revision of the index it read, reading it again where another writer's
-// index write wins first, at most validatorIndexTries writes; it writes nothing where the index
-// names no such entry, as where a later Save of the page placed its own.
-func (v *listingValidator) dropFromIndex(ctx context.Context, kv bus.KeyValue, page, revision uint64, now time.Time) error {
-	for try := 1; ; try++ {
-		index, err := v.readParts(ctx, kv, v.indexKeys, "", validatorIndexParts, true)
+// dropFromIndex writes the index once, by compare-and-set over the revision of the index it read,
+// once withdraw deleted page's first key at revision: without page's entry where that entry names
+// revision or an earlier one, since the page's keys hold none of those revisions, neither the answer
+// withdrawn nor the one its Save replaced, and otherwise as it read it. It writes the index also
+// where it names no such entry, so that a Save that read the index before this write, and the
+// page's first key before the withdraw, loses its compare-and-set and reads the page again
+// (placeIndex). It makes no other attempt: a read or write that fails, or a write another writer's
+// overtakes, is logged, and the index may then name the page, whose keys are gone (the named
+// limits).
+func (v *listingValidator) dropFromIndex(ctx context.Context, kv bus.KeyValue, page, revision uint64) (err error) {
+	defer func() {
 		if err != nil {
-			return err
+			v.logger().Warn("listing validator: the index was not written after a page was withdrawn; it may name the page, whose keys are gone, until a Save of the page replaces the entry, an eviction drops it or 72 hours pass",
+				"key", v.pageKeys(page)(0, 0), "revision", revision, "error", err)
 		}
-		entries := decodeIndex(index.value)
-		at := slices.IndexFunc(entries, func(entry validatorEntry) bool { return entry.page == page })
-		if at < 0 || entries[at].revision > revision {
-			return nil
-		}
-		gen, err := newGeneration()
-		if err != nil {
-			return err
-		}
-		parts, err := splitParts("", encodeIndex(slices.Delete(entries, at, at+1)), validatorIndexParts, gen, now)
-		if err != nil {
-			return err
-		}
-		_, err = v.writeValue(ctx, kv, v.indexKeys, gen, parts, index.revision, index)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, githubapp.ErrDurableSaveStale) || try >= validatorIndexTries {
-			return err
-		}
+	}()
+	index, entries, err := v.readIndex(ctx, kv)
+	if err != nil {
+		return err
 	}
+	at := slices.IndexFunc(entries, func(entry validatorEntry) bool { return entry.page == page })
+	if at >= 0 && entries[at].revision <= revision {
+		entries = slices.Delete(entries, at, at+1)
+	}
+	gen, err := newGeneration()
+	if err != nil {
+		return err
+	}
+	parts, err := splitParts("", encodeIndex(entries), validatorIndexParts, gen)
+	if err != nil {
+		return err
+	}
+	_, err = v.writeValue(ctx, kv, v.indexKeys, gen, parts, index.revision, index)
+	return err
 }

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -41,11 +43,12 @@ type ConditionalReads struct {
 	synced map[string]uint64
 }
 
-// DurableRead keeps conditional reads' answers outside the process, each under its read's key, so
-// that a process started later sends each such read with the validator an earlier process kept,
-// where GitHub answers an unchanged resource with a 304, which does not count against the App's
-// rate limit. Load answers the value kept for key and its revision, and a nil value where none is
-// kept, with the revision of what the store holds under key in its place, 0 where it holds
+// DurableRead keeps conditional reads' answers outside the process, each under the key the client
+// names for the key memory keeps it under (durableKey: a digest, so the store holds no text of any
+// URL), so that a process started later sends each such read with the validator an earlier process
+// kept, where GitHub answers an unchanged resource with a 304, which does not count against the
+// App's rate limit. Load answers the value kept for key and its revision, and a nil value where
+// none is kept, with the revision of what the store holds under key in its place, 0 where it holds
 // nothing. Save keeps value for key in place of the value of revision last, the revision a Load or
 // Save of key last answered, 0 for none, and answers the revision written; where the store holds
 // another revision of key, as after another process's Save, it keeps that one and answers an error
@@ -71,49 +74,57 @@ const durableSynced = 64
 // keeps, a body of at most responseLimit and GitHub's headers, which hold a few KiB.
 const durableAnswerBytes = 2 * responseLimit
 
-// durableFlate marks a value packDurable packed: the encoded answer compressed with DEFLATE.
+// durableFlate marks a value packDurable packed: the length of the key memory keeps the answer
+// under, then the encoded answer compressed with DEFLATE.
 const durableFlate = 1
 
-// durableRedirected marks a value packDurable packed for a read GitHub redirected: the URL that
-// answered the read, then the encoded answer compressed with DEFLATE.
-const durableRedirected = 2
-
 // KeepDurably keeps the answer of the reads that ask for it (each page of the App webhook's
-// delivery listing, DeliveryPage) in store as well as in memory, under the read's key, compressed
-// (packDurable) so that any answer memory keeps can be kept there too: before such a read the
-// client loads the read's answer from store and takes it where memory holds none for the read or
-// store holds one saved since the client last loaded or saved it; after GitHub answers the read in
-// full with an ETag, the client saves that answer, over the revision it last loaded or saved. A
-// 304 saves nothing where the Load found an answer: the store keeps an answer GitHub keeps
-// confirming alive itself (redeliver.ListingValidator saves again an answer a Load finds past its
-// refresh age). A 304 to a read whose Load found none, as after the store's TTL removed an answer
-// memory still holds, saves the answer memory holds, so a process started later sends the read
-// with its validator as this one does. Each such read therefore costs at most one Load and one
-// Save.
+// delivery listing, DeliveryPage) in store as well as in memory, compressed (packDurable) so that
+// any answer memory keeps can be kept there too. It keeps each answer as memory keeps it, under the
+// key of the trip that GitHub answered: the read's own URL's, or, for a trip a redirect sent to
+// another URL, that URL's, whatever read the redirect came from, as main's memory kept each trip's
+// answer (conditionalRoundTrip; TestEachRedirectTargetKeepsItsOwnValidatorAcrossARestart). Before
+// each trip the client loads that trip's answer from store and takes it where memory holds none
+// for the trip or store holds one saved since the client last loaded or saved it; after GitHub
+// answers the trip in full with an ETag, the client saves that answer, over the revision it last
+// loaded or saved. A 304 that changes the headers a reader pages by (Link) saves the answer memory
+// then holds, so a process started later pages as this one does
+// (TestAChangedLinkOnA304IsKeptForALaterListener); any other 304 saves nothing where the Load
+// found an answer: the store keeps an answer GitHub keeps confirming alive itself
+// (redeliver.ListingValidator saves again an answer a Load finds past its refresh age). A 304 to a
+// trip whose Load found none, as after the store's TTL removed an answer memory still holds, saves
+// the answer memory holds, so a process started later sends the trip with its validator as this
+// one does. Each trip of such a read therefore costs at most one Load and one Save, and GitHub no
+// request main's read did not send.
 //
-// A Save made over a revision the store no longer holds, because another process saved the read
-// since, keeps nothing (ErrDurableSaveStale): the store keeps the other process's answer, which
-// that process's memory holds, and this client keeps its own answer in memory and logs the loss.
-// So an answer saved from an older read never replaces a newer one.
+// A Save made over a revision the store no longer holds, because another process saved the trip's
+// answer since, keeps nothing (ErrDurableSaveStale): the store keeps the other process's answer,
+// which that process's memory holds, and this client keeps its own answer in memory and logs the
+// loss. So an answer saved from an older read never replaces a newer one.
 //
-// The Load runs before the read's call starts and the Save once the call has ended (durableStep,
-// readListPage), each within its own DurableReadTimeout, and the call's round trip makes no store
-// step: so the call's RequestTimeout starts where the call of a read memory alone keeps starts its
-// own and all of it is GitHub's, as main's was, and no store step holds the call's App slot or
-// fails an answer the call read (TestASlowValidatorLoadLeavesTheReadItsWholeRequestTimeout). The
-// steps' time adds to the wall time of the sweep that reads the page, which sets no deadline on
-// its page reads (redeliver's listing), so it shortens no request's time to be answered.
+// The store keeps each answer under durableKey of its memory key, a digest, and the answer's value
+// holds the key's length alone, so the store holds no text of any URL, which for a redirect to
+// another origin may carry a signed token: main kept such a URL in memory alone
+// (TestTheStoreHoldsNoTextOfARedirectsURL).
 //
-// A read GitHub redirects within the call keeps the answer of the URL that answered it, as memory
-// keeps each trip's answer under the key of the trip's own URL, as main's did: the Save keeps it
-// under the read's key, naming that URL (durableRedirected), and the Load, before the call starts,
-// takes it in memory under that URL's key, so the redirected trip goes out with its validator, as
-// main's went with the one its memory kept
-// (TestARedirectedListingPageKeepsItsValidatorForALaterListener).
+// No store step takes any of the time GitHub has to answer the read's call, as main's call, which
+// made none, gave it all: the Load of the read's own URL runs before the call starts, and the
+// Saves once the call has ended (durableStep, readListPage), each within its own
+// DurableReadTimeout; the Load of a URL a redirect names runs between the call's trips, with the
+// call's deadline, which main's call kept for all of its trips, and the bound of its slot of the
+// App holds moved as late as the Load took (restCall.pause), so it neither shortens the trip's
+// time nor ends the call's hold of its slot early
+// (TestASlowValidatorLoadLeavesTheReadItsWholeRequestTimeout,
+// TestASlowLoadAtARedirectLeavesTheCallItsWholeRequestTimeout). The steps' time adds to the wall
+// time of the sweep that reads the page, which sets no deadline on its page reads (redeliver's
+// listing), so it shortens no request's time to be answered.
 //
-// Named limit: a Load or Save that fails, times out or finds a value it cannot read is logged and
-// leaves the read to memory alone. So a read whose answer was not kept sends no validator and is
-// answered in full, a 200 as a process started afresh gets, never a wrong answer.
+// Named limit: a failed validator load or save gives at most 1 charged full GET per page per
+// failed load, and per failed save at most 1 at a later load of that page plus, when its index
+// clean-up also fails, at most 1 for one page the stale entry displaces; on the listing's App JWT.
+// A Load or Save that fails or times out, and a Load that finds a value it cannot read, is logged
+// (here and in the store, redeliver.ListingValidator) and leaves the trip to memory alone, so such
+// a trip sends no validator and is answered in full, never wrongly.
 func (r *ConditionalReads) KeepDurably(store DurableRead) {
 	r.mu.Lock()
 	r.durable, r.synced = store, nil
@@ -155,20 +166,26 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	reads := c.conditional
 	accept := request.Header.Get("Accept")
 	key := conditionalKey(call.scope, accept, request.URL.String())
-	// The round trip makes no store step of its own, so none runs within the call's timeout: it
-	// takes the Load readListPage made before the call started and leaves the answer to save to
-	// readListPage once the call has ended (durableStep). Each trip of the call takes the step,
-	// also a trip to the URL a redirect names, which the request's scope and Accept go with: memory
-	// keeps that trip's answer under its own URL's key, as main's did, and the step saves it for
-	// the read, naming the URL. missed: the store answered and keeps no answer for this trip's URL.
+	// A durable read's trips each load and save their own key's answer, as memory keeps each trip's
+	// answer under its own URL's key, as main's did, a trip to the URL a redirect names included,
+	// which the request's scope and Accept go with (durableStep). No store step takes the call's
+	// time: readListPage loads the read's own key before the call starts and saves the answers the
+	// trips kept once it has ended; a trip to a key the step has not loaded, a redirect's, loads it
+	// here, with the call's end moved as late as the Load took (restCall.pause). missed: the store
+	// answered this trip's Load and keeps no answer it can read for the trip's key.
 	step, _ := request.Context().Value(durableStepKey{}).(*durableStep)
 	if step != nil && (step.scope != call.scope || step.accept != accept) {
 		step = nil
 	}
-	missed := step != nil && step.answered && step.kept != key
+	if step != nil && !step.loaded(key) {
+		began := time.Now()
+		step.loads[key] = reads.adoptDurable(call.caller, key)
+		request = call.pause(request, time.Since(began))
+	}
+	missed := step != nil && step.missed(key)
 	save := func(value []byte) {
 		if step != nil {
-			step.save, step.saveURL = value, request.URL.String()
+			step.keep(key, value)
 		}
 	}
 	sent := request
@@ -184,8 +201,8 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	switch {
 	case response.StatusCode == http.StatusNotModified && conditional && call.readErr == nil:
 		call.answer, call.replayed = nil, true
-		replayed, value := reads.replay(key, request, response, held)
-		if missed {
+		replayed, value, repaged := reads.replay(key, request, response, held)
+		if missed || repaged {
 			save(value)
 		}
 		c.readRESTAnswer(request, replayed, call)
@@ -203,31 +220,62 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 // durableStepKey carries a durable read's durableStep on the context of its call (readListPage).
 type durableStepKey struct{}
 
-// durableStep is what a durable read does with the client's DurableRead outside its REST call:
-// the load, made before the call starts, whose outcome the call's round trip takes in place of a
-// load of its own, and the answer the round trip leaves to be saved once the call has ended. So
-// neither store step shortens the call's timeout, which starts when the call does (rest.go), as
-// main's started with no store step before it, nor holds the call's slot of the App holds.
+// durableStep is what a durable read does with the client's DurableRead outside the time GitHub
+// has to answer its call: the Load of each key a trip of the call names, the read's own before the
+// call starts (loadDurable) and that of a URL a redirect names between the trips, with the call's
+// end moved as late as the Load took (conditionalRoundTrip, restCall.pause); and the answers the
+// trips keep, saved once the call has ended (saveDurableStep). A retry of the read, another call,
+// takes the same step. So no store step shortens the call's timeout, which starts when the call
+// does (rest.go) and covers all of its trips, as main's did with no store step in it, nor the hold
+// of the call's slot of the App holds. The round trips of a call, and the calls of a read, run one
+// at a time, so the step needs no lock.
 type durableStep struct {
-	// key is the read's key, under which the store keeps its answer: its scope, its accept and
-	// url, the URL the read was made for.
-	key, scope, accept, url string
-	// answered reports whether the Load answered, and kept is the key memory keeps the answer the
-	// store holds for the read under: the read's own, or that of the URL a redirect named, which
-	// answered it; "" where the store holds none it can read.
-	answered bool
-	kept     string
-	// save is the answer the call's last trip that kept one left to be saved, and saveURL the URL
-	// that answered it.
-	save    []byte
-	saveURL string
+	// scope and accept are the read's: a trip of the call with other ones takes no step.
+	scope, accept string
+	// loads holds, for each trip key the step loaded, what its Load found (adoptDurable).
+	loads map[string]durableLoad
+	// saves holds the answers the trips kept, at most one for each trip key, the last it kept, in
+	// the order first kept, to be saved once the call has ended.
+	saves []durableSave
+}
+
+// durableLoad is what a Load of a trip key found: answered where the store answered, and held
+// where it held an answer the client could read.
+type durableLoad struct {
+	answered, held bool
+}
+
+type durableSave struct {
+	key   string
+	value []byte
+}
+
+func (s *durableStep) loaded(key string) bool {
+	_, loaded := s.loads[key]
+	return loaded
+}
+
+// missed reports whether the store answered key's Load and holds no answer for key it can read.
+func (s *durableStep) missed(key string) bool {
+	load := s.loads[key]
+	return load.answered && !load.held
+}
+
+// keep leaves value, the answer a trip of key kept, to be saved once the call has ended, in place
+// of any answer an earlier trip of key left.
+func (s *durableStep) keep(key string, value []byte) {
+	if at := slices.IndexFunc(s.saves, func(save durableSave) bool { return save.key == key }); at >= 0 {
+		s.saves[at].value = value
+		return
+	}
+	s.saves = append(s.saves, durableSave{key: key, value: value})
 }
 
 // loadDurable loads, before the read of target starts, the answer the client's DurableRead keeps
 // for it (adoptDurable), within its own DurableReadTimeout, and answers ctx carrying the read's
-// step for its round trip. It answers ctx as it is, and no step, where the client keeps no store,
-// the round trip reads target unconditionally or ctx has ended, so the call sends nothing. The
-// step's key is the round trip's: the request newRESTRequest builds for target, with
+// step for its round trips. It answers ctx as it is, and no step, where the client keeps no
+// store, the round trip reads target unconditionally or ctx has ended, so the call sends nothing.
+// The key it loads is the round trip's: that of the request newRESTRequest builds for target, with
 // options.accept or mediaTypeJSON.
 func (c *Client) loadDurable(ctx context.Context, target string, options restOptions) (context.Context, *durableStep) {
 	if c.conditional == nil || c.conditional.durableStore() == nil || options.scope == "" || options.etag != "" || ctx.Err() != nil {
@@ -244,26 +292,23 @@ func (c *Client) loadDurable(ctx context.Context, target string, options restOpt
 	if accept == "" {
 		accept = mediaTypeJSON
 	}
-	url := request.URL.String()
-	step := &durableStep{key: conditionalKey(options.scope, accept, url), scope: options.scope, accept: accept, url: url}
-	step.kept, step.answered = c.conditional.adoptDurable(ctx, step.key)
+	key := conditionalKey(options.scope, accept, request.URL.String())
+	step := &durableStep{scope: options.scope, accept: accept, loads: map[string]durableLoad{}}
+	step.loads[key] = c.conditional.adoptDurable(ctx, key)
 	return context.WithValue(ctx, durableStepKey{}, step), step
 }
 
-// saveDurableStep saves the answer step's round trip left, once the read's call has ended: within
+// saveDurableStep saves the answers step's trips kept, once the read's call has ended: each within
 // its own DurableReadTimeout, with no deadline of the call's, and logged where it fails, so the
-// answer the call read stands whatever the save does. An answer another URL than the read's gave,
-// after a redirect, is saved naming that URL.
+// answer the call read stands whatever the saves do.
 func (c *Client) saveDurableStep(ctx context.Context, step *durableStep) {
-	if step == nil || step.save == nil {
+	if step == nil {
 		return
 	}
-	redirected := ""
-	if step.saveURL != step.url {
-		redirected = step.saveURL
+	for _, save := range step.saves {
+		c.conditional.saveDurable(ctx, save.key, save.value)
 	}
-	c.conditional.saveDurable(ctx, step.key, redirected, step.save)
-	step.save = nil
+	step.saves = nil
 }
 
 func (r *ConditionalReads) durableStore() DurableRead {
@@ -272,74 +317,62 @@ func (r *ConditionalReads) durableStore() DurableRead {
 	return r.durable
 }
 
-// adoptDurable loads the answer the client's DurableRead keeps for the read key and takes it in
-// memory, under the key of the URL that answered the read: key itself, or, for a read GitHub
-// redirected, key's scope and Accept with the URL the value names (redirectedKey), as memory keeps
-// each trip's answer under its own URL's key. It takes it where memory holds none under that key or
-// the store holds one saved since the client last loaded or saved the read. It answers that key
-// and true where the store answered with an answer it can read; "" and true where the store
-// answered with none it can read, and then it remembers the revision the store holds of key in
-// its place (noteMissed), so that a Save of the read is made over that revision; and "" and false
-// where the store did not answer.
-func (r *ConditionalReads) adoptDurable(ctx context.Context, key string) (kept string, answered bool) {
+// adoptDurable loads the answer the client's DurableRead keeps for the trip key key, under
+// durableKey(key), and takes it in memory under key where memory holds none for key or the store
+// holds one saved since the client last loaded or saved key, with the capacity main's encodeAnswer
+// gave it, so memory charges it as main's did. It answers what the Load found. A Load that fails,
+// and a value the store holds that the client cannot read, is logged; for the latter it remembers
+// the revision the store holds of the key in its place (noteMissed), so that a Save of key is made
+// over that revision.
+func (r *ConditionalReads) adoptDurable(ctx context.Context, key string) durableLoad {
 	store := r.durableStore()
 	if store == nil {
-		return "", false
+		return durableLoad{}
 	}
+	stored := durableKey(key)
 	loadCtx, cancel := context.WithTimeout(ctx, DurableReadTimeout)
-	value, revision, err := store.Load(loadCtx, key)
+	value, revision, err := store.Load(loadCtx, stored)
 	cancel()
 	if err != nil {
-		slog.Warn("github conditional reads: the kept answer of a durable read was not loaded; the read uses the answer this process kept", "error", err)
-		return "", false
+		slog.Warn("github conditional reads: the kept answer of a durable read was not loaded; the read uses the answer this process kept",
+			"key", stored, "error", err)
+		return durableLoad{}
 	}
-	url, encoded, ok := unpackDurable(value)
+	keyBytes, encoded, ok := unpackDurable(value)
 	if ok {
 		_, ok = decodeAnswer(encoded)
 	}
-	held := key
-	if ok && url != "" {
-		held = redirectedKey(key, url)
-		ok = held != ""
+	if ok && keyBytes != len(key) {
+		ok = false
+	}
+	if !ok && value != nil {
+		slog.Warn("github conditional reads: the kept answer of a durable read could not be read; the read uses the answer this process kept",
+			"key", stored, "bytes", len(value))
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.durable != store {
-		return "", false
+		return durableLoad{}
 	}
 	if !ok {
 		r.noteMissed(key, revision)
-		return "", true
+		return durableLoad{answered: true}
 	}
 	synced := r.synced[key]
-	if _, inMemory := r.kept.Get(held); inMemory && revision <= synced {
-		return held, true
+	if _, inMemory := r.kept.Get(key); inMemory && revision <= synced || revision < synced {
+		return durableLoad{answered: true, held: true}
 	}
-	if revision < synced {
-		return held, true
-	}
-	r.kept.Replace(held, encoded, conditionalEntrySize(held, encoded))
+	encoded = append(slices.Grow([]byte(nil), len(encoded)), encoded...)
+	r.kept.Replace(key, encoded, conditionalEntrySize(key, encoded))
 	r.noteSynced(key, revision)
-	return held, true
+	return durableLoad{answered: true, held: true}
 }
 
-// redirectedKey answers the key memory keeps the answer of a trip of the read of key under, where
-// a redirect sent the trip to url: key's scope and Accept with url; "" where key names no URL or
-// url cannot be one.
-func redirectedKey(key, url string) string {
-	at := strings.LastIndexByte(key, 0)
-	if at < 0 || url == "" || strings.IndexByte(url, 0) >= 0 {
-		return ""
-	}
-	return key[:at+1] + url
-}
-
-// saveDurable saves the answer value, encoded as memory keeps it, for key in the client's
-// DurableRead, packed by packDurable with url, the URL that answered the read where a redirect
-// named one, "" for the read's own, over the revision the client last loaded or saved for key
-// (synced). A Save another process's Save of the read overtook keeps nothing and is logged; memory
-// keeps value.
-func (r *ConditionalReads) saveDurable(ctx context.Context, key, url string, value []byte) {
+// saveDurable saves the answer value, encoded as memory keeps it under the trip key key, in the
+// client's DurableRead under durableKey(key), packed by packDurable, over the revision the client
+// last loaded or saved for key (synced). A Save another process's Save of key overtook keeps
+// nothing and is logged; memory keeps value.
+func (r *ConditionalReads) saveDurable(ctx context.Context, key string, value []byte) {
 	store := r.durableStore()
 	if store == nil {
 		return
@@ -347,15 +380,18 @@ func (r *ConditionalReads) saveDurable(ctx context.Context, key, url string, val
 	r.mu.Lock()
 	last := r.synced[key]
 	r.mu.Unlock()
+	stored := durableKey(key)
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DurableReadTimeout)
-	revision, err := store.Save(saveCtx, key, packDurable(url, value), last)
+	revision, err := store.Save(saveCtx, stored, packDurable(key, value), last)
 	cancel()
 	if errors.Is(err, ErrDurableSaveStale) {
-		slog.Info("github conditional reads: the answer of a durable read was not kept outside this process: another process kept a later answer for the read, which a process started later sends the read with", "error", err)
+		slog.Info("github conditional reads: the answer of a durable read was not kept outside this process: another process kept a later answer for the read, which a process started later sends the read with",
+			"key", stored, "error", err)
 		return
 	}
 	if err != nil {
-		slog.Warn("github conditional reads: the answer of a durable read was not kept outside this process; a process started later sends the read unconditional", "error", err)
+		slog.Warn("github conditional reads: the answer of a durable read was not kept outside this process; a process started later sends the read unconditional",
+			"key", stored, "error", err)
 		return
 	}
 	r.mu.Lock()
@@ -396,17 +432,13 @@ func (r *ConditionalReads) noteSynced(key string, revision uint64) {
 	}
 }
 
-// packDurable compresses an encoded answer for a DurableRead: a delivery page's JSON shrinks to a
-// small part of its size, and an answer as large as memory keeps, responseLimit, stays within what
-// the store keeps. url, where not "", is the URL a redirect named that answered the read
-// (durableRedirected); "" packs the read's own answer (durableFlate).
-func packDurable(url string, value []byte) []byte {
+// packDurable compresses an encoded answer for a DurableRead, after the length of key, the key
+// memory keeps the answer under, which the answer's charge needs (DurableCharge) and of which the
+// store keeps no text: a delivery page's JSON shrinks to a small part of its size, and an answer
+// as large as memory keeps, responseLimit, stays within what the store keeps.
+func packDurable(key string, value []byte) []byte {
 	var packed bytes.Buffer
-	if url == "" {
-		packed.WriteByte(durableFlate)
-	} else {
-		packed.Write(appendString([]byte{durableRedirected}, url))
-	}
+	packed.Write(binary.AppendUvarint([]byte{durableFlate}, uint64(len(key))))
 	writer, err := flate.NewWriter(&packed, flate.BestSpeed)
 	if err != nil {
 		return nil
@@ -416,48 +448,114 @@ func packDurable(url string, value []byte) []byte {
 	return packed.Bytes()
 }
 
-// unpackDurable answers the URL and the encoded answer packDurable packed into value, and false
-// for a value it did not pack or one that unpacks past durableAnswerBytes.
-func unpackDurable(value []byte) (url string, encoded []byte, ok bool) {
-	if len(value) == 0 {
-		return "", nil, false
+// unpackDurable answers the length of the memory key and the encoded answer packDurable packed into
+// value, and false for a value it did not pack, one whose key length is 0 or past
+// durableAnswerBytes, which no key reaches, or one that unpacks past durableAnswerBytes.
+func unpackDurable(value []byte) (keyBytes int, encoded []byte, ok bool) {
+	if len(value) == 0 || value[0] != durableFlate {
+		return 0, nil, false
 	}
-	rest := value[1:]
-	switch value[0] {
-	case durableFlate:
-	case durableRedirected:
-		if url, rest, ok = cutString(rest); !ok || url == "" {
-			return "", nil, false
-		}
-	default:
-		return "", nil, false
+	length, read := binary.Uvarint(value[1:])
+	if read <= 0 || length == 0 || length > durableAnswerBytes {
+		return 0, nil, false
 	}
-	reader := flate.NewReader(bytes.NewReader(rest))
+	reader := flate.NewReader(bytes.NewReader(value[1+read:]))
 	defer reader.Close()
 	encoded, err := io.ReadAll(io.LimitReader(reader, durableAnswerBytes+1))
 	if err != nil || len(encoded) > durableAnswerBytes {
-		return "", nil, false
+		return 0, nil, false
 	}
-	return url, encoded, true
+	return int(length), encoded, true
 }
 
-// DurableCharge answers what main's conditional reads charged the answer value holds, as the client
-// saves it for the read key read (packDurable), and false for a value packDurable did not pack:
-// the length of the encoded answer, of the key memory keeps it under, read or, for a read GitHub
-// redirected, that of the URL that answered (redirectedKey), and conditionalEntryBytes
-// (conditionalEntrySize, which charged the encoded answer's capacity, at least its length).
-func DurableCharge(read string, value []byte) (int64, bool) {
-	url, encoded, ok := unpackDurable(value)
+// durableKey is the key the store keeps the answer memory keeps under key: "sha256:" and the hex
+// SHA-256 digest of key. So the store holds no text of key's URL, which, for a redirect to another
+// origin, may carry a signed token; main kept such a URL in memory alone.
+func durableKey(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// DurableCharge answers exactly what main's conditional reads charged the answer value holds, as
+// the client saves it (packDurable): conditionalEntrySize of the answer under the key memory keeps
+// it under, which is the capacity main's encodeAnswer gave the encoded answer (slices.Grow of its
+// length, which an encoded answer's appends fill exactly), the key's length and
+// conditionalEntryBytes; false for a value packDurable did not pack. The store's key, the first
+// argument, does not change it.
+func DurableCharge(_ string, value []byte) (int64, bool) {
+	keyBytes, encoded, ok := unpackDurable(value)
 	if !ok {
 		return 0, false
 	}
-	key := read
-	if url != "" {
-		if key = redirectedKey(read, url); key == "" {
-			return 0, false
+	return int64(cap(slices.Grow([]byte(nil), len(encoded)))) + int64(keyBytes) + conditionalEntryBytes, true
+}
+
+// DurableAnswer answers the headers and the body of the answer value holds, as the client saves it
+// (packDurable), and false where it holds none the client can read.
+func DurableAnswer(value []byte) (http.Header, []byte, bool) {
+	_, encoded, ok := unpackDurable(value)
+	if !ok {
+		return nil, nil, false
+	}
+	answer, ok := decodeAnswer(encoded)
+	if !ok {
+		return nil, nil, false
+	}
+	return answer.header, answer.body, true
+}
+
+// pause moves the call's end spent later: its deadline, which covers all of its trips, and the
+// bound of its slot of the App holds (appSlot.pause). spent is the time a store step between two
+// of its trips took (a durable read's Load of the key a redirect names, conditionalRoundTrip),
+// which so takes none of the time GitHub has to answer the call, as main's call, which made no
+// store step, gave it. It answers request, the trip's, on the moved deadline, with the trip's
+// values, and keeps the moved deadline for the call's later trips (call.bounded). Each moved
+// context is a deadline of its own over the values of the one it moves (context.WithoutCancel), so
+// the earlier deadline no longer ends it; the caller still does (call.caller), and the call's
+// close (call.cancel). A call with no deadline yet, or none at all, moves nothing.
+func (call *restCall) pause(request *http.Request, spent time.Duration) *http.Request {
+	if spent <= 0 || call.bounded == nil {
+		return request
+	}
+	end, bounded := call.bounded.Deadline()
+	if !bounded {
+		return request
+	}
+	end = end.Add(spent)
+	later, endLater := context.WithDeadline(context.WithoutCancel(call.bounded), end)
+	trip, endTrip := context.WithDeadline(context.WithoutCancel(request.Context()), end)
+	stop := context.AfterFunc(call.caller, func() {
+		endTrip()
+		endLater()
+	})
+	previous := call.cancel
+	call.bounded = later
+	call.cancel = func() {
+		stop()
+		endTrip()
+		endLater()
+		if previous != nil {
+			previous()
 		}
 	}
-	return int64(len(encoded)) + int64(len(key)) + conditionalEntryBytes, true
+	call.slot.pause(spent)
+	return request.WithContext(trip)
+}
+
+// pause moves the slot's bound spent later, as its call's end moves (restCall.pause), so the call
+// keeps its slot until its moved deadline and the record of GitHub's answer; a slot its bound or
+// its call's close freed stays freed.
+func (s *appSlot) pause(spent time.Duration) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.freed || s.timer == nil {
+		return
+	}
+	s.expiry = s.expiry.Add(spent)
+	s.timer.Reset(time.Until(s.expiry))
 }
 
 func conditionalKey(scope, accept, url string) string {
@@ -488,13 +586,15 @@ func (r *ConditionalReads) held(key string) (keptAnswer, bool) {
 
 // replay answers the 304 notModified to the read of key with held, the answer memory keeps, and
 // updates memory with the headers and validator the 304 carries where its ETag selects held. It
-// also answers the encoded answer it kept: held's, or held's with the 304's headers.
-func (r *ConditionalReads) replay(key string, request *http.Request, notModified *http.Response, held keptAnswer) (*http.Response, []byte) {
+// also answers the encoded answer it kept, held's, or held's with the 304's headers, and repaged:
+// whether it updated memory with a Link header other than held's, the header the listing's reader
+// pages by (DeliveryPage), which a durable read saves (conditionalRoundTrip).
+func (r *ConditionalReads) replay(key string, request *http.Request, notModified *http.Response, held keptAnswer) (*http.Response, []byte, bool) {
 	_, _ = io.Copy(io.Discard, notModified.Body)
 	_ = notModified.Body.Close()
 	etag := notModified.Header.Get("ETag")
 	persist := etagMatchesHeld(held.etag, etag)
-	changed := false
+	changed, repaged := false, false
 	for name, values := range notModified.Header {
 		if name == "Content-Length" || held.uncompressed && (name == "Content-Encoding" || name == "Content-Range") {
 			continue
@@ -502,6 +602,7 @@ func (r *ConditionalReads) replay(key string, request *http.Request, notModified
 		if previous, exists := held.header[name]; !exists || !slices.Equal(previous, values) {
 			held.header[name] = values
 			changed = true
+			repaged = repaged || name == "Link"
 		}
 	}
 	if persist {
@@ -533,7 +634,7 @@ func (r *ConditionalReads) replay(key string, request *http.Request, notModified
 		ContentLength: int64(len(body)),
 		Request:       request,
 		Uncompressed:  held.uncompressed,
-	}, kept
+	}, kept, persist && repaged
 }
 
 func etagMatchesHeld(held, incoming string) bool {

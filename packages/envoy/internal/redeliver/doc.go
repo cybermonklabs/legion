@@ -213,33 +213,52 @@
 //     the sweeper that holds it, and until, when it lapses on that sweeper's clock, which a holder
 //     that stops sets to its own now (releaseLease). Only a sweeper with a Holder reads or writes
 //     it, by compare-and-set over the revision it read from the stream's leader.
-//   - validator (validatorKey), validator.index.<gen>.<part> and validator.<page>[.<gen>.<part>]:
-//     the answers GitHub gave the pages of the delivery listing a sweep read, with their ETags and
-//     headers, so a listener started later sends each such page with the kept ETag and GitHub
-//     answers an unchanged page with a 304, which does not count against the App's rate limit
-//     (ListingValidator, githubapp.ConditionalReads.KeepDurably). validator.<page>, where page is
-//     the hex of the first 8 bytes of the SHA-256 of the key the client's conditional reads keep
-//     the answer under, holds that key, the count of its keys, the generation of its later keys
-//     (8 random bytes each Save draws), the time of the Save, the SHA-256 of the packed answer and
-//     the answer's first validatorPartBytes; validator.<page>.<gen>.<part> holds each later share,
-//     up to validatorParts in all. validator is the index, binary: a version byte, 4, then for each
-//     page, most recently used first, its 8-byte ID, its charge, what main's conditional reads
-//     charged its answer (githubapp.DurableCharge), the revision of its first key and the minute of
-//     its last Save, at most validatorPages pages and validatorBytes charged; past validatorPages a
-//     Save evicts the least recently used page that charges at most validatorBytes/validatorPages, a
-//     partly filled last page. validator.index.<gen>.<part> holds each later share of it. A page
-//     GitHub redirected holds the answer of the URL that answered it, naming that URL. The listener
-//     writes validator.<page> by compare-and-set over the revision it last read, so an answer saved
-//     from an older read never replaces a newer one, and only once that write won writes validator,
-//     by compare-and-set, naming the page at the revision its write answered, or a later Save's
-//     entry of the page the index names already; where that index write fails it deletes the
-//     page's keys and writes validator without the page. It deletes an evicted page's keys only
-//     where its first key is still at the revision the index named. It reads a page's keys before
-//     each page; after each full answer that carries an ETag, and after a 304 for a page the bucket
-//     holds no answer for, it reads the page's first key, writes the page's keys, reads and writes
-//     the index and deletes the keys of the pages it evicts: for pages of one key, 1 read a page and
-//     2 reads and 2 writes for each page it saves. Dispatch and the operator's command neither read
-//     nor write them.
+//   - validator (validatorKey), validator.index.<gen>.<part>, validator.used and
+//     validator.<page>[.<gen>.<part>]: the answers GitHub gave the pages of the delivery listing a
+//     sweep read, with their ETags and headers, so a listener started later sends each such page
+//     with the kept ETag and GitHub answers an unchanged page with a 304, which does not count
+//     against the App's rate limit (ListingValidator, githubapp.ConditionalReads.KeepDurably).
+//     validator.<page>, where page is the hex of the first 8 bytes of the SHA-256 of the key the
+//     client names the answer by ("sha256:" and the hex SHA-256 of the key its memory keeps the
+//     answer under, githubapp's durableKey, one for each URL that answered a trip, so a page GitHub
+//     redirected keeps the answer of each hop as a page of its own, and no key or value holds the
+//     text of any URL), holds that key, the count of its keys, the generation of its later keys (8
+//     random bytes each Save draws), the SHA-256 of the packed answer and the answer's first
+//     validatorPartBytes; validator.<page>.<gen>.<part> holds each later share, up to
+//     validatorParts in all. The age of a kept answer runs from the time the NATS server stored
+//     validator.<page>, on the server's clock, which runs the bucket's TTL. validator is the index,
+//     binary: a version byte, 5, then for each page, most recently used first, its 8-byte ID, its
+//     charge, what main's conditional reads charged its answer (githubapp.DurableCharge), the
+//     revision of its first key, the minute of its last Save and a byte that is 1 where the page is
+//     evictable: its answer names no next page, the listing's last page, or holds fewer than 100
+//     deliveries, a partly filled page, or holds no answer the client packed; at most
+//     validatorPages pages and validatorBytes charged. Past validatorBytes a Save evicts the pages
+//     used least recently, as main's byte LRU did; past validatorPages it evicts the evictable page
+//     used least recently, or, where none is evictable, the page used least recently.
+//     validator.index.<gen>.<part> holds each later share of the index. validator.used holds a
+//     version byte, 1, then the 8-byte IDs of the pages loaded since the last Save, oldest first, at
+//     most validatorUsedPages: a listener writes it, by compare-and-set, at most once every
+//     validatorUsedEvery, 10 seconds, while its Loads find answers, and a Save puts those pages
+//     first in the index and then deletes it by compare-and-set, so a page read before a restart
+//     keeps its place. The listener writes validator.<page> by compare-and-set over the revision it
+//     last read, so an answer saved from an older read never replaces a newer one, and only once
+//     that write won writes validator, by compare-and-set, naming the page at the revision its
+//     write answered, and only while validator.<page>, which it reads after each read of the index,
+//     is still at that revision; where that index write fails it deletes the page's keys and writes
+//     validator once, without the page where it names the page at that revision or an earlier
+//     one, and as it read it otherwise, so a Save that read the index before loses its
+//     compare-and-set and reads the page again. It deletes an evicted page's keys only where its
+//     first key is still at the revision the index named. It reads a page's keys before each page,
+//     and those of a URL a redirect names between the trips of the page's request, with the
+//     request's end moved as late as that read took, and, where the answer is an hour old or more,
+//     saves it again; after each full answer that carries an ETag, after a 304 that changes the
+//     Link GitHub pages by, and after a 304 for a page the bucket holds no answer for, it reads the
+//     page's first key, writes the page's keys, reads validator.used, reads the index and the
+//     page's first key, writes the index, deletes validator.used where it named pages and deletes
+//     the keys of the pages it evicts: for pages of one key, 1 read a page, and 1 more for each URL
+//     a redirect names, and 4 reads and 2 writes for each page it saves, a refresh 3 reads and 2
+//     writes, and at most 1 read and 1 write of validator.used per 10 seconds of Loads that find
+//     answers. Dispatch and the operator's command neither read nor write them.
 //   - counted.<batch>: a report of the sweep's GitHub calls Dispatch claimed, then counted, on its
 //     GitHub rate counter (bus.DispatchRedeliveryRequest.Batch). Before it counts the report, an
 //     attempt of Dispatch's creates the key holding "claimed <token> <ms>", its own token and the

@@ -5,10 +5,12 @@ import (
 	"compress/flate"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -472,15 +474,16 @@ func TestAPageWhoseFirstKeysWriteLostItsReplyLoadsWholeOrNotAtAll(t *testing.T) 
 }
 
 // The index names each page at the revision the bucket keeps of it: a Save places its page in the
-// index only once its write of the page won, at the revision the write answered, and keeps an
-// entry of the page at a later revision, a later Save's, that the index it reads names already
-// (ListingValidator). Here the first listener saves E1, and between its read of the index and its
-// write, the second listener saves E2 over E1, index and all; the first listener's index write then
-// loses, and it places E1 in the index it reads again. The index must name the page at E2's
-// revision, which the bucket keeps, and the page must load E2. Fails with the control that places
-// a Save's page over a later Save's entry (controls/round4/validator-index-over-a-later-save.patch):
-// the index names E1's revision, gone, so an eviction of the page would leave E2's keys, which no
-// entry then names.
+// index only once its write of the page won, at the revision the write answered, and only while
+// the page's first key is still at that revision, which it reads after each read of the index and
+// before each write of it (ListingValidator). Here the first listener saves E1, and between its
+// read of the index and its write, the second listener saves E2 over E1, index and all; the first
+// listener's index write then loses, and it reads the index and the page again. Its Save must
+// answer an error that wraps githubapp.ErrDurableSaveStale, the index must name the page at E2's
+// revision, which the bucket keeps, and the page must load E2. Fails with the control that places a
+// Save's page without reading its first key again
+// (controls/round4/validator-index-over-a-later-save.patch): the index names E1's revision, gone,
+// so an eviction of the page would leave E2's keys, which no entry then names.
 func TestAnIndexWriteOvertakenByALaterSaveOfItsPageNamesTheLaterSave(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -490,27 +493,27 @@ func TestAnIndexWriteOvertakenByALaterSaveOfItsPageNamesTheLaterSave(t *testing.
 	second := ListingValidator(open, "")
 	read := "app\x00application/vnd.github+json\x00https://api.github.com/app/hook/deliveries?per_page=100"
 	head := first.pageKeys(readID(read))(0, 0)
-	raced := false
-	saved, err := first.save(ctx, read, []byte("E1"), 0, nil, func() {
-		raced = true
+	var e1 uint64
+	_, err := first.save(ctx, read, []byte("E1"), 0, nil, func() {
 		entry, err := raw.Get(head)
 		if err != nil {
 			t.Errorf("read E1's first key: %v", err)
 			return
 		}
-		if _, err := second.Save(ctx, read, []byte("E2"), entry.Revision()); err != nil {
+		e1 = entry.Revision()
+		if _, err := second.Save(ctx, read, []byte("E2"), e1); err != nil {
 			t.Errorf("the second listener's Save of E2 over E1: %v", err)
 		}
 	})
-	if err != nil {
-		t.Fatalf("the first listener's Save of E1: %v", err)
-	}
-	if !raced {
+	if e1 == 0 {
 		t.Fatalf("UNKNOWN: the second listener's Save did not run between the first's read of the index and its write")
 	}
+	if !errors.Is(err, githubapp.ErrDurableSaveStale) {
+		t.Errorf("the first listener's Save of E1, replaced by E2 before its index write, answered %v, want an error that wraps %q", err, githubapp.ErrDurableSaveStale)
+	}
 	live, err := raw.Get(head)
-	if err != nil || live.Revision() <= saved {
-		t.Fatalf("UNKNOWN: the page's first key is at %v (%v), want a revision past E1's, %d: E2 was not saved after E1", live, err, saved)
+	if err != nil || live.Revision() <= e1 {
+		t.Fatalf("UNKNOWN: the page's first key is at %v (%v), want a revision past E1's, %d: E2 was not saved after E1", live, err, e1)
 	}
 	if named := indexEntry(t, first, read); named.revision != live.Revision() {
 		t.Errorf("the index names the page at revision %d, want %d, E2's, which the bucket keeps", named.revision, live.Revision())
@@ -696,15 +699,16 @@ func TestASlowValidatorLoadLeavesTheReadItsWholeRequestTimeout(t *testing.T) {
 }
 
 // D2 at the page ceiling, validatorPages's named limit: past validatorPages kept pages the count
-// evicts the partly filled page used least recently even where main's byte LRU, which charged each
-// page its answer, its key and conditionalEntryBytes, 256, would still have held it, so that page's
-// next read, on the listing's App JWT, is a full GET, 1 request and 1 charged, where main's was a
-// 304, 1 request and 0 charged. Here the ceiling is lowered to 4 pages through the validator's
-// maxPages, which ListingValidator sets to validatorPages, so that the store fills in 4 Saves, not
-// 65,536; the bytes stay validatorBytes, so each of these pages is within the share of a page,
-// validatorBytes/4, that the count may evict. A listener reads an earlier sweep's last page,
-// partly filled (37 attempts), then 3 full pages (100 attempts each), which fills the store to the
-// ceiling, then one more full page, whose Save evicts the last page, used least recently. Main's
+// evicts the evictable page used least recently, here the listing's last page, partly filled,
+// even where main's byte LRU, which charged each page its answer, its key and
+// conditionalEntryBytes, 256, would still have held it, so that page's next read, on the listing's
+// App JWT, is a full GET, 1 request and 1 charged, where main's was a 304, 1 request and 0
+// charged. Here the ceiling is lowered to 4 pages through the validator's maxPages, which
+// ListingValidator sets to validatorPages, so that the store fills in 4 Saves, not 65,536; the
+// bytes stay validatorBytes. A listener reads an earlier sweep's last page, partly filled (37
+// attempts, no next page), then 3 full pages (100 attempts each, each naming a next page), which
+// fills the store to the ceiling, then one more full page, whose Save evicts the last page, used
+// least recently. The index must mark the last page evictable and each full page not. Main's
 // charge of the 5 pages must be within 64 MiB, the least main's conditional reads kept (main's
 // githubapp.conditionalReadsBound), so main's cache would still have held the last page and
 // answered its next read with a 304. A listener started later, whose memory holds nothing, must
@@ -721,8 +725,9 @@ func TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull(t *testing.T) 
 	state, _ := validatorBucket(t)
 	open := func(context.Context) (bus.KeyValue, error) { return state, nil }
 	_, pemText := githubtest.Key(t)
-	github := newPagedListing(t, servedPage{"last", 37}, servedPage{"full-1", 100}, servedPage{"full-2", 100},
-		servedPage{"full-3", 100}, servedPage{"full-4", 100})
+	github := newPagedListing(t, servedPage{cursor: "last", attempts: 37}, servedPage{cursor: "full-1", attempts: 100, next: "full-2"},
+		servedPage{cursor: "full-2", attempts: 100, next: "full-3"}, servedPage{cursor: "full-3", attempts: 100, next: "full-4"},
+		servedPage{cursor: "full-4", attempts: 100, next: "full-5"})
 	store := ListingValidator(open, "").(*listingValidator)
 	store.maxPages = ceiling
 	saves := &savedAnswers{DurableRead: store}
@@ -737,8 +742,17 @@ func TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull(t *testing.T) 
 	for _, cursor := range filled {
 		read(first, cursor)
 	}
-	if got := len(indexEntries(t, store)); got != ceiling {
-		t.Fatalf("UNKNOWN: after %d pages the index names %d, want the ceiling, %d", len(filled), got, ceiling)
+	filledEntries := indexEntries(t, store)
+	if len(filledEntries) != ceiling || len(saves.all()) != len(filled) {
+		t.Fatalf("UNKNOWN: after %d pages the index names %d and the listener kept %d answers, want the ceiling, %d, of each",
+			len(filled), len(filledEntries), len(saves.all()), ceiling)
+	}
+	lastRead := readID(saves.all()[0].key)
+	for _, entry := range filledEntries {
+		if last := entry.page == lastRead; entry.evictable != last {
+			t.Errorf("the index marks a page (the last page: %t) evictable: %t, want the last page alone evictable, which names no next page and holds 37 of 100 attempts",
+				last, entry.evictable)
+		}
 	}
 	read(first, "full-4")
 	saved := saves.all()
@@ -747,8 +761,8 @@ func TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull(t *testing.T) 
 	}
 
 	// The cause is the count, not the listener's byte bound: the index names the ceiling's count of
-	// pages, the last page not among them, while the 5 pages charge the listener, as main charged
-	// them, within maxBytes.
+	// pages, the last page not among them, each full page marked not evictable, while the 5 pages
+	// charge the listener, as main charged them, within maxBytes.
 	entries := indexEntries(t, store)
 	lastPage := readID(saved[0].key)
 	evicted := !slices.ContainsFunc(entries, func(entry validatorEntry) bool { return entry.page == lastPage })
@@ -756,9 +770,14 @@ func TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull(t *testing.T) 
 		t.Errorf("after the fifth page the index names %d pages (the last page evicted: %t), want the ceiling, %d, without the last page",
 			len(entries), evicted, ceiling)
 	}
+	for _, entry := range entries {
+		if entry.evictable {
+			t.Errorf("the index marks a full page that names a next page evictable: %+v", entry)
+		}
+	}
 	var listenerCharged int64
 	for _, answer := range saved {
-		listenerCharged += mainCharge(t, answer.key, answer.value)
+		listenerCharged += mainCharge(t, answer.value)
 	}
 	if listenerCharged > store.maxBytes {
 		t.Fatalf("UNKNOWN: the 5 pages charge the listener %d bytes, past its maxBytes, %d: its byte bound, not its count, could evict the last page",
@@ -769,14 +788,8 @@ func TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull(t *testing.T) 
 	var mainCharged int64
 	charges := make([]int64, len(saved))
 	for i, answer := range saved {
-		charges[i] = mainCharge(t, answer.key, answer.value)
+		charges[i] = mainCharge(t, answer.value)
 		mainCharged += charges[i]
-	}
-	for i, charge := range charges[1:] {
-		if charge <= charges[0] || int64(validatorPages)*charge <= validatorBytes {
-			t.Fatalf("UNKNOWN: full page %d charges main %d bytes, want more than the last page's %d and more than validatorBytes/validatorPages, %d: the test's pages are not full",
-				i+1, charge, charges[0], validatorBytes/validatorPages)
-		}
 	}
 	if mainCharged > mainReadsFloor {
 		t.Fatalf("main charged the %d pages %d bytes in all (the last page %d), past the %d its conditional reads kept at least: main's cache too could have evicted the last page",
@@ -811,33 +824,31 @@ func TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull(t *testing.T) 
 	}
 }
 
-// The count of pages evicts a partly filled last page before a full page used less recently, so
-// it never evicts a full page main's cache would still have held (validatorPages's named limit).
-// Here the ceiling is lowered to 4 pages and the bytes to 4 times validatorBytes/validatorPages,
-// 16 KiB, the share of a page the count may evict at validatorPages and validatorBytes. A listener
-// reads a full page (100 attempts), then partly filled last pages of 3 other listings (10 attempts
-// each), which fills the store to the ceiling, then a fourth partly filled page, whose Save takes
-// the fifth place of four, with the full page used least recently. Each partly filled page must
-// charge main at most 16 KiB and the full page more, and the 5 pages within the 64 KiB, so the
-// bytes evict none and main's cache held them all. The index must then name 4 pages, the full page
-// among them and the first partly filled page not; a listener started later, whose memory holds
-// nothing, must read the full page with 1 request that sends its ETag and is answered 304, and the
-// first partly filled page with 1 request that sends none and is answered 200 (the named limit).
-// Fails with the control that evicts by recency alone
-// (controls/round5/validator-count-evicts-by-recency.patch): the count evicts the full page, whose
-// next read is a full GET, 1 request charged, where main's cache answered it 304.
-func TestTheCountEvictsAPartlyFilledPageBeforeAFullOneUsedLessRecently(t *testing.T) {
-	t.Parallel()
+// ceilingRun is what readAFullPageThenFourPartlyFilled saw: the answers the first listener kept,
+// in the order it read them; the pages the index named before its fifth Save and after it; and the
+// requests of the listener started later.
+type ceilingRun struct {
+	saved         []savedAnswer
+	filled, after []validatorEntry
+	later         []pageAsk
+}
+
+// readAFullPageThenFourPartlyFilled runs the count at a ceiling of 4 pages with maxBytes charged: a
+// listener reads full, then 4 partly filled pages of other listings (10 attempts each, each naming
+// a next page), which fills the store to the ceiling with the fourth, so that the fifth Save takes
+// the fifth place of four with the full page used least recently; then a listener started later,
+// whose memory holds nothing, reads the full page and the first partly filled page.
+func readAFullPageThenFourPartlyFilled(t *testing.T, full servedPage, maxBytes int64) ceilingRun {
+	t.Helper()
 	ctx := t.Context()
-	const ceiling = 4
-	const mainReadsFloor = 64 << 20
 	state, _ := validatorBucket(t)
 	open := func(context.Context) (bus.KeyValue, error) { return state, nil }
 	_, pemText := githubtest.Key(t)
-	github := newPagedListing(t, servedPage{"full", 100}, servedPage{"part-1", 10}, servedPage{"part-2", 10},
-		servedPage{"part-3", 10}, servedPage{"part-4", 10})
+	github := newPagedListing(t, full, servedPage{cursor: "part-1", attempts: 10, next: "part-1-next"},
+		servedPage{cursor: "part-2", attempts: 10, next: "part-2-next"}, servedPage{cursor: "part-3", attempts: 10, next: "part-3-next"},
+		servedPage{cursor: "part-4", attempts: 10, next: "part-4-next"})
 	store := ListingValidator(open, "").(*listingValidator)
-	store.maxPages, store.maxBytes = ceiling, ceiling*int64(validatorBytes/validatorPages)
+	store.maxPages, store.maxBytes = 4, maxBytes
 	saves := &savedAnswers{DurableRead: store}
 	read := func(client *githubapp.Client, cursor string) {
 		t.Helper()
@@ -846,47 +857,199 @@ func TestTheCountEvictsAPartlyFilledPageBeforeAFullOneUsedLessRecently(t *testin
 		}
 	}
 	first := listingReader(t, pemText, github.server.URL, saves)
-	for _, cursor := range []string{"full", "part-1", "part-2", "part-3", "part-4"} {
+	var run ceilingRun
+	for _, cursor := range []string{full.cursor, "part-1", "part-2", "part-3", "part-4"} {
+		if cursor == "part-4" {
+			run.filled = indexEntries(t, store)
+		}
 		read(first, cursor)
 	}
-	saved := saves.all()
-	if len(saved) != 5 {
-		t.Fatalf("UNKNOWN: the listener kept %d answers of the 5 pages it read in full", len(saved))
-	}
-	share := store.maxBytes / ceiling
-	var total int64
-	for i, answer := range saved {
-		charge := mainCharge(t, answer.key, answer.value)
-		total += charge
-		if full := i == 0; full != (charge > share) {
-			t.Fatalf("UNKNOWN: page %d (full: %t) charges main %d bytes against the share of a page, %d: the test's pages are not full and partly filled as it needs",
-				i, full, charge, share)
-		}
-	}
-	if total > store.maxBytes || total > mainReadsFloor {
-		t.Fatalf("UNKNOWN: the 5 pages charge main %d bytes, past the store's %d or main's %d: the bytes, not the count, could evict",
-			total, store.maxBytes, mainReadsFloor)
-	}
-
-	entries := indexEntries(t, store)
-	names := func(key string) bool {
-		return slices.ContainsFunc(entries, func(entry validatorEntry) bool { return entry.page == readID(key) })
-	}
-	if len(entries) != ceiling || !names(saved[0].key) || names(saved[1].key) {
-		t.Errorf("after the fifth page the index names %d pages (the full page: %t, the first partly filled page: %t), want %d, the full page among them and the first partly filled page not",
-			len(entries), names(saved[0].key), names(saved[1].key), ceiling)
-	}
+	run.saved, run.after = saves.all(), indexEntries(t, store)
 	before := len(github.asked())
 	later := listingReader(t, pemText, github.server.URL, ListingValidator(open, ""))
-	read(later, "full")
+	read(later, full.cursor)
 	read(later, "part-1")
+	run.later = github.asked()[before:]
+	return run
+}
+
+// requireTheFullPageKept checks a ceilingRun of full: the listener kept 5 answers, and the 5 pages
+// charge main, by main's rule (mainCharge), within maxBytes and within 64 MiB, the least main's
+// conditional reads kept (main's githubapp.conditionalReadsBound), so neither the bytes nor main's
+// cache evict any of them; the index names 4 pages before the fifth Save, the full page marked not
+// evictable and each partly filled page evictable, and 4 after it, the full page among them and
+// the first partly filled page not; and the later listener's requests are exactly the full page
+// with its ETag, answered 304, then the first partly filled page with none, answered 200 (the
+// count's named limit, validatorPages). It answers what main charged each page.
+func requireTheFullPageKept(t *testing.T, run ceilingRun, full servedPage, maxBytes int64) []int64 {
+	t.Helper()
+	const mainReadsFloor = 64 << 20
+	if len(run.saved) != 5 {
+		t.Fatalf("UNKNOWN: the listener kept %d answers of the 5 pages it read in full", len(run.saved))
+	}
+	charges := make([]int64, len(run.saved))
+	var total int64
+	for i, answer := range run.saved {
+		charges[i] = mainCharge(t, answer.value)
+		total += charges[i]
+	}
+	if total > maxBytes || total > mainReadsFloor {
+		t.Fatalf("UNKNOWN: the 5 pages charge main %d bytes, past the store's %d or main's %d: the bytes, not the count, could evict",
+			total, maxBytes, mainReadsFloor)
+	}
+	fullPage := readID(run.saved[0].key)
+	if len(run.filled) != 4 {
+		t.Fatalf("UNKNOWN: before the fifth Save the index names %d pages, want the ceiling, 4", len(run.filled))
+	}
+	for _, entry := range run.filled {
+		if isFull := entry.page == fullPage; entry.evictable == isFull {
+			t.Errorf("the index marks a page (the full page: %t) evictable: %t, want the full page, %d attempts with a next page, not evictable and each page of 10 attempts evictable",
+				isFull, entry.evictable, full.attempts)
+		}
+	}
+	names := func(answer savedAnswer) bool {
+		return slices.ContainsFunc(run.after, func(entry validatorEntry) bool { return entry.page == readID(answer.key) })
+	}
+	if len(run.after) != 4 || !names(run.saved[0]) || names(run.saved[1]) {
+		t.Errorf("after the fifth page the index names %d pages (the full page: %t, the first partly filled page: %t), want 4, the full page among them and the first partly filled page not",
+			len(run.after), names(run.saved[0]), names(run.saved[1]))
+	}
 	want := []pageAsk{
-		{cursor: "full", sent: `"full"`, status: http.StatusNotModified},
+		{cursor: full.cursor, sent: strconv.Quote(full.cursor), status: http.StatusNotModified},
 		{cursor: "part-1", sent: "", status: http.StatusOK},
 	}
-	if got := github.asked()[before:]; !slices.Equal(got, want) {
+	if !slices.Equal(run.later, want) {
 		t.Errorf("the later listener's requests were %+v, want %+v: the full page, which main's cache held within %d bytes, revalidated for free, and the partly filled page the count evicted read in full",
-			got, want, total)
+			run.later, want, total)
+	}
+	return charges
+}
+
+// The count of pages evicts the evictable page used least recently, a partly filled page, before
+// a full page used less recently, so it never evicts a full page that names a next page while an
+// evictable page is kept (validatorPages's named limit). Here the ceiling is lowered to 4 pages;
+// the bytes stay validatorBytes, so each page is within any share of them (validatorBytes/4). A
+// listener reads a full page (100 attempts, naming a next page), then 4 partly filled pages (10
+// attempts each), the fifth of whose Saves takes the fifth place of four with the full page used
+// least recently (readAFullPageThenFourPartlyFilled). The index must mark the full page not
+// evictable and each partly filled page evictable, then name 4 pages, the full page among them and
+// the first partly filled page not; a listener started later must read the full page with 1
+// request that sends its ETag and is answered 304, and the first partly filled page with 1 request
+// that sends none and is answered 200 (requireTheFullPageKept). Fails with the control that evicts
+// by recency alone (controls/round5/validator-count-evicts-by-recency.patch) and with the control
+// that judges a page by its charge against the share of a page
+// (controls/round6/validator-count-judges-by-size.patch): each evicts the full page, whose next
+// read is a full GET, 1 request charged, where main's cache answered it 304.
+func TestTheCountEvictsAPartlyFilledPageBeforeAFullOneUsedLessRecently(t *testing.T) {
+	t.Parallel()
+	full := servedPage{cursor: "full", attempts: 100, next: "full-next"}
+	requireTheFullPageKept(t, readAFullPageThenFourPartlyFilled(t, full, validatorBytes), full, validatorBytes)
+}
+
+// The count judges a page by whether it is full, not by its size: a full page of 100 attempts
+// that names a next page is not evictable however little it charges. Here the full page holds 100
+// short attempts (attemptsJSON's short form), so main charged it less than validatorBytes/
+// validatorPages, 16 KiB, the share of a page at validatorPages and validatorBytes, at or under
+// which a count that judges by size takes a page for a partly filled one; the ceiling is lowered
+// to 4 pages and the bytes to 4 times 16 KiB, so the share is the same 16 KiB. The full page must
+// charge main less than 16 KiB; then, as in
+// TestTheCountEvictsAPartlyFilledPageBeforeAFullOneUsedLessRecently, the index
+// must mark it not evictable and keep it, and evict the first partly filled page, and a listener
+// started later must read the full page with 1 request that sends its ETag, answered 304, and the
+// first partly filled page with 1 request that sends none, answered 200 (requireTheFullPageKept).
+// Fails with the control that judges a page by its charge against the share of a page
+// (controls/round6/validator-count-judges-by-size.patch): the count evicts the full page, whose
+// next read is a full GET, 1 request charged, where main's cache answered it 304.
+func TestTheCountKeepsAFullPageThatChargesUnderTheShareOfAPage(t *testing.T) {
+	t.Parallel()
+	const share = validatorBytes / validatorPages
+	full := servedPage{cursor: "full-short", attempts: 100, next: "full-short-next", short: true}
+	charges := requireTheFullPageKept(t, readAFullPageThenFourPartlyFilled(t, full, 4*share), full, 4*share)
+	if charges[0] >= share {
+		t.Fatalf("UNKNOWN: the full page of 100 short attempts charges main %d bytes, want less than the share of a page, %d: the test shows nothing a size rule would get wrong",
+			charges[0], share)
+	}
+}
+
+// Where the count must evict and none of the pages it may evict is evictable, it evicts the page
+// used least recently of them all, never the page saved (validatorPages's proposed named limit).
+// Here place runs with a ceiling of 2 pages and validatorBytes over an index of 2 pages, neither
+// evictable, the one used more recently first, and a Save of a third, not evictable either: it
+// must keep exactly the saved page then the page used more recently, and evict exactly the page
+// used least recently. Fails with the control that evicts the page used most recently of those the
+// count may evict (controls/round6/validator-count-fallback-most-recent.patch): it evicts the page
+// used more recently.
+func TestTheCountEvictsThePageUsedLeastRecentlyWhereNoneIsEvictable(t *testing.T) {
+	t.Parallel()
+	v := &listingValidator{maxPages: 2, maxBytes: validatorBytes}
+	recent := validatorEntry{page: 2, charge: 1000, revision: 20, savedAt: 100}
+	least := validatorEntry{page: 1, charge: 1000, revision: 10, savedAt: 100}
+	saved := validatorEntry{page: 3, charge: 1000, revision: 30, savedAt: 100}
+	kept, evicted := v.place([]validatorEntry{recent, least}, saved, nil, 0)
+	if want := []validatorEntry{saved, recent}; !slices.Equal(kept, want) {
+		t.Errorf("the count keeps %+v, want %+v: the saved page, then the page used more recently", kept, want)
+	}
+	if want := []validatorEntry{least}; !slices.Equal(evicted, want) {
+		t.Errorf("the count evicts %+v, want %+v, the page used least recently", evicted, want)
+	}
+}
+
+// A Save marks its page evictable (evictable) where its answer names no next page, the listing's
+// last page; where its body holds fewer than validatorFullPage, 100, deliveries, a partly filled
+// page; and where the value holds no answer the client packed. Here a listener reads 4 pages: a
+// full page of 100 attempts that names a next page; a full page of 100 attempts that names none;
+// a page of 10 attempts that names a next page; and a full page of 100 short attempts that names a
+// next page; and a value the client did not pack is saved directly. The index must mark them, in
+// that order, exactly not evictable, evictable, evictable, not evictable and evictable. Fails with
+// the control that takes a last page as not evictable
+// (controls/round6/validator-last-page-not-evictable.patch): the full page that names no next page
+// is marked not evictable; with the control that takes a partly filled page as not evictable
+// (controls/round6/validator-partly-filled-not-evictable.patch): the page of 10 attempts is marked
+// not evictable; and with the control that takes a value it cannot read as not evictable
+// (controls/round6/validator-unreadable-not-evictable.patch): the unpacked value is marked not
+// evictable.
+func TestAPageIsEvictableWhereItIsTheLastOrPartlyFilled(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	state, _ := validatorBucket(t)
+	open := func(context.Context) (bus.KeyValue, error) { return state, nil }
+	_, pemText := githubtest.Key(t)
+	pages := []servedPage{
+		{cursor: "full", attempts: 100, next: "full-next"},
+		{cursor: "full-last", attempts: 100},
+		{cursor: "part", attempts: 10, next: "part-next"},
+		{cursor: "short", attempts: 100, next: "short-next", short: true},
+	}
+	github := newPagedListing(t, pages...)
+	store := ListingValidator(open, "").(*listingValidator)
+	saves := &savedAnswers{DurableRead: store}
+	client := listingReader(t, pemText, github.server.URL, saves)
+	for _, page := range pages {
+		if _, err := client.DeliveryPage(ctx, github.server.URL+"/app/hook/deliveries?cursor="+page.cursor); err != nil {
+			t.Fatalf("the listing's page %s: %v", page.cursor, err)
+		}
+	}
+	const unpacked = "app\x00application/vnd.github+json\x00https://api.github.com/app/hook/deliveries?cursor=unpacked&per_page=100"
+	if _, err := store.Save(ctx, unpacked, []byte("page"), 0); err != nil {
+		t.Fatalf("save the unpacked value: %v", err)
+	}
+	saved := saves.all()
+	if len(saved) != len(pages) {
+		t.Fatalf("UNKNOWN: the listener kept %d answers of the %d pages it read in full", len(saved), len(pages))
+	}
+	reads := []string{saved[0].key, saved[1].key, saved[2].key, saved[3].key, unpacked}
+	entries := indexEntries(t, store)
+	var got []bool
+	for _, read := range reads {
+		at := slices.IndexFunc(entries, func(entry validatorEntry) bool { return entry.page == readID(read) })
+		if at < 0 {
+			t.Fatalf("UNKNOWN: the index names %d pages, not the one saved under %q", len(entries), read)
+		}
+		got = append(got, entries[at].evictable)
+	}
+	if want := []bool{false, true, true, false, true}; !slices.Equal(got, want) {
+		t.Errorf("the index marks the pages evictable %v, want %v: a full page with a next page, a full last page, a partly filled page, a full page of short attempts, an unpacked value",
+			got, want)
 	}
 }
 
@@ -980,6 +1143,621 @@ func TestARedirectedListingPageKeepsItsValidatorForALaterListener(t *testing.T) 
 	}
 }
 
+// Astra's race on the index (ListingValidator): a Save names its page in the index only while the
+// page's first key is at the revision its own write answered, and the clean-up after a failed
+// index write writes the index even where the index names no entry of the page, so a Save that read
+// the index before that write loses its compare-and-set and reads the page again. Here the first
+// listener saves X, E1, and reads the index, which names no page, and X's first key, at E1; before
+// its index write, the second listener saves E2 over E1, and its index write fails once, a write
+// that does not land, so it withdraws E2, deleting X's first key, and writes the index once, naming
+// no page. The first listener's index write then loses, and it reads the index and X's first key
+// again. Exactly 1 index write must fail; the second listener's Save must answer an error, and the
+// first's an error that wraps githubapp.ErrDurableSaveStale; the index must name no page; the
+// bucket must hold the index's key alone; and a Load of X must find no answer. Fails with the
+// control whose clean-up writes the index only where it drops an entry
+// (controls/round6/validator-drop-writes-only-a-drop.patch): the first listener's write over the
+// index it read wins; and with the control that places a Save's page without reading its first key
+// again (controls/round4/validator-index-over-a-later-save.patch): its second write names X; in
+// both, the index names X at E1, whose keys are gone.
+func TestASaveCannotNameAPageWithdrawnBeforeItsIndexWrite(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	state, raw := validatorBucket(t)
+	read := "app\x00application/vnd.github+json\x00https://api.github.com/app/hook/deliveries?per_page=100"
+	first := ListingValidator(func(context.Context) (bus.KeyValue, error) { return state, nil }, "").(*listingValidator)
+	var fail atomic.Bool
+	var failed atomic.Int64
+	second := ListingValidator(faultyIndexBucket(state, func(write func() (uint64, error)) (uint64, error) {
+		if fail.CompareAndSwap(true, false) {
+			failed.Add(1)
+			return 0, errLostWriteReply
+		}
+		return write()
+	}), "")
+	head := first.pageKeys(readID(read))(0, 0)
+	var e1 uint64
+	var secondErr error
+	_, firstErr := first.save(ctx, read, []byte("E1"), 0, nil, func() {
+		entry, err := raw.Get(head)
+		if err != nil {
+			t.Errorf("read E1's first key: %v", err)
+			return
+		}
+		e1 = entry.Revision()
+		fail.Store(true)
+		_, secondErr = second.Save(ctx, read, []byte("E2"), e1)
+	})
+	if e1 == 0 || failed.Load() != 1 {
+		t.Fatalf("UNKNOWN: the second listener's Save ran between the first's read of the index and its write: %t; %d of its index writes failed, want 1",
+			e1 != 0, failed.Load())
+	}
+	if secondErr == nil {
+		t.Errorf("the second listener's Save of E2, whose index write failed, answered no error")
+	}
+	if !errors.Is(firstErr, githubapp.ErrDurableSaveStale) {
+		t.Errorf("the first listener's Save of E1, whose page was replaced and withdrawn before its index write, answered %v, want an error that wraps %q",
+			firstErr, githubapp.ErrDurableSaveStale)
+	}
+	if entries := indexEntries(t, first); len(entries) != 0 {
+		t.Errorf("the index names %+v, want no page: X's keys are gone", entries)
+	}
+	if keys := validatorKeys(t, raw); len(keys) != 1 || keys[0] != validatorKey {
+		t.Errorf("the bucket holds the validator keys %q, want the index's alone, %q", keys, validatorKey)
+	}
+	if value, _, err := first.Load(ctx, read); err != nil || value != nil {
+		t.Errorf("a Load of X answered %q (%v), want no answer", value, err)
+	}
+}
+
+// A stale entry, which the index keeps where a Save's index write fails and then the clean-up's one
+// index write fails too (limit C, ListingValidator's named limits), displaces at the byte bound,
+// at a Save, pages that, but the first of them, charge less in all than it does: its bound in
+// bytes, a proposal for the architect. Here the byte bound is 64 KiB, and values the client did not
+// pack charge their read key, their bytes and validatorEntryBytes. Pages d, c, b and a are saved at
+// 8 KiB each, then X at 32 KiB, so the index names X, a, b, c and d, 64 KiB; then a Save of X at
+// 8 KiB, over X's revision, whose index write fails, a write that does not land, withdraws X; then
+// Y is saved at 24 KiB. Where the clean-up's write fails too, exactly 2 index writes fail, the
+// index still names X after the failed Save, whose Load finds no answer, and Y's Save evicts exactly
+// b, c and d, 24 KiB, past the 64 KiB with X's 32 KiB named: a, b, c and d then load, in that order,
+// the answer, none, none, none. Where the clean-up's write lands, exactly 1 index write fails, the
+// index no longer names X, and Y's Save evicts none: a, b, c and d all load. Fails with the control
+// whose clean-up tries its index write a second time
+// (controls/round6/validator-drop-tries-twice.patch): where the first clean-up write fails the
+// second lands, so no stale entry stays and none is evicted; and, where the clean-up's write
+// lands, with the control that withdraws the page and leaves the index as it is
+// (controls/round5/validator-withdraw-leaves-the-index.patch): X's entry stays and Y evicts b, c
+// and d.
+func TestAStaleIndexEntryDisplacesPagesWithinItsCharge(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		faults  int64
+		stale   bool
+		evicted []string
+	}{
+		{name: "the clean-up's index write fails too", faults: 2, stale: true, evicted: []string{"b", "c", "d"}},
+		{name: "the clean-up's index write lands", faults: 1, stale: false, evicted: nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			state, _ := validatorBucket(t)
+			var faults, failed atomic.Int64
+			store := ListingValidator(faultyIndexBucket(state, func(write func() (uint64, error)) (uint64, error) {
+				if faults.Load() > 0 {
+					faults.Add(-1)
+					failed.Add(1)
+					return 0, errLostWriteReply
+				}
+				return write()
+			}), "").(*listingValidator)
+			store.maxBytes = 64 << 10
+			read := func(page string) string {
+				return "app\x00application/vnd.github+json\x00https://api.github.com/app/hook/deliveries?cursor=" + page + "&per_page=100"
+			}
+			last := map[string]uint64{}
+			save := func(page string, kib int) error {
+				t.Helper()
+				revision, err := store.Save(ctx, read(page), make([]byte, kib<<10-len(read(page))-validatorEntryBytes), last[page])
+				if err == nil {
+					last[page] = revision
+				}
+				return err
+			}
+			for _, page := range []string{"d", "c", "b", "a"} {
+				if err := save(page, 8); err != nil {
+					t.Fatalf("save page %s: %v", page, err)
+				}
+			}
+			if err := save("X", 32); err != nil {
+				t.Fatalf("save page X: %v", err)
+			}
+			faults.Store(row.faults)
+			if err := save("X", 8); err == nil {
+				t.Fatalf("the Save of X whose index write failed answered no error")
+			}
+			if got := failed.Load(); got != row.faults {
+				t.Fatalf("UNKNOWN: %d index writes failed, want %d: the test injected other failures than it meant", got, row.faults)
+			}
+			named := slices.ContainsFunc(indexEntries(t, store), func(entry validatorEntry) bool { return entry.page == readID(read("X")) })
+			if named != row.stale {
+				t.Errorf("after the failed Save of X the index names X: %t, want %t", named, row.stale)
+			}
+			if value, _, err := store.Load(ctx, read("X")); err != nil || value != nil {
+				t.Errorf("after the failed Save of X a Load of X answered %d bytes (%v), want no answer: its keys are withdrawn", len(value), err)
+			}
+			if err := save("Y", 24); err != nil {
+				t.Fatalf("save page Y: %v", err)
+			}
+			var evicted []string
+			for _, page := range []string{"a", "b", "c", "d"} {
+				value, _, err := store.Load(ctx, read(page))
+				if err != nil {
+					t.Fatalf("load page %s: %v", page, err)
+				}
+				if value == nil {
+					evicted = append(evicted, page)
+				}
+			}
+			if !slices.Equal(evicted, row.evicted) {
+				t.Errorf("Y's Save of 24 KiB evicted %q, want %q", evicted, row.evicted)
+			}
+		})
+	}
+}
+
+// A refresh that fails is logged, at WARN, and the Load still answers the answer it read, at the
+// revision it read (ListingValidator's Load): a failed refresh counts as a failed save (limit C),
+// so the TTL removes the answer 72 hours after its last Save unless a later Load saves it again.
+// Here E0 is saved, then a validator whose refresh age is 1 ns loads it through a bucket whose
+// write of the page's first key answers a lost reply and does not land. Exactly 1 write must be
+// lost; the Load must answer E0 at E0's revision with no error; and the validator's log must hold
+// exactly 1 line at WARN, naming the page's first key. Fails with the control that logs no failed
+// refresh (controls/round6/validator-refresh-not-logged.patch): the log holds no line.
+func TestAFailedRefreshIsLoggedAndItsAnswerLoaded(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	state, _ := validatorBucket(t)
+	read := "app\x00application/vnd.github+json\x00https://api.github.com/app/hook/deliveries?per_page=100"
+	saved, err := ListingValidator(func(context.Context) (bus.KeyValue, error) { return state, nil }, "").Save(ctx, read, []byte("E0"), 0)
+	if err != nil {
+		t.Fatalf("save E0: %v", err)
+	}
+	lost := 0
+	logged := &validatorLog{}
+	refreshing := &listingValidator{open: faultyHeadBucket(state, read, func(func() (uint64, error)) (uint64, error) {
+		lost++
+		return 0, errLostWriteReply
+	}), key: validatorKey, maxPages: validatorPages, maxBytes: validatorBytes, refreshAge: time.Nanosecond, now: time.Now, log: logged.logger()}
+	value, revision, err := refreshing.Load(ctx, read)
+	if lost != 1 {
+		t.Fatalf("UNKNOWN: the refresh's writes of the page's first key lost %d replies, want 1: the test injected no failed refresh", lost)
+	}
+	if err != nil || string(value) != "E0" || revision != saved {
+		t.Errorf("the Load whose refresh failed answered %q at revision %d (%v), want E0 at its revision, %d", value, revision, err, saved)
+	}
+	head := refreshing.pageKeys(readID(read))(0, 0)
+	if warnings := logged.warnings(); len(warnings) != 1 || !strings.Contains(warnings[0], " key="+head+" ") {
+		t.Errorf("the validator logged %q at WARN, want exactly 1 line naming key=%s", warnings, head)
+	}
+}
+
+// A kept answer a Load cannot read whole is logged, at WARN, one line a miss, naming the page's
+// first key and the reason (ListingValidator, readParts), so that githubapp.KeepDurably's named
+// limit, which says such a miss is logged, holds. Here a page of 600 KiB, in 3 keys, is saved,
+// then spoilt: its last key deleted; its second key replaced by other bytes of the same length;
+// or its first key replaced by a byte that holds no head. A Load must then answer no answer and no
+// error, and the validator's log must hold exactly 1 line at WARN, naming the page's first key
+// and, in turn, "is missing", "SHA-256" and "no head". Fails with the control that logs no miss
+// (controls/round6/validator-misses-not-logged.patch): the log holds no line.
+func TestAnUnreadableKeptPageIsLogged(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, reason string
+		spoil        func(raw nats.KeyValue, head string, later []string) error
+	}{
+		{name: "a later key missing", reason: "is missing", spoil: func(raw nats.KeyValue, _ string, later []string) error {
+			return raw.Delete(later[len(later)-1])
+		}},
+		{name: "a later key replaced", reason: "SHA-256", spoil: func(raw nats.KeyValue, _ string, later []string) error {
+			other := make([]byte, validatorPartBytes)
+			if _, err := rand.Read(other); err != nil {
+				return err
+			}
+			_, err := raw.Put(later[0], other)
+			return err
+		}},
+		{name: "a first key with no head", reason: "no head", spoil: func(raw nats.KeyValue, head string, _ []string) error {
+			_, err := raw.Put(head, []byte{0xff})
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			state, raw := validatorBucket(t)
+			open := func(context.Context) (bus.KeyValue, error) { return state, nil }
+			read := "app\x00application/vnd.github+json\x00https://api.github.com/app/hook/deliveries?per_page=100"
+			value := make([]byte, 600<<10)
+			if _, err := rand.Read(value); err != nil {
+				t.Fatalf("random bytes: %v", err)
+			}
+			if _, err := ListingValidator(open, "").Save(ctx, read, value, 0); err != nil {
+				t.Fatalf("save the page: %v", err)
+			}
+			logged := &validatorLog{}
+			loader := &listingValidator{open: open, key: validatorKey, maxPages: validatorPages, maxBytes: validatorBytes,
+				refreshAge: validatorRefreshAge, now: time.Now, log: logged.logger()}
+			head := loader.pageKeys(readID(read))(0, 0)
+			var later []string
+			for _, key := range validatorKeys(t, raw) {
+				if strings.HasPrefix(key, head+".") {
+					later = append(later, key)
+				}
+			}
+			slices.Sort(later)
+			if len(later) != 2 {
+				t.Fatalf("UNKNOWN: the page's later keys are %q, want 2", later)
+			}
+			if err := row.spoil(raw, head, later); err != nil {
+				t.Fatalf("spoil the page: %v", err)
+			}
+			loaded, _, err := loader.Load(ctx, read)
+			if err != nil || loaded != nil {
+				t.Errorf("a Load of the spoilt page answered %d bytes (%v), want no answer and no error", len(loaded), err)
+			}
+			warnings := logged.warnings()
+			if len(warnings) != 1 || !strings.Contains(warnings[0], " key="+head+" ") || !strings.Contains(warnings[0], row.reason) {
+				t.Errorf("the validator logged %q at WARN, want exactly 1 line naming key=%s and %q", warnings, head, row.reason)
+			}
+		})
+	}
+}
+
+// A kept answer's age runs from the time the NATS server stored its first key, not from the clock
+// of the process that saved it (validatorRefreshAge). Here a process whose clock runs 48 hours
+// ahead saves a page; a validator on the real clock, whose refresh age is 1 s, loads it at once,
+// and again 1.5 s after the server stored it. The first Load, made within the refresh age of the
+// server's time, must answer the page at the Save's revision; the second must answer it at a later
+// revision, a refresh. Fails with the control that reads the age from a time 48 hours past the
+// server's, as a saver's stamp 48 hours ahead would give it
+// (controls/round6/validator-age-from-the-savers-clock.patch): the second Load refreshes nothing, so
+// the page would be refreshed 48 hours late, past the bucket's TTL.
+func TestARefreshAgeRunsFromTheBucketsTime(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const refreshAge = time.Second
+	state, raw := validatorBucket(t)
+	open := func(context.Context) (bus.KeyValue, error) { return state, nil }
+	ahead := &listingValidator{open: open, key: validatorKey, maxPages: validatorPages, maxBytes: validatorBytes, refreshAge: refreshAge,
+		now: func() time.Time { return time.Now().Add(48 * time.Hour) }}
+	loader := &listingValidator{open: open, key: validatorKey, maxPages: validatorPages, maxBytes: validatorBytes, refreshAge: refreshAge, now: time.Now}
+	read := "app\x00application/vnd.github+json\x00https://api.github.com/app/hook/deliveries?per_page=100"
+	saved, err := ahead.Save(ctx, read, []byte("page"), 0)
+	if err != nil {
+		t.Fatalf("save the page: %v", err)
+	}
+	entry, err := raw.Get(loader.pageKeys(readID(read))(0, 0))
+	if err != nil {
+		t.Fatalf("read the page's first key: %v", err)
+	}
+	stored := entry.Created()
+	value, revision, err := loader.Load(ctx, read)
+	if early := time.Since(stored) < refreshAge; err != nil || string(value) != "page" || (early && revision != saved) {
+		t.Errorf("the Load within the refresh age answered %q at revision %d (%v), want the page at the Save's revision, %d", value, revision, err, saved)
+	}
+	time.Sleep(time.Until(stored.Add(refreshAge + refreshAge/2)))
+	if value, revision, err := loader.Load(ctx, read); err != nil || string(value) != "page" || revision <= saved {
+		t.Errorf("the Load %s after the server stored the page answered %q at revision %d (%v), want the page at a revision past the Save's, %d: a refresh",
+			time.Since(stored).Round(time.Millisecond), value, revision, err, saved)
+	}
+}
+
+// A page a listener reads, answered 304, keeps the place that read gave it across a restart of
+// the listener before its next Save, as main's LRU, which outlived the listener, kept it: the
+// listener writes the pages it loaded since its last Save to validator.used (flushUsed), and the
+// next Save of any process puts them first. Here the first listener, whose validator writes
+// validator.used 10 ms after a Load, reads p1, p2 and p3, in full, then p1 again, answered 304.
+// It must keep exactly 3 answers, and validator.used must come to name p1 alone. A listener
+// started later, whose byte bound is what the 3 pages charge, then reads p4, of 50 attempts, which
+// charges no more than p2: its Save must leave the index naming exactly p4, p1 and p3, in that
+// order, p2 evicted, and validator.used deleted. A third listener must then read p1 with 1 request
+// that sends its ETag, answered 304, and p2 with 1 request that sends none, answered 200. Fails
+// with the control whose Save ignores the pages validator.used names
+// (controls/round6/validator-save-ignores-the-noted-pages.patch): p1 keeps the place of its first
+// read, the least recent, and is evicted, so its next read is a full GET, 1 charged, where main's
+// LRU answered 304; and with the control that leaves validator.used after a Save
+// (controls/round6/validator-used-never-deleted.patch).
+func TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	state, raw := validatorBucket(t)
+	open := func(context.Context) (bus.KeyValue, error) { return state, nil }
+	_, pemText := githubtest.Key(t)
+	github := newPagedListing(t, servedPage{cursor: "p1", attempts: 100, next: "p1-next"}, servedPage{cursor: "p2", attempts: 100, next: "p2-next"},
+		servedPage{cursor: "p3", attempts: 100, next: "p3-next"}, servedPage{cursor: "p4", attempts: 50, next: "p4-next"})
+	read := func(client *githubapp.Client, cursor string) {
+		t.Helper()
+		if _, err := client.DeliveryPage(ctx, github.server.URL+"/app/hook/deliveries?cursor="+cursor); err != nil {
+			t.Fatalf("the listing's page %s: %v", cursor, err)
+		}
+	}
+	first := ListingValidator(open, "").(*listingValidator)
+	first.usedEvery = 10 * time.Millisecond
+	firstSaves := &savedAnswers{DurableRead: first}
+	firstClient := listingReader(t, pemText, github.server.URL, firstSaves)
+	for _, cursor := range []string{"p1", "p2", "p3", "p1"} {
+		read(firstClient, cursor)
+	}
+	kept := firstSaves.all()
+	if len(kept) != 3 {
+		t.Fatalf("UNKNOWN: the first listener kept %d answers, want 3: its 304 to p1 saved, so its own Save placed p1 and validator.used shows nothing", len(kept))
+	}
+	p1, p2, p3 := readID(kept[0].key), readID(kept[1].key), readID(kept[2].key)
+	testwait.Eventually(t, "the first listener to write p1 to validator.used", func() bool {
+		entry, err := raw.Get(first.usedKey())
+		return err == nil && slices.Equal(decodeUsed(entry.Value()), []uint64{p1})
+	})
+	charges := map[uint64]int64{}
+	var bound int64
+	for _, entry := range indexEntries(t, first) {
+		charges[entry.page] = int64(entry.charge)
+		bound += int64(entry.charge)
+	}
+	if len(charges) != 3 {
+		t.Fatalf("UNKNOWN: the index names %d pages after the first listener, want 3", len(charges))
+	}
+
+	later := ListingValidator(open, "").(*listingValidator)
+	later.maxBytes = bound
+	read(listingReader(t, pemText, github.server.URL, later), "p4")
+	after := indexEntries(t, later)
+	if len(after) == 0 || int64(after[0].charge) > charges[p2] {
+		t.Fatalf("UNKNOWN: after p4's Save the index names %+v, want p4 first, charging no more than p2's %d: the bytes could evict more than p2", after, charges[p2])
+	}
+	var named []uint64
+	for _, entry := range after {
+		named = append(named, entry.page)
+	}
+	if want := []uint64{after[0].page, p1, p3}; !slices.Equal(named, want) {
+		t.Errorf("after p4's Save the index names %x, want %x: p4, then p1, read since the last Save, then p3, p2 evicted", named, want)
+	}
+	if _, err := raw.Get(first.usedKey()); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Errorf("after p4's Save validator.used reads %v, want no key: the Save placed its pages", err)
+	}
+
+	before := len(github.asked())
+	third := listingReader(t, pemText, github.server.URL, ListingValidator(open, ""))
+	read(third, "p1")
+	read(third, "p2")
+	want := []pageAsk{
+		{cursor: "p1", sent: `"p1"`, status: http.StatusNotModified},
+		{cursor: "p2", sent: "", status: http.StatusOK},
+	}
+	if got := github.asked()[before:]; !slices.Equal(got, want) {
+		t.Errorf("the third listener's requests were %+v, want %+v: p1, read before the restart, kept its place, and p2, read least recently, was evicted", got, want)
+	}
+}
+
+// Limit C for a failed Load (ListingValidator's named limits): a failed validator load gives at
+// most 1 charged full GET per page per failed load, and the answer that read saves keeps the page
+// for a later listener. Here one page is read by 4 listeners in turn, each started with an empty
+// memory, through the client: A, whose Load fails, with the store empty; B, whose Loads work; C,
+// whose Load fails, with the store holding A's answer; and D, whose Loads work. A must be asked
+// exactly [the page with no If-None-Match, answered 200] and its 1 Save must keep the answer; B
+// exactly [the page with A's ETag, answered 304]; C exactly [the page with no If-None-Match,
+// answered 200], 1 charged full GET where B's read was free, and its 1 Save must answer an error
+// that wraps githubapp.ErrDurableSaveStale and leave the page's first key at its revision; and D
+// exactly [the page with the ETag, answered 304]. Each failing listener's Load must fail exactly
+// once. Fails with the integrator's control that saves nothing after a failed Load
+// (controls/round6/conditional-no-save-after-a-failed-load.patch, in githubapp's conditional.go):
+// A keeps nothing, so B's read is a full GET, 1 charged; and with the control that creates a
+// page's first key over a kept one (controls/round6/validator-create-over-a-kept-page.patch): C's
+// Save replaces A's answer.
+func TestAFailedValidatorLoadCostsOneChargedFullGetThenNone(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	state, raw := validatorBucket(t)
+	open := func(context.Context) (bus.KeyValue, error) { return state, nil }
+	_, pemText := githubtest.Key(t)
+	github := newPagedListing(t, servedPage{cursor: "page", attempts: 100, next: "page-next"})
+	listen := func(store githubapp.DurableRead, who string) []pageAsk {
+		t.Helper()
+		before := len(github.asked())
+		if _, err := listingReader(t, pemText, github.server.URL, store).DeliveryPage(ctx, github.server.URL+"/app/hook/deliveries?cursor=page"); err != nil {
+			t.Fatalf("%s's read of the page: %v", who, err)
+		}
+		return github.asked()[before:]
+	}
+	full := []pageAsk{{cursor: "page", sent: "", status: http.StatusOK}}
+	free := []pageAsk{{cursor: "page", sent: `"page"`, status: http.StatusNotModified}}
+
+	a := &failingLoads{DurableRead: ListingValidator(open, "")}
+	a.fail.Store(true)
+	if got := listen(a, "listener A"); !slices.Equal(got, full) {
+		t.Errorf("listener A, whose Load failed, was asked %+v, want %+v", got, full)
+	}
+	keys, errs := a.saved()
+	if a.failures.Load() != 1 || len(keys) != 1 {
+		t.Fatalf("UNKNOWN: listener A's Load failed %d times and it saved %d times, want 1 and 1", a.failures.Load(), len(keys))
+	}
+	if errs[0] != nil {
+		t.Errorf("listener A's Save answered %v, want none: the store was empty", errs[0])
+	}
+	if got := listen(ListingValidator(open, ""), "listener B"); !slices.Equal(got, free) {
+		t.Errorf("listener B was asked %+v, want %+v: the answer listener A read after its failed Load was not kept", got, free)
+	}
+	head := ListingValidator(nil, "").(*listingValidator).pageKeys(readID(keys[0]))(0, 0)
+	kept, err := raw.Get(head)
+	if err != nil {
+		t.Fatalf("read the page's first key: %v", err)
+	}
+
+	c := &failingLoads{DurableRead: ListingValidator(open, "")}
+	c.fail.Store(true)
+	if got := listen(c, "listener C"); !slices.Equal(got, full) {
+		t.Errorf("listener C, whose Load failed, was asked %+v, want %+v: 1 charged full GET", got, full)
+	}
+	_, errs = c.saved()
+	if c.failures.Load() != 1 || len(errs) != 1 {
+		t.Fatalf("UNKNOWN: listener C's Load failed %d times and it saved %d times, want 1 and 1", c.failures.Load(), len(errs))
+	}
+	if !errors.Is(errs[0], githubapp.ErrDurableSaveStale) {
+		t.Errorf("listener C's Save answered %v, want an error that wraps %q: the store holds A's answer", errs[0], githubapp.ErrDurableSaveStale)
+	}
+	if now, err := raw.Get(head); err != nil || now.Revision() != kept.Revision() {
+		t.Errorf("after listener C the page's first key is %v (%v), want it at A's revision, %d", now, err, kept.Revision())
+	}
+	if got := listen(ListingValidator(open, ""), "listener D"); !slices.Equal(got, free) {
+		t.Errorf("listener D was asked %+v, want %+v", got, free)
+	}
+}
+
+// D2 at the bucket's TTL (validatorRefreshAge's named limit): a page no listener reads in the 71
+// hours between the refresh age and the TTL after its last Save loses its answer, so its next read
+// is exactly 1 charged full GET, after which it is kept again; a page read within that time is
+// kept. Here time runs 36,000 times faster: the TTL is 7.2 s for 72 hours and the refresh age
+// 0.1 s for an hour, and each listener starts with an empty memory. At hour 0 a listener reads
+// pages idle and read in full; at hour 23 a listener reads read, and its Load saves it again; at
+// hour 84 a listener reads read, then idle, and another listener reads idle. GitHub must be asked
+// exactly: idle with no If-None-Match, 200; read with none, 200; read with its ETag, 304; read with
+// its ETag, 304; idle with none, 200; idle with its ETag, 304. Hour 84, not 80: the NATS server
+// removes an expired value at its next expiry check, which runs at least 250 ms apart, so idle's
+// answer, stored at about 0 s, is gone by about 7.55 s; read's, stored again at about 2.3 s, stays
+// to about 9.5 s; the reads at 8.4 s are 0.85 s and 1.1 s clear of each. Fails with the control
+// that never refreshes (controls/round6/validator-refresh-never-runs.patch): read's answer too is
+// gone at hour 84, so its read there is a full GET.
+func TestAPageNoListenerReadsFor71HoursIsReadInFullOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const ttl = 7200 * time.Millisecond
+	scale := retention / ttl
+	at := func(hours time.Duration) time.Duration { return hours * time.Hour / scale }
+	kv := ttlBucket(t, "validator_71h", ttl)
+	start := time.Now()
+	clock := clocktest.New(start)
+	store := func() *listingValidator {
+		return &listingValidator{open: func(context.Context) (bus.KeyValue, error) { return kv, nil }, key: validatorKey,
+			maxPages: validatorPages, maxBytes: validatorBytes, refreshAge: validatorRefreshAge / scale, now: clock.Now}
+	}
+	_, pemText := githubtest.Key(t)
+	github := newPagedListing(t, servedPage{cursor: "idle", attempts: 100, next: "idle-next"}, servedPage{cursor: "read", attempts: 100, next: "read-next"})
+	listen := func(hours time.Duration, store githubapp.DurableRead, cursors ...string) {
+		t.Helper()
+		time.Sleep(time.Until(start.Add(at(hours))))
+		clock.Advance(start.Add(at(hours)).Sub(clock.Now()))
+		client := listingReader(t, pemText, github.server.URL, store)
+		for _, cursor := range cursors {
+			if _, err := client.DeliveryPage(ctx, github.server.URL+"/app/hook/deliveries?cursor="+cursor); err != nil {
+				t.Fatalf("the read of %s at %d hours: %v", cursor, hours, err)
+			}
+		}
+	}
+	saves := &savedAnswers{DurableRead: store()}
+	listen(0, saves, "idle", "read")
+	kept := saves.all()
+	if len(kept) != 2 {
+		t.Fatalf("UNKNOWN: the first listener kept %d answers of the 2 pages it read in full", len(kept))
+	}
+	listen(23, store(), "read")
+	time.Sleep(time.Until(start.Add(at(84))))
+	checker := store()
+	if value, _, _, err := checker.get(ctx, kv, checker.pageKeys(readID(kept[0].key))(0, 0)); err != nil || value != nil {
+		t.Fatalf("UNKNOWN: at %s, past the TTL of idle's Save, its first key holds %d bytes (%v): the TTL has not removed it, so the test shows nothing",
+			time.Since(start).Round(time.Millisecond), len(value), err)
+	}
+	listen(84, store(), "read", "idle")
+	done := time.Since(start)
+	listen(84, store(), "idle")
+	want := []pageAsk{
+		{cursor: "idle", sent: "", status: http.StatusOK},
+		{cursor: "read", sent: "", status: http.StatusOK},
+		{cursor: "read", sent: `"read"`, status: http.StatusNotModified},
+		{cursor: "read", sent: `"read"`, status: http.StatusNotModified},
+		{cursor: "idle", sent: "", status: http.StatusOK},
+		{cursor: "idle", sent: `"idle"`, status: http.StatusNotModified},
+	}
+	if got := github.asked(); !slices.Equal(got, want) {
+		if done >= at(92) {
+			t.Fatalf("UNKNOWN: GitHub was asked %+v, want %+v, but the reads at hour 84 ended at %s, past hour 92, where read's answer may have expired", got, want, done)
+		}
+		t.Errorf("GitHub was asked %+v, want %+v: the page read at hour 23 was not kept to hour 84, or the page no listener read for 71 hours cost other than 1 charged full GET", got, want)
+	}
+}
+
+// errLoadRefused is what failingLoads's Load answers while it fails.
+var errLoadRefused = errors.New("the bucket refused the read")
+
+// failingLoads is a DurableRead whose Load, while fail is set, answers errLoadRefused and counts
+// the failure, as a store the listener cannot read does, and that keeps the key and the error of
+// each Save.
+type failingLoads struct {
+	githubapp.DurableRead
+	fail     atomic.Bool
+	failures atomic.Int64
+	mu       sync.Mutex
+	keys     []string
+	errs     []error
+}
+
+func (f *failingLoads) Load(ctx context.Context, key string) ([]byte, uint64, error) {
+	if f.fail.Load() {
+		f.failures.Add(1)
+		return nil, 0, errLoadRefused
+	}
+	return f.DurableRead.Load(ctx, key)
+}
+
+func (f *failingLoads) Save(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	revision, err := f.DurableRead.Save(ctx, key, value, last)
+	f.mu.Lock()
+	f.keys, f.errs = append(f.keys, key), append(f.errs, err)
+	f.mu.Unlock()
+	return revision, err
+}
+
+func (f *failingLoads) saved() ([]string, []error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.keys), slices.Clone(f.errs)
+}
+
+// validatorLog is the output of a logger a test gives a validator: the lines slog's text handler
+// writes.
+type validatorLog struct {
+	mu  sync.Mutex
+	out bytes.Buffer
+}
+
+func (l *validatorLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.out.Write(p)
+}
+
+func (l *validatorLog) logger() *slog.Logger { return slog.New(slog.NewTextHandler(l, nil)) }
+
+// warnings answers the lines logged at WARN.
+func (l *validatorLog) warnings() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var lines []string
+	for line := range strings.SplitSeq(l.out.String(), "\n") {
+		if strings.Contains(line, " level=WARN ") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// faultyIndexBucket opens state with the writes of the index's first key, as a listing validator of
+// no hook names it, going through fault (faultyHeadWrites).
+func faultyIndexBucket(state bus.KeyValue, fault func(write func() (uint64, error)) (uint64, error)) func(context.Context) (bus.KeyValue, error) {
+	index := ListingValidator(nil, "").(*listingValidator).indexKeys(0, 0)
+	handle := bus.NewKeyValue(state.Legacy(), faultyHeadWrites{KeyValue: state.WatchHandle(), head: index, fault: fault}, state.Streams())
+	return func(context.Context) (bus.KeyValue, error) { return handle, nil }
+}
+
 // validatorBucket opens the webhook redelivery bucket, as the listener opens it, on a NATS server
 // of the test's own, and a handle on its keys.
 func validatorBucket(t *testing.T) (bus.KeyValue, nats.KeyValue) {
@@ -1022,7 +1800,9 @@ func ttlBucket(t *testing.T, bucket string, ttl time.Duration) bus.KeyValue {
 	return kv
 }
 
-// validatorKeys lists the validator keys raw holds.
+// validatorKeys lists the validator keys raw holds that keep answers or the index: every key under
+// validatorKey but validator.used, which a process writes on a timer of its own (flushUsed), so
+// that a count of keys does not depend on when that timer ran.
 func validatorKeys(t *testing.T, raw nats.KeyValue) []string {
 	t.Helper()
 	listed, err := raw.Keys()
@@ -1034,7 +1814,7 @@ func validatorKeys(t *testing.T, raw nats.KeyValue) []string {
 	}
 	var keys []string
 	for _, key := range listed {
-		if key == validatorKey || strings.HasPrefix(key, validatorKey+".") {
+		if key == validatorKey || (strings.HasPrefix(key, validatorKey+".") && key != validatorKey+".used") {
 			keys = append(keys, key)
 		}
 	}
@@ -1048,11 +1828,11 @@ func indexEntries(t *testing.T, v *listingValidator) []validatorEntry {
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
-	index, err := v.readParts(t.Context(), kv, v.indexKeys, "", validatorIndexParts, true)
+	_, entries, err := v.readIndex(t.Context(), kv)
 	if err != nil {
 		t.Fatalf("read the index: %v", err)
 	}
-	return decodeIndex(index.value)
+	return entries
 }
 
 // indexEntry reads the entry v's index names for read's page.
@@ -1261,19 +2041,25 @@ func (h *heldSaves) saved() []error {
 	return slices.Clone(h.errs)
 }
 
-// servedPage is a page pagedListing serves: its cursor and its count of attempts.
+// servedPage is a page pagedListing serves: its cursor; its count of attempts; next, the cursor of
+// the page its answer's Link names with rel="next", none where next is empty, as on the listing's
+// last page; and short, whether each attempt holds its ID and GUID alone (attemptsJSON).
 type servedPage struct {
 	cursor   string
 	attempts int
+	next     string
+	short    bool
 }
 
 // pagedListing answers the App webhook's listing as GitHub answers a conditional read of it: each
-// page under its cursor, with an ETag of its own, the cursor quoted, in full, a 200, and 304 to a
-// request whose If-None-Match names that ETag. It keeps, in order, the cursor each request named,
-// the If-None-Match it sent and the status it answered.
+// page under its cursor, with an ETag of its own, the cursor quoted, in full, a 200 with a Link
+// that names the page's next page where it has one, and 304 to a request whose If-None-Match names
+// that ETag. It keeps, in order, the cursor each request named, the If-None-Match it sent and the
+// status it answered.
 type pagedListing struct {
 	server *httptest.Server
 	pages  map[string][]byte
+	next   map[string]string
 	mu     sync.Mutex
 	asks   []pageAsk
 }
@@ -1285,9 +2071,10 @@ type pageAsk struct {
 
 func newPagedListing(t *testing.T, pages ...servedPage) *pagedListing {
 	t.Helper()
-	g := &pagedListing{pages: map[string][]byte{}}
+	g := &pagedListing{pages: map[string][]byte{}, next: map[string]string{}}
 	for i, page := range pages {
-		g.pages[page.cursor] = attemptsJSON(t, 90_000_000_000+int64(i)*1000, page.attempts)
+		g.pages[page.cursor] = attemptsJSON(t, 90_000_000_000+int64(i)*1000, page.attempts, page.short)
+		g.next[page.cursor] = page.next
 	}
 	g.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cursor := r.URL.Query().Get("cursor")
@@ -1309,6 +2096,9 @@ func newPagedListing(t *testing.T, pages ...servedPage) *pagedListing {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
+		if next := g.next[cursor]; next != "" {
+			w.Header().Set("Link", "<"+g.server.URL+"/app/hook/deliveries?cursor="+next+"&per_page=100>; rel=\"next\"")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(body)
 	}))
@@ -1323,8 +2113,10 @@ func (g *pagedListing) asked() []pageAsk {
 }
 
 // attemptsJSON is a listing page of count attempts, IDs from first, with the fields GitHub lists
-// for each, about 270 bytes of JSON an attempt, so a full page of 100 is over 25 KiB.
-func attemptsJSON(t *testing.T, first int64, count int) []byte {
+// for each, about 270 bytes of JSON an attempt, so a full page of 100 is over 25 KiB; where short
+// is set, each attempt holds its ID and GUID alone, about 70 bytes, so a full page of 100 is under
+// 8 KiB.
+func attemptsJSON(t *testing.T, first int64, count int, short bool) []byte {
 	t.Helper()
 	type attempt struct {
 		ID             int64   `json:"id"`
@@ -1340,15 +2132,27 @@ func attemptsJSON(t *testing.T, first int64, count int) []byte {
 		RepositoryID   int64   `json:"repository_id"`
 		ThrottledAt    *string `json:"throttled_at"`
 	}
+	type shortAttempt struct {
+		ID   int64  `json:"id"`
+		GUID string `json:"guid"`
+	}
 	at := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 	attempts := make([]attempt, count)
+	shortened := make([]shortAttempt, count)
 	for i := range attempts {
 		id := first + int64(i)
 		attempts[i] = attempt{ID: id, GUID: fmt.Sprintf("%08x-a1e0-11ec-9d2f-%012x", id%(1<<32), id),
 			DeliveredAt: at.Add(-time.Duration(i) * time.Second).Format(time.RFC3339), Duration: 0.27, Status: "OK",
 			StatusCode: http.StatusOK, Event: "check_run", Action: "completed", InstallationID: 41_000_000, RepositoryID: 512_000_000}
+		shortened[i] = shortAttempt{ID: attempts[i].ID, GUID: attempts[i].GUID}
 	}
-	data, err := json.Marshal(attempts)
+	var data []byte
+	var err error
+	if short {
+		data, err = json.Marshal(shortened)
+	} else {
+		data, err = json.Marshal(attempts)
+	}
 	if err != nil {
 		t.Fatalf("encode the listing page: %v", err)
 	}
@@ -1384,18 +2188,25 @@ func (s *savedAnswers) all() []savedAnswer {
 	return slices.Clone(s.saved)
 }
 
-// mainCharge is what main's conditional reads charged an answer kept under key (main's
-// conditionalEntrySize): the encoded answer, the key and conditionalEntryBytes, 256, which
-// validatorEntryBytes copies. value is the answer as the client saves it, packed by githubapp's
-// packDurable: a format byte, 1, then the encoded answer, DEFLATE-compressed.
-func mainCharge(t *testing.T, key string, value []byte) int64 {
+// mainCharge is what main's conditional reads charged an answer they kept (main's
+// conditionalEntrySize): the capacity main's encodeAnswer gave the encoded answer, which grew an
+// empty slice by the answer's length (slices.Grow, the capacity append gives), plus the length of
+// the key memory kept it under, plus conditionalEntryBytes, 256, which validatorEntryBytes copies.
+// value is the answer as the client saves it (githubapp's packDurable): a format byte, 1, then the
+// uvarint length of that key, then the encoded answer, DEFLATE-compressed. It reads value itself,
+// not through githubapp, so a charge githubapp answers is checked against main's rule.
+func mainCharge(t *testing.T, value []byte) int64 {
 	t.Helper()
 	if len(value) == 0 || value[0] != 1 {
-		t.Fatalf("UNKNOWN: the saved answer of %q is not packed as githubapp's packDurable packs it", key)
+		t.Fatalf("UNKNOWN: a saved answer is not packed as githubapp's packDurable packs it: it starts %q", value[:min(len(value), 8)])
 	}
-	answer, err := io.ReadAll(flate.NewReader(bytes.NewReader(value[1:])))
+	keyBytes, n := binary.Uvarint(value[1:])
+	if n <= 0 || keyBytes == 0 {
+		t.Fatalf("UNKNOWN: a saved answer holds no length of its memory key")
+	}
+	answer, err := io.ReadAll(flate.NewReader(bytes.NewReader(value[1+n:])))
 	if err != nil {
-		t.Fatalf("UNKNOWN: unpack the saved answer of %q: %v", key, err)
+		t.Fatalf("UNKNOWN: unpack a saved answer: %v", err)
 	}
-	return int64(len(answer) + len(key) + validatorEntryBytes)
+	return int64(cap(append([]byte(nil), make([]byte, len(answer))...))) + int64(keyBytes) + validatorEntryBytes
 }
