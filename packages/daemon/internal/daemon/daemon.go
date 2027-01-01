@@ -372,7 +372,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.recordStartFailure = workflow.startFailures.record
 		if workflow.taskIssues != nil {
-			plan.checkProcessStart = workflow.checkArchitectProcessStart
+			plan.checkProcessStart = workflow.checkProcessStart
 			plan.orderProcessStart = workflow.orderArchitectStart
 			plan.taskStartDue = workflow.taskStartDue
 		}

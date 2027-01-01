@@ -1072,10 +1072,7 @@ func TestAnOutsideTaskOfAWorkerRelaunchedIntoThePodAsTheRoundReplacesItIsEndedFi
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.wantPodKept("the tester's answer or the round's bound")
-	rig.clockAt(podUpdateBound)
-	rig.awaitReplacement(1, "at the round's bound")
+	rig.awaitReplacement(1, "once nothing holds the pod")
 	if want := []string{fmt.Sprintf("%s generation %d after 0 replacements", next.Incarnation, next.Sandbox.Generation)}; !reflect.DeepEqual(proved, want) {
 		t.Fatalf("the round proved the outside task's scope ended %q, want %q: the relaunched tester's, before its replacement", proved, want)
 	}

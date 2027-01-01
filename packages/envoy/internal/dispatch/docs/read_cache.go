@@ -50,7 +50,7 @@ func (s *Service) stampedText(ctx context.Context, artifactID string) (read Docu
 	if read, err = readDocumentStamp(ctx, s.store.Pool, artifactID); err != nil {
 		return read, renderedDocument{}, false, err
 	}
-	rendered, hasState, err = s.renderedRead(ctx, artifactID)
+	rendered, hasState, err = s.indexedDocument(ctx, artifactID)
 	return read, rendered, hasState, err
 }
 

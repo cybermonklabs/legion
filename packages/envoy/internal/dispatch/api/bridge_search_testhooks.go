@@ -74,6 +74,8 @@ var ServerDrainSearchItemsBeforeSearchForTest = func(s *server, ctx context.Cont
 
 func ServerKeepLosingKeywordReadForTest(v *server) *bool { return &v.Hooks.KeepLosingKeywordRead }
 
+func ServerQueryEmbeddingEndedForTest(v *server) *func() { return &v.Hooks.QueryEmbeddingEnded }
+
 var ServerMeaningSearchSlotsForTest = func(s *server) core.MeaningSlots { return searchkit.Of(s.Server).MeaningSearchSlots() }
 
 var ServerMeaningSlotWaitBoundForTest = func(s *server) time.Duration { return searchkit.Of(s.Server).MeaningSlotWaitBound() }
@@ -117,6 +119,8 @@ var ServerRunSearchForTest = func(s *server, ctx context.Context, origin searcho
 var ServerSearchBoundsForTest = func(s *server, ctx context.Context) (time.Duration, time.Duration) {
 	return searchkit.Of(s.Server).SearchBounds(ctx)
 }
+
+func ServerSearchBesideWaitForTest(v *server) *time.Duration { return &v.SearchBesideWait }
 
 func ServerSearchCutKeywordBudgetForTest(v *server) *time.Duration { return &v.SearchCutKeywordBudget }
 

@@ -35,7 +35,7 @@
 -- (split_part(issue, '-', 1)), so one project can roll back while another stays on this release:
 -- the statement names the project, <PROJECT>, which the operator replaces with its key, and runs
 -- with that project's daemon stopped, before its earlier image is pinned. The way back is the last
--- paragraph of this header (migrations.WayBack), in its place among the ways back of the rollback.
+-- paragraph of this header (migrations.WayBack).
 -- internal/store's
 -- TestTheStatusWriteIDsMigrationAndItsWayBack runs this block. It runs again with no error.
 --

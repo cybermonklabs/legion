@@ -49,18 +49,20 @@ async function asReader(browser: Browser, login: string): Promise<BrowserContext
 interface HeaderSize {
   readonly height: number;
   readonly lines: readonly string[];
+  readonly stateRow: number;
 }
 
 function headerLimit(
   width: number,
-  longTitle: boolean
+  longTitle: boolean,
+  stateRow: number
 ): { readonly height: number; readonly lines: number } | undefined {
   if (width === 1440) return { height: 130, lines: 3 };
   if (width !== 390) return undefined;
   const touch = test.info().project.name === "iphone";
   return longTitle
-    ? { height: touch ? 320 : 290, lines: 9 }
-    : { height: touch ? 188 : 180, lines: 6 };
+    ? { height: (touch ? 320 : 290) + stateRow, lines: 10 }
+    : { height: (touch ? 188 : 180) + stateRow, lines: 7 };
 }
 
 const HEADER_LABELS_MEASURE = "issue-header-labels";
@@ -330,7 +332,12 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
   if (width === IPHONE_13.width) {
     await assertWhole(issueHeader(page).getByRole("heading", { level: 1 }));
   }
-  return reading;
+  if (width > 760) return { ...reading, stateRow: 0 };
+  const stateRow = issueHeader(page).getByTestId("issue-head-state");
+  await expect(stateRow, `the head draws no state row above the title ${where}`).toBeVisible();
+  const box = await stateRow.boundingBox();
+  if (box === null) throw new Error(`the state row has no box ${where}`);
+  return { ...reading, stateRow: box.height };
 }
 
 function expectHeaderWithinItsLimit(
@@ -339,7 +346,7 @@ function expectHeaderWithinItsLimit(
   where: string,
   longTitle: boolean
 ): void {
-  const limit = headerLimit(width, longTitle);
+  const limit = headerLimit(width, longTitle, reading.stateRow);
   if (limit === undefined) throw new Error(`no limit on the header at ${width} px`);
   const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
   expect
@@ -404,11 +411,21 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
         await expect(link(), "the header's link says no number or no state").toHaveText(
           `#101 ${PULL_REQUEST_STATE_WORDS.open}`
         );
-        expect(await lineParts(), "the link is not between the assignee and the count").toEqual([
-          "assignee",
-          "pull request",
-          "count",
-        ]);
+        const stateAbove = width <= 760;
+        expect(
+          await lineParts(),
+          stateAbove
+            ? "the link does not lead the properties row, before the assignee"
+            : "the link is not between the priority and the count, before the assignee"
+        ).toEqual(
+          stateAbove ? ["pull request", "assignee"] : ["pull request", "count", "assignee"]
+        );
+        if (stateAbove) {
+          await expect(
+            issueHeader(page).getByTestId("issue-head-state").getByTestId("issue-whose-turn"),
+            "the count is not in the state row above the title"
+          ).toHaveCount(1);
+        }
         judge(await readHeader(page, width, where), width);
       }
     };

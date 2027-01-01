@@ -222,7 +222,7 @@ jobs:
 
       - name: Verify the Alpine tools mirror
         if: github.job == 'select' || (github.job == 'ci' && github.workflow == 'CI')
-        run: python3 -I .github/scripts/alpine-tools-mirror.py check-ci --base "$LEGION_BASE_SHA"
+        run: python3 -IB .github/scripts/alpine-tools-mirror.py check-ci --base "$LEGION_BASE_SHA"
 
       - uses: ./.github/actions/setup-bazel
         with:
@@ -469,6 +469,8 @@ jobs:
           LEGION_INVENTORY_OWN_OUTPUT_BASES: 'true'
         run: |
           set -euo pipefail
+          # Build and test gets the processors first (inventory-priority.sh).
+          bash "$GITHUB_WORKSPACE/.github/scripts/inventory-priority.sh" $$ 150 || echo '::warning::The test inventory keeps normal priority.'
           if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then
             echo 'The previous step checked the test inventory.'
             exit 0
@@ -526,6 +528,17 @@ jobs:
             exec bash bazel/check-inventory.sh
           )
 
+      - name: Name the graph's inputs
+        run: exec bash -e .github/scripts/ci-steps/graph-key.sh
+
+      - name: Restore the Bazel graph
+        if: env.LEGION_GRAPH_KEY
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-graph
+          key: ${{ env.LEGION_GRAPH_KEY }}${{ env.LEGION_BASE_SHA }}
+          restore-keys: ${{ env.LEGION_GRAPH_KEY }}
+
       - name: Select affected targets with bazel-diff
         id: affected
         if: >-
@@ -542,18 +555,7 @@ jobs:
         if: ${{ always() && env.LEGION_CI_COMPARISON != '' }}
         env:
           LEGION_SELECT_OUTCOME: ${{ steps.affected.outcome }}
-        run: |
-          set -euo pipefail
-          if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
-            source "$RUNNER_TEMP/main-comparison.sh"
-          else
-            source "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
-          fi
-          ci_comparison_close
-          if [[ ${LEGION_MAIN_COMPARISON:-} == true && "$LEGION_SELECT_OUTCOME" == success ]]; then
-            ci_comparison_verify_bazel
-            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
-          fi
+        run: exec bash -e .github/scripts/ci-steps/release-comparison.sh
 
       - name: Divide the selection into parts
         id: parts

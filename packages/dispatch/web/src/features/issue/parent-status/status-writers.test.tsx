@@ -34,6 +34,7 @@ import type {
   UserIssueState,
 } from "../../../api/types";
 import { HeaderSlot } from "../../issue-page/slots/header";
+import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
 import { issueStatuses } from "../../project/board-model";
 import { IssueBoard } from "../../project/IssueBoard";
 import { IssuesTable } from "../../project/IssuesTable";
@@ -221,7 +222,9 @@ function renderOutlineHeader(shown: IssueDetails) {
       <QueryClientProvider client={signedIn()}>
         <KeymapProvider>
           <IssueScope />
-          <HeaderSlot issue={shown} route={route} />
+          <IssueWritesProvider issue={shown}>
+            <HeaderSlot issue={shown} route={route} />
+          </IssueWritesProvider>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -278,7 +281,10 @@ function layOutBoard() {
   ) {
     const column = this.closest<HTMLElement>("[data-board-column]");
     const status = column?.dataset.boardColumn;
-    if (column === null || status === undefined) return new DOMRect(0, 0, 0, 0);
+    if (column === null || status === undefined) {
+      const isBoardScroller = this.matches('[data-layout-scroll="board"]');
+      return new DOMRect(0, 0, isBoardScroller ? issueStatuses.length * 300 : 0, 0);
+    }
     const left = issueStatuses.indexOf(status as (typeof issueStatuses)[number]) * 300;
     if (this === column) return new DOMRect(left, 0, 288, 2000);
     const cards = [...column.querySelectorAll("[data-board-card]")];
@@ -398,8 +404,7 @@ describe("every close of the page sends the rule's dry run first", () => {
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
-      await user.click(await screen.findByRole("button", { name: "Issue actions" }));
-      await user.click(screen.getByRole("menuitem", { name: "Close issue" }));
+      await user.click(await screen.findByRole("button", { name: "Close issue" }));
       await expectDryRunFirst(writes, "CORE-1", "done");
     } finally {
       cleanup();
@@ -545,8 +550,8 @@ describe("every other status write of the page sends its write with no dry run",
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
-      await screen.findByRole("combobox", { name: "Status" });
-      await pickIn(user, () => screen.getByRole("combobox", { name: "Status" }), "Backlog");
+      await screen.findByRole("combobox", { name: /^Status / });
+      await pickIn(user, () => screen.getByRole("combobox", { name: /^Status / }), "Backlog");
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
       cleanup();
@@ -558,8 +563,7 @@ describe("every other status write of the page sends its write with no dry run",
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(closedChild);
     try {
-      await user.click(await screen.findByRole("button", { name: "Issue actions" }));
-      await user.click(screen.getByRole("menuitem", { name: "Reopen into Backlog" }));
+      await user.click(await screen.findByRole("button", { name: "Reopen into Backlog" }));
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
       cleanup();

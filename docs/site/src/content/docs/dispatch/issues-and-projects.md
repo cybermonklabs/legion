@@ -373,6 +373,16 @@ too narrow, a whole group moves to the next line:
 Choose the title, or press `e`, to edit it. A title shows in full, wrapped at any width, rather
 than cut off after two lines. A list that still clamps a title shows the whole of it on hover.
 
+On the new issue page (**New issue page**, under **Preview** in Settings), the header's first line
+holds the path to the issue (its project, its parent with the parent's title, and its key),
+**Pin**, **Close issue**, **Details**, and **⋯**, which holds **Set parent**, **Agents following**
+and **Copy reference**. The whole title follows. The next line holds the status as its icon, the
+priority, the pull request with its number and state, and `Waiting on you · N`, which opens the
+Dashboard's list of what waits for you. On a phone the status, the priority and that count stand
+above the title. When you scroll past the title, the first line shows the key and the title in
+place of the path. From 1280 px wide, the **Details** panel opens below the first line, so its
+controls stay in reach.
+
 **Details** opens the issue's other properties, each a name and a value with the control that
 changes it. It stays open or closed as you left it, on every issue, in this browser:
 
@@ -469,6 +479,22 @@ longer see the issue. The first try may have been saved then, so the corner list
 **Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For
 some changes, such as a pin or an unfollow, Dispatch does not look for the first try at all, so every
 refusal shown after a lost answer reads that way.
+
+The place where you made the change says the same, and follows its line in the corner: a **Retry** or a
+**Discard** there changes what the page says too. If a **Retry** of a change that a reload interrupted
+is refused, both keep the reason until you choose **Discard** or a **Retry** succeeds. A new answer,
+approval, hand-on or snooze takes the place of a refused one too. A refused change of an answer that
+was saved before, or a refused request for changes on a document, stays, since its line alone still
+has its words.
+
+Both offer **Retry** after a refusal as long as Dispatch can take the same change later. For example,
+a refusal because the issue is closed keeps it, since the issue can be reopened. They offer none where
+only a different change can succeed: the question is already answered or was edited since, the time of
+a snooze has passed, the text is too large, or a spec does not have the form it needs. A change that
+replaces a version, such as an edit of a comment or an upload whose page you have left, can also be
+refused because that version is no longer the current one. Its line in the corner then has only
+**Discard**: read what is there now, then make the change again. If Dispatch could not read the
+document that an upload would replace, nothing was uploaded, and **Retry** reads the document again.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is

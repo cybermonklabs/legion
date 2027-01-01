@@ -29,8 +29,7 @@ export type DetailsRow =
   | "labels"
   | "parent"
   | "repository"
-  | "route"
-  | "subscribers";
+  | "route";
 
 const MARKS_ITS_OPENER: Readonly<Record<DetailsRow, boolean>> = {
   assignee: false,
@@ -42,7 +41,6 @@ const MARKS_ITS_OPENER: Readonly<Record<DetailsRow, boolean>> = {
   parent: true,
   repository: false,
   route: true,
-  subscribers: false,
 };
 
 export const DETAILS_ROW_REQUEST_EVENT = "details-row-request";

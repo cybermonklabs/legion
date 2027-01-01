@@ -254,7 +254,7 @@ function entry(): string | undefined {
 }
 
 function count(): Promise<HTMLElement> {
-  return screen.findByRole("button", { name: /^Waiting on you \(/ });
+  return screen.findByRole("button", { name: /^Waiting on you · / });
 }
 
 async function pressCount(user: UserEvent, by: "pointer" | "Enter"): Promise<void> {
@@ -287,7 +287,7 @@ async function focusOn(key: string, what: string): Promise<void> {
 
 async function expectCounts(length: number, { list = true }: { list?: boolean } = {}) {
   await waitFor(() => {
-    expect(screen.getByTestId("issue-whose-turn").textContent).toBe(`Waiting on you (${length})`);
+    expect(screen.getByTestId("issue-whose-turn").textContent).toBe(`Waiting on you · ${length}`);
     if (list) {
       expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe(String(length));
     }

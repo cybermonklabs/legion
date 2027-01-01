@@ -97,6 +97,10 @@ func (a Authorization) validateCallout() error {
 			}
 		}
 	}
+	return a.validatePrivateProjects()
+}
+
+func (a Authorization) validatePrivateProjects() error {
 	if !a.PrivateProjects {
 		if a.PrivateProjectsDaemon != "" {
 			return InputErrorf("privateProjectsDaemon", "privateProjectsDaemon %q is set without privateProjects, and only a hub with private projects refuses the daemons' shared login: remove the input", a.PrivateProjectsDaemon)

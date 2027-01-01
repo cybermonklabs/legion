@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -376,7 +377,7 @@ func messageAddress(under string) (string, bool) {
 	return id, held && whole && under == "dispatch://"+link.IssueKey+"/message/"+id
 }
 
-var commentOfDocument = regexp.MustCompile(`^dispatch://[A-Z][A-Z0-9]{1,9}/artifact/([^/]+)/comment/`)
+var commentOfDocument = regexp.MustCompile(`^dispatch://` + keyshape.ProjectKeyShape + `/artifact/([^/]+)/comment/`)
 
 func commentLink(value string) (text.Ref, bool) {
 	link, held := dispatchLink(value)

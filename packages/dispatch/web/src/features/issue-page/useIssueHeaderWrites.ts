@@ -1,6 +1,13 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { createContext, createElement, type ReactNode, useContext } from "react";
 
-import { api, apiErrorCodeIn, apiErrorMessage, issuePatchRequest } from "../../api/client";
+import {
+  api,
+  apiErrorCodeIn,
+  apiErrorMessage,
+  claimReleaseRequest,
+  issuePatchRequest,
+} from "../../api/client";
 import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { userStateQuery } from "../../api/queries";
@@ -87,8 +94,9 @@ export function useIssueHeaderWrites(
 ): IssueHeaderWrites {
   const queryClient = useQueryClient();
   const releaseClaim = useKeyedWrite({
-    method: "DELETE",
-    write: (issueKey: string, bounds) => api.releaseIssueClaim(issueKey, bounds),
+    request: (issueKey: string) => claimReleaseRequest(issueKey),
+    target: () => undefined,
+    write: (issueKey, bounds) => api.releaseIssueClaim(issueKey, bounds),
     inline: true,
     label: (issueKey) => `Claim on ${issueKey} released`,
     onSuccess: (next) => {
@@ -220,4 +228,24 @@ export function useIssueHeaderWrites(
         : null,
     updateIssue,
   };
+}
+
+const IssueWritesContext = createContext<IssueHeaderWrites | null>(null);
+
+export function IssueWritesProvider({
+  children,
+  issue,
+}: {
+  readonly children: ReactNode;
+  readonly issue: IssueDetails;
+}): ReactNode {
+  const state = useQuery(userStateQuery()).data;
+  const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
+  return createElement(IssueWritesContext.Provider, { value: writes }, children);
+}
+
+export function useIssueWrites(): IssueHeaderWrites {
+  const writes = useContext(IssueWritesContext);
+  if (writes === null) throw new Error("useIssueWrites needs an IssueWritesProvider above it");
+  return writes;
 }

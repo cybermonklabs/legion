@@ -1532,7 +1532,7 @@ func TestALeadingAccessShareNowaitFencesBeforeFirstLocks(t *testing.T) {
 	var refusal *LockTimeoutError
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &refusal) || refusal.FirstLock || refusal.Wait != nil ||
-		!errors.As(err, &pgErr) || pgErr.Code != "55P03" || !refusedAtOnce(err) ||
+		!errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable || !refusedAtOnce(err) ||
 		!(strings.HasSuffix(pgErr.Message, `"public.source_tuples"`) || strings.HasSuffix(pgErr.Message, `"source_tuples"`)) {
 		t.Errorf("runner returned %v, want NOWAIT refusal on source_tuples before inferred preflight", err)
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testing.T) {
@@ -246,9 +247,9 @@ func askedWithoutTheDeleted(t *testing.T, first, again *httptest.ResponseRecorde
 		t.Fatalf("the repeat asks %q, want the question asked, %q", repeat.Question, asked.Question)
 	}
 	made := repeat.Advice.Suggestions
-	if made == nil || string(made.Related) != "[]" || made.Outcome != core.RelatedNotMade || made.Missing != core.ReplayedSuggestions().Missing {
+	if made == nil || string(made.Related) != "[]" || made.Outcome != searchkit.RelatedNotMade || made.Missing != searchkit.ReplayedSuggestions().Missing {
 		t.Fatalf("the repeat's suggestions: %s, want no related item, %q, and why none was made: %q",
-			again.Body.String(), core.RelatedNotMade, core.ReplayedSuggestions().Missing)
+			again.Body.String(), searchkit.RelatedNotMade, searchkit.ReplayedSuggestions().Missing)
 	}
 	for _, item := range listed {
 		if strings.Contains(again.Body.String(), item.ID) {
