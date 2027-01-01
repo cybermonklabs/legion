@@ -12,10 +12,15 @@ type triggerWholeRead struct{ table, function, reason, bound string }
 var triggerWholeReads = []triggerWholeRead{
 	{table: "key_fills", reason: "a propagation asks which tables are being filled", bound: "one row per table with a key fill"},
 	{table: "projects", reason: "deciding what an open viewer or a machine may see reads every project", bound: "one row per project, created by a person"},
+	{table: "project_controllers", reason: "an event asks whether a published controller can receive it", bound: "one row per project"},
 	{table: "project_privacy_preparations", reason: "the newest preparation of each project decides whether something is private", bound: "one row per change of a project to private, asked by a person"},
 	{table: "session_history_complete", reason: "it says from when the history of sessions is whole", bound: "one row"},
 	{table: "legion_fences", function: "legion_fence_activation", reason: "the refusal of a process names the first fence and counts all", bound: "one row per project"},
 	{table: "qualified_need_activation", function: "qualified_need_track_legacy_instance", reason: "it asks whether the rollout is fenced", bound: "one row"},
+	{
+		table: "embedding_window_membership_owed", function: "embedding_window_membership_guard",
+		reason: "the end of the repair of stale block IDs asks for an owner without a reason, and stops at the first", bound: "read once, when that repair ends",
+	},
 	{table: "merge_window_repositories", reason: "it asks whether the table holds any row, and stops at the first", bound: "one row per repository with a merge window"},
 	{
 		table: "ci_check_map_heads", function: "pull_request_item_heads_row_security_propagate",
