@@ -3,11 +3,14 @@ package main
 import (
 	"fmt"
 	"os"
+	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/slackpost"
 	"github.com/spf13/cobra"
 )
+
+const slackTextLimit = 4000
 
 func runSlackMessageSend(cmd *cobra.Command, _ []string) error {
 	thread, _ := cmd.Flags().GetString("thread-ts")
@@ -17,6 +20,9 @@ func runSlackMessageSend(cmd *cobra.Command, _ []string) error {
 	}
 	text, err := messageText(cmd, ops)
 	if err != nil {
+		return err
+	}
+	if err := textProblem(cmd, text); err != nil {
 		return err
 	}
 	env, err := slackEnvironment()
@@ -33,6 +39,18 @@ func runSlackMessageSend(cmd *cobra.Command, _ []string) error {
 		line = fmt.Sprintf("Posted reply %s in Slack channel %s, thread %s.\n", posted.TS, posted.Channel, posted.Thread)
 	}
 	return emitValue(cmd, clikit.Composite, posted, line)
+}
+
+func textProblem(cmd *cobra.Command, text string) error {
+	units := len(utf16.Encode([]rune(text)))
+	if units <= slackTextLimit {
+		return nil
+	}
+	flag := "--message-file"
+	if cmd.Flags().Changed("message") {
+		flag = "--message"
+	}
+	return clikit.Usage(fmt.Sprintf("%s is %d characters over the %d-character limit (%d/%d)", flag, units-slackTextLimit, slackTextLimit, units, slackTextLimit))
 }
 
 func slackEnvironment() (slackpost.Environment, error) {
