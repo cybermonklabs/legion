@@ -890,7 +890,7 @@ func (w *TaskWorkflow) readImportedLegacyReviewIDs(ctx context.Context, q store.
 }
 
 func (w *TaskWorkflow) readImportedAttempts(ctx context.Context, q store.Queryer) error {
-	return readTaskRows(ctx, q, w.Issue, `
+	err := readTaskRows(ctx, q, w.Issue, `
 		select a.id::text
 		from workflow_task_attempts a
 		where a.issue_key = $1 and (exists (
@@ -914,6 +914,22 @@ func (w *TaskWorkflow) readImportedAttempts(ctx context.Context, q store.Queryer
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for changed := true; changed; {
+		changed = false
+		for i := range w.Attempts {
+			a := &w.Attempts[i]
+			if a.Imported || a.Previous == "" {
+				continue
+			}
+			if prior := w.Attempt(a.Previous); prior != nil && prior.Imported && prior.PlanID == a.PlanID && prior.TaskKey == a.TaskKey && prior.Task == a.Task {
+				a.Imported, changed = true, true
+			}
+		}
+	}
+	return nil
 }
 
 func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error {
