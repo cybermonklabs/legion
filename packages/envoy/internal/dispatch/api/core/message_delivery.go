@@ -4,8 +4,6 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // UntriedReplacedText and PossiblySentReplacedText are what Dispatch itself says of an attempt that a retry in another mode replaced.
