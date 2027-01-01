@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -48,7 +47,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	holderTries := newHoldTries()
 	holder := newTakeOverProcess(t, pool, natsURL)
 	holderTries.on(holder.intake)
-	renewals := &holdRenewals{HoldPool: holder.intake.leases, ticks: watchRenewalTicks(holderTries, holder.intake)}
+	renewals := &holdRenewals{DurableLeases: holder.intake.leases, ticks: watchRenewalTicks(holderTries, holder.intake)}
 	holder.intake.leases = renewals
 	startIntake(t, holder.intake)
 	if !holderTries.first(t, "the holder's try as it started") {
@@ -80,8 +79,8 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	standbyTries.on(standby.intake)
 	standby.intake.bindEvery = renewsPoll
 	reads := new(holdReads)
-	atRead := &leftAtRead{HoldPool: reads.leasesNotingTakes(t, pool), ctx: ctx}
-	reads.HoldPool = atRead
+	atRead := &leftAtRead{DurableLeases: reads.leasesNotingTakes(t, pool), ctx: ctx}
+	reads.DurableLeases = atRead
 	standby.intake.leases = reads
 	var failing atomic.Bool
 	reads.failWhile(func(time.Time) bool { return failing.Load() })
@@ -226,7 +225,7 @@ func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
 	tries := newHoldTries()
 	standby := newTakeOverProcess(t, pool, natsURL)
 	tries.on(standby.intake)
-	reads := &holdReads{HoldPool: standby.intake.leases}
+	reads := &holdReads{DurableLeases: standby.intake.leases}
 	standby.intake.leases = reads
 
 	before := runtime.NumGoroutine()
@@ -266,7 +265,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	tries.on(standby.intake)
 	ticks := watchRenewalTicks(tries, standby.intake)
 	reads := new(holdReads)
-	reads.HoldPool = reads.leasesNotingTakes(t, pool)
+	reads.DurableLeases = reads.leasesNotingTakes(t, pool)
 	standby.intake.leases = reads
 	letGo := holdElsewhere(t, ctx, pool, heldElsewhereFor)
 	started := tries.clock.Now()
@@ -350,7 +349,7 @@ func passHoldRowTime(t *testing.T, pool *store.Pool, d time.Duration) {
 }
 
 type leftAtRead struct {
-	duty.HoldPool
+	DurableLeases
 	ctx context.Context
 
 	mu       sync.Mutex
@@ -384,18 +383,18 @@ func (a *leftAtRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 	a.left = 0
 	a.mu.Unlock()
 	if left <= 0 {
-		return a.HoldPool.QueryRow(ctx, sql, args...)
+		return a.DurableLeases.QueryRow(ctx, sql, args...)
 	}
 	conn, err := a.Acquire(a.ctx)
 	if err != nil {
 		a.noteSet(leaseExec{err: fmt.Errorf("take a connection for the set: %w", err)})
-		return a.HoldPool.QueryRow(ctx, sql, args...)
+		return a.DurableLeases.QueryRow(ctx, sql, args...)
 	}
 	tx, err := conn.Begin(a.ctx)
 	if err != nil {
 		conn.Release()
 		a.noteSet(leaseExec{err: fmt.Errorf("begin the set's transaction: %w", err)})
-		return a.HoldPool.QueryRow(ctx, sql, args...)
+		return a.DurableLeases.QueryRow(ctx, sql, args...)
 	}
 	tag, err := tx.Exec(a.ctx, setHoldRowLeftStatement, intakeHold, holder, left.Seconds())
 	a.noteSet(leaseExec{rows: tag.RowsAffected(), err: err})
@@ -419,7 +418,7 @@ func (r setThenRead) Scan(dest ...any) error {
 }
 
 type holdRenewals struct {
-	duty.HoldPool
+	DurableLeases
 	ticks *renewalTicks
 
 	mu      sync.Mutex
@@ -439,7 +438,7 @@ type leadSeen struct {
 
 func (r *holdRenewals) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	if !strings.HasPrefix(sql, holdRenewal) || len(arguments) == 0 || arguments[0] != intakeHold {
-		return r.HoldPool.Exec(ctx, sql, arguments...)
+		return r.DurableLeases.Exec(ctx, sql, arguments...)
 	}
 	r.mu.Lock()
 	lead := r.lead
@@ -451,7 +450,7 @@ func (r *holdRenewals) Exec(ctx context.Context, sql string, arguments ...any) (
 	if lead > 0 {
 		seen, tag, err = r.leadRenewal(ctx, lead, sql, arguments)
 	} else {
-		tag, err = r.HoldPool.Exec(ctx, sql, arguments...)
+		tag, err = r.DurableLeases.Exec(ctx, sql, arguments...)
 	}
 	r.mu.Lock()
 	r.renewed = append(r.renewed, notedRenewal{leaseExec: leaseExec{rows: tag.RowsAffected(), err: err}, lead: seen})
@@ -461,12 +460,12 @@ func (r *holdRenewals) Exec(ctx context.Context, sql string, arguments ...any) (
 
 func (r *holdRenewals) leadRenewal(ctx context.Context, lead time.Duration, sql string, arguments []any) (leadSeen, pgconn.CommandTag, error) {
 	var seen leadSeen
-	if err := r.HoldPool.QueryRow(ctx, `update duty_holds set expires_at = clock_timestamp() + make_interval(secs => $2) where name = $1 returning expires_at`,
+	if err := r.DurableLeases.QueryRow(ctx, `update duty_holds set expires_at = clock_timestamp() + make_interval(secs => $2) where name = $1 returning expires_at`,
 		intakeHold, lead.Seconds()).Scan(&seen.expiry); err != nil {
 		seen.err = fmt.Errorf("set the hold's row to lapse %s on before the renewal: %w", lead, err)
 	}
-	tag, err := r.HoldPool.Exec(ctx, sql, arguments...)
-	if readErr := r.HoldPool.QueryRow(ctx, `select clock_timestamp()`).Scan(&seen.answered); readErr != nil {
+	tag, err := r.DurableLeases.Exec(ctx, sql, arguments...)
+	if readErr := r.DurableLeases.QueryRow(ctx, `select clock_timestamp()`).Scan(&seen.answered); readErr != nil {
 		seen.err = errors.Join(seen.err, fmt.Errorf("read the database's clock after the renewal: %w", readErr))
 	}
 	return seen, tag, err

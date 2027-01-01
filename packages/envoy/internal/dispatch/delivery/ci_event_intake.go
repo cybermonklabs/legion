@@ -28,7 +28,7 @@ const ciIntakeConnectionName = "dispatch-ci-intake"
 // ReserveCIIntakeLeases reserves two connections for each durable: one for the intake goroutine
 // to acquire and release its hold, and one for the renewal goroutine. The server reserves these
 // connections even when NATS is not configured.
-func ReserveCIIntakeLeases(callers *store.LeaseCallers) (duty.HoldPool, error) {
+func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
 	return callers.ForAll(CIIntakeLeaseCallers()...)
 }
 
@@ -50,11 +50,11 @@ func CIIntakeDuties() []string {
 
 // StartDedicatedCIIntake starts the copy, receipt and repair consumers, each with its own
 // hold and position. After ctx ends the returned function joins all three and closes the client.
-func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases duty.HoldPool, met *metrics.Registry, window CIWindow) (stop func(), err error) {
+func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
 	return startDedicatedCIIntake(ctx, newCIIntakeTuning, connect, pool, leases, met, window)
 }
 
-func startDedicatedCIIntake(ctx context.Context, tuning func() *ciIntakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases duty.HoldPool, met *metrics.Registry, window CIWindow) (stop func(), err error) {
+func startDedicatedCIIntake(ctx context.Context, tuning func() *ciIntakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI intake: %w", err)
@@ -96,7 +96,7 @@ type CIIntake struct {
 	tuning         *ciIntakeTuning
 	nats           *bus.Client
 	pool           *store.Pool
-	leases         duty.HoldPool
+	leases         DurableLeases
 	registry       *cievents.Registry
 	replayer       *cievents.Replayer
 	metrics        *ciIntakeMetrics
@@ -119,7 +119,7 @@ type CIIntake struct {
 	oldEnd      oldEnd
 }
 
-func newCILane(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, leases duty.HoldPool, registry *cievents.Registry, stream, durable, positionKey string) *CIIntake {
+func newCILane(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, stream, durable, positionKey string) *CIIntake {
 	intake := &CIIntake{
 		tuning: tuning, nats: client, pool: pool, leases: leases, registry: registry, holder: uuid.New(),
 		stream: stream, durable: durable, positionKey: positionKey,

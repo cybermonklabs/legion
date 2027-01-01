@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -26,7 +25,7 @@ const (
 const IntakeWriteDeadline = 5 * time.Second
 
 type IntakeLeases struct {
-	events duty.HoldPool
+	events DurableLeases
 }
 
 func DurableLeaseCallers(durable string) []string {
@@ -54,7 +53,7 @@ func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
 	return IntakeLeases{events: events}, nil
 }
 
-func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (duty.HoldPool, error) {
+func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableLeases, error) {
 	leases, err := callers.ForAll(DurableLeaseCallers(durable)...)
 	if err != nil {
 		return nil, err

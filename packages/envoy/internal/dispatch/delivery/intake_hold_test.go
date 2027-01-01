@@ -41,7 +41,7 @@ import (
 var errCutOff = errors.New("the process is cut off from the database")
 
 type cuttableLeases struct {
-	pool         duty.HoldPool
+	pool         DurableLeases
 	cut          atomic.Bool
 	afterRenewal atomic.Pointer[func()]
 }
@@ -95,7 +95,7 @@ func (dayLongHoldStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q
 
 func (dayLongHoldStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func dayLongLeases(t *testing.T, pool *store.Pool) duty.HoldPool {
+func dayLongLeases(t *testing.T, pool *store.Pool) DurableLeases {
 	t.Helper()
 	return deliveryTestLeases(t, storetest.Traced(t, pool, dayLongHoldStatements{}, nil))
 }

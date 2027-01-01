@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 type HeldDurable struct {
@@ -28,7 +27,7 @@ type HeldMessage struct {
 // the handling of what that subscription delivers runs under it (duty.WithFence), so a write the
 // handling makes through duty.BeginFenced commits only while no later take-over of the durable has
 // advanced it.
-func NewHeldDurable(natsClient *bus.Client, leases duty.HoldPool, config func() natsgo.ConsumerConfig,
+func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() natsgo.ConsumerConfig,
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), subscribing, bound func(),
 	options ...IntakeOption,
 ) *HeldDurable {

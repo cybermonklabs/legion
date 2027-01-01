@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -242,7 +241,7 @@ type reportKey struct {
 // its durable's tuning a caller may set (delivery.IntakeOption). Its durable's hold is fenced
 // (delivery.NewHeldDurable), so its message batches, whole reads and owed-read writes commit only
 // while the subscription's generation still stands. PruneReads deletes by age outside that fence.
-func NewIntake(natsClient *bus.Client, pool *store.Pool, leases duty.HoldPool, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) *Intake {
+func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) *Intake {
 	in := newIntake(pool, settingsWake, readers)
 	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver, options...)
 	return in
@@ -278,7 +277,7 @@ func Duties() []string {
 // (delivery.ReserveDurableLeases) - the consumer lease its take-over runs under, its hold's
 // statements and its hold's renewal, each of bus.DispatchLegionStateDurable.
 // A process running the worker role reserves them even when the intake is idle.
-func ReserveLeases(callers *store.LeaseCallers) (duty.HoldPool, error) {
+func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) {
 	return delivery.ReserveDurableLeases(callers, bus.DispatchLegionStateDurable)
 }
 
@@ -294,7 +293,7 @@ func ReserveLeases(callers *store.LeaseCallers) (duty.HoldPool, error) {
 // waits for each hand-back finalizer Run left behind to release the hold
 // (delivery.HeldDurable.Stop). A caller that closes the database pool after stop returns
 // closes it under none of the intake's writes. A second call returns once the first has.
-func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases duty.HoldPool, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) (stop func(), err error) {
+func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) (stop func(), err error) {
 	client, err := connect(intakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the Legion state intake: %w", err)

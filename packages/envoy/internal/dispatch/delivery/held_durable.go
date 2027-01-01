@@ -75,6 +75,11 @@ func parseIntakeHoldToken(token string) intakeHoldToken {
 	return intakeHoldToken{subject: subject, start: sequence}
 }
 
+type DurableLeases interface {
+	duty.Leases
+	duty.HoldPool
+}
+
 func consumerLease(durable string) string { return "delivery-consumer-" + durable }
 
 type bindThrottle struct {
@@ -98,7 +103,7 @@ type heldDurable struct {
 	durableHooks
 
 	nats        *bus.Client
-	leases      duty.HoldPool
+	leases      DurableLeases
 	holder      uuid.UUID
 	throttle    *bindThrottle
 	config      func(*intakeTuning) natsgo.ConsumerConfig
@@ -131,7 +136,7 @@ type heldDurable struct {
 	lossWatchers atomic.Int32
 }
 
-func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases duty.HoldPool, config func(*intakeTuning) natsgo.ConsumerConfig,
+func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases DurableLeases, config func(*intakeTuning) natsgo.ConsumerConfig,
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage),
 ) heldDurable {
 	return heldDurable{

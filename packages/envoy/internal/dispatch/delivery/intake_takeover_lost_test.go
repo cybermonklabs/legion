@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -173,7 +172,7 @@ func startLapseStandby(t *testing.T, pool *store.Pool, natsURL string, poll time
 	s.intakeProcess = startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) {
 		s.tries.on(intake)
 		intake.bindEvery = poll
-		s.reads.HoldPool = intake.leases
+		s.reads.DurableLeases = intake.leases
 		intake.leases = s.reads
 	})
 	fetching := func(int) {
@@ -212,7 +211,7 @@ func readsFrom(reads []holdRead, at time.Time) string {
 }
 
 type holdReads struct {
-	duty.HoldPool
+	DurableLeases
 
 	mu         sync.Mutex
 	reads      []holdRead
@@ -246,11 +245,11 @@ func (r *holdReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 		r.answer(index, 0, errCutOff)
 		return cutOffRow{}
 	}
-	return notedHoldRead{row: r.HoldPool.QueryRow(ctx, sql, args...), reads: r, index: index, left: left}
+	return notedHoldRead{row: r.DurableLeases.QueryRow(ctx, sql, args...), reads: r, index: index, left: left}
 }
 
 func (r *holdReads) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	tag, err := r.HoldPool.Exec(ctx, sql, arguments...)
+	tag, err := r.DurableLeases.Exec(ctx, sql, arguments...)
 	r.noteWrite(leaseExec{rows: tag.RowsAffected(), err: err})
 	return tag, err
 }
@@ -261,7 +260,7 @@ func (r *holdReads) noteWrite(write leaseExec) {
 	r.execs = append(r.execs, write)
 }
 
-func (r *holdReads) leasesNotingTakes(t *testing.T, pool *store.Pool) duty.HoldPool {
+func (r *holdReads) leasesNotingTakes(t *testing.T, pool *store.Pool) DurableLeases {
 	t.Helper()
 	r.mu.Lock()
 	r.notesTakes = true

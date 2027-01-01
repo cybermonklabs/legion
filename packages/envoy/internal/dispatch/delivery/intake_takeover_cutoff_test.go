@@ -28,7 +28,7 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 	var renewals *holdRenewals
 	holder := startIntakeProcessWith(t, pool, relay.URL(), func(number int) bool { return number == unsettled }, func(intake *Intake) {
 		holderTries.on(intake)
-		renewals = &holdRenewals{HoldPool: intake.leases, ticks: watchRenewalTicks(holderTries, intake)}
+		renewals = &holdRenewals{DurableLeases: intake.leases, ticks: watchRenewalTicks(holderTries, intake)}
 		intake.leases = renewals
 	})
 	awaitBoundDurable(t, publisher)

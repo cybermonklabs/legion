@@ -115,7 +115,7 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 	var renewals *holdRenewals
 	holder := startIntakeProcessWith(t, pool, natsURL, func(number int) bool { return number == unsettled }, func(intake *Intake) {
 		holderTries.on(intake)
-		renewals = &holdRenewals{HoldPool: intake.leases, ticks: watchRenewalTicks(holderTries, intake)}
+		renewals = &holdRenewals{DurableLeases: intake.leases, ticks: watchRenewalTicks(holderTries, intake)}
 		intake.leases = renewals
 	})
 	awaitBoundDurable(t, publisher)
