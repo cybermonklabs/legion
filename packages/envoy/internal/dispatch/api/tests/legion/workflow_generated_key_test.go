@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-// Dispatch tells the merge, retro and production tasks that it makes itself by a key that begins
-// with generated/. A plan that gives such a key to a task of its own is refused, and nothing of it is stored.
+// Dispatch tells the merge and retro tasks that it makes itself by a key that begins with
+// generated/. A plan that gives such a key to a task of its own is refused, and nothing of it is stored.
 func TestAPlanCannotGiveATaskAGeneratedKey(t *testing.T) {
 	t.Parallel()
 	for _, write := range []struct {

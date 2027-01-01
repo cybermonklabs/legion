@@ -1281,8 +1281,8 @@ What each part is for:
   whose name ends in `readmitted_approval_step_key`: without it, the daemon can lose an approval.
   The daemon asks one question at its start: a missing row ends the start with an error that names
   that setting, and no answer keeps the daemon waiting and not ready.
-  [Sending role messages through the role service](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/sending-role-messages-through-the-role-service.md#sending-role-messages-through-the-role-service)
-  has the steps and the alerts.
+  Before you set it or take it out again, stop and ask the Legion owner: the auth service, the role
+  service, the listeners and the daemon change in an order.
 - **`consumer_names`** (optional) accepts only `fixed`, the default.
   The daemon uses `legion-go-<project>-dispatch`, `-wake` and `-kept`, and the two readers of the project's own wakes, `-wake-project` and `-private-wake`.
   With `scoped_nats_intake`, it also opens `-project`, `-project-access`, `-private-dispatch` and `-private-project`.

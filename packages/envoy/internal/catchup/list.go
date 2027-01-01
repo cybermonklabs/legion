@@ -40,6 +40,7 @@ type sessionCalls interface {
 	Report(ctx context.Context, conns stores.Conns, session string, stopped lists.Case) (calls.Report, error)
 	GiveAgain(ctx context.Context, conns stores.Conns, request calls.GiveAgainRequest) (calls.Given, error)
 	SetPlace(ctx context.Context, conns stores.Conns, session string) (calls.PlaceSet, error)
+	EndByMove(ctx context.Context, conns stores.Conns, session string, request native.MoveEndRequest) (native.MoveEndResult, error)
 }
 
 type servedCall struct {
@@ -57,6 +58,7 @@ func (s *Service) servedCalls() []servedCall {
 		ofSession(native.SessionCallVerbMail, 2048, s.serveMail),
 		ofSession(native.SessionCallVerbReceipt, 2048, s.serveReceipt),
 		ofSession(native.SessionCallVerbRefuse, 256, s.serveRefuse),
+		s.inTurn(verbMoveEnd, native.CatchupMoveEndPrefix+"*", make(chan struct{}, moveEndsAtOnce), s.serveMoveEnd),
 	}, s.operatorCalls()...)
 }
 

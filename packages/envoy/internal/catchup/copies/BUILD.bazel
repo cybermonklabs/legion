@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -31,6 +32,8 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyform",
+        "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
