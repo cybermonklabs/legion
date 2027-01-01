@@ -159,13 +159,17 @@ func TestWebhookIntakeCloudRunKeepsReceiverCapacityWarm(t *testing.T) {
 	require.NoError(t, err)
 	receiver := m.Named(t, webhookIntakeTestService, "example-receiver")
 
-	require.True(t, receiver.Inputs["scaling"].IsObject(), "the receiver must not scale to zero")
+	require.True(t, receiver.Inputs["scaling"].IsObject(), "the receiver needs a warm instance floor")
 	scaling := receiver.Inputs["scaling"].ObjectValue()
 	require.Equal(t, "AUTOMATIC", scaling["scalingMode"].StringValue())
-	require.GreaterOrEqual(t, scaling["minInstanceCount"].NumberValue(), float64(4),
-		"four instances at Cloud Run's default concurrency can admit the 110/s offer through the observed startup delay")
+	template := receiver.Inputs["template"].ObjectValue()
+	require.True(t, template["maxInstanceRequestConcurrency"].IsNumber(), "the component must set the concurrency that its warm capacity requires")
+	slotsPerInstance := template["maxInstanceRequestConcurrency"].NumberValue()
+	const pacedOfferSlots = 108*8 + 2*2.5
+	require.GreaterOrEqual(t, scaling["minInstanceCount"].NumberValue()*slotsPerInstance, float64(pacedOfferSlots+slotsPerInstance),
+		"the warm pool needs capacity for both paced routes through their reply deadlines plus one instance of headroom")
 
-	container := receiver.Inputs["template"].ObjectValue()["containers"].ArrayValue()[0].ObjectValue()
+	container := template["containers"].ArrayValue()[0].ObjectValue()
 	probe := container["startupProbe"].ObjectValue()
 	require.Equal(t, "/readyz", probe["httpGet"].ObjectValue()["path"].StringValue())
 	require.Equal(t, float64(1), probe["periodSeconds"].NumberValue(),

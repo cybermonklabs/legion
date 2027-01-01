@@ -10,8 +10,9 @@ body: |-
   for the two exactly-once Pub/Sub work subscriptions. Set
   `kubernetesReceiver.member` and `kubernetesReceiver.container` to use a
   receiver you run on Google Kubernetes Engine.
-  The managed Cloud Run receiver keeps four instances warm and checks
-  readiness every second during startup.
+  The managed Cloud Run receiver keeps at least 12 instances warm, each
+  with up to 80 concurrent requests, and checks readiness every second
+  during startup.
 
   The release publishes `envoy-intake-backlog` for `linux/amd64` and `linux/arm64`.
   Set the required `gcp:WebhookIntake` input `backlogImage` to that image

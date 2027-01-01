@@ -171,12 +171,14 @@ func newWebhookIntakeCloudRunReceiver(ctx *pulumi.Context, name, receiverName st
 		InvokerIamDisabled: pulumi.Bool(true),
 		DeletionProtection: pulumi.Bool(false),
 		Scaling: &cloudrunv2.ServiceScalingArgs{
+			// Keep enough slots for the paced offer through both reply deadlines, plus one instance of headroom.
 			ScalingMode:      pulumi.String("AUTOMATIC"),
-			MinInstanceCount: pulumi.Int(4),
+			MinInstanceCount: pulumi.Int(12),
 		},
 		Template: &cloudrunv2.ServiceTemplateArgs{
-			ServiceAccount: receiverEmail,
-			Timeout:        pulumi.String("10s"),
+			ServiceAccount:                receiverEmail,
+			Timeout:                       pulumi.String("10s"),
+			MaxInstanceRequestConcurrency: pulumi.Int(80),
 			Containers: cloudrunv2.ServiceTemplateContainerArray{cloudrunv2.ServiceTemplateContainerArgs{
 				Image: webhookIntakeImage("receiverImage", args.ReceiverImage),
 				Envs:  envs,
