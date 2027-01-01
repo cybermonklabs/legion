@@ -2194,20 +2194,33 @@ type Dismissal struct {
 // the first's insert returns the row it wrote, and the second inserts nothing and reads the first
 // one's row back.
 func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissal, error) {
-	facts, err := m.hideUnseenRecord(ctx, recordID, login)
-	if err != nil {
-		return Dismissal{}, err
-	}
 	login = record.CanonicalLogin(login)
-	var personal bool
-	if facts.kind == record.KindLauncherCredential && m.Projects != nil {
-		if personal, err = m.personalLogin(ctx, recordID); err != nil {
-			return Dismissal{}, err
-		}
+	type answered struct {
+		personal bool
+		standing approverStanding
+		// kindErr is why the member kind could not be read. It admits that the record exists, so it is
+		// settled (atDecision).
+		kindErr error
 	}
-	standing, err := m.dismissApproves(ctx, login, facts, personal)
-	if err != nil {
+	got, err := settled(ctx, func(ctx context.Context) (answered, error) {
+		facts, err := m.hideUnseenRecord(ctx, recordID, login)
+		if err != nil {
+			return answered{}, err
+		}
+		var personal bool
+		if facts.kind == record.KindLauncherCredential && m.Projects != nil {
+			if personal, err = m.personalLogin(ctx, recordID); err != nil {
+				return answered{}, err
+			}
+		}
+		standing, err := m.dismissApproves(ctx, login, facts, personal)
+		return answered{personal, standing, err}, nil
+	})
+	switch {
+	case err != nil:
 		return Dismissal{}, err
+	case got.kindErr != nil:
+		return Dismissal{}, got.kindErr
 	}
 	tx, err := m.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -2221,8 +2234,8 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 	switch {
 	case !dismissAdmits(m.Groups, approver, login):
 		return Dismissal{}, record.ErrNotApprover
-	case approverRow(kind, approver, login, personal) && !standing.approves:
-		if standing.restricted {
+	case approverRow(kind, approver, login, got.personal) && !got.standing.approves:
+		if got.standing.restricted {
 			return Dismissal{}, ErrRestrictedDismissal
 		}
 		return Dismissal{}, record.ErrNotApprover
