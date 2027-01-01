@@ -508,8 +508,8 @@ func newShadowLive(t *testing.T, answer func(w http.ResponseWriter, r *http.Requ
 			encode(map[string]any{"entries": l.fixture.TestStack.Journal})
 		case path == "/api/v2/merge-bot/journal" && q.Get("repo") == "acme/stack-test":
 			encode(map[string]any{"entries": []any{}})
-		case path == "/api/v2/merge-bot/target-reports" && q.Get("repo") == "acme/widgets" && batches[q.Get("commit")] != nil:
-			encode(map[string]any{"batches": batches[q.Get("commit")]})
+		case path == "/api/internal/merge-bot/target-reports" && q.Get("repo") == "acme/widgets" && batches[q.Get("commit")] != nil:
+			encode(map[string]any{"items": batches[q.Get("commit")], "total": len(batches[q.Get("commit")]), "next": nil})
 		case path == "/repos/acme/widgets/actions/runs":
 			_, _ = fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
 		case strings.HasPrefix(path, "/repos/acme/widgets/commits/") && strings.HasSuffix(path, "/check-runs") && q.Get("check_name") == "merge-bot":
