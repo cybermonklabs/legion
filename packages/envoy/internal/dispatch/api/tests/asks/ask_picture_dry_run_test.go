@@ -373,6 +373,48 @@ func TestADryRunPlansEachUploadAfterThoseBeforeIt(t *testing.T) {
 	refusedAlike(t, "the dry run one unit past the cap", rig.dryRun(t, planned(1)), refused)
 }
 
+// A dry run plans an upload to a stored image as the image's next version, and a second upload of
+// the same name in the same request as the version after that: where the image holds 8 versions,
+// the planned picture lines end in @v9 and @v10, one unit longer than two @v9 lines and two units
+// longer than @v1 lines. The versions are made on another issue whose key is as long, and the dry
+// run on this one counts the picture lines that they got.
+func TestADryRunPlansTheNextVersionsOfAStoredImage(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "Versions of one picture")
+	other := rig.otherIssue(t, "Where the versions are made")
+	if len(other) != len(rig.key) {
+		t.Fatalf("the other issue %s has a key of another length than %s", other, rig.key)
+	}
+	const name, held, question = "ridge.png", 8, "Which ridge survey wins?"
+	var pictures []picture
+	for number := 1; number <= held+2; number++ {
+		pixels := name + " " + strconv.Itoa(number)
+		if number <= held {
+			apitest.UploadImage(t, rig.handler, rig.key, name, pixels)
+		}
+		uploaded := apitest.UploadImage(t, rig.handler, other, name, pixels)
+		if uploaded.Version.Number != number {
+			t.Fatalf("upload %d of %s on %s stored version %d, want %d", number, name, other, uploaded.Version.Number, number)
+		}
+		if number > held {
+			pictures = append(pictures, picture{Name: name, Ref: pictureAddress(other, uploaded)})
+		}
+	}
+	stored := storedQuestion(t, rig.database, rig.askOn(t, other, map[string]any{"question": question, "pictures": pictures}))
+	wording := atTheCap(t, stored, question)
+	planned := func(extra int) map[string]any {
+		body := wording(extra)
+		body["uploads"] = []any{plannedUpload(name), plannedUpload(name)}
+		return body
+	}
+
+	requireNoContent(t, "the dry run at the cap", rig.dryRun(t, planned(0)))
+	over := wording(1)
+	over["pictures"] = pictures
+	refused := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+other+"/asks", over, "alice")
+	refusedAlike(t, "the dry run one unit past the cap", rig.dryRun(t, planned(1)), refused)
+}
+
 // The dry run of an ask on a project document plans its pictures in the project: the wording at
 // the cap with the picture line that an upload to the project gets passes, and one unit more is
 // refused as the create naming the uploaded picture is.
