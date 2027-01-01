@@ -36,6 +36,7 @@ func RecordDeployedEvents(ctx context.Context, pool *store.Pool, settings Delive
 	if err != nil {
 		return 0, err
 	}
+	ctx = store.WithBackgroundPass(ctx)
 	written := 0
 	for _, pr := range shipped {
 		wrote, err := recordDeployedEvent(ctx, pool, broker, pr)
