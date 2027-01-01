@@ -10,6 +10,7 @@ import type { RoleHolder } from "../native/mail-options";
 import type { TopicChange } from "../native/session-news";
 import type { NatsServers } from "../nats-connection";
 import type { NatsTokenFunctions } from "../nats-credential";
+import type { HandledIdentity } from "./identity";
 import type { RecordView } from "./records";
 import {
   type NativeSessionPayload,
@@ -117,6 +118,7 @@ export interface NativeSession {
   takeRole(role: RoleName): Promise<void>;
   tellGrant(role: RoleName, text?: string): void;
   claimUnderWay(role: RoleName): string | undefined;
+  untilEnded(identity: HandledIdentity): Promise<void> | undefined;
   releaseRole(role: RoleName, mode: RoleReleaseMode): ReturnType<RoleMail["release"]>;
 }
 
@@ -264,6 +266,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     tellGrant: (role, text) => mail.tellGrant(role, text),
     claimUnderWay: (role) => mail.claimUnderWay(role),
+    untilEnded: (identity) => mail.untilEnded(identity),
     releaseRole(role, mode) {
       mail.releaseRole(role);
       return session.release(role, mode);

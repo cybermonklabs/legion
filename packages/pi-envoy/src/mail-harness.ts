@@ -225,16 +225,9 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
   ): Placed<PersonEnd> => {
     const { delivery, identity, lines } = message;
     const { id, body } = delivery;
-    let tag = id;
     return place<PersonEnd>(
       async (work) => {
         const claim = lineClaim((effect) => work.end({ kind: "conversation", effect }), work.fail);
-        const waiting = unwritten.adopt(identity, claim, tag);
-        if (waiting !== undefined) {
-          tag = waiting;
-          work.hand();
-          return;
-        }
         const { content, pictures } = await host.prepareTurn(delivery);
         if (work.isTaken()) return;
         const isCommand = host.commandKind(body) !== undefined;
@@ -269,7 +262,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           throw new NeverShownError(`Oh My Pi handled the input as ${handled ?? "nothing"}`);
         work.end({ kind: "answered-command", result: reply });
       },
-      async (forStop) => unwritten.takeBackTagged(tag, forStop)
+      async (forStop) => unwritten.takeBackTagged(id, forStop)
     );
   };
 
@@ -308,6 +301,17 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       return host.commandKind(body) === "shell"
         ? runShell(message, begin)
         : typeInput(message, mode, begin);
+    },
+    takeOver(identity) {
+      let tag: string | undefined;
+      const waiting = place<DurableEffect>(
+        async (work) => {
+          tag = unwritten.adopt(identity, lineClaim(work.end, work.fail), randomUUID());
+          if (tag !== undefined) work.hand();
+        },
+        async (forStop) => (tag === undefined ? "taken" : unwritten.takeBackTagged(tag, forStop))
+      );
+      return tag === undefined ? undefined : waiting;
     },
     findAnswer: (delivery) =>
       findAnswer(host.dispatch, sessionId, delivery, () => records.answered(delivery)),
