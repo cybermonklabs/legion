@@ -32,7 +32,7 @@ interface Services {
   readonly bin: string;
 }
 
-function servicesOf(scenarios: PiScenarios): Services {
+export function servicesOf(scenarios: PiScenarios): Services {
   const file = scenarios.rig.realServices;
   if (!file || process.env.HOST_RECORDS_NATIVE_SERVERS !== "real")
     throw new Refusal("This case needs HOST_RECORDS_REAL_SERVICES=yes and HOST_RECORDS_NATIVE_SERVERS=real");
@@ -57,7 +57,7 @@ async function rolesTo(services: Services, side: "listener" | "service"): Promis
   if (gave.code !== 0) throw new Refusal(`The roles did not go to the ${side}: ${gave.err}`);
 }
 
-const marker = (name: string): string => `HOST-RECORDS-${name}-${randomUUID()}`;
+export const marker = (name: string): string => `HOST-RECORDS-${name}-${randomUUID()}`;
 
 interface Entry {
   readonly seq: number;
@@ -67,7 +67,7 @@ interface Entry {
 }
 
 /** What the servers hold for a session on the native path. */
-class Stores {
+export class Stores {
   private constructor(
     private readonly manager: Awaited<ReturnType<typeof jetstreamManager>>,
     private readonly session: string
@@ -120,7 +120,7 @@ class Stores {
 }
 
 /** Starts a host whose session the broker puts on native. The listener never hears of it, so its first turn says that it runs. */
-async function startNative(scenarios: PiScenarios, host: PiHost, resume = false): Promise<Stores> {
+export async function startNative(scenarios: PiScenarios, host: PiHost, resume = false): Promise<Stores> {
   await host.start(resume, undefined, false);
   await (await host.promptStarted(`HOST-RECORDS-START-${resume ? 2 : 1}`))();
   return Stores.of(scenarios, host);
@@ -131,7 +131,7 @@ async function registryAnswer(scenarios: PiScenarios, host: PiHost): Promise<num
   return response.status;
 }
 
-async function followed(scenarios: PiScenarios, host: PiHost, stores: Stores): Promise<string> {
+export async function followed(scenarios: PiScenarios, host: PiHost, stores: Stores): Promise<string> {
   const issue = await scenarios.relay.ensureIssue(PROJECT, "A topic of a session on native");
   const topic = `notifications.dispatch.issue.${PROJECT}.${issue}.comment.created`;
   await host.prompt(`HOST-RECORDS-FOLLOW:${topic}`);
@@ -167,7 +167,7 @@ async function shownLate(scenarios: PiScenarios, host: PiHost, words: string): P
 }
 
 /** Waits for the words in the conversation, and proves that they came by the mailbox and not by the relay. */
-async function arrives(scenarios: PiScenarios, host: PiHost, stores: Stores, words: string, sentAt: number): Promise<Arrived> {
+export async function arrives(scenarios: PiScenarios, host: PiHost, stores: Stores, words: string, sentAt: number): Promise<Arrived> {
   await shownLate(scenarios, host, words);
   const afterMs = Date.now() - sentAt;
   const copies = await stores.copies(words);
@@ -181,13 +181,13 @@ async function arrives(scenarios: PiScenarios, host: PiHost, stores: Stores, wor
   return arrived;
 }
 
-async function onceMore(scenarios: PiScenarios, host: PiHost, words: readonly string[]): Promise<void> {
+export async function onceMore(scenarios: PiScenarios, host: PiHost, words: readonly string[]): Promise<void> {
   await Bun.sleep(QUIET_MS);
   for (const each of words) await scenarios.shown(host, each);
 }
 
 /** A partner on the relay, whose agent writes with envoy_send. */
-async function partnerOf(scenarios: PiScenarios, dir: string): Promise<PiHost> {
+export async function partnerOf(scenarios: PiScenarios, dir: string): Promise<PiHost> {
   const partner = scenarios.pi(join(dir, "partner"), { environment: onRelay(), tools: ["envoy_send"] });
   await partner.start();
   return partner;
@@ -197,7 +197,7 @@ async function partnerOf(scenarios: PiScenarios, dir: string): Promise<PiHost> {
 const onRelay = (): Record<string, string> => ({ ENVOY_NATIVE_NATS_URL: undefined }) as unknown as Record<string, string>;
 
 /** What the partner's agent reads after its envoy_send. */
-async function partnerSends(scenarios: PiScenarios, partner: PiHost, session: string, words: string): Promise<{ readonly text: string; readonly isError: boolean }> {
+export async function partnerSends(scenarios: PiScenarios, partner: PiHost, session: string, words: string): Promise<{ readonly text: string; readonly isError: boolean }> {
   const before = jsonl(await partner.journal()).length;
   await scenarios.tool(partner, "envoy_send", { session_id: session, message: words });
   const answer = await until(
@@ -484,7 +484,7 @@ interface Cleared {
  * The person starts a new conversation, and the pod's watch registers it `afterMs` later, or at once. The program signs the new session in
  * before it answers the person, so the new session's id comes from the line that it writes when the broker refuses it.
  */
-async function clearsAndRegisters(scenarios: PiScenarios, host: PiHost, known: readonly string[], afterMs: number): Promise<Cleared> {
+export async function clearsAndRegisters(scenarios: PiScenarios, host: PiHost, known: readonly string[], afterMs: number): Promise<Cleared> {
   const clearedAt = Date.now();
   const answered = host.omp({ type: "new_session" }).then((data) => {
     assert.notEqual(data.cancelled, true, "The program did not open a new conversation");
