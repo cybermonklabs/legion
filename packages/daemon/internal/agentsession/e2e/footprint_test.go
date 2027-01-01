@@ -199,7 +199,9 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	}
 	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, memorySpan: 10 * time.Minute, wrapModel: wrapModel})
 	r.prepareHistoryStorage()
-	sizes := [...]int{20, 50, 200}
+	// Compare both sizes with 20 MiB. Measuring 200 MiB next lets its longer replay
+	// use the driver's interval between idle heap releases before the 50 MiB measurement.
+	sizes := [...]int{20, 200, 50}
 	var histories [len(sizes)][turns]uuid.UUID
 	fixtureShares, cloneShares := [len(sizes)]float64{0.06, 0.08, 0.22}, [len(sizes)]float64{0.03, 0.03, 0.05}
 	for i, size := range sizes {
@@ -1102,6 +1104,9 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64,
 		s.fatalf("read seed registration from %s: %v", source, err)
 	}
 	removeSeed := seedHistoricalExecutor(t, r, tx, id, incarnation)
+	if _, err := tx.Exec(s.ctx, `alter table events disable trigger events_start_reaper`); err != nil {
+		s.fatalf("disable the reaper trigger for the copies: %v", err)
+	}
 	for _, copy := range []struct {
 		table, sql string
 		args       []any
@@ -1121,7 +1126,7 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64,
 		{"output_chunks", `insert into output_chunks (session_id, call_id, n, bytes)
 			select id_copy, call_id, n, bytes
 			from output_chunks cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, []any{source, copies}, chunks},
-		{"workspace", `update sessions as copied set workspace = src.workspace from sessions as src
+		{"sessions (workspace and reapers)", `update sessions as copied set workspace = src.workspace, reapers = src.reapers from sessions as src
 			where src.id = $1 and copied.id = any($2::uuid[])`, []any{source, copies}, 1},
 	} {
 		result, err := tx.Exec(s.ctx, copy.sql, copy.args...)
@@ -1131,6 +1136,9 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64,
 		if want := copy.rows * int64(len(copies)); result.RowsAffected() != want {
 			t.Fatalf("copied %d history fixture rows into %s, want %d", result.RowsAffected(), copy.table, want)
 		}
+	}
+	if _, err := tx.Exec(s.ctx, `alter table events enable trigger events_start_reaper`); err != nil {
+		s.fatalf("enable the reaper trigger after the copies: %v", err)
 	}
 	removeSeed()
 	if err := tx.Commit(s.ctx); err != nil {

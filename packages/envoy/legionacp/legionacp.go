@@ -13,6 +13,8 @@ package legionacp
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -192,6 +194,11 @@ func StopReason(code string) (acp.StopReason, bool) {
 		return acp.StopReasonEndTurn, false
 	}
 	return reason, true
+}
+
+// StopReasonCodes lists the turn codes StopReason's table holds, in sorted order.
+func StopReasonCodes() []string {
+	return slices.Sorted(maps.Keys(stopReasons))
 }
 
 // Delta is KeyDelta's value. After is the seq of the last committed event the stream sent before
@@ -423,7 +430,7 @@ type SteeringMeta struct {
 // OutcomeStartedNewTurn when no turn ran, OutcomePromptRequired (Reason ReasonNoRunningTurn) when
 // no turn ran and the client asked to send the prompt itself. With another Reason the client must not
 // send the prompt yet, and asks again when a turn begins or ends: with ReasonStopped a person's stop
-// holds the message, and with ReasonCommand a turn runs and the message goes in only as a prompt: a
+// holds the message, or it is a command and an earlier message waits for the next turn, and with ReasonCommand a turn runs and the message goes in only as a prompt: a
 // command of the program, or one that a turn before did not take.
 // OutcomeQueued with QuarantineReason keeps the input for a session set aside.
 type SteeringResult struct {

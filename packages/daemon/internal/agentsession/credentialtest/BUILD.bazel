@@ -71,14 +71,14 @@ go_test(
     size = "small",  # keep
     srcs = ["stop_test.go"],
     data = [
+        ":stop_guest_binary",
         "//packages/daemon/cmd/legion-toolreap",
         "//packages/daemon/cmd/legion-toolwrap",
-        "//packages/daemon/internal/agentsession/sim:stop_guest",
     ],
     deadline = 60,
     embed = [":credentialtest"],
     env = CREDENTIAL_ENV | {
-        "LEGION_TEST_STOP_GUEST": "$(rlocationpath //packages/daemon/internal/agentsession/sim:stop_guest)",
+        "LEGION_TEST_STOP_GUEST": "$(rlocationpath :stop_guest_binary)",
         "LEGION_TEST_TOOLREAP": "$(rlocationpath //packages/daemon/cmd/legion-toolreap)",
         "LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
     },
@@ -88,4 +88,10 @@ go_test(
         "manual",
         "requires-docker",
     ],
+)
+
+filegroup(
+    name = "stop_guest_binary",
+    testonly = True,
+    srcs = ["//packages/daemon/internal/agentsession/sim:stop_guest"],
 )

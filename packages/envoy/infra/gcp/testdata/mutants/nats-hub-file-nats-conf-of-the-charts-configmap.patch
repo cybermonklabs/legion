@@ -3,18 +3,16 @@
 # must fail: TestHubFileAccounts
 --- a/packages/envoy/infra/gcp/clusteredhub_file.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_file.go
-@@ -99,10 +99,10 @@
+@@ -86,8 +86,11 @@
  					"name":  pulumi.String(s.fileConfigMap),
  					"items": pulumi.Array{pulumi.Map{"key": pulumi.String(clusteredHubAuthConf), "path": pulumi.String(clusteredHubAuthConf)}},
  				}},
--				pulumi.Map{"downwardAPI": pulumi.Map{"items": pulumi.Array{pulumi.Map{
--					"path":     pulumi.String(clusteredHubNatsConf),
--					"fieldRef": pulumi.Map{"fieldPath": pulumi.String("metadata.annotations['" + clusteredHubNatsConfAnnotation + "']")},
--				}}}},
 +				pulumi.Map{"configMap": pulumi.Map{
 +					"name":  pulumi.String(hubfile.SharedConfigMapName(s.name)),
 +					"items": pulumi.Array{pulumi.Map{"key": pulumi.String(clusteredHubNatsConf), "path": pulumi.String(clusteredHubNatsConf)}},
 +				}},
+ 				pulumi.Map{"downwardAPI": pulumi.Map{"items": pulumi.Array{
+-					annotationFile(clusteredHubNatsConf, clusteredHubNatsConfAnnotation),
+ 					annotationFile(clusteredHubRecoveryConf, clusteredHubRecoveryConfAnnotation),
+ 				}}},
  			}},
- 		}},
- 	}

@@ -423,7 +423,6 @@ func (d *Driver) stale(n sessionlog.Notice) bool {
 	return false
 }
 
-// rememberRead records the seq sid's loop had read when it left. The caller holds d.mu.
 func (d *Driver) rememberRead(sid uuid.UUID, fed int64) {
 	now := d.cfg.Clock.Now()
 	d.pruneForgotten(now)

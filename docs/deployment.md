@@ -1128,7 +1128,12 @@ default keys and options. `source-file` in that client is not local to the clien
 file's commands on the daemon's server, so the file's options, key bindings and plugins then
 apply to that server and to the daemon's sessions and windows.
 
-A role in `acp_roles` has only the pane of its launcher on that server.
+In a pod, a role that you put into `acp_roles` moves with its first start in a pod whose launcher runs its program, sends the agent's reports to Dispatch itself, and has an image with the command `dispatch task start`.
+A pod keeps the launcher of the image that it was made from, so a start in an older pod runs the agent through the worker shim, and it does not count as a failed launch.
+This holds also for a role that already ran through such an older launcher.
+The daemon logs each such pod once for each of its roles.
+
+A role in `acp_roles` has only the pane of its launcher on the daemon's tmux server.
 When its agent runs plain `tmux`, a server of the agent's own starts below the launcher, and it ends with the agent.
 To see those sessions, list the sockets on that machine with `ls "${TMPDIR:-/tmp}"/legion-launcher-*/tmux-*/default`, and attach with `tmux -S <socket> attach`.
 `tmux -S <socket> list-panes -a -F '#{pane_current_path}'` prints the working directory of each pane, which most often is the issue's workspace.

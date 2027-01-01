@@ -623,6 +623,10 @@ begin
         elsif entry is null or g <> gen then
             raise sqlstate 'P1008' using message = format('stale_generation: a %s names generation %s, the recorded one is %s',
                 event_body ->> 'launch_kind', g, coalesce(gen, 0));
+        elsif (entry ->> 'drained_generation')::bigint = g then
+            raise sqlstate 'P1008' using message = format('stale_generation: generation %s has drained', g);
+        else
+            cgroup := coalesce(cgroup, entry -> 'cgroup_ids' ->> g::text);
         end if;
         if cgroup is not null then
             if coalesce(entry -> 'cgroup_ids' ->> g::text, cgroup) <> cgroup then
@@ -776,7 +780,14 @@ begin
         if coalesce(event_body ->> 'drain_id', '') = '' and (entry ->> 'cutoff')::bigint = cut then
             return 'repeat';
         end if;
-        update public.sessions set reapers = jsonb_set(reapers, array[key, 'cutoff'], to_jsonb(cut)) where id = sid;
+        if cgroup is not null and (entry -> 'cgroup_ids' ->> g::text) is distinct from cgroup then
+            raise sqlstate 'P1008' using message = 'stale_report: the generation recorded another cgroup';
+        end if;
+        entry := jsonb_set(entry, '{cutoff}', to_jsonb(greatest(cut, (entry ->> 'cutoff')::bigint)));
+        if coalesce(event_body ->> 'drain_id', '') <> '' then
+            entry := jsonb_set(entry, '{drained_generation}', to_jsonb(g));
+        end if;
+        update public.sessions set reapers = jsonb_set(reapers, array[key], entry) where id = sid;
         return 'ok';
     end if;
     raise exception 'agentsession_reaper_apply does not take %', event_kind;
@@ -1042,8 +1053,10 @@ begin
     if p_kind = 'cgroup_retired' then
         p_body := jsonb_set(p_body, '{cutoff}', to_jsonb(head), true);
     end if;
-    if p_kind = 'processes_ended' and exists (select 1 from public.launch_tickets t
-        where t.session_id = p_sid and t.incarnation = reported) then
+    if p_kind = 'processes_ended' and (p_body ->> 'scope' = 'session_cgroup'
+        or coalesce(p_body ->> 'drain_id', '') <> ''
+        or exists (select 1 from public.launch_tickets t
+            where t.session_id = p_sid and t.incarnation = reported)) then
         -- The challenge names the instance, the scope it covers - an incarnation, a generation
         -- and the cgroup, 0 for the whole instance - and the cutoff it issued. A report answers
         -- its own row and echoes that cutoff exactly, so a value of the other scope, or of
@@ -1052,7 +1065,9 @@ begin
             where d.drain_id = nullif(p_body ->> 'drain_id', '')::uuid and d.session_id = p_sid
                 and d.incarnation = reported
                 and d.generation = coalesce((p_body ->> 'generation')::bigint, 0)
-                and d.cgroup_id = coalesce((p_body ->> 'cgroup_id')::bigint, 0)
+                and d.request_seq = (p_body ->> 'request_seq')::bigint
+                and d.cgroup_id = case when p_body ->> 'scope' = 'session_cgroup'
+                    then (p_body ->> 'cgroup_id')::bigint else 0 end
                 and d.cutoff = coalesce((p_body ->> 'cutoff')::bigint, 0)) then
             raise sqlstate 'P1008' using message = 'stale_report: the report answers no challenge of this instance';
         end if;
@@ -1307,6 +1322,7 @@ declare
     retired boolean;
     held public.stop_drains%rowtype;
     covers bigint;
+    can_fork boolean;
 begin
     if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_incarnation) then
         raise sqlstate 'P1007' using message = 'executor credential or reported incarnation is not current';
@@ -1334,16 +1350,20 @@ begin
     end if;
     -- Only a right the reaper does not hold itself must be drained before the kill, and a group
     -- kill drains the whole pinned instance, not one generation.
-    if exists (select 1 from public.launch_tickets t where t.session_id = p_sid
-        and t.incarnation = p_incarnation and t.outside and t.state <> 'closed'
-        and (coalesce(p_cgroup, 0) = 0 and t.generation = p_generation
-            or coalesce(p_cgroup, 0) <> 0 and t.cgroup_id = p_cgroup)) then
+    select coalesce(max(t.seq), 0), coalesce(bool_or(t.outside and t.state <> 'closed'), false)
+    into covers, can_fork
+    from public.launch_tickets t
+    join public.executor_incarnations i on i.incarnation = t.incarnation
+    join public.executor_incarnations target on target.incarnation = p_incarnation
+    join public.sessions s on s.id = t.session_id
+    where t.session_id = p_sid and i.executor_id = p_id and i.host_ref = target.host_ref
+        and (coalesce(p_cgroup, 0) = 0 and t.incarnation = p_incarnation and t.generation = p_generation
+            or coalesce(p_cgroup, 0) <> 0 and coalesce(nullif(t.cgroup_id, 0),
+                (s.reapers -> (t.executor_id || '/' || t.incarnation::text)
+                    -> 'cgroup_ids' ->> t.generation::text)::bigint) = p_cgroup);
+    if can_fork then
         raise sqlstate 'P1017' using message = 'an outside launch ticket can still fork';
     end if;
-    select coalesce(max(t.seq), 0) into covers from public.launch_tickets t
-    where t.session_id = p_sid and t.incarnation = p_incarnation
-        and (coalesce(p_cgroup, 0) = 0 and t.generation = p_generation
-            or coalesce(p_cgroup, 0) <> 0 and t.cgroup_id = p_cgroup);
     -- The challenge carries the cutoff the report must echo exactly. A reaper's own scope answers
     -- its generation's last committed start, by log sequence, and 0 when it started none. A
     -- session_cgroup kill answers the log head captured under the session lock at retirement,
@@ -1444,12 +1464,13 @@ begin
                         and (e.kind = 'calls_fenced'
                             or (e.kind = 'processes_ended'
                                 and coalesce(e.body ->> 'drain_id', '') <> ''
-                                and ((e.body ->> 'generation')::bigint = t.generation
+                                and ((e.body ->> 'scope' is distinct from 'session_cgroup'
+                                        and (e.body ->> 'generation')::bigint = t.generation)
                                     -- Group evidence covers every generation of the instance it
                                     -- names, and only of that exact recorded instance.
                                     or (e.body ->> 'scope' = 'session_cgroup'
-                                        and t.cgroup_id <> 0
-                                        and (e.body ->> 'cgroup_id')::bigint = t.cgroup_id)))))) > 0
+                                        and (e.body ->> 'cgroup_id')::bigint = coalesce(nullif(t.cgroup_id, 0),
+                                            (entry -> 'cgroup_ids' ->> t.generation::text)::bigint))))))) > 0
             or jsonb_array_length(coalesce(entry -> 'lost', '[]'::jsonb)) > 0
     into covered, owed
     from public.launch_tickets t

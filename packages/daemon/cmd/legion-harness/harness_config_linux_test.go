@@ -199,24 +199,37 @@ func TestHarnessMaxActiveDescendantsConfig(t *testing.T) {
 }
 
 func TestHarnessToolUserRefusesRoot(t *testing.T) {
-	// Not parallel: the test temporarily replaces lookupHarnessToolUser for the process.
-	const alias = "legion-test-root-alias"
-	lookup := lookupHarnessToolUser
+	// Not parallel: the test temporarily replaces the account and group lookups for the process.
+	const alias, control = "legion-test-root-alias", "legion-test-uid-control"
+	accounts := map[string]string{alias: "0", control: "21003"}
+	lookup, groups := lookupHarnessToolUser, lookupHarnessToolGroups
 	lookupHarnessToolUser = func(name string) (*user.User, error) {
-		if name == alias {
-			return &user.User{Username: alias, Uid: "0", Gid: "0"}, nil
+		if uid, ok := accounts[name]; ok {
+			return &user.User{Username: name, Uid: uid, Gid: "21003"}, nil
 		}
 		return lookup(name)
 	}
-	t.Cleanup(func() { lookupHarnessToolUser = lookup })
+	lookupHarnessToolGroups = func(u *user.User) ([]string, error) {
+		if _, ok := accounts[u.Username]; ok {
+			return []string{"21003", "21004"}, nil
+		}
+		return groups(u)
+	}
+	t.Cleanup(func() { lookupHarnessToolUser, lookupHarnessToolGroups = lookup, groups })
 	for _, command := range []string{"run", "driver", "executor"} {
 		t.Run(command, func(t *testing.T) {
-			for _, name := range []string{"root", alias} {
+			for _, name := range []string{"root", alias, control} {
 				t.Run(name, func(t *testing.T) {
 					code, _, stderr := harnessRun(t, command, "--tool-user", name)
-					if code != 1 || !strings.Contains(stderr, "--tool-user") ||
-						!strings.Contains(stderr, `"`+name+`"`) || !strings.Contains(stderr, "uid 0") {
-						t.Fatalf("a uid-0 tool user was accepted: %s --tool-user %s exited %d: %s", command, name, code, stderr)
+					refused := code == 1 && strings.Contains(stderr, "--tool-user") &&
+						strings.Contains(stderr, `"`+name+`"`) && strings.Contains(stderr, "is not allowed")
+					switch {
+					case name == control && refused:
+						t.Fatalf("an account with no root uid or group was refused: %s --tool-user %s exited %d: %s", command, name, code, stderr)
+					case name != control && !refused:
+						t.Fatalf("a uid-0 tool user was accepted: %s --tool-user %s passed the identity check and exited %d: %s", command, name, code, stderr)
+					case name != control && !strings.Contains(stderr, "uid 0"):
+						t.Fatalf("a uid-0 tool user was refused, but not for its uid: %s --tool-user %s exited %d: %s", command, name, code, stderr)
 					}
 				})
 			}

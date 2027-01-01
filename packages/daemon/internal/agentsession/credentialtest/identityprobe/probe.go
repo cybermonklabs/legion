@@ -87,7 +87,6 @@ func Problems(out string, want Want) []string {
 	return problems
 }
 
-// idLine checks a "Uid:" or "Gid:" line: its real, effective, saved and filesystem IDs.
 func idLine(line, key, plural string, want uint32) []string {
 	fields, ok := keyed(line, key)
 	if !ok || len(fields) != 4 {
@@ -101,7 +100,6 @@ func idLine(line, key, plural string, want uint32) []string {
 	return nil
 }
 
-// groupsLine checks the "Groups:" line against the configured groups, in any order.
 func groupsLine(line string, want []uint32) []string {
 	fields, ok := keyed(line, "Groups")
 	if !ok {

@@ -330,7 +330,6 @@ rules:
     match: e2e-resume
     steps:
       - text: e2e-resume done
-  # Each step's command prints a line, so a measured step stores tool output, as a real call does.
   - name: steps
     match: "e2e-steps:"
     steps:

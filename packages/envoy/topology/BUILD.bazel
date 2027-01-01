@@ -12,6 +12,7 @@ go_library(
         "fanout_stores.go",
         "intake.go",
         "lacking_servers.go",
+        "leftovers.go",
         "mailboxes.go",
         "request_info.go",
         "role_mail.go",

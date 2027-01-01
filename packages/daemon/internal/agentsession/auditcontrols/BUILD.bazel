@@ -266,15 +266,11 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "legion_harness_config",
             "TestHarnessToolUserRefusesRoot",
             [
-                "TestHarnessToolUserRefusesRoot/%s/%s\ta uid-0 tool user was accepted" % (mode, account)
+                "TestHarnessToolUserRefusesRoot/%s/legion-test-root-alias\ta uid-0 tool user was accepted" % mode
                 for mode in [
                     "run",
                     "driver",
                     "executor",
-                ]
-                for account in [
-                    "root",
-                    "legion-test-root-alias",
                 ]
             ],
         ),

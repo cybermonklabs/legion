@@ -217,7 +217,6 @@ func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 			t.Errorf("remove tmpfs record directory: %v", err)
 		}
 	})
-	// Register last even on setup failure, so the processes stop before their services.
 	defer t.Cleanup(r.stopAll)
 	r.model = r.startMockModel(!opts.memoryTest)
 	modelURL, modelSpec := r.model.url, "vision: true"
@@ -653,7 +652,6 @@ func TestRigTeardown(t *testing.T) {
 		}
 		r.mkdir("replacement-records/session")
 		r.file("replacement-records/session/call.json", string(rec))
-		// Release the broken implementation without letting the test binary time out.
 		release := time.AfterFunc(3100*time.Millisecond, func() {
 			for _, p := range children {
 				_ = p.cmd.Process.Kill()
@@ -724,8 +722,6 @@ func TestRigTeardown(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The lock stays held until the child reports the result of its diagnostic read.
-		// A server-side timeout lets the unbounded-read control return a distinct error.
 		childDSN, err := url.Parse(dsn)
 		if err != nil {
 			t.Fatal(err)
@@ -764,7 +760,6 @@ func (r *rig) stopAll() {
 	waitRigProcesses(grace, procs)
 	cancel()
 
-	// Descendants can still be in the group after its leader exits.
 	for _, p := range procs {
 		if err := syscall.Kill(-p.pid(), syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 			r.t.Errorf("kill %s process group %d: %v", p.role, p.pid(), err)
@@ -780,7 +775,6 @@ func (r *rig) stopAll() {
 			r.t.Errorf("teardown did not reap %s (pid %d) before its deadline", p.role, p.pid())
 		}
 	}
-	// Tools can have process groups or PID namespaces of their own.
 	for _, dir := range append([]string{r.recordDir}, r.extraRecordDirs...) {
 		for _, rec := range recordsIn(dir) {
 			killGroup(rec)

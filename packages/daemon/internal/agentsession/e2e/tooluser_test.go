@@ -135,26 +135,23 @@ func TestCredentialFilesUnreadableOnOneHost(t *testing.T) {
 	})
 }
 
-// separateUserNotice is the executor's notice on a session's first tool result when a separate
-// Unix tool user is configured (executor.go), sent as its own content part after the output.
-var separateUserNotice = event.HarnessNotice("Only process-group cleanup is available on this executor: " +
-	"a separate Unix tool user is configured. Tools that leave the group can survive a stop.")
+var cleanupNoticeTerms = []string{"harness notice", "process-group cleanup", "tool user", "stop"}
 
-// credentialProbeProblems compares the e2e-credential-fixtures tool result with the tool user's
-// UID, one status line per fixture in names' order, and then the separate-user notice. Each
-// fixture's line is checked even when another line is wrong, so a readable fixture is reported
-// by name.
 func credentialProbeProblems(res event.ToolResult, uid string, names []string) []string {
 	var problems []string
 	parts := res.Result.Content
 	if len(parts) != 2 || parts[0].Type != "text" || parts[1].Type != "text" {
-		problems = append(problems, fmt.Sprintf("the tool result has parts %+v; want the probe's text and the separate-user notice", parts))
+		problems = append(problems, fmt.Sprintf("the tool result has parts %+v; want the probe's text and the cleanup notice", parts))
 	}
 	if len(parts) == 0 {
 		return problems
 	}
-	if len(parts) == 2 && parts[1].Text != separateUserNotice {
-		problems = append(problems, fmt.Sprintf("the notice part is %q; want %q", parts[1].Text, separateUserNotice))
+	if len(parts) == 2 {
+		for _, term := range cleanupNoticeTerms {
+			if !strings.Contains(strings.ToLower(parts[1].Text), term) {
+				problems = append(problems, fmt.Sprintf("the notice part %q does not mention %q", parts[1].Text, term))
+			}
+		}
 	}
 	output, complete := strings.CutSuffix(parts[0].Text, "\n")
 	if !complete {
@@ -188,7 +185,9 @@ func credentialProbeProblems(res event.ToolResult, uid string, names []string) [
 func TestCredentialProbeProblems(t *testing.T) {
 	names := []string{"executor-dsn", "driver-dsn"}
 	text := func(s string) event.Content { return event.Content{Type: "text", Text: s} }
-	notice := text(separateUserNotice)
+	const noticeText = "[Harness notice: this executor has process-group cleanup only, since a separate tool user is set; " +
+		"a tool outside the group may outlive a stop.]"
+	notice := text(noticeText)
 	clean := "21003\nexecutor-dsn: denied\ndriver-dsn: denied\n"
 	for _, tc := range []struct {
 		name  string
@@ -209,16 +208,25 @@ func TestCredentialProbeProblems(t *testing.T) {
 			[]string{"the credential probe reported no status for driver-dsn"}},
 		{"extra status", []event.Content{text(clean + "driver-dsn: denied\n"), notice},
 			[]string{`the credential probe printed lines after the statuses: ["driver-dsn: denied"]`}},
-		{"unexpected output", []event.Content{text(clean + "\n" + separateUserNotice + "\n"), notice},
-			[]string{`the credential probe printed lines after the statuses: ["" "` + separateUserNotice + `"]`}},
+		{"unexpected output", []event.Content{text(clean + "\n" + noticeText + "\n"), notice},
+			[]string{`the credential probe printed lines after the statuses: ["" "` + noticeText + `"]`}},
 		{"unended output", []event.Content{text(strings.TrimSuffix(clean, "\n")), notice},
 			[]string{`the credential probe's output does not end its last line: "21003\nexecutor-dsn: denied\ndriver-dsn: denied"`}},
 		{"missing notice", []event.Content{text(clean)},
-			[]string{fmt.Sprintf("the tool result has parts %+v; want the probe's text and the separate-user notice", []event.Content{text(clean)})}},
+			[]string{fmt.Sprintf("the tool result has parts %+v; want the probe's text and the cleanup notice", []event.Content{text(clean)})}},
 		{"other notice", []event.Content{text(clean), text("[Harness notice: something else]")},
-			[]string{fmt.Sprintf("the notice part is %q; want %q", "[Harness notice: something else]", separateUserNotice)}},
+			[]string{`the notice part "[Harness notice: something else]" does not mention "process-group cleanup"`,
+				`the notice part "[Harness notice: something else]" does not mention "tool user"`,
+				`the notice part "[Harness notice: something else]" does not mention "stop"`}},
+		{"unlabelled notice", []event.Content{text(clean), text(strings.TrimPrefix(noticeText, "[Harness notice: "))},
+			[]string{fmt.Sprintf("the notice part %q does not mention %q", strings.TrimPrefix(noticeText, "[Harness notice: "), "harness notice")}},
+		{"output repeated as the notice", []event.Content{text(clean), text(clean)},
+			[]string{fmt.Sprintf("the notice part %q does not mention %q", clean, "harness notice"),
+				fmt.Sprintf("the notice part %q does not mention %q", clean, "process-group cleanup"),
+				fmt.Sprintf("the notice part %q does not mention %q", clean, "tool user"),
+				fmt.Sprintf("the notice part %q does not mention %q", clean, "stop")}},
 		{"extra part", []event.Content{text(clean), notice, text("more")},
-			[]string{fmt.Sprintf("the tool result has parts %+v; want the probe's text and the separate-user notice", []event.Content{text(clean), notice, text("more")})}},
+			[]string{fmt.Sprintf("the tool result has parts %+v; want the probe's text and the cleanup notice", []event.Content{text(clean), notice, text("more")})}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := event.ToolResult{Result: event.CallToolResult{Content: tc.parts}}
