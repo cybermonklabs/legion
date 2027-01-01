@@ -1,6 +1,11 @@
 import { type ReactNode, useState } from "react";
 
-import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
+import {
+  assigneeLabel,
+  assigneeRows,
+  PeoplePicker,
+  UNASSIGNED,
+} from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import { badgeLow, badgePrimary, pageAvatar, pageLabelChip, pagePaneBg } from "../../theme/classes";
@@ -15,8 +20,6 @@ import {
   badgeSelectWrapper,
 } from "./badge-select";
 import { useIssueAssignee } from "./useIssueAssignee";
-
-const UNASSIGNED = "";
 
 export function assigneeControlName(issueKey: string): string {
   return `Assignee of ${issueKey}`;
@@ -64,8 +67,8 @@ export function AssigneeControl({
             if (picked !== value) write.submit(picked === UNASSIGNED ? null : picked);
           }}
           open={open}
-          optionLabel={(login) => (login === UNASSIGNED ? "Unassigned" : login)}
-          rows={(logins) => [UNASSIGNED, ...peopleWith(assignee, logins)]}
+          optionLabel={assigneeLabel}
+          rows={assigneeRows(assignee, true)}
           triggerClassName={
             variant === "header" ? badgeSelectHeaderTrigger : badgeSelectPageTrigger
           }

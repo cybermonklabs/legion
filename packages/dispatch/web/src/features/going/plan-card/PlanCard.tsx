@@ -28,7 +28,12 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import type { GoingBlockData } from "../../../api/types";
-import { PeoplePicker, peopleWith } from "../../../components/PeoplePicker";
+import {
+  assigneeLabel,
+  assigneeRows,
+  PeoplePicker,
+  UNASSIGNED,
+} from "../../../components/PeoplePicker";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useCopyFeedback } from "../../../hooks/useCopyFeedback";
 import { clockWords } from "../../../lib/clock-words";
@@ -433,8 +438,6 @@ function PickField({
   );
 }
 
-const UNASSIGNED = "";
-
 function PersonField({
   editor,
   onEdit,
@@ -459,11 +462,8 @@ function PersonField({
         onOpenChange={setOpen}
         onPick={onEdit}
         open={open}
-        optionLabel={(login) => (login === UNASSIGNED ? "Unassigned" : login)}
-        rows={(logins) => [
-          ...(editor.clearable ? [UNASSIGNED] : []),
-          ...peopleWith(person, logins),
-        ]}
+        optionLabel={assigneeLabel}
+        rows={assigneeRows(person, editor.clearable)}
         value={editor.value}
       >
         <span className="min-w-0 truncate">{person ?? "Unassigned"}</span>

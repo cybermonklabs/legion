@@ -43,6 +43,19 @@ export function peopleWith(
   return !person || logins.includes(person) ? logins : [person, ...logins];
 }
 
+export const UNASSIGNED = "";
+
+export function assigneeLabel(login: string): string {
+  return login === UNASSIGNED ? "Unassigned" : login;
+}
+
+export function assigneeRows(
+  person: string | null,
+  clearable: boolean
+): (logins: readonly string[]) => readonly string[] {
+  return (logins) => [...(clearable ? [UNASSIGNED] : []), ...peopleWith(person, logins)];
+}
+
 export function PeoplePicker({
   emptyMessage = "Nobody matches that.",
   rows = (logins) => logins,
