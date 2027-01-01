@@ -123,7 +123,9 @@ func sightNamesAnotherSession(route core.ApiRouteForTest, call apitest.SightCall
 
 func sightRefusedByItsRule(route core.ApiRouteForTest, call apitest.SightCall, response *httptest.ResponseRecorder) bool {
 	code := apitest.GateRefusalOf(response).Code
-	return !taken(response) && (apitest.AnswersCode(code, apicode.ActorSessionMismatch))
+	return !taken(response) && (apitest.AnswersCode(code, core.CallerRuleRefusalCodeForTest(route.Caller)) ||
+		apitest.AnswersCode(code, apicode.OAuthScopeRequired) ||
+		apitest.AnswersCode(code, apicode.ActorSessionMismatch) && sightNamesAnotherSession(route, call))
 }
 
 func sightDirectRows(t *testing.T, f *testserver.SightFixture) map[string]bool {
@@ -206,10 +208,10 @@ func (j *sightJudge) rowsOfHidden(route core.ApiRouteForTest, call apitest.Sight
 		return nil
 	}
 	name := sightRouteName(route)
-	body := pastSentProject(j.t, name, call, response)
-	rows := apitest.CountMarkers(j.witnesses, apitest.SightCall{}, body)
+	body := j.pastDirect(j.pastReceived(name, pastSentProject(j.t, name, call, response)))
+	rows, sessions := apitest.CountMarkers(j.witnesses, call, sightSessionID.ReplaceAllString(body, "")), j.f.HiddenAgents()
 	maps.DeleteFunc(rows, func(marker string, _ int) bool {
-		return false
+		return slices.Contains(sessions, marker) || slices.Contains(call.Sent, marker)
 	})
 	return rows
 }

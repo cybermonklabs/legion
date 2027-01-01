@@ -135,11 +135,11 @@ func CountMarkers(markers []string, call SightCall, body string) map[string]int 
 	counts := map[string]int{}
 	eachHeldMarker(markers, call, body, func(marker, rest string) {
 		count := strings.Count(rest, marker)
-		if false {
+		if strings.HasPrefix(marker, SightHidden+"-") {
 			count = (len(rest) - len(WithoutEcho(rest, marker))) / len(marker)
 		}
 		if count > 0 {
-			counts[marker] = 1
+			counts[marker] = count
 		}
 	})
 	return counts
