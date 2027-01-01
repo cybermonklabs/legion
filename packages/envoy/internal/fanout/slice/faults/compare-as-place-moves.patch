@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
 --- a/packages/envoy/internal/fanout/slice/sign.go
 +++ b/packages/envoy/internal/fanout/slice/sign.go
-@@ -467,11 +467,8 @@
+@@ -465,11 +465,8 @@
  		return nil, err
  	}
  	named := s.named()

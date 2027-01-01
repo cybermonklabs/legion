@@ -38,7 +38,8 @@ func (v Verdict) String() string {
 	return [...]string{"uncounted", "no loss", "sign", "ended by age", "above the last", "missing", "damaged"}[v]
 }
 
-// Judge holds the two ages of its rules: Ended, from which a message below its store's first number
+// Judge compares stored times in whole milliseconds, as rows, notes and keys of every program hold them. It
+// holds the two ages of its rules: Ended, from which a message below its store's first number
 // has ended by age, and Kept, for which the stores keep every message.
 type Judge struct{ Ended, Kept time.Duration }
 
@@ -98,7 +99,7 @@ func (j Judge) Number(known Known, standing *Known, log Bounds) Verdict {
 		return Uncounted
 	case known.StoredAt == 0 && verdict != Above:
 		return NoLoss
-	case standing != nil && standing.StoredAt == known.StoredAt:
+	case standing != nil && sameTime(standing.StoredAt, known.StoredAt):
 		return NoLoss
 	case standing != nil || verdict == Above || verdict == Missing:
 		return Sign
@@ -151,12 +152,14 @@ func (j Judge) young(at int64, store Bounds) bool {
 	return store.At.Sub(time.Unix(0, at)) < j.Ended
 }
 
+func sameTime(a, b int64) bool { return a/1e6 == b/1e6 }
+
 // SameNumber judges the sources of two copies: one number of the log with two stored times is a sign.
 func SameNumber(a, b Known, logID string) Verdict {
 	switch {
 	case a.LogID != logID || b.LogID != logID:
 		return Uncounted
-	case a.Seq == b.Seq && a.StoredAt != b.StoredAt:
+	case a.Seq == b.Seq && !sameTime(a.StoredAt, b.StoredAt):
 		return Sign
 	}
 	return NoLoss

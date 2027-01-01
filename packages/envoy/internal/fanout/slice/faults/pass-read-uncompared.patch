@@ -6,7 +6,7 @@ diff --git a/packages/envoy/internal/fanout/slice/slice.go b/packages/envoy/inte
  // compares it too. It does not block.
  func (r *Runner) Read(m route.Message) {
 -	known := look.Known{LogID: m.LogID, Seq: m.Seq, StoredAt: m.StoredAt}
--	digest := digestAt(known, &m)
+-	digest := digestOf(known, &m)
 -	r.queue.put(func() { r.core.reads.add(readMessage{Known: known, digest: digest}) })
  }
  

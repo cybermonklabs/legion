@@ -146,7 +146,7 @@ func TestTheNextLookFindsEachNumberThatAnotherMessageTook(t *testing.T) {
 			run := log.begin(log.take("reader"))
 			lost := foreign()
 			rig.passed(lost)
-			other := rig.otherSign(rig.slice+1, native.FanoutSign{Store: rig.logID, Seq: lost + 1, PublicationDigest: messageID, StoredAt: time.Now().UnixNano()})
+			other := rig.otherSign(rig.slice+1, native.FanoutSign{Store: rig.logID, Seq: lost + 1, PublicationDigest: messageID, StoredAt: uint64(time.Now().UnixMilli())})
 			t.Cleanup(func() { rig.endSign(rig.slice+1, other) })
 			rig.stoppedFor(native.FanoutStopSignNote)
 			run.looksOn()
@@ -162,7 +162,7 @@ func TestTheNextLookFindsEachNumberThatAnotherMessageTook(t *testing.T) {
 			log := rig.toldLog()
 			lost := c.play(log, rig.name(i))
 			note, revision := rig.notedBefore(lost.past)
-			if note.Store != rig.logID || note.Seq != lost.Seq || note.StoredAt != lost.StoredAt {
+			if note.Store != rig.logID || note.Seq != lost.Seq || note.StoredAt != millis(lost.StoredAt) {
 				t.Fatalf("the slice went on over message %d, stored at %d, whose number another message took: the place is at %d and the note is %+v", lost.Seq, lost.StoredAt, rig.place().LogSeq, note)
 			}
 			log.run.stop()
@@ -202,7 +202,7 @@ func TestALogThatLosesItsEndStopsTheRunningSliceAndEachNewOwner(t *testing.T) {
 	running.begin()
 	lost := rig.mail(session, "the lost one")
 	rig.passed(lost)
-	at := rig.storedAt(bus.Stream, lost).UnixNano()
+	at := millis(rig.storedAt(bus.Stream, lost).UnixNano())
 	rig.loseSince(snap)
 	for taken := uint64(0); taken < lost+1; {
 		taken = rig.mail(rig.foreign(), "takes a lost number")

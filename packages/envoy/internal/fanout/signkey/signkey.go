@@ -85,11 +85,15 @@ type Message struct {
 
 // Shown is what one server shows of a note while it leads the note's stream. Standing is the message
 // at the noted number, nil for none. First is the number of the store's first message, 0 for a store
-// that shows none. At is the hub's clock, by which the age counts.
+// that shows none. At is the hub's clock, by which the age counts. Start and Sum are for the note of a
+// stored place alone: the message at the note's LookSeq, nil for none, and the Sum of every message
+// that stands above LookSeq and up to Seq.
 type Shown struct {
 	Standing *Message
 	First    uint64
 	At       time.Time
+	Start    *Message
+	Sum      Sum
 }
 
 // Answer is what one server's showing says of a note. Its zero value says nothing.
@@ -111,30 +115,74 @@ func (a Answer) String() string {
 	return [...]string{"unknown", "the right message", "not the right message", "ended by age"}[a]
 }
 
-// Judge judges what one server shows of note, whose store is Log or Mailboxes.
+// Judge judges what one server shows of note, whose store is Log or Mailboxes. Stored times count in whole
+// milliseconds. The note of a stored place is Right only where the time at its start, the time at its number
+// and the sum between them all agree. A mailbox entry counts by its id alone, since the writer of its note
+// knows only its own clock.
 func Judge(store Store, note native.FanoutSign, shown Shown) Answer {
 	switch {
-	case shown.Standing != nil:
-		if shown.Standing.StoredAt.UnixNano() == note.StoredAt && isNoted(store, note, *shown.Standing) {
-			return Right
-		}
+	case note.LookSum != "":
+		return judgePlace(note, shown)
+	case shown.Standing == nil:
+		return absent(note.Seq, note.StoredAt, shown)
+	case isNoted(store, note, *shown.Standing):
+		return Right
+	}
+	return Wrong
+}
+
+func judgePlace(note native.FanoutSign, shown Shown) Answer {
+	start, place := Right, stands(shown.Standing, note.Seq, note.StoredAt, shown)
+	if note.LookAt != 0 {
+		start = stands(shown.Start, note.LookSeq, note.LookAt, shown)
+	}
+	switch {
+	case start == Wrong || place == Wrong:
 		return Wrong
-	case shown.At.Sub(time.Unix(0, note.StoredAt)) < EndedAge:
+	case start == Unknown || place == Unknown:
+		return Unknown
+	case place == EndedByAge || shown.First > note.LookSeq+1:
+		return EndedByAge
+	case shown.Sum.String() != note.LookSum:
+		return Wrong
+	}
+	return Right
+}
+
+func stands(standing *Message, seq, storedAt uint64, shown Shown) Answer {
+	switch {
+	case standing == nil:
+		return absent(seq, storedAt, shown)
+	case standing.isStoredAt(storedAt):
+		return Right
+	}
+	return Wrong
+}
+
+func absent(seq, storedAt uint64, shown Shown) Answer {
+	switch {
+	case shown.At.Sub(time.UnixMilli(int64(storedAt))) < EndedAge:
 		return Wrong
 	case shown.First == 0:
 		return Unknown
-	case note.Seq < shown.First:
+	case seq < shown.First:
 		return EndedByAge
 	}
 	return Wrong
 }
 
+func (m Message) isStoredAt(at uint64) bool { return m.StoredAt.UnixMilli() == int64(at) }
+
 func isNoted(store Store, note native.FanoutSign, standing Message) bool {
-	if note.WriteID != "" {
-		return only(standing.Header, listWriteHeader) == note.WriteID
-	}
-	if store == Mailboxes {
+	switch {
+	case store == Mailboxes:
 		return isNotedCopy(note, standing)
+	case !standing.isStoredAt(note.StoredAt):
+		return false
+	case note.WriteID != "":
+		return only(standing.Header, listWriteHeader) == note.WriteID
+	case note.PublicationDigest == "":
+		return true
 	}
 	publication, _ := native.SourcePublicationID(only(standing.Header, native.HeaderNatsMsgID), note.Store, note.Seq)
 	digest, err := native.ComputePublicationDigest(native.StatedSender(standing.Data), publication, standing.Subject)

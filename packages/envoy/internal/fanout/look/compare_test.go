@@ -67,12 +67,12 @@ func TestCompareFindsTheOldestLostNumber(t *testing.T) {
 	}{
 		{"whole", func(_ *servedLog, known []Known) []Known { return known }, 0},
 		{"lower-number-lost-beside-a-right-higher-one", func(l *servedLog, known []Known) []Known {
-			l.stored[5]++
+			l.stored[5] += 1e6
 			return known
 		}, 5},
 		{"two-lost", func(l *servedLog, known []Known) []Known {
-			l.stored[5]++
-			l.stored[3]++
+			l.stored[5] += 1e6
+			l.stored[3] += 1e6
 			return known
 		}, 3},
 		{"one-number-with-two-times", func(_ *servedLog, known []Known) []Known {
@@ -110,7 +110,7 @@ func TestCompareStartsAgainUnderAnotherLead(t *testing.T) {
 	got, err := log.log().Compare(t.Context(), func(lead Lead) []Known {
 		asked = append(asked, lead)
 		if len(asked) == 2 {
-			log.stored[3]++
+			log.stored[3] += 1e6
 		}
 		return known
 	})

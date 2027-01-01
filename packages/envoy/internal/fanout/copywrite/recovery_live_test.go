@@ -514,6 +514,32 @@ func TestAReadThatGetsAnotherReadsAnswerIsAskedAgain(t *testing.T) {
 	}
 }
 
+func TestACopyGoesBehindAnEntryThatTheLeaderNeverGivesOut(t *testing.T) {
+	js, reads := clusterWriter(t)
+	stood := store(t, js, "session", messageUnder("log", 10, 1), messageUnder("log", 11, 1))
+	newest := stood[2]
+	for name, refusals := range map[string]int32{"nineteen tries": 2 * 19, "every try": 1 << 20} {
+		t.Run(name, func(t *testing.T) {
+			w := New(js, Config{MailboxID: "mailbox"})
+			defer closeWriter(t, w)
+			w.Known("session", stood[1], 0)
+			var asked atomic.Int32
+			w.mail.reads = checkedReads{reads, func() error {
+				if asked.Add(1) <= refusals {
+					return nats.ErrMsgNotFound
+				}
+				return nil
+			}}
+			c, m := messageUnder("log", newest+20, 1)()
+			got := send(t, w, c, m)
+			if got.Answer.Outcome != Stored || got.Before != newest {
+				t.Fatalf("with no read of entry %d in %s: %+v, want the copy stored behind it", newest, name, got)
+			}
+			newest = got.Answer.Seq
+		})
+	}
+}
+
 func TestANewestEntryThatOneReadMissesIsReadAgain(t *testing.T) {
 	js, reads := clusterWriter(t)
 	stood := store(t, js, "session", messageUnder("log", 10, 1))

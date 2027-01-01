@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
 --- a/packages/envoy/internal/fanout/slice/sign.go
 +++ b/packages/envoy/internal/fanout/slice/sign.go
-@@ -107,7 +107,11 @@
+@@ -105,7 +105,11 @@
  }
  
  func (c *core) lookAgain(ctx context.Context, placed look.Place, stood *route.Message) lookedAt {
