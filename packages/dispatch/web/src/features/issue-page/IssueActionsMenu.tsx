@@ -57,6 +57,13 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
             align="start"
             aria-label={CONTROL_LABELS.issue_actions}
             className={pageMenu}
+            onBlur={({ relatedTarget }) => {
+              if (relatedTarget === null || relatedTarget.matches("[data-base-ui-focus-guard]"))
+                return;
+              const inside =
+                popup?.contains(relatedTarget) || control.current?.contains(relatedTarget);
+              if (!inside) setOpen(false);
+            }}
             ref={setPopup}
           >
             {actions.map(({ disabled, id, marked, opensField, refused, run, text }) => (
