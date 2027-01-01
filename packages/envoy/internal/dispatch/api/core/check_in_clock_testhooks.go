@@ -19,3 +19,10 @@ func (h CheckInClockHook) checkInClock(server clock.Clock) checkins.Clock {
 	}
 	return h.CheckInClock
 }
+
+func CheckInClockOf(base clock.Clock) CheckInClockHook {
+	if base == nil {
+		base = clock.Real()
+	}
+	return CheckInClockHook{CheckInClock: checkins.NewOffsetClock(base)}
+}
