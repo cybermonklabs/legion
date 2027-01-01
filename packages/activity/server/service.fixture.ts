@@ -216,19 +216,51 @@ const probe: SurfaceModule = {
   },
 };
 
+/** The fixture's own surfaces: `/api/eager` and the probe's main routes and child process. */
+export const probeSurfaces: readonly SurfaceModule[] = [eager, probe];
+
 /** The Activity surfaces with probe surfaces, served by this file in every service process. */
 export async function serviceEntry(): Promise<ServiceEntry> {
-  return { path: import.meta.path, surfaces: [...(await loadSurfaceModules()), eager, probe] };
+  return { path: import.meta.path, surfaces: [...(await loadSurfaceModules()), ...probeSurfaces] };
 }
 
 /**
- * Starts the probe surface's child with `settings` as its environment, as the service's
- * `spawnSurface` does, and returns its answer to `question`. No service, read worker or writer
- * starts.
+ * A service of the probe surfaces alone, for rows that use no Activity surface. Writes its entry
+ * file in `directory`, a folder Bun loads modules from, and returns it. Each process that runs the
+ * file runs `prelude` first, then loads no Activity surface module, which took most of a read
+ * worker's or surface child's start on a busy host. Its writer publishes nothing: it waits until
+ * the service goes, as no row of such a service reads a generation.
  */
-export async function askProbeChild(settings: Record<string, string>, question: string) {
+export async function probeServiceEntry(directory: string, prelude = ""): Promise<ServiceEntry> {
+  const path = join(directory, "probe-entry.ts");
+  await Bun.write(
+    path,
+    `${prelude}
+if (process.argv[2] === "--refresh") {
+  process.once("disconnect", () => process.exit(0));
+  await new Promise(() => {});
+}
+// Imported here, not at the top: a static import loads before the prelude and the writer's wait.
+const { runService } = await import(${JSON.stringify(join(import.meta.dir, "index.ts"))});
+const { probeSurfaces } = await import(${JSON.stringify(import.meta.path)});
+await runService(() => ({ path: import.meta.path, surfaces: probeSurfaces }));
+`
+  );
+  return { path, surfaces: probeSurfaces };
+}
+
+/**
+ * Starts the probe surface's child from `entry` (this file, or a `probeServiceEntry` file) with
+ * `settings` as its environment, as the service's `spawnSurface` does, and returns its answer to
+ * `question`. No service, read worker or writer starts.
+ */
+export async function askProbeChild(
+  settings: Record<string, string>,
+  question: string,
+  entry: string = import.meta.path
+) {
   const answered = Promise.withResolvers<z.infer<typeof answerSchema>>();
-  const child = spawnSurfaceChild(import.meta.path, settings, "probe", (message) => {
+  const child = spawnSurfaceChild(entry, settings, "probe", (message) => {
     const answer = answerSchema.safeParse(message);
     if (answer.success) return answered.resolve(answer.data);
     child.send({ question } satisfies z.infer<typeof questionSchema>);

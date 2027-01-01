@@ -3,18 +3,15 @@ import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import {
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { start } from "./index";
+import { type ServiceEntry, start } from "./index";
 import { processRow } from "./process-row";
 import * as readPool from "./read-pool";
 import {
   childProcesses,
+  probeServiceEntry,
   type ServiceRoute,
-  serviceEntry,
   serviceSettings,
 } from "./service.fixture";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
@@ -29,7 +26,10 @@ const tempRoot = temporaryDirectory("activity-warm", {
   root: memoryRoot({ need: 8 * chunk }),
 });
 const temp = (suffix?: string) => mkdtempSync(join(tempRoot, `${suffix ?? "row"}-`));
-const _entries = temporaryDirectories("activity-warm-entry", { root: bunModuleRoot() });
+// The service's entry, written once in a folder of the file. Its processes load no Activity
+// surface module, which took most of each one's start: the rows read only `/api/eager`.
+const entryRoot = temporaryDirectory("activity-warm-entry", { root: bunModuleRoot() });
+let entryWritten: Promise<ServiceEntry> | undefined;
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 
 test("reads the whole file in order and reports progress up to one", async () => {
@@ -77,7 +77,8 @@ async function startWithStore(extra: Record<string, string> = {}) {
     fetch: withReplicaFixture(() => storeAnswer("")),
   });
   const settings = { ...(await serviceSettings(await temp(), store.url)), ...extra };
-  const service = await start(settings, await serviceEntry());
+  entryWritten ??= probeServiceEntry(entryRoot);
+  const service = await start(settings, await entryWritten);
   return {
     settings,
     service,

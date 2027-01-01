@@ -4,15 +4,19 @@ import { rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { buildServer } from "./build";
+import type { ServiceEntry } from "./index";
 import { openModel, openReadModel } from "./model";
 import { processRow, processRowWithSetup } from "./process-row";
 import {
   askProbeChild,
   childProcesses,
-  serviceEntry,
+  probeServiceEntry,
   serviceEnvironment,
   serviceSettings,
   startService,
@@ -27,6 +31,11 @@ const temp = temporaryDirectories("activity-surface-child", {
   root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
 const entries = temporaryDirectories("activity-surface-entry", { root: bunModuleRoot() });
+// The probe service's entry for the rows that need no prelude, written once in a folder of the
+// file.
+const probeRoot = temporaryDirectory("activity-surface-probe", { root: bunModuleRoot() });
+let probeWritten: Promise<ServiceEntry> | undefined;
+const probeEntry = () => (probeWritten ??= probeServiceEntry(probeRoot));
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 
 function alive(pid: number) {
@@ -74,22 +83,19 @@ test("residentBytes reads a live process's resident memory and nothing for a gon
 });
 
 // Fails if the launcher's worker thread runs the service's entry, which loads all of the service's
-// modules for each launch: only the child process may run it.
+// modules for each launch: only the child process may run it. The service's processes load no
+// Activity surface module, so the setup that waits for its first read worker ends sooner.
 processRowWithSetup(
   "a main route starts its surface's child process, which answers over IPC from its own read model and store",
-  async () => {
-    const path = join(entries(), "entry.ts");
-    await Bun.write(
-      path,
-      `import { isMainThread } from "node:worker_threads";
-import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
-import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
-if (!isMainThread) throw new Error("The launcher worker loaded the service entry.");
-await runService(async () => ({ ...(await serviceEntry()), path: import.meta.path }));
-`
-    );
-    return startService(temp(), { ...(await serviceEntry()), path });
-  },
+  async () =>
+    startService(
+      temp(),
+      await probeServiceEntry(
+        entries(),
+        `import { isMainThread } from "node:worker_threads";
+if (!isMainThread) throw new Error("The launcher worker loaded the service entry.");`
+      )
+    ),
   async (service) => {
     try {
       // The answer comes over IPC after the child's start, which no request deadline counts.
@@ -295,7 +301,8 @@ processRow(
       } finally {
         worker.close();
       }
-      expect((await askProbeChild(settings, "points")).points).toBe(false);
+      const { path: entry } = await probeEntry();
+      expect((await askProbeChild(settings, "points", entry)).points).toBe(false);
     } finally {
       await store.stop(true);
     }
@@ -304,7 +311,7 @@ processRow(
 
 processRowWithSetup(
   "a main route that kills its child on cancel stops the child when the caller hangs up",
-  () => startService(temp()),
+  async () => startService(temp(), await probeEntry()),
   async (service) => {
     try {
       const caller = new AbortController();
@@ -334,7 +341,7 @@ processRowWithSetup(
 // Fails if a main route can start a child after the service has begun to stop, because the stop
 // kills only the children it knows of when it begins.
 processRow("a main route cannot start a surface child once the service stops", async () => {
-  const entry = await serviceEntry();
+  const entry = await probeEntry();
   let deps: MainRouteDependencies | undefined;
   const capture: SurfaceModule = {
     routes: () => [],
@@ -360,7 +367,7 @@ processRow(
   "the service process exits on SIGTERM and stops the surface child processes it started",
   async () => {
     const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
-    const entry = await serviceEntry();
+    const entry = await probeEntry();
     const service = Bun.spawn({
       cmd: [process.execPath, entry.path],
       env: serviceEnvironment(await serviceSettings(temp(), store.url)),

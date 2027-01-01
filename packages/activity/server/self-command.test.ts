@@ -1,17 +1,19 @@
 import { expect, spyOn, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { processRow } from "./process-row";
 import * as self from "./self-command";
-import { startService } from "./service.fixture";
+import { probeServiceEntry, startService } from "./service.fixture";
 
 // A busy shared disk must not set the time of a row that writes SQLite files.
 const temp = temporaryDirectories("activity-self-command", {
   root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
+const entries = temporaryDirectories("activity-self-command-entry", { root: bunModuleRoot() });
 // The compiled executable is about the size of the Bun binary, too large for memory.
 const compiled = temporaryDirectories("activity-self-command-compiled", { root: tmpdir() });
 
@@ -67,7 +69,8 @@ processRow(
   "the service starts its writer, read workers and surface children through selfCommand",
   async () => {
     const command = spyOn(self, "selfCommand");
-    const service = await startService(await temp());
+    // Its processes load no Activity surface module, which took most of each one's start.
+    const service = await startService(await temp(), await probeServiceEntry(entries()));
     try {
       // The answer comes after the child's start, which no request deadline counts.
       expect((await service.get("/api/probe/start", "question=where")).status).toBe(200);

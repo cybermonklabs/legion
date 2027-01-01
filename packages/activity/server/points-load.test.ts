@@ -9,7 +9,7 @@ import { apiRoutes } from "../shared/routes";
 import { start } from "./index";
 import { openModel } from "./model";
 import { processRow } from "./process-row";
-import { serviceEntry, serviceSettings } from "./service.fixture";
+import { probeSurfaces, serviceSettings } from "./service.fixture";
 import { storeAnswer } from "./sources/store.fixture";
 import type { Sources } from "./sources/types";
 
@@ -84,12 +84,14 @@ async function startWithModel() {
     );
   const first = await publish("a", oldCount, 200);
   const entryPath = join(await entries(), "entry.ts");
+  // The workers serve the points surface beside the probe surfaces and load no Activity surface
+  // module, which took most of each worker's start.
   await Bun.write(
     entryPath,
     `import { z } from ${JSON.stringify(Bun.resolveSync("zod", import.meta.dir))};
 import { defineRoute } from ${JSON.stringify(join(import.meta.dir, "http.ts"))};
 import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
-import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
+import { probeSurfaces } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
 if (process.argv[2] === "--refresh") {
   // The test publishes; this writer waits until the service goes.
   process.once("disconnect", () => process.exit(0));
@@ -124,13 +126,10 @@ const points = {
     ];
   },
 };
-await runService(async () => {
-  const entry = await serviceEntry();
-  return { path: import.meta.path, surfaces: [...entry.surfaces, points] };
-});
+await runService(() => ({ path: import.meta.path, surfaces: [...probeSurfaces, points] }));
 `
   );
-  const service = await start(settings, { ...(await serviceEntry()), path: entryPath });
+  const service = await start(settings, { path: entryPath, surfaces: probeSurfaces });
   const get = async (
     route: "/api/points" | "/api/points-store",
     query: string
