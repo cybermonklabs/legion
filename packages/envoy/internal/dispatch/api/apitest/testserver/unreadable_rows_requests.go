@@ -3,7 +3,9 @@
 package testserver
 
 import (
+	"cmp"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +16,7 @@ import (
 
 type UnreadableRowWrite struct {
 	Route           string
+	row             string
 	Method, Path    string
 	Body            map[string]any
 	RefusedBody     map[string]any
@@ -26,6 +29,21 @@ type UnreadableRowWrite struct {
 	restrictedLogin bool
 	Missing         apicode.Code
 	Seed            func(t *testing.T, place apitest.UnreadableRowPlace) (id, ifMatch string)
+}
+
+// Row is the TableName of the row that the write is for, in core.RoutesAndEntries.
+func (write UnreadableRowWrite) Row() string {
+	return cmp.Or(write.row, write.Method+" "+write.Path)
+}
+
+// UnreadableRowFormsOf is writes, and those of an old route again for each of rows that answers in
+// another form than it.
+func UnreadableRowFormsOf(rows []core.ApiRouteForTest, writes []UnreadableRowWrite) []UnreadableRowWrite {
+	writes = slices.Clone(writes)
+	for index := range writes {
+		writes[index].row = writes[index].Row()
+	}
+	return apitest.WithOtherForms(rows, writes, func(write *UnreadableRowWrite) *string { return &write.row })
 }
 
 func (write UnreadableRowWrite) V1() bool {

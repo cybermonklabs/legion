@@ -109,7 +109,7 @@ func TestTheReasonOfAFailedRetryGoesByTheReaderWhoAsksForTheAttempts(t *testing.
 	rows.retry("POST /api/v2/messages/{id}/deliveries", toRole, "", reasonsOnRetriedRoleMessage, w.outsider)
 	for index, to := range []string{"the project's agent", "the project's role"} {
 		retry := rows.rows[index]
-		requireReasons(t, "the retry to "+to+" while the reader sees the project", retry.answer(t, w.outsider), retry.reasons(true))
+		requireReasons(t, "the retry to "+to+" while the reader sees the project", retry.answer(t, retry.route, w.outsider), retry.reasons(true))
 
 		sent := 0
 		hook.SQL = "from message_deliveries where message_id = any($1::uuid[]) and attempt = $3"
@@ -118,7 +118,7 @@ func TestTheReasonOfAFailedRetryGoesByTheReaderWhoAsksForTheAttempts(t *testing.
 			become(apitest.SightHidden, model.ProjectPrivate)()
 		}
 		hook.After = open
-		requireReasons(t, "the retry to "+to+" with the project private for the length of the statement", retry.answer(t, w.outsider), retry.reasons(false))
+		requireReasons(t, "the retry to "+to+" with the project private for the length of the statement", retry.answer(t, retry.route, w.outsider), retry.reasons(false))
 		if sent == 0 {
 			t.Fatalf("the retry to %s sent no such statement", to)
 		}

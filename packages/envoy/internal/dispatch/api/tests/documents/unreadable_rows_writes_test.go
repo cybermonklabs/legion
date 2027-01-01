@@ -479,23 +479,26 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 		seeds.As("PUT /api/v2/comments/{id}/state open", "of a comment that is open already", seeds.Comment("A remark that is open already.")),
 		seeds.As("PUT /api/v2/comments/{id}/state accepted", "of a suggestion accepted already", seeds.AcceptedSuggestion("echo")))
 	writes = append(writes, seeds.CheckInWrites()...)
+	routes := core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served))
+	writes = testserver.UnreadableRowFormsOf(routes, writes)
 	rows := seeds.Seed(writes, private)
 	rig.MakePrivate(t)
 	by := newUnreadableRowCallers(t, rig, issuer)
 
-	chains := http.NewServeMux()
+	chains := map[string]http.Handler{}
 	unsent := map[string]bool{}
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
+	for _, route := range routes {
 		if route.HidesRow == nil {
 			continue
 		}
-		name := route.Method + " " + route.Pattern
-		chains.Handle(name, rig.HandlerWithNoGate(t, route))
-		unsent[name] = true
+		chain := http.NewServeMux()
+		chain.Handle(route.Method+" "+route.Pattern, rig.HandlerWithNoGate(t, route))
+		apitest.HoldOnce[http.Handler](t, chains, route.TableName(), chain)
+		unsent[route.TableName()] = true
 	}
 	sender := &testserver.UnreadableRowSender{Rig: rig, Chains: chains, Missing: uuid.NewString()}
 	for index, write := range writes {
-		delete(unsent, write.Method+" "+write.Path)
+		delete(unsent, write.Row())
 		t.Run(write.Route, func(t *testing.T) {
 			for _, caller := range []apitest.UnreadableRowCaller{by.browser, by.personalToken} {
 				sender.Pair(t, caller, write, "a request that no gate before the handler holds", write.Body, rows[index])
@@ -514,20 +517,20 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 	sent := seeds.RouteWrites()
 	sent = append(sent, seeds.As("PUT /api/v2/comments/{id}/state open", "of a comment that is open already", seeds.Comment("A remark opened again under a key.")))
 	sent = append(sent, seeds.CheckInWrites()...)
+	routes := core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served))
 	writes := map[string][]testserver.UnreadableRowWrite{}
-	for _, write := range sent {
-		name := write.Method + " " + write.Path
-		writes[name] = append(writes[name], write)
+	for _, write := range testserver.UnreadableRowFormsOf(routes, sent) {
+		writes[write.Row()] = append(writes[write.Row()], write)
 	}
 	owner := apitest.UnreadableRowCaller{Name: "the owner at a browser", Request: apitest.UnreadableStateAtABrowser(apitest.BrokerTestPerson)}
 	sender := &testserver.UnreadableRowSender{Rig: rig}
 	guarded := 0
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
+	for _, route := range routes {
 		if route.HidesRow == nil || !usecases.KeyedMethodForTest(route) {
 			continue
 		}
 		guarded++
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		t.Run(name, func(t *testing.T) {
 			if len(writes[name]) == 0 {
 				t.Fatal("no write of routeWrites names this route")

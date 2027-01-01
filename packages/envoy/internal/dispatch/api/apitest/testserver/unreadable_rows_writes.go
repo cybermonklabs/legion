@@ -36,9 +36,11 @@ func (rig *PrivateProjectRig) HandlerWithNoGate(t *testing.T, route core.ApiRout
 	return api.ServerRouteHandlerForTest(rig.Served, route)
 }
 
+// UnreadableRowSender sends each write to the server of Rig where a client asks for its row, and where
+// Chains is set to the handler that it holds under the row's name.
 type UnreadableRowSender struct {
 	Rig     *PrivateProjectRig
-	Chains  http.Handler
+	Chains  map[string]http.Handler
 	Missing string
 }
 
@@ -55,7 +57,11 @@ func (s *UnreadableRowSender) SendWith(t *testing.T, caller apitest.UnreadableRo
 		}
 		sent = named
 	}
-	request := caller.Request(t, write.Method, strings.NewReplacer("{id}", id, "{key}", id).Replace(write.Path), sent)
+	asked := Asked{Method: write.Method, Target: strings.NewReplacer("{id}", id, "{key}", id).Replace(write.Path), Body: sent}
+	if s.Chains == nil {
+		asked = s.Rig.askedOf(t, write.Row(), asked)
+	}
+	request := caller.Request(t, asked.Method, asked.Target, asked.Body)
 	for name, values := range header {
 		request.Header[name] = values
 	}
@@ -63,7 +69,7 @@ func (s *UnreadableRowSender) SendWith(t *testing.T, caller apitest.UnreadableRo
 		return s.Rig.Serve(request)
 	}
 	response := httptest.NewRecorder()
-	s.Chains.ServeHTTP(response, request)
+	s.Chains[write.Row()].ServeHTTP(response, request)
 	return response
 }
 

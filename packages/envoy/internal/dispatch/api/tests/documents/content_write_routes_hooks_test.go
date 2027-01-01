@@ -37,7 +37,7 @@ func undeclaredDocumentRoutes() map[string]bool {
 		if slices.ContainsFunc([]string{"/artifacts/{id}", "/artifacts/{slug}", "/asks/{id}", "/comments/{id}"}, func(names string) bool {
 			return strings.Contains(route.Pattern, names)
 		}) {
-			routes[route.Method+" "+route.Pattern] = true
+			routes[route.TableName()] = true
 		}
 	}
 	return routes
@@ -316,32 +316,37 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		}},
 	}, slices.Concat(apitest.RowsFor(&contentWriteProbesByModule, f)...))
 
-	table := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
-		table[route.Method+" "+route.Pattern] = true
+	table, declared, undeclared := map[string]core.ApiRouteForTest{}, map[string]bool{}, undeclaredDocumentRoutes()
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))) {
+		apitest.HoldOnce(t, table, route.TableName(), route)
+		if route.WritesContent {
+			declared[route.TableName()] = true
+		}
 	}
-	declared, undeclared := testserver.DeclaredContentWriteRoutes(), undeclaredDocumentRoutes()
 	if len(undeclared) == 0 {
 		t.Fatal("UNKNOWN: the route table holds no undeclared mutating route of a document, an ask or a comment, so no route was held to writing none")
 	}
 	probed := map[string]bool{}
 	reached := 0
 	for _, probe := range probes {
-		if !table[probe.route] {
+		route, held := table[probe.route]
+		if !held {
 			t.Errorf("a request is sent to %s, which the route table does not hold", probe.route)
 			continue
 		}
 		probed[probe.route] = true
-		before, requests := contentWritesUnder(probe.route, probe.document), tour.RouteRequests.RequestsTo(probe.route)
+		method, pattern := route.CalledAddress()
+		own, address := route.Method+" "+route.Pattern, method+" "+pattern
+		before, requests := contentWritesUnder(own, probe.document), tour.RouteRequests.RequestsTo(address)
 		answered := probe.send(t)
 		if answered.Code != probe.status {
 			t.Errorf("%s answered %d %s, want %d", probe.route, answered.Code, answered.Body.String(), probe.status)
 			continue
 		}
-		if tour.RouteRequests.RequestsTo(probe.route) == requests {
-			t.Errorf("%s answered %d and the tour server's count of requests by route (routeCounting) stayed at %d", probe.route, answered.Code, requests)
+		if tour.RouteRequests.RequestsTo(address) == requests {
+			t.Errorf("%s answered %d and the tour server's count of requests to %s (routeCounting) stayed at %d", probe.route, answered.Code, address, requests)
 		}
-		wrote := contentWritesUnder(probe.route, probe.document) - before
+		wrote := contentWritesUnder(own, probe.document) - before
 		switch {
 		case declared[probe.route] && wrote == 0:
 			t.Errorf("%s is declared WritesContent and its request reached none of ReplaceText, ApplyOps, RebuildDocument and SetAskBlockText", probe.route)

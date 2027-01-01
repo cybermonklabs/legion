@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -22,7 +23,15 @@ import (
 
 type PrivateProjectRig struct {
 	*BrokerTokenRig
-	Caller *BrokerCaller
+	Caller    *BrokerCaller
+	listing   sync.Once
+	addresses *RowAddresses
+}
+
+func (rig *PrivateProjectRig) askedOf(t testing.TB, name string, asked Asked) Asked {
+	t.Helper()
+	rig.listing.Do(func() { rig.addresses = RowAddressesOf(ServedRoutes(rig.Served)) })
+	return rig.addresses.Asked(t, name, asked)
 }
 
 func NewPrivateProjectRig(t *testing.T, serving TestServerOptions, options ...func(*ciphertoken.Options)) *PrivateProjectRig {

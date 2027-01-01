@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -135,10 +136,22 @@ func (rig *PrivateProjectRig) AskWritten(t *testing.T, issue, ask string) string
 	return held
 }
 
-func (rig *PrivateProjectRig) SendWrite(write apitest.AskWrite, issue, ask string, event int64, soon string, present func(*http.Request), key string) *httptest.ResponseRecorder {
+// SendWrite sends write where a client asks for the row that its Route names, a TableName of
+// core.RoutesAndEntries. Its Path and its Body are written for the row's own method and pattern.
+func (rig *PrivateProjectRig) SendWrite(t *testing.T, write apitest.AskWrite, issue, ask string, event int64, soon string, present func(*http.Request), key string) *httptest.ResponseRecorder {
+	t.Helper()
 	method, _, _ := strings.Cut(write.Route, " ")
 	fill := strings.NewReplacer("{id}", ask, "{ask}", ask, "{key}", issue, "{event}", fmt.Sprint(event), "{soon}", soon)
-	request := httptest.NewRequest(method, fill.Replace(write.Path), strings.NewReader(fill.Replace(write.Body)))
+	asked := Asked{Method: method, Target: fill.Replace(write.Path)}
+	if write.Body != "" {
+		asked.Body = json.RawMessage(fill.Replace(write.Body))
+	}
+	asked = rig.askedOf(t, write.Route, asked)
+	var body string
+	if asked.Body != nil {
+		body = apitest.AsJSON(t, asked.Body)
+	}
+	request := httptest.NewRequest(asked.Method, asked.Target, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	if write.Accept != "" {
 		request.Header.Set("Accept", write.Accept)

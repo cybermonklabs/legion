@@ -181,11 +181,11 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 			hiddenID, missingID, controlID = c.hidden[:8], apitest.MissingAsk[:8], c.control[:8]
 		}
 		before := rig.AskWritten(t, c.issue, c.hidden)
-		hidden := rig.SendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, c.caller.Hidden, hiddenKey)
-		hiddenAgain := rig.SendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, c.caller.Hidden, hiddenKey)
+		hidden := rig.SendWrite(t, c.write, c.issue, hiddenID, c.hiddenEvent, soon, c.caller.Hidden, hiddenKey)
+		hiddenAgain := rig.SendWrite(t, c.write, c.issue, hiddenID, c.hiddenEvent, soon, c.caller.Hidden, hiddenKey)
 		after := rig.AskWritten(t, c.issue, c.hidden)
-		missing := rig.SendWrite(c.write, apitest.MissingIssue, missingID, c.hiddenEvent, soon, c.caller.Hidden, missingKey)
-		missingAgain := rig.SendWrite(c.write, apitest.MissingIssue, missingID, c.hiddenEvent, soon, c.caller.Hidden, missingKey)
+		missing := rig.SendWrite(t, c.write, apitest.MissingIssue, missingID, c.hiddenEvent, soon, c.caller.Hidden, missingKey)
+		missingAgain := rig.SendWrite(t, c.write, apitest.MissingIssue, missingID, c.hiddenEvent, soon, c.caller.Hidden, missingKey)
 		read := []string{missingID, hiddenID, apitest.MissingIssue, c.issue}
 		if hiddenKey != "" {
 			read = append(read, missingKey, hiddenKey)
@@ -206,7 +206,7 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 		if after != before {
 			t.Errorf("%s: the write to the private project's ask changed %s to %s, want nothing written", name, before, after)
 		}
-		taken := rig.SendWrite(c.write, c.issue, controlID, c.controlEvent, soon, c.controlBy, "")
+		taken := rig.SendWrite(t, c.write, c.issue, controlID, c.controlEvent, soon, c.controlBy, "")
 		refused, listed := c.caller.Refuses[c.write.Route]
 		switch {
 		case taken.Code >= 200 && taken.Code <= 299:

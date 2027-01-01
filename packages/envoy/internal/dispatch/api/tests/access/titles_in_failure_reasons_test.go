@@ -184,9 +184,13 @@ func (w *reasonWorld) send(t *testing.T, reader reasonReader, method, path strin
 
 func (w *reasonWorld) posted(t *testing.T, reader reasonReader, path string, body any, key string) string {
 	t.Helper()
-	response := w.send(t, reader, http.MethodPost, path, body, key)
+	return postedID(t, "POST "+path+" of "+reader.name, w.send(t, reader, http.MethodPost, path, body, key))
+}
+
+func postedID(t *testing.T, what string, response *httptest.ResponseRecorder) string {
+	t.Helper()
 	if response.Code != http.StatusCreated {
-		t.Fatalf("POST %s of %s: %d %s", path, reader.name, response.Code, response.Body)
+		t.Fatalf("%s: %d %s", what, response.Code, response.Body)
 	}
 	return apitest.DecodeBody[struct {
 		ID string `json:"id"`
@@ -361,37 +365,47 @@ func requireReasons(t *testing.T, what string, response *httptest.ResponseRecord
 type reasonRow struct {
 	route   string
 	readers []reasonReader
-	answer  func(t *testing.T, reader reasonReader) *httptest.ResponseRecorder
+	answer  func(t *testing.T, name string, reader reasonReader) *httptest.ResponseRecorder
 	reasons reasonsOf
 }
 
 type reasonRows struct {
 	*reasonWorld
-	rows []reasonRow
+	rows      []reasonRow
+	addresses *testserver.RowAddresses
+}
+
+func (r *reasonRows) sendTo(t *testing.T, name string, reader reasonReader, method, path string, body any, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	if r.addresses == nil {
+		r.addresses = testserver.RowAddressesOf(testserver.ServedRoutes(r.Rig.Served))
+	}
+	asked := r.addresses.Asked(t, name, testserver.Asked{Method: method, Target: path, Body: body})
+	return r.send(t, reader, asked.Method, asked.Target, asked.Body, key)
 }
 
 func (r *reasonRows) read(route string, readers []reasonReader, path string, reasons reasonsOf) {
-	r.rows = append(r.rows, reasonRow{"GET " + route, readers, func(t *testing.T, reader reasonReader) *httptest.ResponseRecorder {
-		return r.send(t, reader, http.MethodGet, path, nil, "")
+	r.rows = append(r.rows, reasonRow{"GET " + route, readers, func(t *testing.T, name string, reader reasonReader) *httptest.ResponseRecorder {
+		return r.sendTo(t, name, reader, http.MethodGet, path, nil, "")
 	}, reasons})
 }
 
 func (r *reasonRows) write(route string, readers []reasonReader, post func(*testing.T, reasonReader) string, body any, reasons reasonsOf) {
 	method, pattern, _ := strings.Cut(route, " ")
-	r.rows = append(r.rows, reasonRow{route, readers, func(t *testing.T, reader reasonReader) *httptest.ResponseRecorder {
-		return r.send(t, reader, method, strings.NewReplacer("{id}", post(t, reader), "{attempt}", "1").Replace(pattern), body, "")
+	r.rows = append(r.rows, reasonRow{route, readers, func(t *testing.T, name string, reader reasonReader) *httptest.ResponseRecorder {
+		return r.sendTo(t, name, reader, method, strings.NewReplacer("{id}", post(t, reader), "{attempt}", "1").Replace(pattern), body, "")
 	}, reasons})
 }
 
 func (r *reasonRows) create(
 	route string, readers []reasonReader, path func(*testing.T) string, body any, plant func(*testing.T, string), reasons reasonsOf,
 ) {
-	r.rows = append(r.rows, reasonRow{route, readers, func(t *testing.T, reader reasonReader) *httptest.ResponseRecorder {
+	r.rows = append(r.rows, reasonRow{route, readers, func(t *testing.T, name string, reader reasonReader) *httptest.ResponseRecorder {
 		to, key := path(t), uuid.NewString()
-		plant(t, r.posted(t, reader, to, body, key))
-		repeat := r.send(t, reader, http.MethodPost, to, body, key)
+		plant(t, postedID(t, name+" of "+reader.name, r.sendTo(t, name, reader, http.MethodPost, to, body, key)))
+		repeat := r.sendTo(t, name, reader, http.MethodPost, to, body, key)
 		if !apitest.Replayed(repeat) {
-			t.Errorf("the repeat of %s by %s: %d %v, want a replay", route, reader.name, repeat.Code, repeat.Header())
+			t.Errorf("the repeat of %s by %s: %d %v, want a replay", name, reader.name, repeat.Code, repeat.Header())
 		}
 		return repeat
 	}, reasons})
@@ -399,7 +413,7 @@ func (r *reasonRows) create(
 
 func (r *reasonRows) retry(route, post, session string, reasons reasonsOf, readers ...reasonReader) {
 	pattern := strings.TrimPrefix(route, "POST ")
-	r.rows = append(r.rows, reasonRow{route, readers, func(t *testing.T, reader reasonReader) *httptest.ResponseRecorder {
+	r.rows = append(r.rows, reasonRow{route, readers, func(t *testing.T, name string, reader reasonReader) *httptest.ResponseRecorder {
 		committed := api.ServerAfterDeliveryCommitForTest(r.Rig.Served)
 		*committed = func(_ context.Context, write core.DeliveryWriteForTest) {
 			statement := `update message_deliveries set state = 'failed', session_id = $2, error = $3 where message_id = $1::uuid and state = 'pending'`
@@ -410,22 +424,24 @@ func (r *reasonRows) retry(route, post, session string, reasons reasonsOf, reade
 		}
 		r.Rig.Served.SettleNotices = &core.SettleNotices{Waiting: map[string]map[uint64]chan struct{}{}}
 		defer func() { *committed, r.Rig.Served.SettleNotices = nil, nil }()
-		return r.send(t, reader, http.MethodPost, strings.Replace(pattern, "{id}", post, 1), map[string]any{"delivery": "steer"}, "")
+		return r.sendTo(t, name, reader, http.MethodPost, strings.Replace(pattern, "{id}", post, 1), map[string]any{"delivery": "steer"}, "")
 	}, reasons})
 }
 
 func (r *reasonRows) check(t *testing.T, version2 bool) {
 	t.Helper()
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(r.Rig.Served)) {
-		name := route.Method + " " + route.Pattern
+	routes := core.RoutesAndEntries(api.ServerRoutesForTest(r.Rig.Served))
+	rows := apitest.WithOtherForms(routes, r.rows, func(row *reasonRow) *string { return &row.route })
+	for _, route := range routes {
+		name := route.TableName()
 		if strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
-			!slices.ContainsFunc(r.rows, func(row reasonRow) bool { return row.route == name }) {
+			!slices.ContainsFunc(rows, func(row reasonRow) bool { return row.route == name }) {
 			t.Errorf("no row reads the deliveries that %s answers", name)
 		}
 	}
-	for _, row := range r.rows {
+	for _, row := range rows {
 		for _, reader := range row.readers {
-			requireReasons(t, row.route+" by "+reader.name, row.answer(t, reader), row.reasons(reader.told))
+			requireReasons(t, row.route+" by "+reader.name, row.answer(t, row.route, reader), row.reasons(reader.told))
 		}
 	}
 }
@@ -846,7 +862,7 @@ func TestAReasonThatCannotBeJudgedIsHidden(t *testing.T) {
 			for _, row := range r.rows {
 				for _, reader := range row.readers {
 					failed := fault.Failed.Load()
-					answer := row.answer(t, reader)
+					answer := row.answer(t, row.route, reader)
 					refusedClaim := strings.HasSuffix(row.route, "/claim")
 					if fault.Failed.Load() == failed || answer.Code >= http.StatusInternalServerError || strings.Contains(answer.Body.String(), reasonTitle) ||
 						refusedClaim != (answer.Code == http.StatusConflict) || !refusedClaim && !strings.Contains(answer.Body.String(), unread.instead) {

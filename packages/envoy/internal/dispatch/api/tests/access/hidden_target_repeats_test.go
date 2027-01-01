@@ -88,10 +88,10 @@ func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 		soon := time.Now().Add(30 * time.Second).UTC().Format(time.RFC3339)
 		hiddenKey, missingKey := fmt.Sprintf("repeat-%d-hidden", index), fmt.Sprintf("repeat-%d-missing", index)
 		toHidden := func() *httptest.ResponseRecorder {
-			return rig.SendWrite(c.write, c.issue, c.hidden, 0, soon, c.caller.Hidden, hiddenKey)
+			return rig.SendWrite(t, c.write, c.issue, c.hidden, 0, soon, c.caller.Hidden, hiddenKey)
 		}
 		toMissing := func() *httptest.ResponseRecorder {
-			return rig.SendWrite(c.write, apitest.MissingIssue, apitest.MissingAsk, 0, soon, c.caller.Hidden, missingKey)
+			return rig.SendWrite(t, c.write, apitest.MissingIssue, apitest.MissingAsk, 0, soon, c.caller.Hidden, missingKey)
 		}
 		private := strings.NewReplacer(apitest.MissingAsk, c.hidden, apitest.MissingIssue, c.issue, missingKey, hiddenKey)
 
@@ -113,7 +113,7 @@ func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 			t.Errorf("%s: the writes to the hidden row changed %s to %s, want nothing written", name, before, after)
 		}
 
-		taken := rig.SendWrite(c.write, c.issue, c.control, 0, soon, c.caller.Control, "")
+		taken := rig.SendWrite(t, c.write, c.issue, c.control, 0, soon, c.caller.Control, "")
 		if c.refused && taken.Code != http.StatusBadRequest || !c.refused && taken.Code/100 != 2 {
 			t.Errorf("%s, by somebody who sees the project: %d %s, want the body refused: %t", name, taken.Code, strings.TrimSpace(taken.Body.String()), c.refused)
 		}
@@ -121,11 +121,12 @@ func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 }
 
 func keyedAskWrites() []apitest.AskWrite {
-	keyed := map[string]bool{}
-	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
-		keyed[route.Method+" "+route.Pattern] = usecases.KeyedMethodForTest(route) && strings.Contains(route.Pattern, "{")
+	keyed, rows := map[string]bool{}, core.RoutesAndEntries(apptest.Table(false))
+	for _, route := range rows {
+		keyed[route.TableName()] = usecases.KeyedMethodForTest(route) && strings.Contains(route.Pattern, "{")
 	}
-	return slices.DeleteFunc(askWrites(), func(write apitest.AskWrite) bool { return !keyed[write.Route] })
+	writes := apitest.WithOtherForms(rows, askWrites(), func(write *apitest.AskWrite) *string { return &write.Route })
+	return slices.DeleteFunc(writes, func(write apitest.AskWrite) bool { return !keyed[write.Route] })
 }
 
 // The agent's token holds the person scope and lists another project, so the repeat reaches the kept answer. Its person's
@@ -163,9 +164,9 @@ func TestARepeatByAnotherAgentAnswersAsForAMissingAsk(t *testing.T) {
 		name, soon := c.write.Name()+", first sent by "+c.login, time.Now().Add(30*time.Second).UTC().Format(time.RFC3339)
 		missing := target{apitest.MissingIssue, apitest.MissingAsk, c.hidden.key + "-missing", c.hidden.event}
 		send := func(to target, by func(*http.Request)) *httptest.ResponseRecorder {
-			return rig.SendWrite(c.write, to.issue, to.ask, to.event, soon, by, to.key)
+			return rig.SendWrite(t, c.write, to.issue, to.ask, to.event, soon, by, to.key)
 		}
-		if first := send(c.hidden, c.person); c.login == apitest.ListedPerson && first.Code >= http.StatusMultipleChoices && !strings.HasSuffix(c.write.Route, "/notice-comments") {
+		if first := send(c.hidden, c.person); c.login == apitest.ListedPerson && first.Code >= http.StatusMultipleChoices && !strings.HasSuffix(c.write.Path, "/notice-comments") {
 			t.Fatalf("%s: %d %s, want the write taken", name, first.Code, first.Body.String())
 		}
 		send(missing, c.person)
@@ -208,8 +209,8 @@ func TestARepeatByWhoLostTheAskAnswersAsForAMissingOne(t *testing.T) {
 	}
 	rig.MakePrivate(t)
 	for _, c := range cases {
-		first := rig.SendWrite(c.write, c.issue, c.ask, c.event, soon, sees, c.key)
-		taken := first.Code < http.StatusMultipleChoices || strings.HasSuffix(c.write.Route, "/notice-comments")
+		first := rig.SendWrite(t, c.write, c.issue, c.ask, c.event, soon, sees, c.key)
+		taken := first.Code < http.StatusMultipleChoices || strings.HasSuffix(c.write.Path, "/notice-comments")
 		if refused := c.write.Body == blank; refused && first.Code != http.StatusBadRequest || !refused && !taken {
 			t.Fatalf("%s by somebody who sees the ask: %d %s, want the body refused: %t", c.write.Name(), first.Code, first.Body.String(), refused)
 		}
@@ -222,9 +223,9 @@ func TestARepeatByWhoLostTheAskAnswersAsForAMissingOne(t *testing.T) {
 	}
 	for _, c := range cases {
 		missingKey := c.key + "-missing"
-		again := rig.SendWrite(c.write, c.issue, c.ask, c.event, soon, sees, c.key)
-		rig.SendWrite(c.write, apitest.MissingIssue, apitest.MissingAsk, c.event, soon, sees, missingKey)
-		missing := rig.SendWrite(c.write, apitest.MissingIssue, apitest.MissingAsk, c.event, soon, sees, missingKey)
+		again := rig.SendWrite(t, c.write, c.issue, c.ask, c.event, soon, sees, c.key)
+		rig.SendWrite(t, c.write, apitest.MissingIssue, apitest.MissingAsk, c.event, soon, sees, missingKey)
+		missing := rig.SendWrite(t, c.write, apitest.MissingIssue, apitest.MissingAsk, c.event, soon, sees, missingKey)
 		t.Logf("ROW %s: %d %s", c.write.Name(), again.Code, strings.TrimSpace(again.Body.String()))
 		private := strings.NewReplacer(missingKey, c.key, apitest.MissingAsk, c.ask, apitest.MissingIssue, c.issue)
 		if c.write.Body == blank {
@@ -262,12 +263,12 @@ func TestARepeatForAnEndedRunAnswersAsForAMissingAsk(t *testing.T) {
 	const path = "/api/v2/asks/{id}/rewrite"
 	write := apitest.AskWrite{Route: http.MethodPut + " " + path, Path: path, Body: `{"instructions":null}`}
 	for key, target := range map[string]string{"in-a-run": ask, "in-a-run-missing": apitest.MissingAsk} {
-		if first := rig.SendWrite(write, "", target, 0, "", inTheRun, key); first.Code != http.StatusBadRequest {
+		if first := rig.SendWrite(t, write, "", target, 0, "", inTheRun, key); first.Code != http.StatusBadRequest {
 			t.Fatalf("%s: %d %s, want the body refused before the ask is read", key, first.Code, first.Body.String())
 		}
 	}
 	facts.Exec(t, rig.Database.Pool, `update going_requests set ends_at = now() where id = $1`, run)
-	again, missing := rig.SendWrite(write, "", ask, 0, "", inTheRun, "in-a-run"), rig.SendWrite(write, "", apitest.MissingAsk, 0, "", inTheRun, "in-a-run-missing")
+	again, missing := rig.SendWrite(t, write, "", ask, 0, "", inTheRun, "in-a-run"), rig.SendWrite(t, write, "", apitest.MissingAsk, 0, "", inTheRun, "in-a-run-missing")
 	if missing.Code != http.StatusBadRequest || !apitest.Replayed(missing) {
 		t.Fatalf("the repeat for a missing ask answers %d %s, want its kept 400", missing.Code, missing.Body.String())
 	}

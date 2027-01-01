@@ -22,11 +22,11 @@ func TestTheRewriteOfAConversationFilesAskReadsEmptyToItsParty(t *testing.T) {
 	rig.MakePrivate(t)
 	party := rig.Presenting(t, rig.FileSessionToken())
 	const path = "/api/v2/asks/{id}/rewrite"
-	read := rig.SendWrite(apitest.AskWrite{Route: "GET " + path, Path: path}, "", ask, 0, "", party, "")
+	read := rig.SendWrite(t, apitest.AskWrite{Route: "GET " + path, Path: path}, "", ask, 0, "", party, "")
 	if read.Code != http.StatusOK || strings.TrimSpace(read.Body.String()) != "null" {
 		t.Errorf("the party's read of the rewrite: %d %s, want 200 null", read.Code, read.Body)
 	}
-	stream := rig.SendWrite(apitest.AskWrite{Route: "GET " + path, Path: path, Accept: apitest.EventStream}, "", ask, 0, "", party, "")
+	stream := rig.SendWrite(t, apitest.AskWrite{Route: "GET " + path, Path: path, Accept: apitest.EventStream}, "", ask, 0, "", party, "")
 	if frames := apitest.StreamFrames(stream.Body.String()); stream.Code != http.StatusOK || !slices.Equal(frames, []string{"end {}"}) {
 		t.Errorf("the party's stream of the rewrite: %d %s, want 200 and one end frame", stream.Code, stream.Body)
 	}

@@ -149,7 +149,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	if len(missing)+len(stray) > 0 {
 		slices.Sort(missing)
 		slices.Sort(stray)
-		t.Fatalf("callerRequests holds no request for %d mounts:\n\t%s\nand requests for %d names no server mounts:\n\t%s",
+		t.Fatalf("callerRequests holds no request for %d mounts:\n\t%s\nand requests for %d names no server mounts (once a case has taken the place of an old address, its request is named as the case: \"POST /new (case)\"):\n\t%s",
 			len(missing), strings.Join(missing, "\n\t"), len(stray), strings.Join(stray, "\n\t"))
 	}
 	return requests

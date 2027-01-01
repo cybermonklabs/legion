@@ -151,6 +151,26 @@ func AtPublicAddress(t testing.TB, table []core.ApiRouteForTest, route core.ApiR
 	return asked
 }
 
+// RowAddresses tells where a client asks for each row of core.RoutesAndEntries.
+type RowAddresses struct{ table, rows []core.ApiRouteForTest }
+
+// RowAddressesOf reads the rows of table once, for a list whose lines each send several requests.
+func RowAddressesOf(table []core.ApiRouteForTest) *RowAddresses {
+	return &RowAddresses{table, core.RoutesAndEntries(table)}
+}
+
+// Asked is asked, written for the method and the pattern of the row that has name, a TableName, as a
+// client sends it (AtPublicAddress). A name that no row has leaves the request as it is.
+func (addresses *RowAddresses) Asked(t testing.TB, name string, asked Asked) Asked {
+	t.Helper()
+	for _, route := range addresses.rows {
+		if route.TableName() == name {
+			return AtPublicAddress(t, addresses.table, route, asked.Target, asked.Body)
+		}
+	}
+	return asked
+}
+
 func namingCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) Asked {
 	t.Helper()
 	if caseFault(served, entry, asked) == "" {
