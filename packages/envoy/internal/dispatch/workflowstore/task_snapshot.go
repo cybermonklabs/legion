@@ -1298,8 +1298,6 @@ func (w *TaskWorkflow) taskPullChecks(set *TaskCheckSet, facts taskCheckState, p
 	return w.scopedPullChecks(set, facts, pull)
 }
 
-// A revision-only launch can name a pull through the work it was taken to
-// attest. Only its recorded inputs at that revision can supply pull authority.
 func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *report.Placement, head string, visit func(string, *TaskPull, int)) bool {
 	if head == "" {
 		return false
@@ -1335,19 +1333,36 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 			producers = append(producers, input)
 		}
 	}
-	if hasProducer && (head != placement.Revision || !report.InputRevisionCovers(a.Inputs, repo, head, w.testingInputRevision)) {
-		return false
+	attested := len(producers)
+	if hasProducer {
+		if head != placement.Revision || !report.InputRevisionCovers(a.Inputs, repo, head, w.testingInputRevision) {
+			return false
+		}
+		for _, edge := range a.Inputs {
+			if edge.Attests {
+				continue
+			}
+			input := w.Attempt(edge.Attempt)
+			if input != nil && PlanTask(input.Definition).Joins() && input.Report != nil &&
+				input.Report.Commit == head && ResultPullRequest(input) != nil {
+				producers = append(producers, input)
+			}
+		}
 	}
-	matched := false
-	for _, input := range producers {
+	matched, matchedAttested := false, false
+	for i, input := range producers {
 		if hasUndelivered && input.Delivered {
 			continue
 		}
 		pull := w.ReportedPull(input)
 		if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
+			if i >= attested && matchedAttested {
+				continue
+			}
 			return false
 		}
 		matched = true
+		matchedAttested = matchedAttested || i < attested
 		visit(w.pullCheckRepository(pull), pull, pull.Number)
 	}
 	if !matched {

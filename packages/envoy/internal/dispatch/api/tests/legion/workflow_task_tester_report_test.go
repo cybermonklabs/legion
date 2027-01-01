@@ -232,6 +232,126 @@ func TestTaskTesterUsesTheRevisionOfItsNeededJoin(t *testing.T) {
 	}
 }
 
+func TestTaskTesterUsesTheBranchCheckOfItsNeededJoin(t *testing.T) {
+	t.Parallel()
+	const (
+		headA    = "1111111111111111111111111111111111111111"
+		headB    = "2222222222222222222222222222222222222222"
+		headJ    = "3333333333333333333333333333333333333333"
+		joinPull = apitest.SettlementPull + 2
+	)
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "a", "role": "implementer", "merges": false},
+		map[string]any{"id": "b", "role": "implementer", "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "merges": false, "needs": []string{"a", "b"}},
+		map[string]any{"id": "test", "role": "tester", "needs": []string{"join"}, "attests": []string{"a", "b"}})
+	verification := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
+		apitest.CheckStatesBlock("ordinary", apitest.CiCheckOrdinary, "Check any revision.")+"\n"+
+			apitest.CheckStatesBlock("joined-proof", apitest.CiCheckOrdinary+` branches="legion/work"`, "Check the joined pull."))
+	a := publishTaskWork(t, f, f.Worker(t, "session-a"), "a", apitest.SettlementPull, headA)
+	b := publishTaskWork(t, f, f.Worker(t, "session-b"), "b", apitest.SettlementPull+1, headB)
+	join := publishTaskWork(t, f, f.Worker(t, "session-join"), "join", joinPull, headJ)
+	if join.PullRequest == nil || join.PullRequest.Repository != apitest.SettlementRepo || join.PullRequest.Number != joinPull {
+		t.Fatalf("the joined report did not name pull %d: %+v", joinPull, join)
+	}
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-test")
+	binding := f.ConfirmRevision(t, attempt, worker, headJ)
+	bound := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	wantInputs := []workflowstore.AttemptInput{{Attempt: a.Run, Attests: true}, {Attempt: b.Run, Attests: true}, {Attempt: join.Run}}
+	if len(bound.Inputs) != len(wantInputs) || slices.ContainsFunc(wantInputs, func(input workflowstore.AttemptInput) bool {
+		return !slices.Contains(bound.Inputs, input)
+	}) {
+		t.Fatalf("tester inputs = %+v, want %+v", bound.Inputs, wantInputs)
+	}
+	if launch := bound.LatestLaunch(); launch == nil || launch.Placement == nil || launch.Placement.PullRequest != 0 ||
+		launch.Placement.Repository != apitest.SettlementRepo || launch.Placement.Revision != headJ {
+		t.Fatalf("tester was not confirmed at the joined revision without its own pull: %+v", bound)
+	}
+
+	recordResult := func(check, verdict string) displaymodel.CheckResult {
+		t.Helper()
+		return apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record "+check,
+			apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue.Key+"/results",
+				apitest.ResultBody(check, verdict, headJ, map[string]any{"role": ""}), "alice"), http.StatusCreated)).Result
+	}
+	recordResult("ordinary", "pass")
+	failure := recordResult("joined-proof", "fail")
+	version := apitest.CheckOf(t, apitest.ReadResults(t, f.Handler, f.Issue.Key), "joined-proof").Version
+	if failure.ID == "" || version <= 0 || failure.CheckVersion != version {
+		t.Fatalf("joined result = %+v, want its recorded check version %d", failure, version)
+	}
+	callers, err := f.Database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("joined pull testing settlement")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settler := apidelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(f.Served)), leases,
+		testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	events := apitest.EventsOfCheck(testserver.SettleOwedBy(t, f.Database, settler), "joined-proof", headJ)
+	if len(events) != 1 {
+		t.Fatalf("published %+v, want one failure at the joined head", events)
+	}
+	event := events[0]
+	published := event.Payload
+	if event.State() != "no" || published.Reason != "fail" || published.Repo != apitest.SettlementRepo ||
+		published.CheckArtifactID == nil || *published.CheckArtifactID != verification.ID ||
+		published.CheckVersion == nil || *published.CheckVersion != version || published.Serial <= 0 ||
+		!slices.Equal(published.PullRequests, []int{joinPull}) || !slices.Equal(published.Results, []string{failure.ID}) {
+		t.Fatalf("joined check publication = %+v, want pull %d, result %s, and check version %d", published, joinPull, failure.ID, version)
+	}
+	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{
+		Summary: "Checked the joined pull", Commit: headJ, FailedTasks: []string{"a"}, Body: "{}",
+	})
+	requireTesterDecision(t, f, receipt.ID, "fail", published.Serial)
+	got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if got.PassStands || got.TestedCommit != headJ || got.CheckSerial != published.Serial {
+		t.Fatalf("tester = %+v, want the joined pull failure at %s and serial %d", got, headJ, published.Serial)
+	}
+}
+
+func TestTaskTesterKeepsItsAttestedPullBesideAForeignNeededJoin(t *testing.T) {
+	t.Parallel()
+	const (
+		head        = apitest.TaskWorkflowHead
+		foreign     = "upstream/other"
+		foreignPull = apitest.SettlementPull + 1
+	)
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "merges": false, "needs": []string{"work"}},
+		map[string]any{"id": "test", "role": "tester", "needs": []string{"join"}, "attests": []string{"work"}})
+	produced := publishTaskWork(t, f, f.Worker(t, "session-local-work"), "work", apitest.SettlementPull, head)
+	join := f.Take(t, "join", f.Team)
+	joiner := f.Worker(t, "session-foreign-join")
+	joined := f.ReportFor(t, join, f.ConfirmRevision(t, join, joiner, head), joiner,
+		report.Facts{Summary: "Joined the work at the same revision", Commit: head, Body: "{}"})
+	apitest.WriteHead(t, f.Database, foreign, foreignPull, head, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, foreign, foreignPull)
+	apitest.SeedExec(t, f.Database, "record the join's pull in its own repository", `
+		update workflow_run_reports r set result_pull_request = jsonb_build_object('repository', p.repo, 'number', p.number),
+			pull_repository_id = p.pull_repository_id, pull_request_id = p.pull_request_id, pull_identity_checked = true
+		from pull_request_heads p where r.id = $1 and p.repo = $2 and p.number = $3`, joined.ID, foreign, foreignPull)
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-local-tester")
+	binding := f.ConfirmRevision(t, attempt, worker, head)
+	view := f.Workflow(t)
+	bound := apitest.TaskAttemptIn(t, view, attempt)
+	keptJoin := apitest.TaskAttemptIn(t, view, join)
+	if keptJoin.Report == nil || keptJoin.Report.PullRequest == nil || keptJoin.Report.PullRequest.Repository != foreign ||
+		len(bound.Inputs) != 2 || !slices.Contains(bound.Inputs, workflowstore.AttemptInput{Attempt: join}) ||
+		!slices.Contains(bound.Inputs, workflowstore.AttemptInput{Attempt: produced.Run, Attests: true}) {
+		t.Fatalf("tester did not take the local producer and the foreign join: inputs %+v, join %+v", bound.Inputs, keptJoin)
+	}
+	pass := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+	publishTesterHeads(t, f, taskTesterHead(head, apitest.SettlementPull, pass))
+	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Checked the attested pull", Commit: head, Verdict: "pass", Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+}
+
 func TestTaskTesterChecksOpenWorkBesideADeliveredInput(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,
