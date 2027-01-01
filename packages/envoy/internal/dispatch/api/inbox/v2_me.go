@@ -92,7 +92,8 @@ const markText = "A mark is the caller's own state on one object, a field that i
 	"message (id the root of a direct conversation); ask snoozed_until"
 
 const answerMarkText = "answer (id the answer_event_id that GET /api/v2/me/answers carries on the answer) " +
-	"{agreed, agreed_at, answer_at, ask_id, through_token}, through_token the token or the session through which an agent " +
+	"{agreed, agreed_at, answer_at, ask_id, current, through_token}, current whether the ask still holds the answer that the " +
+	"caller agreed with, left out where agreed is false, and through_token the token or the session through which an agent " +
 	"agreed, left out where the person did it in the browser. An answer that was recorded more than once is one mark: each of " +
 	"its ids names it, and its row carries the first"
 
@@ -1128,6 +1129,7 @@ type MarkV2 struct {
 	AgreedAt      *string                 `json:"agreed_at,omitempty"`
 	AnswerAt      *string                 `json:"answer_at,omitempty"`
 	AskID         *string                 `json:"ask_id,omitempty"`
+	Current       *bool                   `json:"current,omitempty"`
 	ThroughToken  *model.MyAgreementToken `json:"through_token,omitempty"`
 }
 
@@ -1344,7 +1346,8 @@ func (s *Server) answerMarksPage(ctx context.Context, actor model.Actor, ids []s
 	marks := make([]MarkV2, len(agreed))
 	for index, one := range agreed {
 		marks[index] = answerMark(one.Event, one.AskID, one.AnswerAt)
-		marks[index].Agreed, marks[index].AgreedAt, marks[index].ThroughToken = new(true), new(apiform.Timestamp(one.At)), one.Token
+		marks[index].Agreed, marks[index].AgreedAt = new(true), new(apiform.Timestamp(one.At))
+		marks[index].Current, marks[index].ThroughToken = &one.Current, one.Token
 	}
 	return marks, total, nil
 }

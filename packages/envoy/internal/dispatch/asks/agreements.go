@@ -192,11 +192,13 @@ func namedAnswersOf(seen string) string {
 	where n.id = any($1::bigint[]) and n.type = 'ask.answered'`
 }
 
-// AgreedAnswer is a mark that a person put on an answer, with the token through which an agent did.
+// AgreedAnswer is a mark that a person put on an answer, with the token through which an agent did. Current says
+// that the ask still holds that answer.
 type AgreedAnswer struct {
 	AskID        string
 	Event        int64
 	AnswerAt, At time.Time
+	Current      bool
 	Token        *model.MyAgreementToken
 }
 
@@ -220,15 +222,20 @@ func (r *Reads) AgreedAnswers(ctx context.Context, login string, viewer model.Vi
 	var tokens []*model.MyAgreementToken
 	for found.Next() {
 		if found.RawValues()[1] == nil {
-			if err := found.Scan(&total, nil, nil, nil, nil, nil, nil); err != nil {
+			if err := found.Scan(append([]any{&total}, make([]any, len(found.RawValues())-1)...)...); err != nil {
 				return nil, 0, fmt.Errorf("count the agreed answers: %w", err)
 			}
 			continue
 		}
 		var mark AgreedAnswer
 		var agreed Agreed
-		if err := found.Scan(&total, &mark.AskID, &mark.Event, &mark.AnswerAt, &mark.At, &agreed.TokenID, &agreed.Session); err != nil {
+		var ask agreedAsk
+		if err := found.Scan(&total, &mark.AskID, &mark.Event, &mark.AnswerAt, &mark.At, &agreed.TokenID, &agreed.Session,
+			&ask.marked, &ask.state, &ask.answer, &ask.nodeAnswer); err != nil {
 			return nil, 0, fmt.Errorf("scan an agreed answer: %w", err)
+		}
+		if mark.Current, err = ask.holds(mark.AskID, mark.Event, mark.AnswerAt); err != nil {
+			return nil, 0, err
 		}
 		mark.Token = agreed.Token()
 		if agreed.TokenID != nil {
@@ -249,9 +256,30 @@ func agreedAnswersOf(match string) string {
 		from answer_agreements g
 		where g.login = $1` + match + `
 	)
-	select counted.total, g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session
+	select counted.total, g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, ` + agreedAskColumns + `
 	from (select count(*)::int as total from agreed) counted
-	left join (select * from agreed g` + agreementOrder + ` limit $2 offset $3) g on true` + agreementOrder
+	left join (select * from agreed g` + agreementOrder + ` limit $2 offset $3) g on true
+	left join asks a on a.id = g.ask_id
+	left join events marked on marked.id = g.answer_event_id` + agreementOrder
+}
+
+var agreedAskColumns = `marked.payload->'answer', a.state, a.answer, ` + rows.NodeAnswerColumn("a")
+
+type agreedAsk struct {
+	marked, answer, nodeAnswer []byte
+	state                      string
+}
+
+func (a agreedAsk) holds(askID string, event int64, at time.Time) (bool, error) {
+	if a.marked != nil {
+		var marked model.AskAnswer
+		if err := json.Unmarshal(a.marked, &marked); err != nil {
+			return false, fmt.Errorf("decode the answer event %d records: %w", event, err)
+		}
+		at = marked.At
+	}
+	ask, err := ReadAnswer(askID, a.state, a.answer, a.nodeAnswer)
+	return err == nil && AnswerStands(ask, at), err
 }
 
 const agreementOrder = `
@@ -278,32 +306,22 @@ func (r *Reads) Agreements(ctx context.Context, login string, viewer model.Viewe
 	made := map[int]string{}
 	for found.Next() {
 		var row model.MyAgreementRow
-		var markedAnswer, askAnswer, nodeAnswer, changedBy []byte
-		var askState string
+		var ask agreedAsk
+		var changedBy []byte
 		var changeID *int64
 		var changeAt *time.Time
 		var agreed Agreed
-		if err := found.Scan(&row.AskID, &row.AnswerEventID, &row.AnswerAt, &row.AgreedAt, &markedAnswer,
-			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &agreed.TokenID, &agreed.Session, &total); err != nil {
+		if err := found.Scan(&row.AskID, &row.AnswerEventID, &row.AnswerAt, &row.AgreedAt, &ask.marked,
+			&ask.state, &ask.answer, &ask.nodeAnswer, &changeID, &changeAt, &changedBy, &agreed.TokenID, &agreed.Session, &total); err != nil {
 			return nil, 0, fmt.Errorf("scan my agreement: %w", err)
 		}
 		row.ThroughToken = agreed.Token()
 		if agreed.TokenID != nil {
 			made[len(marks)] = *agreed.TokenID
 		}
-		markedAt := row.AnswerAt
-		if markedAnswer != nil {
-			var marked model.AskAnswer
-			if err := json.Unmarshal(markedAnswer, &marked); err != nil {
-				return nil, 0, fmt.Errorf("decode the answer event %d records: %w", row.AnswerEventID, err)
-			}
-			markedAt = marked.At
-		}
-		ask, err := ReadAnswer(row.AskID, askState, askAnswer, nodeAnswer)
-		if err != nil {
+		if row.Current, err = ask.holds(row.AskID, row.AnswerEventID, row.AnswerAt); err != nil {
 			return nil, 0, err
 		}
-		row.Current = AnswerStands(ask, markedAt)
 		if changeID != nil {
 			change := &model.MyAgreementChange{AnswerEventID: *changeID, At: *changeAt}
 			if err := json.Unmarshal(changedBy, &change.By); err != nil {
@@ -345,8 +363,7 @@ func agreementsOf(seen string) string {
 		where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))` + seen + agreementOrder + `
 		limit $3 offset $4
 	)
-	select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
-	       a.state, a.answer, ` + rows.NodeAnswerColumn("a") + `,
+	select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, ` + agreedAskColumns + `,
 	       change.event_id, change.at, change.actor, g.token_id, g.session, g.total
 	from page g
 	join asks a on a.id = g.ask_id

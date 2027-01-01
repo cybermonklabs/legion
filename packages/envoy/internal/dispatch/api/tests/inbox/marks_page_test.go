@@ -181,6 +181,9 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		`insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', '`+message+`', '2026-01-06T00:00:00Z')`,
 		`insert into user_ask_snooze (login, ask_id, snoozed_until) values
 			('alice', '`+laterAsk+`', '2026-01-07T00:00:00Z'), ('alice', '`+ask+`', '2126-01-07T00:00:00Z'), ('bob', '`+ask+`', now())`,
+		`insert into asks (id, issue_key, author, question, state, answer) values
+			('`+ask+`', 'MARK-1', '{"kind":"user","id":"alice"}', 'Why?', 'answered', '{"user":"alice","text":"So.","at":"2026-01-08T00:00:00Z"}'),
+			('`+laterAsk+`', 'MARK-1', '{"kind":"user","id":"alice"}', 'How?', 'answered', '{"user":"alice","text":"Thus.","at":"2026-01-08T01:00:00Z"}')`,
 		`insert into answer_agreements (login, ask_id, answer_event_id, answer_at, agreed_at) values
 			('alice', '`+laterAsk+`', 41, '2026-01-08T00:00:00Z', '2026-01-09T00:00:00Z'), ('alice', '`+ask+`', 42, '2026-01-08T00:00:00Z', '2026-01-10T00:00:00Z'),
 			('bob', '`+ask+`', 42, '2026-01-08T00:00:00Z', now())`)
@@ -206,8 +209,8 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		`{"kind":"ask","id":"` + laterAsk + `","snoozed_until":"2026-01-07T00:00:00Z"}`,
 	}
 	answerMarks := []string{
-		`{"kind":"answer","id":"42","agreed":true,"agreed_at":"2026-01-10T00:00:00Z","answer_at":"2026-01-08T00:00:00Z","ask_id":"` + ask + `"}`,
-		`{"kind":"answer","id":"41","agreed":true,"agreed_at":"2026-01-09T00:00:00Z","answer_at":"2026-01-08T00:00:00Z","ask_id":"` + laterAsk + `"}`,
+		`{"kind":"answer","id":"42","agreed":true,"agreed_at":"2026-01-10T00:00:00Z","answer_at":"2026-01-08T00:00:00Z","ask_id":"` + ask + `","current":true}`,
+		`{"kind":"answer","id":"41","agreed":true,"agreed_at":"2026-01-09T00:00:00Z","answer_at":"2026-01-08T00:00:00Z","ask_id":"` + laterAsk + `","current":false}`,
 	}
 	unmarkedAgent := `{"kind":"agent","id":"none","pinned":false,"unread_replies":0}`
 	whole := slices.Concat(issueMarks, agentMarks, documentMarks, threadMarks, messageMarks, askMarks, answerMarks)

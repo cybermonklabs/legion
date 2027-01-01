@@ -29,6 +29,7 @@ type answerMarkRow struct {
 	AgreedAt     *string    `json:"agreed_at"`
 	AnswerAt     *string    `json:"answer_at"`
 	AskID        *string    `json:"ask_id"`
+	Current      *bool      `json:"current"`
 	ThroughToken *markToken `json:"through_token"`
 }
 
@@ -116,8 +117,8 @@ func TestAnAnswerIsAgreedWithThroughTheMarksAsThroughItsOwnRoute(t *testing.T) {
 		ask := answeredAsk(t, handler, issue.Key, question)
 		asks, events = append(asks, ask), append(events, apitest.AnswerEventIDsOf(t, database, ask)[0])
 	}
-	if unmarked := alice.one(t, events[0]); *unmarked.Agreed || unmarked.AgreedAt != nil || unmarked.AskID == nil || *unmarked.AskID != asks[0] || unmarked.AnswerAt == nil {
-		t.Fatalf("the answer before any mark = %+v, want it not agreed with, with its ask and its time", unmarked)
+	if unmarked := alice.one(t, events[0]); *unmarked.Agreed || unmarked.AgreedAt != nil || unmarked.Current != nil || unmarked.AskID == nil || *unmarked.AskID != asks[0] || unmarked.AnswerAt == nil {
+		t.Fatalf("the answer before any mark = %+v, want it not agreed with, with its ask and its time and no current", unmarked)
 	}
 	agreeWith(t, handler, "alice", asks[0], events[0], true)
 	alice.write(t, "agree with two answers and pin their issue", 3, nil,
@@ -197,13 +198,18 @@ func TestOnlyTheAnswerThatTheAskHoldsNowIsAgreedWithThroughTheMarks(t *testing.T
 	apitest.ExpectRefusal(t, "agree with the replaced answer", bob.patch(t, pin, agreed(replaced, true)), http.StatusConflict, "ANSWER_NOT_CURRENT", strconv.FormatInt(replaced, 10))
 	bob.requireNoPinOrAgreement(t, "the refused agreement")
 	apitest.ExpectRefusal(t, "take the mark off the replaced answer", alice.patch(t, agreed(replaced, false)), http.StatusConflict, "ANSWER_NOT_CURRENT", strconv.FormatInt(replaced, 10))
-	if mark := alice.one(t, replaced); !*mark.Agreed {
-		t.Fatalf("alice's mark on the replaced answer = %+v, want it where she put it", mark)
+	if mark := alice.one(t, replaced); !*mark.Agreed || mark.Current == nil || *mark.Current {
+		t.Fatalf("alice's mark on the replaced answer = %+v, want it where she put it, and not current", mark)
 	}
 	if mark := alice.one(t, holds); *mark.Agreed {
 		t.Fatalf("alice's mark on the new answer = %+v, want none: she agreed with the one before", mark)
 	}
-	bob.write(t, "agree with the answer that the ask holds", 1, nil, agreed(holds, true))
+	named := agreed(holds, true)
+	named["current"] = false
+	bob.write(t, "agree with the answer that the ask holds, in an item that says what only a read answers", 1, nil, named)
+	if mark := bob.one(t, holds); !*mark.Agreed || mark.Current == nil || !*mark.Current {
+		t.Fatalf("bob's mark on the answer that the ask holds = %+v, want it agreed with and current", mark)
+	}
 }
 
 func TestAnAgentNeitherReplacesNorTakesOffThePersonsAgreementThroughTheMarks(t *testing.T) {
