@@ -23,8 +23,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"placeholder, or a relation outside both edge families. The catalogue test reports writes that no " +
 		"action performs. Such writes do not stop the server from mounting the catalogue. The excluded tools' " +
 		"writes, dispatch_api aside, and the document header's review route are intentionally absent.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getGoingCatalogue(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getGoingCatalogue(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/going-actions"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
