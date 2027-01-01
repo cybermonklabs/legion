@@ -166,9 +166,19 @@ func (key foreignKey) holds(child string, edge RowSecurityParent) bool {
 		!slices.ContainsFunc(key.Joins, func(join string) bool { return !slices.Contains(joined, join) })
 }
 
+// alwaysLate says that the parent's insert reaches every row that the edge joins. A LateWhen that only asks whether the
+// parent's joined column is there leaves out none.
+func alwaysLate(edge RowSecurityParent) bool {
+	return edge.Late && (edge.LateWhen == "" || slices.ContainsFunc(joinedColumns(edge.On, "t"), func(pair string) bool {
+		_, column, _ := strings.Cut(pair, " ")
+		return edge.LateWhen == "p."+column+" is not null"
+	}))
+}
+
 // TestALateParentsInsertReachesItsRowsAlone names each edge that no foreign key orders and that the parent's insert passes
-// no keys along, unless judgedEdges says why the edge needs neither. It also names each table there that no edge needs.
-// A parent whose keys are fixed counts too, because its insert gives it its first ones.
+// no keys along, unless judgedEdges says why the edge needs neither. An edge of Changes counts where the insert passes keys
+// on along the Late ones alone (NarrowInsert). It also names each table there that no edge needs. A parent whose keys are
+// fixed counts too, because its insert gives it its first ones. The control forgets the Late of one edge of Changes.
 func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -192,21 +202,34 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 		classes[name] = table
 	}
 	needed := make([][]string, len(judgedEdges))
-	for _, child := range activePropagationTables(classes) {
-		for _, parent := range slices.Sorted(maps.Keys(classes)) {
-			for _, edge := range classes.liveEdges(parent, child) {
-				if edge.Late && edge.LateWhen == "" || parent == "agent_sessions" ||
-					slices.ContainsFunc(keys, func(key foreignKey) bool { return key.holds(child, edge) }) {
-					continue
+	unexplained := func() (found []string) {
+		for _, child := range activePropagationTables(classes) {
+			for _, parent := range slices.Sorted(maps.Keys(classes)) {
+				edges := classes.liveEdges(parent, child)
+				for _, changed := range classes[parent].Changes {
+					if changed.Table == child && classes[parent].NarrowInsert {
+						changed.Table, changed.On, changed.LateWhen = parent, turned(changed.On), turned(changed.LateWhen)
+						edges = append(edges, changed)
+					}
 				}
-				at := slices.IndexFunc(judgedEdges, func(judged judgedEdge) bool { return judged.covers(child, edge) })
-				if at < 0 {
-					t.Errorf("no foreign key and no reason: %s -> %s: %s", child, parent, edge.On)
-					continue
+				for _, edge := range edges {
+					if alwaysLate(edge) || parent == "agent_sessions" ||
+						slices.ContainsFunc(keys, func(key foreignKey) bool { return key.holds(child, edge) }) {
+						continue
+					}
+					at := slices.IndexFunc(judgedEdges, func(judged judgedEdge) bool { return judged.covers(child, edge) })
+					if at < 0 {
+						found = append(found, child+" -> "+parent+": "+edge.On)
+						continue
+					}
+					needed[at] = append(needed[at], child, parent)
 				}
-				needed[at] = append(needed[at], child, parent)
 			}
 		}
+		return found
+	}
+	for _, edge := range unexplained() {
+		t.Errorf("no foreign key and no reason: %s", edge)
 	}
 	for at, judged := range judgedEdges {
 		for _, table := range slices.Concat(judged.children, judged.parents) {
@@ -214,5 +237,15 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 				t.Errorf("no edge needs %s in the reason %q", table, judged.why)
 			}
 		}
+	}
+
+	messages := classes["messages"]
+	messages.Changes = slices.Clone(messages.Changes)
+	for index := range messages.Changes {
+		messages.Changes[index].Late = false
+	}
+	classes["messages"] = messages
+	if got, want := unexplained(), []string{"broadcasts -> messages: t.id = p.broadcast_id"}; !slices.Equal(got, want) {
+		t.Errorf("control: with the Late of a broadcast forgotten the edges without a reason are %q, want %q", got, want)
 	}
 }

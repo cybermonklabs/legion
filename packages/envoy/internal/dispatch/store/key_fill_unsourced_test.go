@@ -324,7 +324,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 				slices.ContainsFunc(RowSecurityClasses[name].edges(), func(edge RowSecurityParent) bool {
 					return edge.Table == source && edge.Late && catalog.names(t, name, edge)
 				}) || slices.ContainsFunc(RowSecurityClasses[source].Changes, func(edge RowSecurityParent) bool {
-				return edge.Table == name
+				return edge.Table == name && RowSecurityClasses[source].passesAtInsert(edge)
 			})
 		}
 		own := map[string]catalogRows{

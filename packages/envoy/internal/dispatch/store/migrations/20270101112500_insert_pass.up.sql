@@ -1,7 +1,9 @@
--- 20261231090000_insert_pass.up.sql: an insert of an event, a document, a comment or a message passes no keys on.
--- A row that names one of them is written after it, and its own trigger reads the keys. An update passes them on as before.
--- One row is written before the item whose keys it takes: a broadcast, before its messages. So a message with a broadcast_id
--- still passes its keys on to it at its insert, by a trigger of its own that PostgreSQL calls for no other message.
+-- 20270101112500_insert_pass.up.sql: an insert of a document, a comment or a message looks for no row that named it before.
+-- In the tables whose row rules are installed, such a row is written after the item, and its own trigger reads the keys.
+-- An update of the item passes them on as before. Only a broadcast is written before the row whose keys it takes, a
+-- message, so a message with a broadcast_id still passes its keys on to it at its insert, by a trigger of its own that
+-- PostgreSQL calls for no other message. The insert of an event had nothing to pass on, and no longer calls its function.
+-- A node of the graph is written before its item too, but the rules of the relationships are not installed yet.
 -- The four tables are locked at once or not at all, against writes alone. No row is read or written.
 lock table "public"."events",
   "public"."artifacts",
@@ -12,8 +14,6 @@ create or replace function public.artifacts_row_security_propagate() returns tri
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare started text[]; passed bigint; strayed bigint;
 begin
-if tg_op = 'INSERT' then
-else
   if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then return null; end if;
   if old.subject_project is null and old.owner is null and (new.subject_project is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -650,7 +650,6 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-end if;
 return null;
 end
 $$;
@@ -659,8 +658,6 @@ create or replace function public.comments_row_security_propagate() returns trig
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[]; passed bigint;
 begin
-if tg_op = 'INSERT' then
-else
   if not (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then return null; end if;
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -937,7 +934,6 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-end if;
 return null;
 end
 $$;
@@ -946,8 +942,6 @@ create or replace function public.events_row_security_propagate() returns trigge
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare started text[]; passed bigint;
 begin
-if tg_op = 'INSERT' then
-else
   if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
   if (old.subject_project is null and old.owner is null and (new.subject_project is not null or new.owner is not null)) or (old.target_project_keys is null and new.target_project_keys is not null and new.subject_project is not distinct from old.subject_project and new.owner is not distinct from old.owner and new.parties is not distinct from old.parties and new.id is not distinct from old.id) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -994,7 +988,6 @@ update public.word_questions t set "subject_project" = t."subject_project" from 
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_word_questions', (coalesce(nullif(current_setting('dispatch.keys_passed_word_questions', true), ''), '0')::bigint + passed)::text, true);
-end if;
 end if;
 end if;
 return null;
