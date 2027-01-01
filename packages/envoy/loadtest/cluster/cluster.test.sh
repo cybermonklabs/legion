@@ -2705,6 +2705,9 @@ case $verb in
         for ((i = 1; i <= ended; i++)); do
           printf '%sreplica %d took 2h%dm0s; %d replicas left, so the multiply ends at about 2026-12-21T04:00:00Z; the index builds are not in that forecast\n' "$stamp" "$i" "$i" $((3 - i))
         done
+        for i in ${FAKE_INDEX_BUILT:-}; do
+          printf '%sthe 9 index builds left and the 0 running need about 3h0m0s on 1 sessions, so these indexes are built at about %s, after -end-by 2026-12-21T04:00:00Z; the longest build took 1h0m0s so far\n' "$stamp" "$i"
+        done
         ;;
       "cat /work/logs/copy-seed-finish.log")
         i=0
@@ -4331,7 +4334,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
-  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_TIER_FAIL FAKE_SCRATCH_TIER_KEPT FAKE_WRITTEN_FAIL FAKE_MULTIPLY_NO_STEPS FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
+  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_TIER_FAIL FAKE_SCRATCH_TIER_KEPT FAKE_WRITTEN_FAIL FAKE_MULTIPLY_NO_STEPS FAKE_INDEX_BUILT FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_FILL_RULES FAKE_FILL_RULES_AFTER FAKE_COPY_CHECK FAKE_COPY_CHECK_FAIL FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_LOG_FLAG_GONE FAKE_WORKERS_STUCK FAKE_DEADLOCK_STUCK FAKE_INSIGHTS FAKE_LOG_SETTINGS FAKE_LOG_SETTINGS_DB FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
@@ -11867,7 +11870,9 @@ prepare_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare
 end_by=$(date -u -d "@$(($(date -u -d "$da" +%s) - 3600))" +%Y-%m-%dT%H:%M:%SZ)
-LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_COPY_PROJECTS=ACME,BETA,ZULU FAKE_COPY_FILE_SEARCH=all FAKE_BUILD_SETTINGS=DISPATCH_FILE_SEARCH FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs \
+# prepare stops its multiply 6 hours before the delete time: 3.55 hours later is past that stop and before the deletion.
+built_at=$(date -u -d "@$(($(date -u -d "$da" +%s) - 6 * 3600 + 12780))" +%Y-%m-%dT%H:%M:%SZ)
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_INDEX_BUILT="$end_by $built_at" FAKE_COPY_PROJECTS=ACME,BETA,ZULU FAKE_COPY_FILE_SEARCH=all FAKE_BUILD_SETTINGS=DISPATCH_FILE_SEARCH FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs \
   FAKE_FILL_RULES="done;meaning_vectors_fill_batch(integer)=$(printf %032d 1);meaning_vectors_owner(text,text)=$(printf %032d 2)" run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --multiply-end-by "$end_by" --index-allowance 900m "${accept_args[@]}"
 ((RC == 0)) || fail "prepare exited $RC: $(cat "$tmp/out")"
 grep -qF -- "-accept-private-reason ${accept_args[3]}" "$fake/loadgen.log" || fail "the restore in prepare did not read the reason whole: $(grep '^restore' "$fake/loadgen.log")"
@@ -11970,6 +11975,10 @@ grep -qE 'VACUUM \(FREEZE, ANALYZE\) took [0-9]+ s, in which the server wrote 3.
   [ "$(grep -c 'copy: step replicate of comments, replica 1, ended in 61.250 s$' "$tmp/out")" = 1 ] && ! grep -q 'copy: step issue hashes' "$tmp/out" &&
   grep -qF 'copy: every set of the copy is written: replica 1 took 2h1m0s; replica 2 took 2h2m0s; replica 3 took 2h3m0s; the longest steps: step replicate of comments, replica 1, ended in 61.250 s; step issue hashes ended in 59.999 s' "$tmp/out" ||
   fail "prepare's log does not say each set and each step of a minute once it has ended, once that the sets are late, and all of them at the end: $(grep 'replica\|step issue' "$tmp/out")"
+[ "$(grep -c 'copy: the 9 index builds left and the 0 running ' "$tmp/out")" = 1 ] && grep -qF "so these indexes are built at about $built_at, after -end-by " "$tmp/out" &&
+  [ "$(grep -cF '!!!!!' "$tmp/out")" = 1 ] &&
+  grep -qE "!!!!! copy: THE INDEXES ARE BUILT TOO LATE: at about $built_at, but prepare stops the multiply at [0-9TZ:-]+, 3\.5 hours before that; the instance is deleted at $da\$" "$tmp/out" ||
+  fail "prepare's log does not say the newest forecast of the index builds alone, and loudly that it is after prepare's own stop: $(grep 'index builds left\|!!!!!' "$tmp/out")"
 [ "$(grep -c 'VACUUM (FREEZE, ANALYZE)\|CHECKPOINT' "$fake/pod-calls")" = 2 ] && grep -q '^psql dispatch VACUUM (FREEZE, ANALYZE)$' "$fake/pod-calls" ||
   fail "prepare did not freeze and checkpoint database dispatch once each: $(cat "$fake/pod-calls")"
 pq_options=$(
@@ -12249,7 +12258,7 @@ FAKE_SCRATCH_TIER_FAIL=db-custom-2-7680 run_cluster prepare "${up_args[@]}" --di
   fail "a finished copy that could not be made smaller failed its prepare (exit $RC), or nothing says so: $(tail -n 5 "$tmp/out")"
 
 prepare_stop_setup "$tmp/root-prepare-ready-tier-kept"
-FAKE_MULTIPLY_NO_STEPS=1 FAKE_WRITTEN_FAIL=1 FAKE_SCRATCH_TIER_KEPT=db-custom-32-212992 FAKE_COPY_CHECK_FAIL=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier db-custom-2-7680 "${check[@]}"
+FAKE_INDEX_BUILT=$(delete_after 1) FAKE_MULTIPLY_NO_STEPS=1 FAKE_WRITTEN_FAIL=1 FAKE_SCRATCH_TIER_KEPT=db-custom-32-212992 FAKE_COPY_CHECK_FAIL=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier db-custom-2-7680 "${check[@]}"
 ((RC == 0)) && grep -qF "the finished copy $inst was not brought to db-custom-2-7680" "$tmp/out" && ! grep -qF "waits for its clones at" "$tmp/out" ||
   fail "a finished copy that the tool answers at its old tier is said to be small, or failed its prepare (exit $RC): $(tail -n 5 "$tmp/out")"
 grep -qF "psql ended with 3 (psql:$fake/restore/work/copy-check.sql:9: ERROR:  57014), so the copy is NOT CHECKED TO THE END" "$tmp/out" &&
@@ -12258,6 +12267,8 @@ grep -qF "psql ended with 3 (psql:$fake/restore/work/copy-check.sql:9: ERROR:  5
 grep -qE 'CHECKPOINT took [0-9]+ s; what the server wrote could not be read$' "$tmp/out" || fail "a freeze whose bytes cannot be read does not say so: $(grep ' took ' "$tmp/out")"
 [ "$(grep -c "copy: the multiply's log holds no line 'step ... ended in ... s', so its program is older than that form: only whole sets are said here$" "$tmp/out")" = 1 ] ||
   fail "prepare does not say that the multiply's log has no step's seconds: $(grep 'copy: ' "$tmp/out")"
+grep -qF 'copy: the 9 index builds left and the 0 running ' "$tmp/out" && ! grep -qF '!!!!!' "$tmp/out" ||
+  fail "index builds that end before prepare's own stop are not said, or are said to be too late: $(grep 'index builds left\|!!!!!' "$tmp/out")"
 pass "prepare --ready-tier brings the finished copy to that tier once it is frozen and its records are in the log, keeps the tier of its build in prepare.json, and keeps the copy, saying so, where the tier could not be set or the tool answers another; a tier that is none is refused before anything is made"
 }
 
