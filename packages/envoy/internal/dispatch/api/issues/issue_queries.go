@@ -1148,7 +1148,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return IssueRead{}, err
 		}
 	}
-	if err := s.Deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
+	if err := s.Deps.Store.Pool.SendBatchInOneTrip(ctx, first).Close(); err != nil {
 		return IssueRead{}, err
 	}
 	if missing {
@@ -1232,7 +1232,7 @@ func issueRowReadForm(ctx context.Context, key string, progress bool) (issuekit.
 	}
 	if viewer, held := core.ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
 		form.Visible = true
-		arguments = append(arguments, access.VisibilityArgument(viewer))
+		arguments = append(arguments, string(access.VisibilityArgument(viewer)))
 	}
 	return form, arguments
 }
