@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/own.go b/packages/envoy/internal/fanout/slice/own.go
 --- a/packages/envoy/internal/fanout/slice/own.go
 +++ b/packages/envoy/internal/fanout/slice/own.go
-@@ -84,7 +84,7 @@
+@@ -85,7 +85,7 @@
  	case verdict == look.Damaged:
  		slog.ErrorContext(c.ctx, "fanout: a session's newest copy is damaged, and its next one goes on past it", "slice", c.cfg.Slice, "session", s.name, "copy", s.row.Copy)
  	}

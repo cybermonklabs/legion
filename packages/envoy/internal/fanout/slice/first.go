@@ -7,7 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -51,10 +50,10 @@ func (c *core) readForRow(row changedRow) {
 	s := row.s
 	s.judging, s.wanted = true, false
 	c.storing++
-	known := s.row.Copy
-	c.work(func(ctx context.Context) func() {
+	known, to := s.row.Copy, c.reachOf(s)
+	c.workFor(lookTimeout, func(ctx context.Context) func() {
 		c.r.holds.newestDue(s.name)
-		newest, err := c.newestCopy(ctx, s.name, known)
+		newest, err := c.newestCopy(ctx, s.name, known, to)
 		return func() {
 			if err != nil && !s.wanted {
 				slog.WarnContext(c.ctx, "fanout: a session's newest copy is not readable, so its changed row waits", "slice", c.cfg.Slice, "session", s.name, "error", err)
@@ -96,10 +95,10 @@ func (c *core) readNewest(lane *readLane) {
 		s := lane.waiting[0]
 		lane.waiting = lane.waiting[1:]
 		lane.open++
-		known := s.row.Copy
-		c.work(func(ctx context.Context) func() {
+		known, to := s.row.Copy, c.reachOf(s)
+		c.workFor(lookTimeout, func(ctx context.Context) func() {
 			c.r.holds.newestDue(s.name)
-			newest, err := c.newestCopy(ctx, s.name, known)
+			newest, err := c.newestCopy(ctx, s.name, known, to)
 			return func() {
 				lane.open--
 				c.readNewest(lane)
@@ -130,7 +129,8 @@ func (c *core) judge(s *session, newest storedEntry, err error) {
 func (c *core) judged(s *session, newest storedEntry) {
 	c.r.count.rowReads.Add(1)
 	s.judging, s.judged = false, true
-	told := slices.ContainsFunc(newest.gaps, func(gap copywrite.Result) bool { return gap.Gap.Reason == native.FanoutGapRowLost })
+	c.prove(s, newest)
+	told := slices.ContainsFunc(s.proof.gaps, func(g standingGap) bool { return g.gap.Reason == native.FanoutGapRowLost && g.change == s.proof.stay })
 	if c.rowLost(s, newest.Answer.Seq) && !told {
 		c.r.count.rowsLost.Add(1)
 		s.gapFirst = c.oweRowLost(s)
@@ -139,8 +139,9 @@ func (c *core) judged(s *session, newest storedEntry) {
 	case newest.Answer.Seq > s.row.Copy:
 		c.landed(s, newest)
 	case newest.below != nil:
-		s.reachedBy(*newest.below)
+		s.take(*newest.below)
 	}
+	c.tellStood(s)
 	c.takeStart(s)
 	if b := s.behind; b != nil && b.asks {
 		b.asks = false
@@ -199,7 +200,7 @@ func (c *core) oweRowLost(s *session) bool {
 	if gap == nil {
 		return false
 	}
-	gap.rowLost = true
+	gap.byID = true
 	s.open = slices.DeleteFunc(s.open, func(o *openCopy) bool {
 		told, err := native.DecodeFanoutGap(o.copy.Body)
 		if o.copy.Kind != native.SessionLiveGap || err != nil || told.Reason != native.FanoutGapListChainBroken {
@@ -234,7 +235,7 @@ func (c *core) sincePlace() uint64 {
 }
 
 func (c *core) lookAtLists(start Start, passed map[string]StoredList) []route.ListEntry {
-	place := start.Place.LogSeq
+	place := c.stretch.start.Seq
 	oldest := make(map[string]StoredList)
 	var fromPlace []route.ListEntry
 	for _, list := range start.Lists {
@@ -264,31 +265,18 @@ func (c *core) lookAtLists(start Start, passed map[string]StoredList) []route.Li
 	return fromPlace
 }
 
-func (c *core) tellStoodStill(unread look.Range, passed map[string]StoredList) {
+func (c *core) tellStoodStill(unread look.Range) {
 	if unread.Last == 0 {
 		return
 	}
 	slog.ErrorContext(c.ctx, "fanout: mail ended by its age before the slice read it", "slice", c.cfg.Slice, "first", unread.First, "last", unread.Last)
-	newest := func(session string) (look.Entry, bool) {
-		list, ok := passed[session]
-		return list.asEntry(), ok
-	}
-	work := c.front.add(unread.Last, c.now().Add(-look.NewJudge().Kept).UnixNano(), 1)
+	work := c.front.add(unread.Last, c.now().Add(-look.Kept).UnixNano(), 1)
 	c.read, c.applied = unread.Last, unread.Last
-	for name, list := range passed {
-		if !c.owns(name) || !look.HearsStoodStill(name, newest) {
-			continue
-		}
-		s := c.session(name)
-		if s.behind != nil || s.row.LogID == c.logID && s.row.LogSeq >= unread.Last {
-			continue
-		}
-		gap := native.FanoutGap{Reason: native.FanoutGapStoodStill, LastLostLogSeq: unread.Last, Since: c.sincePlace()}
-		if o := c.ownGap(s, list, gap, route.Message{LogID: c.logID, Seq: unread.Last + 1}, work); o != nil {
-			o.from = unread.First
-			s.open = append(s.open, o)
-			c.send(s)
-		}
-	}
+	c.stretch.endedThrough = unread.Last
+	c.stretch.passed(unread.Last)
+	c.askEach(c.endedAsks(), max(c.applied, c.stretch.found.LogSeq), unread.Last, func() func() {
+		work.open++
+		return func() { c.front.complete(work) }
+	})
 	c.front.complete(work)
 }

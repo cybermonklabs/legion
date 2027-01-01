@@ -1,12 +1,28 @@
-diff --git a/packages/envoy/internal/fanout/slice/row.go b/packages/envoy/internal/fanout/slice/row.go
---- a/packages/envoy/internal/fanout/slice/row.go
-+++ b/packages/envoy/internal/fanout/slice/row.go
-@@ -87,7 +87,7 @@
- 	if row.Change > c.Change || row.MessageID == c.MessageID {
- 		return true
+diff --git a/packages/envoy/internal/fanout/slice/proof.go b/packages/envoy/internal/fanout/slice/proof.go
+--- a/packages/envoy/internal/fanout/slice/proof.go
++++ b/packages/envoy/internal/fanout/slice/proof.go
+@@ -64,6 +64,7 @@
+ type proof struct {
+ 	above   uint64
+ 	newest  uint64
++	last    int64
+ 	ids     map[string]bool
+ 	named   map[uint64][]namedMessage
+ 	highest map[uint64]uint64
+@@ -89,6 +90,7 @@
+ // same message now, and everyEntry where that identity is the present one.
+ func (p *proof) take(r copywrite.Result, bound uint64) {
+ 	p.newest, p.stay = max(p.newest, r.Answer.Seq), max(p.stay, r.Header.Change)
++	p.last = max(p.last, r.At)
+ 	message := ofMessage(r.Header.Kind)
+ 	if !message {
+ 		if p.ids[r.Header.MessageID] {
+@@ -144,7 +146,7 @@
+ 		}
  	}
--	if row.GapAt != 0 && m.StoredAt > row.GapAt {
-+	if row.GapAt != 0 && m.StoredAt > row.StoredAt {
- 		return false
+ 	switch {
+-	case slices.ContainsFunc(p.covers, func(g coveringGap) bool { return g.through >= m.Seq && g.at >= m.StoredAt }),
++	case slices.ContainsFunc(p.covers, func(g coveringGap) bool { return g.through >= m.Seq && p.last >= m.StoredAt }),
+ 		p.before >= at && p.before != 0:
+ 		return given
  	}
- 	if row.LogSeq != m.Seq || source == "" {

@@ -69,7 +69,7 @@ func TestAnotherMessageAtThePlaceIsNotedAndNothingMoves(t *testing.T) {
 	rig.stoppedFor(native.FanoutStopSignNote)
 	run.looksOn()
 	note, _, err := rig.states.ReadSign(rig.ctx, rig.slice)
-	if place := rig.place(); err != nil || note.Store != rig.logID || note.Seq != last || note.StoredAt != start.Place.LogAt || place.LogSeq != last {
+	if place := rig.place(); err != nil || note.Store != rig.logID || note.Seq != last || note.StoredAt != millis(start.Place.LogAt) || place.LogSeq != last {
 		t.Fatalf("another message at the place left the note %+v (%v) and the place at %d, want message %d of %s", note, err, place.LogSeq, last, rig.logID)
 	}
 }
@@ -91,7 +91,7 @@ func TestAYoungCopyBelowTheMailboxesFirstIsNotedForEverySlice(t *testing.T) {
 	run.reads(rig.mail(other, "while the note stands"))
 	run.looksOn()
 	note, revision, err := rig.states.ReadSign(rig.ctx, rig.slice)
-	if err != nil || note.Store != rig.mailboxID || note.Seq != own.seq || note.PublicationDigest != own.header.MessageID || note.StoredAt != row.StoredAt || note.StoredAt > at || len(rig.copies(other)) != 0 {
+	if err != nil || note.Store != rig.mailboxID || note.Seq != own.seq || note.PublicationDigest != own.header.MessageID || note.StoredAt != millis(row.StoredAt) || note.StoredAt > millis(at) || len(rig.copies(other)) != 0 {
 		t.Fatalf("a young copy %d that is gone left the note %+v (%v) and %d copies of another session, want that copy noted and no copy", own.seq, note, err, len(rig.copies(other)))
 	}
 	rig.endSign(rig.slice, revision)
@@ -333,7 +333,7 @@ func TestAgedMailAndAnOldRowAreToldApart(t *testing.T) {
 	}
 	for before, process := range []string{"first", "second"} {
 		want := map[string]map[string]int{
-			served: {native.FanoutGapRowLost: 1},
+			served: {native.FanoutGapRowLost: 1, native.FanoutGapStoodStill: 1},
 			late:   {native.FanoutGapRowLost: before + 1, native.FanoutGapStoodStill: 1},
 		}
 		run := rig.runner(rig.take(process), nil)

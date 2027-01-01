@@ -23,6 +23,7 @@ import (
 
 func TestOwedMailOfAReplacedSessionFollowsTheChainOfItsOwnNumber(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	a, middle, b, c := rig.name(0), rig.name(1), rig.name(2), rig.name(3)
 	for _, session := range []string{a, middle, b, c} {
 		rig.list(session)
@@ -71,6 +72,7 @@ func TestOwedMailOfAReplacedSessionFollowsTheChainOfItsOwnNumber(t *testing.T) {
 
 func TestAnInstructionStaysWithTheReplacedSessionItNames(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	a, b := rig.name(0), rig.name(1)
 	rig.list(a)
 	rig.list(b)
@@ -103,6 +105,7 @@ func TestAnInstructionStaysWithTheReplacedSessionItNames(t *testing.T) {
 
 func TestEndsLeadDirectMailWhereTheyShould(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	ended, before, a, back := rig.name(0), rig.name(1), rig.name(2), rig.name(3)
 	for _, session := range []string{ended, before, a, back} {
 		rig.list(session, topic)
@@ -146,6 +149,7 @@ func (r *rig) handovers(served Served, records ReplacedReader) Handovers {
 
 func TestAReplacedSessionIsUnfinishedUntilItsMailIsStoredAndHandled(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	a := rig.name(0)
 	rig.list(a)
 	handled := rig.storedCopy(a, 0, 1, messageID)
