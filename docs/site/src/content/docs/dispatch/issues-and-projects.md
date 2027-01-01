@@ -379,9 +379,9 @@ holds the path to the issue (its project, its parent with the parent's title, an
 and **Copy reference**. The whole title follows. The next line holds the status as its icon, the
 priority, the pull request with its number and state, and `Waiting on you · N`, which opens the
 Dashboard's list of what waits for you. On a phone the status, the priority and that count stand
-above the title. The status menu there also offers Done, which closes the issue as **Close issue**
-does. When you scroll past the title, the first line shows the key and the title in place of the
-path.
+above the title. When you scroll past the title, the first line shows the key and the title in
+place of the path. From 1280 px wide, the **Details** panel opens below the first line, so its
+controls stay in reach.
 
 **Details** opens the issue's other properties, each a name and a value with the control that
 changes it. It stays open or closed as you left it, on every issue, in this browser:
