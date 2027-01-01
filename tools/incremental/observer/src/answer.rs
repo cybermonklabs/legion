@@ -17,6 +17,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 
 /// What a path that exists and cannot be read comes to. A path that is not there is [`Got::Absent`], and one that cannot be
 /// read for any other reason is [`Got::Unknown`], which never equals anything.
@@ -28,8 +29,19 @@ pub const NO_DIRECTORY: &str = "no directory";
 
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
 /// is what makes it one; free space and the clock do not and are gaps. [`address`] names one more for each address.
-pub const HOST: &[&str] =
-    &["uname", "hostname", "cpus", "processors", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
+pub const HOST: &[&str] = &[
+    "uname",
+    "hostname",
+    "cpus",
+    "processors",
+    "memory",
+    "identity",
+    "limits",
+    "nice",
+    "interfaces",
+    "terminal",
+    "tty",
+];
 
 /// The name of the fact whether the machine has this address: `address 10.0.0.5`, and `address fe80::1%2` at the second
 /// interface.
@@ -109,11 +121,54 @@ pub fn stat(path: &[u8], follow: bool) -> Result<stat64, i32> {
     Ok(there)
 }
 
-/// The device and the inode of the directory at a path, and when it was made, or nothing where the file system does not say that.
-pub fn directory(path: &[u8]) -> Option<((u64, u64), (i64, u32))> {
+/// A directory, as it was found at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Directory {
+    /// Its device and its inode.
+    pub number: (u64, u64),
+    /// When it was made, or nothing where the file system does not say it. A new one can get the number of one that is gone.
+    pub born: (i64, u32),
+    /// When a name last came there or went.
+    written: (i64, u32),
+    /// When that or anything else about it last changed. `None` where the file system does not say it.
+    changed: Option<(i64, u32)>,
+}
+
+impl Directory {
+    /// Whether somebody moved it since it was found as it `was`, also where it is back by now, or gave it other rights or another time.
+    /// A name that comes there or goes gives it both times at once.
+    pub fn was_away_since(&self, was: &Self) -> bool {
+        (self.number, self.born) == (was.number, was.born)
+            && self.changed.is_some()
+            && was.changed.is_some()
+            && self.changed != was.changed
+            && (self.written == was.written || self.changed != Some(self.written))
+    }
+
+    /// Whether this look came between the two times of one change, by one that came later.
+    pub fn is_in_the_middle_of(&self, later: &Self) -> bool {
+        self.number == later.number && self.changed == Some(later.written)
+    }
+}
+
+#[cfg(test)]
+impl Directory {
+    /// The same where the file system says when it last changed, or does not.
+    pub fn told(self, is_told: bool) -> Self {
+        Self { changed: self.changed.filter(|_| is_told), ..self }
+    }
+
+    /// The same as a look finds it that comes between the two times of the change since it `was` so.
+    pub fn in_the_middle_since(self, was: &Self) -> Self {
+        Self { written: was.written, ..self }
+    }
+}
+
+/// The directory at a path.
+pub fn directory(path: &[u8]) -> Option<Directory> {
     let name = cstr(path)?;
     let mut there: statx = unsafe { std::mem::zeroed() };
-    let asks = STATX_TYPE | STATX_INO | STATX_BTIME;
+    let asks = STATX_TYPE | STATX_INO | STATX_BTIME | STATX_MTIME | STATX_CTIME;
     look(looks::PLACE, path, || {
         match unsafe { statx(AT_FDCWD, name.as_ptr(), AT_NO_AUTOMOUNT, asks, &raw mut there) } {
             0 => Ok(()),
@@ -124,14 +179,19 @@ pub fn directory(path: &[u8]) -> Option<((u64, u64), (i64, u32))> {
     if u32::from(there.stx_mode) & S_IFMT != S_IFDIR {
         return None;
     }
-    let born =
-        if there.stx_mask & STATX_BTIME == 0 { (0, 0) } else { (there.stx_btime.tv_sec, there.stx_btime.tv_nsec) };
-    Some(((makedev(there.stx_dev_major, there.stx_dev_minor), there.stx_ino), born))
+    let time = |what: u32, at: statx_timestamp| (there.stx_mask & what != 0).then_some((at.tv_sec, at.tv_nsec));
+    Some(Directory {
+        number: (makedev(there.stx_dev_major, there.stx_dev_minor), there.stx_ino),
+        born: time(STATX_BTIME, there.stx_btime).unwrap_or_default(),
+        written: time(STATX_MTIME, there.stx_mtime).unwrap_or_default(),
+        changed: time(STATX_CTIME, there.stx_ctime).filter(|_| there.stx_mask & STATX_MTIME != 0),
+    })
 }
 
-/// Opens a file to read it.
+/// Opens a file to read it. Where another process holds it (`F_WRLCK` as a lease) this fails with `EAGAIN` at once: to wait would hold up
+/// the recorder, and where the work is that process, the call with which it lets go waits for the recorder.
 pub fn open(at: &[u8]) -> Result<File, i32> {
-    look(looks::BYTES, at, || File::open(path(at)))
+    look(looks::BYTES, at, || File::options().read(true).custom_flags(O_NONBLOCK).open(path(at)))
 }
 
 /// The stamp of what a look found.
@@ -519,7 +579,10 @@ pub enum Stands {
 pub fn stands(path: &[u8], there: &stat64) -> Stands {
     let me = unsafe { geteuid() };
     let told = if me == 0 || there.st_uid == me {
-        open(path).and_then(|file| is_open_for_writing(&file))
+        match open(path) {
+            Err(EAGAIN) => Ok(true),
+            file => file.and_then(|file| is_open_for_writing(&file)),
+        }
     } else {
         Err(EACCES)
     };
@@ -596,7 +659,13 @@ pub fn link(path: &[u8], there: &Result<stat64, i32>) -> Got {
 
 /// Where the link at a path leads, or `EINVAL` where no link is there.
 pub fn read_link(path: &[u8]) -> Result<Vec<u8>, i32> {
-    target(path, &stat(path, false)?)
+    // What a link of `/proc` says is of who asks and when, so nothing of it is kept and nobody needs its stamp.
+    if is_made_up(path) { read_link_now(path) } else { target(path, &stat(path, false)?) }
+}
+
+fn read_link_now(path: &[u8]) -> Result<Vec<u8>, i32> {
+    let to = look(looks::TARGET, path, || std::fs::read_link(self::path(path)));
+    to.map(|to| to.into_os_string().into_encoded_bytes())
 }
 
 /// The same, for who has just found this there.
@@ -619,10 +688,8 @@ fn target(path: &[u8], there: &stat64) -> Result<Vec<u8>, i32> {
     if there.st_mode & S_IFMT != S_IFLNK {
         return Err(EINVAL);
     }
-    // What a link of `/proc` says is of who asks and when.
     if !path.starts_with(b"/") || is_made_up(path) || is_on_made_up(path, there) {
-        let to = look(looks::TARGET, path, || std::fs::read_link(self::path(path)));
-        return to.map(|to| to.into_os_string().into_encoded_bytes());
+        return read_link_now(path);
     }
     if let Some((was, to)) = known().get(path)
         && *was == stamp(there)
@@ -764,6 +831,19 @@ fn interfaces() -> Option<String> {
     Some(found.into_iter().collect::<Vec<_>>().join(", "))
 }
 
+/// The rows and the columns of the terminal of the session, which a program opens as `/dev/tty`: `Some(None)` where it has none, and
+/// nothing where that can not be told now.
+pub fn session_terminal() -> Option<Option<(u16, u16)>> {
+    let its = unsafe { libc::open(c"/dev/tty".as_ptr(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC) };
+    if its < 0 {
+        return if [EMFILE, ENFILE, EINTR].contains(&errno()) { None } else { Some(None) };
+    }
+    let mut size: winsize = unsafe { std::mem::zeroed() };
+    let is_told = unsafe { ioctl(its, TIOCGWINSZ, &raw mut size) } == 0;
+    unsafe { close(its) };
+    is_told.then_some(Some((size.ws_row, size.ws_col)))
+}
+
 /// A fact of the machine. Each name in [`HOST`] has the same answer while the machine and the process are the same.
 pub fn host(what: &str) -> Got {
     if let Some(ip) = what.strip_prefix("address ") {
@@ -794,13 +874,8 @@ pub fn host(what: &str) -> Got {
             // Whether standard error is one, and whether the session has one, which a program opens as `/dev/tty`. The work has
             // both from the client. Mostly both are so or neither is, as at a prompt or in a Job.
             "terminal" => {
-                let its = libc::open(c"/dev/tty".as_ptr(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-                if its >= 0 {
-                    close(its);
-                } else if [EMFILE, ENFILE, EINTR].contains(&errno()) {
-                    return Got::Unknown;
-                }
-                let said = match (isatty(2) == 1, its >= 0) {
+                let Some(its) = session_terminal() else { return Got::Unknown };
+                let said = match (isatty(2) == 1, its.is_some()) {
                     (true, true) => "yes",
                     (false, false) => "no",
                     (true, false) => "yes, and /dev/tty opens none",
@@ -808,6 +883,13 @@ pub fn host(what: &str) -> Got {
                 };
                 said.to_owned()
             }
+            // The second half of that, in the record of a unit that opened it. Who gives each unit a pipe can say that `terminal` does
+            // not count, and that says nothing of a unit that goes round the pipe. Whoever has it open can ask for its size.
+            "tty" => match session_terminal() {
+                Some(Some((rows, columns))) => format!("opens one, {rows} rows of {columns}"),
+                Some(None) => "opens none".to_owned(),
+                None => return Got::Unknown,
+            },
             // How many processors the work may use, not which: the kernel may move it between them at any moment.
             "cpus" => {
                 let mut may: cpu_set_t = std::mem::zeroed();
