@@ -13,5 +13,5 @@ It mounts the checkout read-only: [`lib/pane-user-box.sh`](./lib/pane-user-box.m
 Each Go row is held to its own top-level `--- PASS` line ([`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh)), so a row that skipped or matched no test fails.
 
 ```sh
-docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-sudo.sh
+docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.5-trixie bash scripts/e2e/pane-user-sudo.sh
 ```

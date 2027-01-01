@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
@@ -134,6 +136,9 @@ const agentModelsMark = "agent-models="
 
 const extensionsMark = "extensions=discovered"
 
+// VwsdRunnableMark appears on the OK line after the virtual workspace executable check passes.
+const VwsdRunnableMark = "vwsd=runnable"
+
 const (
 	CapabilitiesAll            = "checked"
 	CapabilitiesBrowserSkipped = "browser-skipped"
@@ -165,12 +170,19 @@ const (
 	OmpFlagUnread OmpFlagState = "unread"
 )
 
-func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities, modelFallback, ompVersion, sessionIDFlag, resumeInCWDFlag string) string {
+func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities, modelFallback, ompVersion, sessionIDFlag, resumeInCWDFlag string, marks ...string) string {
 	if ompVersion = strings.Join(strings.Fields(ompVersion), "_"); ompVersion == "" {
 		ompVersion = OmpVersionUnread
 	}
-	return fmt.Sprintf("%s (%s) %s%s %s %s%s %s%s %s%s %s%s %s%s %s%s daemon-api-version=%d", OKPrefix, omp, sessionStorageMark, sessionStorage, extensionsMark, agentModelsMark, agentModels,
-		capabilitiesMark, capabilities, modelFallbackMark, modelFallback, ompVersionMark, ompVersion, sessionIDFlagMark, sessionIDFlag, resumeInCWDFlagMark, resumeInCWDFlag, contract)
+	extra := ""
+	if len(marks) > 0 {
+		extra = " " + strings.Join(marks, " ")
+	}
+	if strings.HasPrefix(omp, `"`) || !utf8.ValidString(omp) || strings.ContainsFunc(omp, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		omp = strconv.Quote(omp)
+	}
+	return fmt.Sprintf("%s (%s) %s%s %s %s%s %s%s %s%s %s%s %s%s %s%s%s daemon-api-version=%d", OKPrefix, omp, sessionStorageMark, sessionStorage, extensionsMark, agentModelsMark, agentModels,
+		capabilitiesMark, capabilities, modelFallbackMark, modelFallback, ompVersionMark, ompVersion, sessionIDFlagMark, sessionIDFlag, resumeInCWDFlagMark, resumeInCWDFlag, extra, contract)
 }
 
 type ImageReport struct {
@@ -179,78 +191,126 @@ type ImageReport struct {
 	CapacityReason string
 }
 
-const markThenContract = `(?: .*)? daemon-api-version=[0-9]+$`
-
-func markPattern(mark string) *regexp.Regexp {
-	pattern := `(?m)^` + regexp.QuoteMeta(OKPrefix) + ` .* ` + mark
-	if strings.HasSuffix(mark, "=") {
-		pattern += `(\S+)`
-	}
-	return regexp.MustCompile(pattern + markThenContract)
+// Result is the sole success record and its optional preceding NATS user record.
+type Result struct {
+	OmpPath              string
+	Contract             int
+	SessionStorage       string
+	ExtensionsDiscovered bool
+	AgentModels          string
+	Capabilities         string
+	ModelFallback        string
+	OmpVersion           string
+	SessionID            OmpFlagState
+	ResumeInCWD          OmpFlagState
+	VwsdRunnable         bool
+	NATSUser             string
 }
 
-func markValue(re *regexp.Regexp, output string) string {
-	match := re.FindStringSubmatch(output)
-	if match == nil {
-		return ""
-	}
-	return match[1]
-}
+var (
+	ErrMissingResult       = errors.New("missing probe-image: OK record")
+	ErrUnconfirmedContract = errors.New("missing or invalid daemon-api-version")
+)
 
-var agentModelsState = markPattern(agentModelsMark)
+const resultPathEnd = ") " + sessionStorageMark
+const flagState = `(taken|absent|unread)`
 
-func AgentModels(output string) string { return markValue(agentModelsState, output) }
+var resultFields = regexp.MustCompile(`^(probed|skipped)` +
+	`(?: extensions=(discovered))?(?: agent-models=(resolved|skipped))?(?: capabilities=(checked|browser-skipped))?` +
+	`(?: model-fallback=(on|off|unread))?(?: omp-version=([^[:space:][:cntrl:]]+) omp-session-id=` + flagState +
+	`(?: omp-resume-in-cwd=` + flagState + `)?)?( vwsd=runnable)? daemon-api-version=([0-9]+)$`)
 
-var capabilitiesState = markPattern(capabilitiesMark)
+var finalContract = regexp.MustCompile(` daemon-api-version=[0-9]+$`)
 
-func Capabilities(output string) string { return markValue(capabilitiesState, output) }
-
-var extensionsDiscovered = markPattern(extensionsMark)
-
-func ExtensionsDiscovered(output string) bool { return extensionsDiscovered.MatchString(output) }
-
-var modelFallbackState = markPattern(modelFallbackMark)
-
-func ModelFallback(output string) string { return markValue(modelFallbackState, output) }
-
-var ompVersionState = markPattern(ompVersionMark)
-
-func OmpVersion(output string) string { return markValue(ompVersionState, output) }
-
-var sessionIDFlagState = markPattern(sessionIDFlagMark)
-
-func SessionIDFlag(output string) string { return markValue(sessionIDFlagState, output) }
-
-var resumeInCWDFlagState = markPattern(resumeInCWDFlagMark)
-
-func ResumeInCWDFlag(output string) string { return markValue(resumeInCWDFlagState, output) }
-
-var confirmation = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(OKPrefix) + ` .* daemon-api-version=([0-9]+)$`)
-
-func ConfirmedContract(output string) (int, bool) {
-	match := confirmation.FindStringSubmatch(output)
-	if match == nil {
-		return 0, false
-	}
-	contract, err := strconv.Atoi(match[1])
-	if err != nil {
-		return 0, false
-	}
-	return contract, true
-}
-
-const natsUserPrefix = "probe-image: nats-nkey-user="
+const natsUserLabel = "probe-image: nats-nkey-user"
+const natsUserPrefix = natsUserLabel + "="
 
 func NATSUserLine(public string) string { return natsUserPrefix + public }
 
-var natsUser = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(natsUserPrefix) + `(\S+)$`)
+var natsUserRecord = regexp.MustCompile(`^` + natsUserPrefix + `(U[A-Z2-7]+)$`)
 
-func NATSUser(output string) string {
-	match := natsUser.FindStringSubmatch(output)
-	if match == nil {
-		return ""
+// ParseResult validates the records in the complete log response before decoding the result.
+func ParseResult(output string) (Result, error) {
+	var record, nats string
+	for line := range strings.SplitSeq(output, "\n") {
+		candidate := strings.TrimLeft(line, " \t\r")
+		switch {
+		case strings.HasPrefix(candidate, OKPrefix):
+			if record != "" {
+				return Result{}, errors.New("multiple probe-image: OK records")
+			}
+			record = line
+		case strings.HasPrefix(candidate, natsUserLabel):
+			if nats != "" {
+				return Result{}, errors.New("multiple nats-nkey-user records")
+			}
+			if record != "" {
+				return Result{}, errors.New("nats-nkey-user record follows the probe-image: OK record")
+			}
+			nats = line
+		default:
+			fields, bare := strings.CutPrefix(candidate, sessionStorageMark)
+			if !bare {
+				end := strings.LastIndex(line, resultPathEnd)
+				if end < 0 {
+					continue
+				}
+				fields = line[end+len(resultPathEnd):]
+			}
+			if resultFields.MatchString(fields) {
+				return Result{}, errors.New("probe result fields outside the probe-image: OK record")
+			}
+		}
 	}
-	return match[1]
+	if record == "" {
+		return Result{}, ErrMissingResult
+	}
+	result, err := parseResultLine(record)
+	if err != nil {
+		return Result{}, err
+	}
+	if nats != "" {
+		match := natsUserRecord.FindStringSubmatch(nats)
+		if match == nil {
+			return Result{}, errors.New("malformed nats-nkey-user record")
+		}
+		result.NATSUser = match[1]
+	}
+	return result, nil
+}
+
+func parseResultLine(record string) (Result, error) {
+	body, starts := strings.CutPrefix(record, OKPrefix+" (")
+	end := strings.LastIndex(body, resultPathEnd)
+	if !finalContract.MatchString(record) {
+		return Result{}, ErrUnconfirmedContract
+	}
+	malformed := errors.New("malformed probe-image: OK record")
+	if !starts || end <= 0 || strings.ContainsFunc(record, unicode.IsControl) {
+		return Result{}, malformed
+	}
+	fields := resultFields.FindStringSubmatch(body[end+len(resultPathEnd):])
+	if fields == nil {
+		return Result{}, malformed
+	}
+	contract, err := strconv.Atoi(fields[10])
+	if err != nil || contract < 1 {
+		return Result{}, ErrUnconfirmedContract
+	}
+	result := Result{
+		OmpPath: body[:end], Contract: contract, SessionStorage: fields[1],
+		ExtensionsDiscovered: fields[2] != "", AgentModels: fields[3], Capabilities: fields[4],
+		ModelFallback: fields[5], OmpVersion: fields[6], SessionID: fields[7], ResumeInCWD: fields[8], VwsdRunnable: fields[9] != "",
+	}
+	if result.VwsdRunnable && (fields[2] == "" || fields[3] == "" || fields[4] == "" || fields[5] == "" || fields[8] == "") {
+		return Result{}, errors.New("incomplete marked probe-image: OK record")
+	}
+	if strings.HasPrefix(result.OmpPath, `"`) {
+		if path, err := strconv.Unquote(result.OmpPath); err == nil {
+			result.OmpPath = path
+		}
+	}
+	return result, nil
 }
 
 const (

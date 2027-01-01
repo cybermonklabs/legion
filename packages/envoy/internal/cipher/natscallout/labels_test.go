@@ -182,7 +182,7 @@ func servicesOfEachKind(t *testing.T) ([]config.NATSService, map[string]identity
 	var entries []config.NATSService
 	callers := map[string]identity.Caller{}
 	var rights []labelledRight
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		entry := config.NATSService{
 			Kind: kind, MachineID: "example-machine", AllProjects: true,
 			Account: inCluster("system:serviceaccount:example-ns:Example-" + string(kind)),
@@ -252,6 +252,7 @@ func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 		cid, err := nc.GetClientID()
 		require.NoError(t, err)
 		for _, record := range right.records {
+			require.True(t, IsLabelKind(record[0]), "a connection of %s carries a label of the kind %q, which IsLabelKind does not know", right.name, record[0])
 			want := label(record[0], record[1])
 			holders[want] = append(holders[want], cid)
 			carried[cid] = append(carried[cid], want)

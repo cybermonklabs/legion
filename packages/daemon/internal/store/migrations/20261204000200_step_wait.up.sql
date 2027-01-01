@@ -39,8 +39,8 @@
 -- waits at the rollback reads under the release before as a running step whose start is due. Only
 -- a plan of several tasks, which register_plan takes only from the release of
 -- 20261204223521_plan_added on, holds a step that waits.
--- Run it in its place among the ways back the store's recorded application order determines
--- ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md), only where recorded and absent from
+-- Run it in its place among the ways back the store's recorded application order determines,
+-- only where recorded and absent from
 -- the destination release. The waited-start conversion is undone before this one.
 --
 -- begin;

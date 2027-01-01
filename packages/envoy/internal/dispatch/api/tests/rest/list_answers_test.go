@@ -289,39 +289,41 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 			return err
 		}},
 	} {
-		t.Run(list.name, func(t *testing.T) {
-			first := testserver.ListRead(t, handler, list.target, apitest.ListReadOptions{Trees: true})
-			etag := apitest.ListETagOf(t, first, "the first read of "+list.target)
+		for _, trees := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s with trees=%t", list.name, trees), func(t *testing.T) {
+				first := testserver.ListRead(t, handler, list.target, apitest.ListReadOptions{Trees: trees})
+				etag := apitest.ListETagOf(t, first, "the first read of "+list.target)
 
-			counter.Take()
-			if err := list.basis(context.WithValue(context.Background(), apitest.CountedRead{}, true)); err != nil {
-				t.Fatalf("read the basis of %s: %v", list.target, err)
-			}
-			basis := counter.Take()
-			if len(basis) != 1 {
-				t.Fatalf("the basis of %s ran %d statements, want one:\n%s", list.target, len(basis), strings.Join(apitest.RoundTripLines(basis), "\n"))
-			}
+				counter.Take()
+				if err := list.basis(context.WithValue(context.Background(), apitest.CountedRead{}, true)); err != nil {
+					t.Fatalf("read the basis of %s: %v", list.target, err)
+				}
+				basis := counter.Take()
+				if len(basis) != 1 {
+					t.Fatalf("the basis of %s ran %d statements, want one:\n%s", list.target, len(basis), strings.Join(apitest.RoundTripLines(basis), "\n"))
+				}
 
-			answered := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served)))
-			second := testserver.ListRead(t, handler, list.target, apitest.ListReadOptions{Trees: true, Counted: true})
-			counted := apitest.WithoutViewerResolve(t, counter.Take())
+				answered := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served)))
+				second := testserver.ListRead(t, handler, list.target, apitest.ListReadOptions{Trees: trees, Counted: true})
+				counted := apitest.WithoutViewerResolve(t, counter.Take())
 
-			if got := apitest.ListETagOf(t, second, "the second read of "+list.target); got != etag {
-				t.Fatalf("the second read of %s answers %s, want the %s the first gave", list.target, got, etag)
-			}
-			if !bytes.Equal(second.Body.Bytes(), first.Body.Bytes()) {
-				t.Errorf("the second read of %s answers %d bytes, want the %d the first answered",
-					list.target, second.Body.Len(), first.Body.Len())
-			}
-			if written := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served))) - answered; written != 1 {
-				t.Errorf("the cache wrote %d answers over the second read of %s, want the one it kept:\n%s",
-					written, list.target, strings.Join(apitest.RoundTripLines(counted), "\n"))
-			}
-			if len(counted) != 1 || counted[0] != basis[0] {
-				t.Errorf("the second read of %s ran %d statements besides the sight gate's resolve, want the one statement of its basis alone:\n%s\nits basis:\n%s",
-					list.target, len(counted), strings.Join(apitest.RoundTripLines(counted), "\n"), strings.Join(apitest.RoundTripLines(basis), "\n"))
-			}
-		})
+				if got := apitest.ListETagOf(t, second, "the second read of "+list.target); got != etag {
+					t.Fatalf("the second read of %s answers %s, want the %s the first gave", list.target, got, etag)
+				}
+				if !bytes.Equal(second.Body.Bytes(), first.Body.Bytes()) {
+					t.Errorf("the second read of %s answers %d bytes, want the %d the first answered",
+						list.target, second.Body.Len(), first.Body.Len())
+				}
+				if written := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served))) - answered; written != 1 {
+					t.Errorf("the cache wrote %d answers over the second read of %s, want the one it kept:\n%s",
+						written, list.target, strings.Join(apitest.RoundTripLines(counted), "\n"))
+				}
+				if len(counted) != 1 || counted[0] != basis[0] {
+					t.Errorf("the second read of %s ran %d statements besides the sight gate's resolve, want the one statement of its basis alone:\n%s\nits basis:\n%s",
+						list.target, len(counted), strings.Join(apitest.RoundTripLines(counted), "\n"), strings.Join(apitest.RoundTripLines(basis), "\n"))
+				}
+			})
+		}
 	}
 }
 

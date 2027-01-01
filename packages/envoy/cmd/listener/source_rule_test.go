@@ -34,10 +34,10 @@ func sourceRuleClient(t *testing.T, url string, on bool, options ...bus.ConnectO
 	return relayRigClient(t, url, append(listenerStreamOptions(cfg), options...)...)
 }
 
-func sourceRuleRig(t *testing.T, on bool) *relayRig {
+func sourceRuleRig(t *testing.T, on bool, options ...bus.ConnectOption) *relayRig {
 	t.Helper()
 	url := testnats.URL(t)
-	rig := newRelayRigUnownedOn(t, sourceRuleClient(t, url, on), url, relayPauseFirst, relayPauseMax)
+	rig := newRelayRigUnownedOn(t, sourceRuleClient(t, url, on, options...), url, relayPauseFirst, relayPauseMax)
 	rig.relays.setOwned(true)
 	return rig
 }
@@ -70,6 +70,19 @@ func sourceRuleStore(t *testing.T, client *bus.Client, subject string, item cont
 		t.Fatal(err)
 	}
 	return ack.Sequence
+}
+
+func sourceRuleKeep(t *testing.T, client *bus.Client, role string, item contracts.Envelope, origin string) {
+	t.Helper()
+	identity := &bus.KeptCopyIdentity{Key: bus.MsgIDKey(item).String(), Role: role, Attempt: 1}
+	subject := bus.KeptRoleSubject(role)
+	if _, err := client.PublishStoredAckKeptFor(sourceRuleContext(t), subject, item, identity.LogicalID(), bus.Keep{Origin: origin, WriterCopy: identity}); err != nil {
+		t.Fatal(err)
+	}
+	stored := rawCopy(t, client, subject, item.EventID)
+	if got := stored.Header.Get("Envoy-Kept-Copy") != ""; got != client.UsesKeyedMessageIDs() || stored.Header.Get(native.HeaderOriginSubject) != origin {
+		t.Fatalf("UNKNOWN: the kept copy has the headers %v, want origin %q and a copy's coordinates only with a key", stored.Header, origin)
+	}
 }
 
 func sourceRuleMarker(t *testing.T, rig *relayRig, standIn *sessionStandIn, sid string) {

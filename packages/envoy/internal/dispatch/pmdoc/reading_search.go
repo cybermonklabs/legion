@@ -50,7 +50,7 @@ func (r *readings) searchFrom(part *readingPart, order *readingFree, candidates,
 	scope := r.scopeFor(part)
 	s := r.searcher
 	s.r, s.part, s.order, s.candidates = r, part, order, candidates
-	s.readingMeter, s.pairable = readingMeter{left: *left, walks: r.walks}, 0
+	s.readingMeter, s.pairable = readingMeter{left: *left, readingCounts: r.readingCounts}, 0
 	defer func() { *left = s.left }()
 	s.set = readingSet{unchanged: -1, edits: -1}
 	s.groups, s.groupOf, s.nextOf = scope.groups, scope.groupOf, scope.nextOf
@@ -89,7 +89,7 @@ func (r *readings) searchFrom(part *readingPart, order *readingFree, candidates,
 			return nil, false
 		}
 	}
-	s.shortens = order != nil && !r.exhaustive && !r.noShortcuts
+	s.shortens = order != nil && !r.searchesWhole() && !r.skipsShortcuts()
 	if !s.readCopies() || !s.readPreference() || !s.readCross() || !s.readTwins() {
 		return nil, false
 	}
@@ -260,7 +260,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 	if most := s.mostUnchanged(unchanged); most < s.set.unchanged || most == s.set.unchanged && s.set.found && away > s.set.moves {
 		return
 	}
-	if s.mostUnchanged(unchanged) == s.set.unchanged && s.set.found && !s.r.exhaustive {
+	if s.mostUnchanged(unchanged) == s.set.unchanged && s.set.found && !s.r.searchesWhole() {
 		moves, valid := s.moves(nil, true)
 		if !valid || moves+s.cross.total > s.set.moves {
 			return
@@ -357,7 +357,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 	if !s.charge(len(siblings)) {
 		return
 	}
-	pooling := s.order != nil && s.order.edits && len(live.children[i]) == 0 && !s.r.exhaustive
+	pooling := s.order != nil && s.order.edits && len(live.children[i]) == 0 && !s.r.searchesWhole()
 	leftOutFirst := s.order != nil && (!s.order.edits || len(live.children[i]) == 0)
 	switch {
 	case want == -1:
@@ -605,7 +605,7 @@ func (s *readingSearch) leaf(unchanged, edits int) {
 	for _, i := range s.candidates {
 		s.fixed[i] = false
 	}
-	if s.order != nil && !s.order.edits && !s.r.exhaustive && !s.keepsBelowEachEdit() {
+	if s.order != nil && !s.order.edits && !s.r.searchesWhole() && !s.keepsBelowEachEdit() {
 		return
 	}
 	var fixed []bool

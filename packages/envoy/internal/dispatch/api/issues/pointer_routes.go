@@ -62,6 +62,10 @@ func (s *Server) writePointer(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.writePointerFrom(w, r, input)
+}
+
+func (s *Server) writePointerFrom(w http.ResponseWriter, r *http.Request, input pointerInput) {
 	caller, ok := s.ReasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return

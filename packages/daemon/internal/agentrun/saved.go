@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -15,8 +16,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"golang.org/x/sys/unix"
 )
 
 const lateReceipt = "historical"
@@ -33,14 +37,45 @@ type savedRequest struct {
 	receipt  string
 }
 
-func (r *runner) savedKeys() (keys []string, err error) {
-	files, err := os.ReadDir(r.settings.Saved)
+func (s savedRequest) unsentReport() bool {
+	_, wait := s.request.(launcherwire.SavedWait)
+	return !wait && !s.answered
+}
+
+// UnsentReports counts the reports in a directory of saved requests that have no final answer. It
+// counts a file that cannot be read too. answered has the keys of those whose answer the caller knows,
+// also when it is not on the disk. A directory that is not there holds none.
+func UnsentReports(directory string, answered map[string]bool) (unsent int, err error) {
+	keys, err := savedKeys(directory)
 	if err != nil {
+		return 0, err
+	}
+	for _, key := range keys {
+		if answered[key] {
+			continue
+		}
+		if _, err := readSaved(directory, key+launcherwire.SavedAnswerSuffix); err == nil {
+			continue
+		}
+		data, _ := readSaved(directory, key+launcherwire.SavedRequestSuffix)
+		request, _ := launcherwire.DecodeSavedRequest(data)
+		if _, wait := request.(launcherwire.SavedWait); !wait {
+			unsent++
+		}
+	}
+	return unsent, nil
+}
+
+func (r *runner) savedKeys() ([]string, error) { return savedKeys(r.settings.Saved) }
+
+func savedKeys(directory string) (keys []string, err error) {
+	names, err := rolefile.ReadNames(directory)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read the saved requests: %w", err)
 	}
-	for _, file := range files {
-		key, found := strings.CutSuffix(file.Name(), launcherwire.SavedRequestSuffix)
-		if found && !strings.HasSuffix(file.Name(), launcherwire.SavedAnswerSuffix) {
+	for _, name := range names {
+		key, found := strings.CutSuffix(name, launcherwire.SavedRequestSuffix)
+		if found && !strings.HasSuffix(name, launcherwire.SavedAnswerSuffix) {
 			keys = append(keys, key)
 		}
 	}
@@ -78,7 +113,7 @@ func (r *runner) savedRequests() (requests []savedRequest, all bool) {
 
 func (r *runner) savedRequest(key string) (savedRequest, error) {
 	path := filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix)
-	data, err := os.ReadFile(path)
+	data, err := readSaved(r.settings.Saved, key+launcherwire.SavedRequestSuffix)
 	if err != nil {
 		return savedRequest{}, err
 	}
@@ -123,12 +158,34 @@ func (r *runner) readAnswer(saved *savedRequest) {
 }
 
 func (r *runner) savedAnswer(key string) (launcherwire.SavedAnswer, error) {
-	var answer launcherwire.SavedAnswer
-	data, err := os.ReadFile(filepath.Join(r.settings.Saved, key+launcherwire.SavedAnswerSuffix))
+	data, err := readSaved(r.settings.Saved, key+launcherwire.SavedAnswerSuffix)
 	if err != nil {
-		return answer, err
+		return launcherwire.SavedAnswer{}, err
 	}
-	return answer, json.Unmarshal(data, &answer)
+	var answer launcherwire.SavedAnswer
+	err = json.Unmarshal(data, &answer)
+	return answer, err
+}
+
+func readSaved(directory, name string) ([]byte, error) {
+	if filepath.Base(name) != name {
+		return nil, fmt.Errorf("%q is no name of a file in %s", name, directory)
+	}
+	dir, err := rolefile.OpenDir(directory)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return readIn(dir, name)
+}
+
+func readIn(dir *os.File, name string) ([]byte, error) {
+	file, err := rolefile.OpenRegular(int(dir.Fd()), name, filepath.Join(dir.Name(), name), unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(file)
 }
 
 func (r *runner) count(t *turn) error {
@@ -157,10 +214,7 @@ func (r *runner) holdsBack(key string) bool {
 	}
 	request, err := r.savedRequest(key)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			r.log.Error("the end of a turn does not wait for a saved request that cannot be read", "key", key, "error", err)
-		}
-		return false
+		return !errors.Is(err, os.ErrNotExist)
 	}
 	_, wait := request.request.(launcherwire.SavedWait)
 	r.mu.Lock()
@@ -199,14 +253,14 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 			r.mu.Unlock()
 		}
 	} else {
-		status, body, err = r.daemon.SendReport(ctx, request.content)
+		status, body, err = r.daemon.SendReport(ctx, request.key, request.content)
 	}
 	refused := err == nil && !wait && status/100 != 2
 	if refused {
 		if answer, err := r.savedAnswer(request.key); err == nil {
 			return answer, nil
 		}
-		err = r.failure(r.journal.Owe(refusalMessage(request.key)))
+		err = r.failure(r.journal.Owe(refusalMessage(request.key), legionacp.ActorLegion))
 	}
 	if err != nil {
 		return launcherwire.SavedAnswer{}, err
@@ -230,31 +284,35 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first 
 	if err != nil {
 		return false, err
 	}
-	file, err := os.CreateTemp(r.settings.Saved, key+".*.tmp")
+	dir, err := rolefile.OpenDir(r.settings.Saved)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = os.Remove(file.Name()) }()
+	defer dir.Close()
+	dirfd := int(dir.Fd())
+	file, err := rolefile.CreateTemp(dirfd, r.settings.Saved, key+".tmp.")
+	if err != nil {
+		return false, err
+	}
+	temporary := filepath.Base(file.Name())
+	defer func() { _ = rolefile.Unlinkat(dirfd, temporary, 0) }()
 	_, err = file.Write(data)
 	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return false, err
 	}
-	name := filepath.Join(r.settings.Saved, key+launcherwire.SavedAnswerSuffix)
-	err = os.Link(file.Name(), name)
-	if errors.Is(err, fs.ErrExist) {
-		if _, unread := r.savedAnswer(key); unread == nil {
+	name, op := key+launcherwire.SavedAnswerSuffix, "link"
+	err = unix.Linkat(dirfd, temporary, dirfd, name, 0)
+	if errors.Is(err, unix.EEXIST) {
+		held, unread := readIn(dir, name)
+		if unread == nil && json.Unmarshal(held, new(launcherwire.SavedAnswer)) == nil {
 			return false, nil
 		}
-		err = os.Rename(file.Name(), name)
+		op, err = "rename", unix.Renameat(dirfd, temporary, dirfd, name)
 	}
 	if err != nil {
-		return false, err
+		return false, &os.LinkError{Op: op, Old: file.Name(), New: filepath.Join(r.settings.Saved, name), Err: err}
 	}
-	directory, err := os.Open(r.settings.Saved)
-	if err != nil {
-		return false, err
-	}
-	return true, errors.Join(directory.Sync(), directory.Close())
+	return true, dir.Sync()
 }
 
 func (r *runner) lateReport(launch journal.Launch) (path string) {
@@ -278,20 +336,32 @@ func (r *runner) dropSaved() {
 		report, _ := request.request.(launcherwire.SavedReport)
 		stays := (request.receipt == lateReceipt || request.refused) && !counts[report.Attempt] &&
 			(launch.Attempt == "" || report.Attempt == "" || launch.Attempt == report.Attempt)
-		if stays || !request.answered || r.unheard(request) || !r.journal.Given(request.key) {
+		if stays || !request.answered || r.unheard(request, counts) || !r.journal.Given(request.key) {
 			continue
 		}
 		answer := strings.TrimSuffix(request.path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix
-		if err := errors.Join(os.Remove(request.path), os.Remove(answer)); err != nil {
+		if err := errors.Join(rolefile.Remove(request.path), rolefile.Remove(answer)); err != nil {
 			r.log.Error("an answered request stays on the disk", "key", request.key, "error", err)
 		}
 	}
 }
 
-func syncDirectory(path string) error {
-	directory, err := os.Open(path)
+func makeSaved(path string) error {
+	parent, err := rolefile.OpenDir(filepath.Dir(path))
 	if err != nil {
-		return err
+		return journal.Refusal(fmt.Errorf("make the directory of the saved requests: %w", err))
 	}
-	return errors.Join(directory.Sync(), directory.Close())
+	defer parent.Close()
+	if err := rolefile.Mkdirat(int(parent.Fd()), filepath.Base(path), 0o700); err != nil && !errors.Is(err, unix.EEXIST) {
+		return fmt.Errorf("make the directory of the saved requests: %w", &fs.PathError{Op: "mkdir", Path: path, Err: err})
+	}
+	fd, err := rolefile.OpenDirectory(int(parent.Fd()), filepath.Base(path), path)
+	if err != nil {
+		return journal.Refusal(fmt.Errorf("make the directory of the saved requests: %w", err))
+	}
+	_ = unix.Close(fd)
+	if err := parent.Sync(); err != nil {
+		return fmt.Errorf("sync the directory above the saved requests: %w", err)
+	}
+	return nil
 }

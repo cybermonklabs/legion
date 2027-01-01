@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	legionclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -51,6 +52,7 @@ type workflowRuntime struct {
 	records                                                 record.Store
 	architectStarts                                         sync.Map
 	admissionWaits                                          sync.Map
+	stopReleases                                            sync.Map
 	engine                                                  *workflow.Engine
 	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
 	admission                                               *admit.Admission
@@ -62,7 +64,7 @@ type workflowRuntime struct {
 	runner                                                  *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                           *startFailureQueue
 	alerts                                                  *alertline.Route
-	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error)
 	requestClose                                            func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
 	closeState                                              func(context.Context, string) (dispatch.CloseState, error)
 	controllerP0                                            bool
@@ -74,7 +76,6 @@ type workflowRuntime struct {
 	gatedSteps                                              []record.DesignStep
 	bootRecord                                              int64
 	bootStore                                               *store.Store
-	release                                                 string
 	tokens                                                  appauth.Tokens
 	apps                                                    appauth.Source
 	forget                                                  appauth.Forgetter
@@ -84,11 +85,11 @@ type workflowRuntime struct {
 	agentRuns                                               *taskwayRuns
 	agentProgramRole                                        func(claim.Role) bool
 	custodyRefusals                                         taskCustodyRefusals
+	unprovedEnds                                            sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs
 	conn                                                    atomic.Pointer[nats.Conn]
-	dialed                                                  func(name string)
 	consumers                                               *intake.Consumers
 	setRankProjects                                         func(context.Context, []string) error
 	outbox                                                  *outbox
@@ -102,6 +103,7 @@ type workflowRuntime struct {
 	totalsRead                                              func(agents []claim.Token, reads workflow.FactReads)
 	finalsWaitBegan                                         func(agents []claim.Token)
 	taskConfirmedApplied                                    func(token claim.Token, delivery string, err error)
+	beforeAdmissionMove                                     func(ctx context.Context, issue, operation string) error
 	pauses                                                  *projectPause
 	limits                                                  supervise.Limits
 	dropConsumedEvent                                       func(intake.Fact) bool
@@ -241,10 +243,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	if !ok {
 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
 	}
-	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
+	client := daemonDispatchClient(cfg, dispatchTransport, release)
 	w = &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, closeState: client.ReadCloseState, repositories: repos,
-		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
+		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
@@ -521,10 +523,16 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession, fact.StatusRole = change.Actor.ID, change.StatusRole
+						fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
+						if change.Parks {
+							fact.StatusMoveSeq = change.Seq
+						}
 					}
 					if change.Requester != "" {
 						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
+					}
+					if change.Parks {
+						fact.ParkSeq = change.Seq
 					}
 				}
 			}
@@ -745,8 +753,6 @@ func (w *workflowRuntime) recoveryMirrorTransaction(ctx context.Context, what st
 	return store.TransactScoped(attempt, w.pool, what, treelock.Exclusive(), write)
 }
 
-// takeDispatchRefill takes the project's refill mark for the boot whose listing is listed. A row
-// that a read of this boot wrote above the sequence the listing shows stays (TakeDispatchRefill).
 func (w *workflowRuntime) takeDispatchRefill(ctx context.Context, tx pgx.Tx, listed []dispatch.IssueSummary) (bool, error) {
 	seqs := make(map[string]int64, len(listed))
 	for _, summary := range listed {

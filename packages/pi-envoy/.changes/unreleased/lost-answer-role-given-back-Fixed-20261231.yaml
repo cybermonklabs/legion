@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  When `envoy_role_set` ends without an answer from the listener, the session now
+  gives the role back, in case the listener granted it all the same. It does so
+  for five minutes, since the request can still arrive late, and the next process
+  of the session goes on with it after a kill. Until now the session could get the
+  messages of that role beside those of its own.
+time: 2026-12-31T21:00:00Z
+custom:
+    Issue: INFRA-8612

@@ -75,6 +75,35 @@ const sourceMapOutput: Rollup.OutputOptions = {
     relative(repoRoot, resolve(dirname(sourcemapPath), source)),
 };
 
+const sourceFile = (path: string) => fileURLToPath(new URL(`./src/${path}`, import.meta.url));
+
+const FIRST_SCRIPT = sourceFile("main.tsx");
+const KEPT_IN_FIRST_SCRIPT = [
+  "../../../contracts/src/dispatch-snippet.ts",
+  "components/PeoplePicker.tsx",
+  "components/PinButton.tsx",
+  "components/list/ControlRow.tsx",
+  "components/list/holder.tsx",
+  "components/useNestedPanels.ts",
+  "features/conversation/delivery.ts",
+  "features/going/answer-status.ts",
+  "features/refs/kind-icons.tsx",
+  "features/refs/ref-picker.ts",
+  "features/search/search-model.ts",
+  "features/search/useTieredSearch.ts",
+].map(sourceFile);
+
+const keptInFirstScript: Plugin = {
+  name: "kept-in-first-script",
+  apply: "build",
+  transform(source, id) {
+    if (KEPT_IN_FIRST_SCRIPT.includes(id)) return { moduleSideEffects: "no-treeshake" };
+    if (id !== FIRST_SCRIPT) return undefined;
+    const imports = KEPT_IN_FIRST_SCRIPT.map((path) => `import ${JSON.stringify(path)};`);
+    return { code: [source, ...imports].join("\n"), map: null };
+  },
+};
+
 const hiddenSourceMaps: Plugin = {
   name: "hidden-source-maps",
   apply: "build",
@@ -183,6 +212,7 @@ export default defineConfig({
     tailwindcss(),
     notices.page,
     hiddenSourceMaps,
+    keptInFirstScript,
     precompressedAssets,
     nativeImport(
       "./src/lib/rum-sdk-loader.ts",
@@ -197,10 +227,28 @@ export default defineConfig({
       "importTooltipPopup"
     ),
     nativeImport(
+      "./src/features/sidebar/account-actions-loader.ts",
+      "./src/features/sidebar/AccountActions.tsx",
+      "AccountActions",
+      "importAccountActions"
+    ),
+    nativeImport(
       "./src/components/panel-parts-loader.ts",
       "./src/components/panel-parts.ts",
       "panel-parts",
       "importPanelParts"
+    ),
+    nativeImport(
+      "./src/features/refs/date-mention-picker-loader.ts",
+      "./src/features/refs/DateMentionPicker.tsx",
+      "DateMentionPicker",
+      "importDateMentionPicker"
+    ),
+    nativeImport(
+      "./src/features/shell/dialog-parts-loader.ts",
+      "./src/features/shell/dialog-parts.ts",
+      "dialog-parts",
+      "importDialogParts"
     ),
   ],
   worker: {

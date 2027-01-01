@@ -31,8 +31,8 @@ func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	rig.tick()
 	rig.tick()
 
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v of a round whose role the pause stopped", notices)
+	if notices := rig.stallNotices(); len(notices) != 0 {
+		t.Fatalf("the issue's architect was told %+v of a round whose role the pause stopped", notices)
 	}
 	if rows := rig.rows(record.OutboxKindNotice); len(rows) != 0 {
 		t.Fatalf("an architect was told %d notices of a round whose role the pause stopped, want none", len(rows))

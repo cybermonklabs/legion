@@ -139,7 +139,7 @@ func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 			return
 		}
 	}
-	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.MinGap, Waiting: c.hooks.Waiting, Pass: c.pass})
+	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.MinGap, Hooks: c.hooks.Woken, Pass: c.pass})
 }
 
 type checkStatesBacklog struct {
@@ -369,6 +369,10 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 	ran = duty.ExclusiveFenced(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
 		for range c.schedule.Rounds {
 			more, err := c.settleRound(ctx, issue)
+			if errors.Is(err, docs.ErrSchemaChangedDuringWrite) || docs.IsTransactionSchemaChanged(err) {
+				owed = true
+				return
+			}
 			if err != nil {
 				failed = true
 				if ctx.Err() == nil {
@@ -387,6 +391,12 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (more bool, err error) {
 	ctx = githubrate.WithCaller(ctx, CheckStatesGitHubCaller)
+	return docs.UnderTransactionSchema(ctx, func(round context.Context) (bool, error) {
+		return c.settleRoundUnderSchema(round, ctx, issue)
+	})
+}
+
+func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.Context, issue string) (more bool, err error) {
 	marks, failures, err := dueMarksOf(ctx, c.pool, issue)
 	if err != nil {
 		return false, err
@@ -434,7 +444,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			return false, err
 		}
 		if c.taskGate != nil && len(marks) != 0 {
-			err := c.taskGate.settleJoinedTaskMerges(ctx, issue)
+			err := c.taskGate.settleJoinedTaskMerges(outsideSchema, issue)
 			switch {
 			case errors.Is(err, core.ErrReportStale):
 				computed.recheckJoined = true
@@ -444,7 +454,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			}
 		}
 		if c.taskGate != nil && len(marks) != 0 {
-			held, err := c.taskGate.returnUncarriedTaskHeads(ctx, issue)
+			held, err := c.taskGate.returnUncarriedTaskHeads(outsideSchema, issue)
 			if err != nil {
 				slog.Warn("dispatch: return a task delivery whose head moved", "issue", issue, "error", err)
 			}
@@ -1087,7 +1097,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return fmt.Errorf("begin the settle of %s after %d events: %w", issue, settled.events, err)
 		}
 		tx, began = next, time.Now()
-		if err := c.events.LockOwners(ctx, tx, owner.Event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
+		tx = docs.FenceTransactionSchema(ctx, tx)
+		if err := c.events.LockOwners(ctx, tx, owner.Event(model.CheckStatesActor)); err != nil {
 			return err
 		}
 		var stored int64
@@ -1129,8 +1140,9 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return 0, err
 			}
 			if _, err := tx.Exec(ctx, `
-				insert into check_state_serials (issue_key, serial) values ($1, $2)
-				on conflict (issue_key) do update set serial = excluded.serial`, issue, serial); err != nil {
+				insert into check_state_serials (issue_key, serial, verification_serial) values ($1, $2, 0)
+				on conflict (issue_key) do update set serial = excluded.serial,
+					verification_serial = coalesce(check_state_serials.verification_serial, 0)`, issue, serial); err != nil {
 				return 0, fmt.Errorf("store the check states serial of %s: %w", issue, err)
 			}
 			if err := commit(); err != nil {
@@ -1145,7 +1157,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		serial++
 		payload.Serial = serial
-		event, err := c.events.Append(ctx, tx, model.CheckStateChanged.New(owner.Event("", model.CheckStatesActor, nil), model.CheckStatesActor, payload))
+		event, err := c.events.Append(ctx, tx, model.CheckStateChanged.New(owner.Event(model.CheckStatesActor), model.CheckStatesActor, payload))
 		if err != nil {
 			return 0, err
 		}
@@ -1391,7 +1403,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return settled, err
 		}
 		if workflow.Plan.TaskForm() {
-			changed, err := workflow.SettleTaskChecks(ctx, tx, func(repo, head string) bool {
+			changed, closedTests, err := workflow.SettleTaskChecks(ctx, tx, func(repo, head string) bool {
 				return restamp || taskHeads[checkSetKey{strings.ToLower(repo), head}]
 			})
 			if err != nil {
@@ -1413,7 +1425,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			}
 			if len(part) == 0 {
 				for _, task := range changed {
-					wake, err := c.events.Append(ctx, tx, model.WorkflowTaskChanged.New(owner.Event("", model.CheckStatesActor, nil), model.CheckStatesActor, report.TaskChanged{Task: task}))
+					wake, err := c.events.Append(ctx, tx, model.WorkflowTaskChanged.New(owner.Event(model.CheckStatesActor), model.CheckStatesActor, report.TaskChanged{Task: task}))
 					if err != nil {
 						return settled, err
 					}
@@ -1425,10 +1437,15 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return settled, err
 			}
 			part = append(part, notices...)
+			closedNotices, err := noticeClosedTests(ctx, tx, c.events, issue, closedTests)
+			if err != nil {
+				return settled, err
+			}
+			part = append(part, closedNotices...)
 		}
 	}
 	for _, payload := range windowWakes {
-		wake, err := c.events.Append(ctx, tx, model.WorkflowTaskGitHubReadinessChanged.New(owner.Event("", model.CheckStatesActor, nil), model.CheckStatesActor, payload))
+		wake, err := c.events.Append(ctx, tx, model.WorkflowTaskGitHubReadinessChanged.New(owner.Event(model.CheckStatesActor), model.CheckStatesActor, payload))
 		if err != nil {
 			return settled, err
 		}

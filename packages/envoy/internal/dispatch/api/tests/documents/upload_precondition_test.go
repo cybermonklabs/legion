@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -61,7 +62,7 @@ func TestMultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 	handler, database := uploadBaseHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
 	artifactID := testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
-	target := "/api/v1/issues/" + issue.Key + "/artifacts"
+	target := "/api/v2/issues/" + issue.Key + "/artifacts"
 	versionsBefore := apitest.UploadedVersionCount(t, database, artifactID)
 
 	malformed := apitest.MultipartRequest(t, handler, target, map[string]string{"name": "notes.md", "precondition": "not json"},
@@ -89,7 +90,7 @@ func TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused(
 	handler, database := uploadBaseHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
 	artifactID := testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
-	target := "/api/v1/issues/" + issue.Key + "/artifacts"
+	target := "/api/v2/issues/" + issue.Key + "/artifacts"
 
 	base := apitest.UploadBase(t, handler, artifactID)
 	versionsBefore := apitest.UploadedVersionCount(t, database, artifactID)
@@ -191,14 +192,14 @@ func uploadFromClient(t *testing.T, handler http.Handler, issueKey string, body 
 		if err != nil {
 			t.Fatalf("encode the upload: %v", err)
 		}
-		request = httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", bytes.NewReader(encoded))
+		request = httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+issueKey+"/artifacts", bytes.NewReader(encoded))
 		request.Header.Set("Content-Type", "application/json")
 	} else {
 		encoded, bodyType, err := apitest.MultipartUpload(form, form["name"], "text/markdown", []byte(content))
 		if err != nil {
 			t.Fatalf("encode the upload: %v", err)
 		}
-		request = httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", encoded)
+		request = httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+issueKey+"/artifacts", encoded)
 		request.Header.Set("Content-Type", bodyType)
 	}
 	request.Header.Set("X-Dispatch-User", "alice")
@@ -310,7 +311,7 @@ func TestFileUploadNeedsNoBase(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	path := "/api/v1/issues/" + issue.Key + "/artifacts"
+	path := "/api/v2/issues/" + issue.Key + "/artifacts"
 	fields := map[string]string{"name": "diagram.png"}
 
 	created := apitest.MultipartRequest(t, handler, path, fields, "diagram.png", "image/png", []byte("\x89PNG\r\n\x1a\nfirst"), "alice")
@@ -361,7 +362,7 @@ func TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall(t *testing.T) {
 	body := map[string]any{
 		"name": "notes.md", "content": "# Notes\n\nafter\n", "precondition": apitest.UploadBase(t, handler, artifactID),
 	}
-	target := "/api/v1/issues/" + issue.Key + "/artifacts"
+	target := "/api/v2/issues/" + issue.Key + "/artifacts"
 	first := apitest.KeyedRequest(t, handler, http.MethodPost, target, body, "alice", "upload-notes-2")
 	if first.Code != http.StatusCreated {
 		t.Fatalf("the keyed upload = %d (want 201), body=%s", first.Code, first.Body.String())
@@ -394,7 +395,7 @@ func projectUploadBaseHandler(t *testing.T) (http.Handler, *store.Store) {
 
 func TestUploadReplacingAProjectDocumentHoldsTheBaseItNames(t *testing.T) {
 	t.Parallel()
-	const target = "/api/v1/projects/TEST/artifacts"
+	const target = "/api/v2/projects/TEST/artifacts"
 	for _, test := range []struct {
 		name   string
 		upload func(t *testing.T, handler http.Handler, base map[string]string, content string) *httptest.ResponseRecorder
@@ -476,18 +477,20 @@ func TestConcurrentUploadsOfOneBaseLandTheFirstAndRefuseTheSecond(t *testing.T) 
 	f.Persistence.HoldNextAppend()
 	firsts := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		firsts <- f.Request(ctx, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
+		firsts <- f.Request(ctx, http.MethodPost, "/api/v2/projects/TEST/artifacts", map[string]any{
 			"name": f.Document.Name, "content": "before\n\nfirst", "precondition": base,
 		})
 	}()
 	f.Persistence.WaitHeld(t)
 	seconds := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		seconds <- f.Request(ctx, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
+		seconds <- f.Request(ctx, http.MethodPost, "/api/v2/projects/TEST/artifacts", map[string]any{
 			"name": f.Document.Name, "content": "before\n\nsecond", "precondition": base,
 		})
 	}()
-	f.WaitForWriteToEngage(t)
+	if response, early := storetest.AwaitWriterInMemory(t, f.Database, "the second upload of the base", seconds); early {
+		t.Fatalf("the second upload answered while the first was held: status=%d body=%s", response.Code, response.Body.String())
+	}
 	f.Persistence.Release()
 
 	first := apitest.AwaitWithin(t, firsts, cancel, "the first upload of the base")
