@@ -1,6 +1,5 @@
+import type { Ask, Comment, MessageRead } from "@legion/contracts";
 import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatch-href";
-
-import type { Ask, Comment, MessageRead } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { addressBlock, addressPreset } from "./address-preset";
 import { historyIds } from "./agents-only";
