@@ -71,10 +71,7 @@ func (h RaiseHooks) afterGate() {
 }
 
 func (h RaiseHooks) afterSetupFailed(err error) {
-	if err == nil || h.SetupFailed == nil {
-		return
-	}
-	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+	if err == nil || h.SetupFailed == nil || store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		return
 	}
 	h.SetupFailed(err)

@@ -86,6 +86,9 @@ func (e *StaleEpochError) Error() string {
 		e.Project, e.Fence, e.Epoch)
 }
 
+// Is makes a StaleEpochError store.ErrFenceRefused.
+func (e *StaleEpochError) Is(target error) bool { return target == store.ErrFenceRefused }
+
 // ErrFenceIsolation is a daemon write's transaction that wrote at an isolation level other than
 // read committed, where the fence's check cannot hold: its read of the fence would read the
 // transaction's snapshot, which can be older than a raise that committed while it waited for the
