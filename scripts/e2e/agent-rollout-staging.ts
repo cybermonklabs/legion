@@ -6,6 +6,7 @@ const usage = `agent-rollout-staging.ts: the calls of agent-rollout.sh on stagin
 
   agent-rollout-staging.ts setting
   agent-rollout-staging.ts roles [ROLE...]|all
+  agent-rollout-staging.ts immovable ROLE...|all
   agent-rollout-staging.ts hold on|off ISSUE
   agent-rollout-staging.ts restart AGENT N
   agent-rollout-staging.ts records AGENT DIR
@@ -81,26 +82,31 @@ type Daemon = { start: string; roles: string[] | null };
 type Seen = { daemon: Daemon | null; agents: Agent[]; reports: Report[] };
 type Reading = { issue: string; starts: Start[]; reports: Omit<Report, "issue">[] | null };
 
+function keyed<One extends Start>(starts: One[]): [string, One][] {
+  const met = new Map<string, number>();
+  return starts.map((one) => {
+    const start = `${one.agent} ${one.generation} ${one.way}`;
+    const count = (met.get(start) ?? 0) + 1;
+    met.set(start, count);
+    return [`${start} ${count}`, one];
+  });
+}
+
 function added(seen: Seen, daemon: Daemon, readings: Reading[]): Seen {
   const roles = daemon.roles ?? (seen.daemon?.start === daemon.start ? seen.daemon.roles : null);
   if (!roles) throw new Error("the daemon's log does not say which acp_roles it read");
 
   const agents = new Map(
-    seen.agents.map((one) => [
-      `${one.agent} ${one.generation}`,
-      { ...one, living: false, turn: false },
-    ])
+    keyed(seen.agents).map(([key, one]) => [key, { ...one, living: false, turn: false }])
   );
   for (const { issue, starts } of readings)
-    for (const one of starts) {
-      const key = `${one.agent} ${one.generation}`;
+    for (const [key, one] of keyed(starts))
       agents.set(key, {
         ...one,
         issue: one.role === "controller" ? null : issue,
         living: true,
         conversation: one.conversation ?? agents.get(key)?.conversation ?? null,
       });
-    }
 
   const reports = readings.flatMap(({ issue, reports: now }) => {
     const before = seen.reports.filter((one) => one.issue === issue);
@@ -229,10 +235,43 @@ function selfTest() {
       added(
         second,
         { start: "s1", roles: [] },
-        read([start(implementer, 2, { conversation: null })])
+        read([start(implementer, 2, { way: "v2", conversation: null })])
       )
     )[2],
-    ["X-1", "implementer", 2, "v1", true, true, 5]
+    ["X-1", "implementer", 2, "v2", true, true, 5]
+  );
+  const controller = start("legion-x-controller", 4);
+  const pair = [start(implementer, 1), start(implementer, 1, { way: "v2" }), start(implementer, 1)];
+  const twice = added(
+    first,
+    { start: "s1", roles: [] },
+    ["X-1", "X-2"].map((issue, at) => ({
+      issue,
+      starts: at === 0 ? [...pair, controller] : [controller],
+      reports: [],
+    }))
+  );
+  const livingIn = ({ agents }: Seen) =>
+    agents.map(({ role, generation, way, living }) => [role, generation, way, living]);
+  same(
+    "programs of one start that live at once, and one controller of two issues",
+    livingIn(twice),
+    [
+      ["implementer", 1, "v1", true],
+      ["controller", 4, "v1", true],
+      ["implementer", 1, "v2", true],
+      ["implementer", 1, "v1", true],
+    ]
+  );
+  same(
+    "the same start in the next reading",
+    livingIn(added(twice, { start: "s1", roles: [] }, read([pair[1]]))),
+    [
+      ["implementer", 1, "v1", false],
+      ["controller", 4, "v1", false],
+      ["implementer", 1, "v2", true],
+      ["implementer", 1, "v1", false],
+    ]
   );
   const answersIn = (now: Reading["reports"]) =>
     added(first, { start: "s1", roles: [] }, read([], now)).reports.map((one) => one.answer);
@@ -269,6 +308,8 @@ async function call([verb, ...words]: string[]): Promise<unknown> {
       return staging("", "project", "roles");
     case "roles":
       return staging("", "project", "roles", "set", ...(one === "all" ? everyRole : words));
+    case "immovable":
+      return staging("", "project", "roles", "immovable", ...(one === "all" ? everyRole : words));
     case "hold": {
       if (one === "off") return staging(two, "off", two);
       if (one !== "on") throw new Error(usage);

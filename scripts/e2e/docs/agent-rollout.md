@@ -9,6 +9,9 @@ Then it changes the setting, and the daemon starts again.
 An agent changes its way only when it starts.
 So after each move the script has each program that started before it ended between two turns, and the daemon starts it again when it has work.
 At the end it puts back the `acp_roles` that it found.
+It does that also after INT, TERM or HUP, and before it reads and cleans up the two issues, because whoever stops a run may soon kill it.
+It writes the setting at once, and waits at most two minutes for a daemon that serves with it.
+When it does not see that, it prints at once which value `acp_roles` must have.
 
 ## The result
 
@@ -65,7 +68,11 @@ What it adds to the readings of `agent-staging.ts` is this:
 - A report that was on the disk and is not there any more, while the pod lives, gets the answer `gone from the disk`.
   The script then asks Dispatch whether that report counts.
 
-Only a role that runs Claude Code can move, so on a project whose other roles run Oh My Pi the call `roles all` fails before it writes, and the run prints UNKNOWN.
+- Two programs of one start that live at the same time stay two in the reading, so that the script sees them.
+
+Only a role that runs Claude Code can move.
+Before the script makes anything, it asks for the roles of the run that do not, and prints UNKNOWN with their names.
+So `--roles all` needs a project whose every role runs Claude Code.
 
 `agent-rollout.runs` has the run that staging makes, with the two texts in `agent-rollout-texts/`.
 Every task of both issues is for one agent, `implementer`, because tasks for different agents run side by side and none of them waits.
@@ -87,8 +94,13 @@ Two things about staging must be true before a run, and the script cannot see th
 Two controls must each make the run fail.
 `--control open-task` has the daemon forget the open tasks of the busy issue when it goes back, and the script prints that a task is lost.
 `--control every-role`, with `--roles implementer`, gives every role to the launcher, and the script prints the agents that started in the wrong way.
-`agent-rollout-staging.ts` can make neither: the first needs a write into the daemon's database, and the second needs a project whose every role runs Claude Code.
-Each of these runs then ends as UNKNOWN.
+The check `c-rollout` of INFRA-8609 counts as passed only after both controls have run and made the run fail.
+
+`--control every-role` belongs to stage 2, when the other roles of the staging project run Claude Code too.
+Until then the script prints UNKNOWN for it, with the roles that do not, and makes no issue.
+
+`agent-rollout-staging.ts` cannot make `--control open-task` yet, because that needs a write into the daemon's database.
+That run ends as UNKNOWN at its second move.
 
 `agent-rollout.sh --self-test` needs no deployment.
 It gives the judge good runs and one run for each fault.

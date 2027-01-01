@@ -61,7 +61,7 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   `CLAIM` is the name of the agent's claim, as `read ISSUE starts` prints it.
   While the agent is in a turn, the order waits up to a minute for the end of the turn.
   Then it stops the program with SIGSTOP, and reads once more whether a turn began: if none did, it ends the program, and else it lets it go on.
-  A program that was stopped goes on by itself after 30 seconds, in case the order is cut off.
+  A program that was stopped goes on by itself after 30 seconds, in case the order is cut off or one of its processes was gone already.
   It exits 3 when the turn went on or the agent has another start by now.
 
 ## The setting of the project
@@ -72,10 +72,14 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 A run that uses it must be the only one in the project.
 It changes the one line `acp_roles: [...]` of `legion.yaml` and leaves every other byte.
 Where the file has no such line, it adds one with the mark `# agent-staging` at the end, and an empty list takes that line out again.
-So the list that was there gives the bytes that were there.
+So the list that was there gives the setting that was there.
+It gives the same bytes only where the line had the form `acp_roles: [implementer, tester]`, which the deployment writes.
+A comment, quotes or other spaces on that line are lost, and a list on more than one line is refused.
 It writes with the field manager that applied the file before, because the next deployment would otherwise meet a conflict with this program.
 It fails when the file changed between its reading and its writing.
 The daemon does not start with a role in `acp_roles` that does not run Claude Code, so the program refuses such a role before it writes.
+
+`project roles immovable ROLE...` prints those of the roles that do not run Claude Code, and writes nothing.
 
 ## The readings
 

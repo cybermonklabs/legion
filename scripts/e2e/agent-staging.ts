@@ -23,7 +23,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
   agent-staging.ts read ISSUE records CLAIM
-  agent-staging.ts project roles [set [ROLE...]]
+  agent-staging.ts project roles [set [ROLE...]|immovable ROLE...]
   agent-staging.ts --self-test
 
 scripts/e2e/docs/agent-staging.md says what each word does and what it prints.`;
@@ -880,6 +880,10 @@ async function startsOf(issue: string) {
   return (await Promise.all(pods.map(startsAt))).flat();
 }
 
+function freeze(pids: string, seconds = 30): string {
+  return `{ sleep ${seconds}; kill -CONT ${pids}; } >/dev/null 2>&1 & kill -STOP ${pids}`;
+}
+
 async function restart(issue: string, token: string, generation: number) {
   const until = Date.now() + turnWait;
   const { claims, pods } = await agentsOf(issue);
@@ -902,13 +906,12 @@ async function restart(issue: string, token: string, generation: number) {
       await Bun.sleep(200);
       continue;
     }
-    const freeze = `kill -STOP ${pids} && { (sleep 30; kill -CONT ${pids}) >/dev/null 2>&1 & }`;
-    await inPod(pod, "sh", "-c", freeze);
     let ends = false;
     try {
+      await inPod(pod, "sh", "-c", freeze(pids));
       ends = !(await inTurn());
     } finally {
-      await inPod(pod, "sh", "-c", `kill -${ends ? "KILL" : "CONT"} ${pids}`);
+      await inPod(pod, "sh", "-c", ends ? `kill -KILL ${pids}` : `kill -CONT ${pids} || true`);
     }
     if (ends) return;
   }
@@ -1169,10 +1172,14 @@ function rolesIn(text: string): string[] {
   return (Bun.YAML.parse(text) as Config).acp_roles ?? [];
 }
 
+function immovable(text: string, roles: string[]): string[] {
+  const { worker_backends: programs = {} } = Bun.YAML.parse(text) as Config;
+  return roles.filter((role) => programs[role] !== "claude");
+}
+
 const ownLine = " # agent-staging";
 function withRoles(text: string, roles: string[]): string {
-  const { worker_backends: programs = {} } = Bun.YAML.parse(text) as Config;
-  const other = roles.filter((role) => programs[role] !== "claude");
+  const other = immovable(text, roles);
   if (other.length > 0)
     throw new Error(`the project runs no Claude Code as ${other.join(", ")}, so it cannot move`);
   const line = `acp_roles: [${roles.join(", ")}]`;
@@ -1341,9 +1348,12 @@ async function call(argv: string[]): Promise<unknown> {
   if (!issue) throw new Error(usage);
   if (verb === "project") {
     const [order, ...roles] = words;
-    if (issue !== "roles" || (order !== undefined && order !== "set")) throw new Error(usage);
+    const orders = [undefined, "set", "immovable"];
+    if (issue !== "roles" || !orders.includes(order)) throw new Error(usage);
     await ask({ verb: "about", issue: nobody });
-    return order === "set" ? setRoles(roles) : rolesIn((await configOfDaemon()).data[configKey]);
+    if (order === "set") return setRoles(roles);
+    const text = (await configOfDaemon()).data[configKey];
+    return order === "immovable" ? immovable(text, roles) : rolesIn(text);
   }
   if (!issuePattern.test(issue)) throw new Error(`${issue} is no issue`);
   const made = JSON.parse(readFileSync(required("STAGING_RUN_MANIFEST"), "utf8"));
@@ -1632,11 +1642,12 @@ async function selfTest() {
     ...settings,
     CLAUDE_CONFIG_DIR: `${stateDir}/task-1f/claude`,
   };
-  const sleeping = [claude, home("architect"), {}].map((env) =>
-    Bun.spawn(["sleep", "900"], { env })
-  );
-  for (const { pid } of sleeping)
-    while (readFileSync(`/proc/${pid}/comm`, "utf8") !== "sleep\n") await Bun.sleep(10);
+  const asleep = async (env: Record<string, string>) => {
+    const process = Bun.spawn(["sleep", "900"], { env });
+    while (readFileSync(`/proc/${process.pid}/comm`, "utf8") !== "sleep\n") await Bun.sleep(10);
+    return process;
+  };
+  const sleeping = await Promise.all([claude, home("architect"), {}].map(asleep));
   const listed = processesIn(await run(["bun", "-e", listing]));
   for (const process of sleeping) process.kill();
   same(
@@ -1651,6 +1662,21 @@ async function selfTest() {
       ["sleep", "900", "", "", null, false],
     ]
   );
+  const [stays, leaves] = await Promise.all([asleep({}), asleep({})]);
+  leaves.kill();
+  await leaves.exited;
+  const stopped = async (want: boolean) => {
+    const is = () => / T /.test(readFileSync(`/proc/${stays.pid}/stat`, "utf8"));
+    for (let tries = 0; is() !== want && tries < 100; tries++) await Bun.sleep(100);
+    return is();
+  };
+  const stop = Bun.spawn(["sh", "-c", freeze(`${leaves.pid} ${stays.pid}`, 5)], {
+    stderr: "ignore",
+  });
+  same("a stop that misses a process fails", (await stop.exited) !== 0, true);
+  same("and stops the other", await stopped(true), true);
+  same("which goes on by itself", await stopped(false), false);
+  stays.kill("SIGKILL");
   const tree = (
     pid: number,
     parent: number,
@@ -1936,6 +1962,10 @@ async function selfTest() {
   same("and taken out", withRoles(own, []), programs);
   same("no line and no roles", withRoles(programs, []), programs);
   refused("a role that does not run Claude Code", () => withRoles(given, ["architect"]));
+  const asked = ["architect", "implementer", "tester"];
+  same("the roles that cannot move", immovable(given, asked), ["architect", "tester"]);
+  const commented = given.replace("]", "] # by hand");
+  same("a comment is lost", withRoles(withRoles(commented, []), ["implementer"]), given);
   refused("a list on more lines", () => withRoles(`acp_roles:\n  - implementer\n${programs}`, []));
 
   const field = (manager: string, operation: string, key = configKey) => ({
