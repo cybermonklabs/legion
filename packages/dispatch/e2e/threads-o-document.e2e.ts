@@ -222,6 +222,11 @@ async function walkTo(page: Page, row: Locator, name: string): Promise<void> {
     "data-inbox-row",
     target ?? ""
   );
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("item"), {
+      message: `the address names ${name}`,
+    })
+    .toBe(target);
 }
 
 async function whereIs(target: Locator): Promise<string> {
@@ -693,6 +698,7 @@ for (const under of PAGES) {
     await reply.fill(DRAFT);
     await page.keyboard.press("Escape");
     await expect(far, "Escape from the words gave the Inbox's row the focus").toBeFocused();
+    await far.evaluate((row) => row.scrollIntoView({ block: "center" }));
     const next = await expectBackAtTheRow(page, "[data-testid='inbox-list']", far, async () => {
       await expectLandedAt(page, `${spec}#b-${FAR}`, "the Inbox's o on the far decision");
     });

@@ -19,14 +19,23 @@ const keptRows = new Map<string, KeptRow>();
 
 let traversals = 0;
 let placedAfter = 0;
+let returnedTo: string | undefined;
 let counting = false;
 
 function countTraversals(): void {
   if (counting) return;
   counting = true;
-  window.addEventListener("popstate", () => {
-    traversals += 1;
-  });
+  window.addEventListener(
+    "popstate",
+    () => {
+      traversals += 1;
+      const state: unknown = window.history.state;
+      const key =
+        typeof state === "object" && state !== null && "key" in state ? state.key : undefined;
+      returnedTo = typeof key === "string" && key !== "" ? key : "default";
+    },
+    { capture: true }
+  );
 }
 
 function rowsIn(list: HTMLElement): HTMLElement[] {
@@ -48,10 +57,11 @@ function keep(list: HTMLElement, id: string, entry: string): void {
   const at = rows.findIndex((row) => idOf(row) === id);
   const row = rows[at];
   if (row === undefined) return;
+  const from = Math.max(at - 3, 0);
   keptRows.delete(entry);
   keptRows.set(entry, {
     id,
-    near: byNearness(rows, at).slice(0, 6).map(idOf),
+    near: byNearness(rows.slice(from, at + 4), at - from).map(idOf),
     top: Math.round(row.getBoundingClientRect().top),
   });
   for (const old of keptRows.keys()) {
@@ -60,10 +70,19 @@ function keep(list: HTMLElement, id: string, entry: string): void {
   }
 }
 
+/** The row kept for the history entry, or the nearest of the rows kept beside it, that `listed`
+ *  still holds, when the reader came back to that entry by Back or Forward: where a list that
+ *  chooses its own row goes when the row left is gone. */
+export function keptRowAmong(entry: string, listed: (id: string) => boolean): string | undefined {
+  const kept = entry === returnedTo ? keptRows.get(entry) : undefined;
+  return kept === undefined ? undefined : [kept.id, ...kept.near].find(listed);
+}
+
 /** The row the reader left a list from, kept for the history entry they left: where it stood in
  *  the window and the rows beside it. The row is the focused one, else the selected one, else the
- *  one that last held the focus. Back to that entry puts the row where it stood and gives it
- *  the focus, or the nearest row still drawn when it went. */
+ *  one that last held the focus. Back to that entry from elsewhere, when the list was not on the
+ *  screen, puts the row where it stood and gives it the focus, or the nearest row still drawn when
+ *  it went. A Back between two entries of a list that stays on the screen is the list's own. */
 export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean): void {
   const entry = useHistoryEntry();
   const left = useRef<string | undefined>(undefined);
@@ -102,8 +121,17 @@ export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean):
     countTraversals();
     return () => landing.current?.abort();
   }, []);
+  const wasShown = useRef(false);
+  const returningFor = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
+    const before = wasShown.current;
+    wasShown.current = shown;
     if (!shown || entry.navigationType !== "POP" || traversals === placedAfter) return;
+    if (before && returningFor.current !== traversals) {
+      placedAfter = traversals;
+      return;
+    }
+    returningFor.current = traversals;
     if (list() === null) return;
     placedAfter = traversals;
     const kept = keptRows.get(entry.key);

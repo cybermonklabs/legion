@@ -115,7 +115,9 @@ function useBox(): [
   const [width, setWidth] = useState<number | undefined>(undefined);
   useLayoutEffect(() => {
     if (box === null) return;
-    const measure = () => setWidth(box.clientWidth);
+    const measure = () => {
+      if (box.clientWidth > 0) setWidth(box.clientWidth);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(box);

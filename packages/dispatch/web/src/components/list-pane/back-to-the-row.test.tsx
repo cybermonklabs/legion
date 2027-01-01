@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import { BrowserRouter, Route, Routes, useNavigate } from "react-router-dom";
-import { useBackToTheRow } from "./back-to-the-row";
+import { keptRowAmong, useBackToTheRow } from "./back-to-the-row";
 
 afterEach(() => {
   cleanup();
@@ -40,6 +40,9 @@ function Rows({
     <>
       <button onClick={() => navigate("/elsewhere")} type="button">
         Leave
+      </button>
+      <button onClick={() => navigate("/?open=d")} type="button">
+        Open
       </button>
       <ul ref={list}>
         {late ? <LateRows ids={ids} /> : null}
@@ -161,4 +164,35 @@ test("Back to a list that draws its rows a moment later still gives the focus to
   await leaveFrom("b");
   await back();
   await waitFor(() => expect(document.activeElement).toBe(screen.getByText("b")));
+});
+
+test("a Back between two entries of a list that stays on the screen leaves the focus to the list", async () => {
+  drawList(["a", "b", "c", "d"]);
+  act(() => screen.getByText("b").focus());
+  act(() => screen.getByRole("button", { name: "Open" }).click());
+  act(() => screen.getByText("d").focus());
+  await back();
+  await Bun.sleep(50);
+  expect(document.activeElement).toBe(screen.getByText("d"));
+});
+
+test("the nearest kept row that a list still holds takes the place of the row the reader left", async () => {
+  drawList(["a", "b", "c", "d"]);
+  await leaveFrom("b");
+  await back();
+  const entry = (window.history.state as { key?: string } | null)?.key ?? "default";
+  expect(keptRowAmong(entry, (id) => id !== "b")).toBe("c");
+  expect(keptRowAmong(entry, (id) => id === "a")).toBe("a");
+});
+
+test("a list that chooses its own row gets no kept row for an entry the reader did not come back to", async () => {
+  drawList(["a", "b", "c", "d"]);
+  await leaveFrom("b");
+  act(() => screen.getByRole("button", { name: "List" }).click());
+  await screen.findByText("c");
+  const pushed = (window.history.state as { key?: string } | null)?.key ?? "default";
+  await leaveFrom("c");
+  expect(keptRowAmong(pushed, () => true)).toBeUndefined();
+  await back();
+  expect(keptRowAmong(pushed, () => true)).toBe("c");
 });

@@ -13,6 +13,7 @@ import { holdThroughOwnBack } from "../../features/shell/typing-hold";
 import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
 import { focusLost, scrollToNearest } from "../focus-place";
 import type { LandingTarget } from "../SelectionBar";
+import { keptRowAmong } from "./back-to-the-row";
 import { type KeepBegun, useKeepStart } from "./keep-start";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { type PlacedRow, useSelectionPlace } from "./selection-place";
@@ -523,7 +524,11 @@ export function usePaneSelection({
       if (pressed !== undefined && next === pressed) selectedByHandOff.current = pressed;
       return;
     }
-    select(top === undefined ? undefined : rowId(top.row), "column-default");
+    const kept =
+      historyEntry.navigationType === "POP"
+        ? keptRowAmong(historyEntry.key, (id) => shown(visible, id))
+        : undefined;
+    select(kept ?? (top === undefined ? undefined : rowId(top.row)), "column-default");
     revealNext.current = false;
   };
 
