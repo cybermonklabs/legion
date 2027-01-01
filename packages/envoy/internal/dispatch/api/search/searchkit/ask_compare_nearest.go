@@ -89,7 +89,7 @@ func nearestAsksArguments(vectors [][]float32, identity string, sought compare.S
 		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(sought.Viewer), sought.Limit}
 }
 
-var nearestAsksScan = []string{searchClientConnectionCheck, searchCustomPlans}
+var nearestAsksScan = []string{searchClientConnectionCheck, SearchCustomPlans}
 
 // Vectors gives one vector for each window of the sought question, as its stored vectors are made.
 func (n NearestAsks) Vectors(ctx context.Context, sought compare.Sought) ([][]float32, error) {
