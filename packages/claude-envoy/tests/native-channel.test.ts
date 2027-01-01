@@ -1,4 +1,5 @@
 import { beforeEach, expect, test } from "bun:test"
+import { NO_LEAVES } from "@legion/envoy-client/host/followed-topics"
 import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import type { SessionMailHarness } from "@legion/envoy-client/host/session-mail-host"
 import { unlistedWishes } from "@legion/envoy-client/host/session-mail-news"
@@ -39,6 +40,7 @@ const channelFor = (envoy: StandInEnvoy, parts: Partial<NativeChannelHost> = {})
     began: () => undefined,
     ended: () => undefined,
     knownTopics: () => [],
+    leaves: () => NO_LEAVES,
     asked: () => [],
     asks: () => undefined,
     pathMoved: () => undefined,
@@ -226,6 +228,25 @@ test("a follow that is made again while an earlier follow of its topic is saved 
 
   const view = await runtime.read()
   expect(savedFollows(view).state?.topics ?? unlistedWishes(view).follow).toEqual([TOPIC])
+  await runtime.close()
+})
+
+test("an unsubscribe of the wide form that only the stop saves leaves a topic that another process was asked for by its name", async () => {
+  const wide = `${TOPIC}.>`
+  const runtime = await followingRuntime()
+  const added = { topics: [wide], asked: [TOPIC] }
+  await runtime.append([
+    runtime.record("follow-change", { operation: "change", added, removed: {} }),
+  ])
+  const channel = channelFor(new StandInEnvoy(), {
+    leaves: () => ({ ...NO_LEAVES, goesAlong: (topic) => topic === TOPIC }),
+  })
+  channel.open(runtime)
+  await until("the native path to open", () => channel.stands())
+  channel.changed([TOPIC, wide], "unfollow")
+  await channel.close()
+  await channel.saveFollows(runtime)
+  expect(savedFollows(await runtime.read()).state?.topics).toEqual([TOPIC])
   await runtime.close()
 })
 

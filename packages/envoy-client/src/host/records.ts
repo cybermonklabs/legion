@@ -201,7 +201,9 @@ export type FollowPayload = { readonly native?: NativeSessionPayload | undefined
   | {
       readonly operation: "change";
       readonly added: FollowLists;
-      readonly removed: FollowLists;
+      readonly removed: FollowLists & {
+        readonly unlessAsked?: readonly string[] | undefined;
+      };
       readonly rowTaken?: true | undefined;
     }
 );
@@ -719,7 +721,7 @@ export const FollowPayloadSchema = /* @__PURE__ */ lazySchema("FollowPayloadSche
       .object({
         operation: z.literal("change"),
         added: FollowListsSchema,
-        removed: FollowListsSchema,
+        removed: FollowListsSchema.extend({ unlessAsked: z.array(text).optional() }),
         rowTaken: z.literal(true).optional(),
         native: builtOnlyWhereGiven(NativeSessionPayloadSchema),
       })

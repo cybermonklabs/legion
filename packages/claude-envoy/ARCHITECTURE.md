@@ -549,8 +549,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   It does so before each registration, at a follow, and before it answers `done` for a message on a topic that it does not follow.
   An unsubscribe does not read the list first, since one that waits can be overtaken by a stop, a move or a newer follow: it ends at once what the process holds, and the other process takes that over at its next read.
   So where the other process has followed a topic that this one has not read yet, an unsubscribe of it here leaves it in both, and the answer names it only where this one was following it too.
-  Where the other process was asked by name for a topic that this one holds only through its wide form, and this one has not read that yet, an unsubscribe of the wide form here ends the topic in both.
-  Each of the two can happen for at most one heartbeat while the list can be read, and while it cannot, until it answers again.
+  That can happen for at most one heartbeat while the list can be read, and while it cannot, until it answers again.
+  Where the other process was asked by name for a topic that this one holds only through its wide form, an unsubscribe of the wide form here leaves the topic in both, also where this one has not read that yet.
+  This one then takes the topic up again at its next read, and its answer still names the topic as removed.
   A follow asked for after the other one's unsubscribe wins, whichever is saved first.
   An unsubscribe that waits for an older save of its list counts from the end of that save.
   A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.
@@ -558,7 +559,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   That process saves the topic before the time, so until the time is there, the other one judges by the time of the topic's saved line, and leaves the topic out of each position that it saves.
   While the list cannot be read, a process that runs or starts registers what it has in memory, and takes off the row only what it still owes an unsubscribe for.
   A message on a topic that it does not follow then waits as each followed message does, and a stop or a move to another session gives it back to the listener.
-  While the native path stands, the process makes none of these reads, since each registration reads the list there itself (`takeSaved` in `src/native-channel.ts`).
+
+- While the native path stands, a process reads the list of a session with two processes only at a registration (`takeSaved` in `src/native-channel.ts`).
   A registration decides what it follows by one read, since a topic that the other process leaves between two reads would be followed again.
   Where a change waits, it reads the list once before that too, to see whether the change still counts.
   The first read on a path ends each topic that left the saved list since this process last read or wrote it, and no topic that was never saved.

@@ -3,6 +3,7 @@ import { constants } from "node:fs"
 import { open, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import { type Leaves, NO_LEAVES } from "@legion/envoy-client/host/followed-topics"
 import { decideDelivery, type HandledIdentity, namesOf } from "@legion/envoy-client/host/identity"
 import {
   computeLegacyTakeover,
@@ -480,6 +481,7 @@ export function claudeRecordStateWriter(
   runtime: ClaudeRecordRuntime,
   restored: ReplayStateFile,
   earlier: Promise<void> = Promise.resolve(),
+  leaves: () => Leaves = () => NO_LEAVES,
 ): RecordStateWriter {
   let newest = restored.consumer
   let saved = JSON.stringify(newest)
@@ -495,6 +497,7 @@ export function claudeRecordStateWriter(
   const follows = createFollowWriter({
     binding: runtime.binding,
     now: runtime.now,
+    leaves,
     inOrder: write,
     saved: async (known) => known ?? restored.state,
     current: async () => savedFollows(await runtime.read()),

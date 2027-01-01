@@ -22,6 +22,7 @@ import { readRoleCopy } from "../native/read-copy";
 import type { TopicChange } from "../native/session-news";
 import type { SessionMailNotice } from "../native/session-state";
 import { taskSubagentAddress } from "../task-subagent-address";
+import { NO_LEAVES } from "./followed-topics";
 import { MAY_BE_A_REPEAT } from "./identity";
 import { createNativeRegistry, type NativeRegistryOptions } from "./native-registry";
 import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
@@ -4611,6 +4612,7 @@ describe("what a start gives back", () => {
         },
       } as unknown as NativeRegistryOptions["native"],
       view: () => world.view(),
+      leaves: () => NO_LEAVES,
       directory: () => "/work",
       listener: {} as NativeRegistryOptions["listener"],
       wasNative: () => true,

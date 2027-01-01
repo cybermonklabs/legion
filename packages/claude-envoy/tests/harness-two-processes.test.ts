@@ -415,18 +415,25 @@ describe("the topics of a session with two live processes", () => {
     },
   )
 
-  test("a known loss: a topic that the other process was asked for by its name ends in both where this one is asked to unsubscribe its wide form before its next read", async () => {
-    const { scheduler, first, one, second, two, pass, follow, isOnRow } = await twoProcesses()
-    await acted(scheduler, second, "follow", () => two.follow([WIDE]))
-    await pass(HEARTBEAT_MS, first)
-    await follow(TEAM)
-    await acted(scheduler, second, "unfollow", () => two.unfollow([WIDE]))
-    for (let beat = 0; beat < 2; beat += 1) await pass(HEARTBEAT_MS, first, second)
-    expect({
-      row: [TEAM, WIDE].filter(isOnRow),
-      followed: [one, two].map((session) => session.topics().includes(TEAM)),
-    }).toEqual({ row: [], followed: [false, false] })
-  })
+  test.each([
+    ["its wide form", "stays", [WIDE], [TEAM], true],
+    ["its wide form and its name", "ends", [WIDE, TEAM], [], false],
+    ["everything", "ends", undefined, [], false],
+  ] as const)(
+    "a topic that the other process was asked for by its name, where this one is asked to unsubscribe %s before its next read, %s in both",
+    async (_what, _end, named, row, stays) => {
+      const { scheduler, first, one, second, two, pass, follow, isOnRow } = await twoProcesses()
+      await acted(scheduler, second, "follow", () => two.follow([WIDE]))
+      await pass(HEARTBEAT_MS, first)
+      await follow(TEAM)
+      await acted(scheduler, second, "unfollow", () => two.unfollow(named && [...named]))
+      for (let beat = 0; beat < 2; beat += 1) await pass(HEARTBEAT_MS, first, second)
+      expect({
+        row: [TEAM, WIDE].filter(isOnRow),
+        followed: [one, two].map((session) => session.topics().includes(TEAM)),
+      }).toEqual({ row: [...row], followed: [stays, stays] })
+    },
+  )
 
   test("a topic that the other process follows and leaves between two reads that are open at once is not followed again", async () => {
     const { scheduler, first, one, second, two, begin, pass, fail, follow, isOnRow } =

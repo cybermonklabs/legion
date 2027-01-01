@@ -11,6 +11,7 @@ import { z } from "zod";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
+import { keptByName, type Leaves, NO_LEAVES } from "./followed-topics";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
 
 const UNBOUND_STREAM = "legacy-unbound";
@@ -45,12 +46,16 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
   if (change.operation === "replace") return setsOf(change);
   const isRowTaken = sets?.rowTaken === true || change.rowTaken === true;
   const next = setsOf(isRowTaken ? { rowTaken: true } : undefined);
+  const along = new Set(change.removed.unlessAsked);
+  const isKept = keptByName(sets?.asked ?? [], (topic) => along.has(topic));
+  const kept = new Set([...(sets?.topics ?? [])].filter(isKept));
   for (const list of LISTS) {
     for (const topic of sets?.[list] ?? []) next[list].add(topic);
     for (const topic of change.removed[list] ?? []) next[list].delete(topic);
     for (const topic of change.added[list] ?? []) next[list].add(topic);
   }
-  for (const topic of change.added.topics ?? []) {
+  for (const topic of kept) next.topics.add(topic);
+  for (const topic of [...(change.added.topics ?? []), ...kept]) {
     for (const form of topicForms(normalizeSubscriptionTopic(topic))) next.unfollowed.delete(form);
   }
   for (const topic of change.removed.topics ?? []) {
@@ -65,12 +70,20 @@ const namesAlone = (change: FollowPayload): boolean =>
     LISTS.every((list) => list === "asked" || lists[list] === undefined)
   );
 
-export function unfollowChange(topics: readonly string[]): FollowPayload {
+const removedTopics = (topics: readonly string[], goesAlong: Leaves["goesAlong"]) => {
+  const unlessAsked = topics.filter(goesAlong);
+  return { topics, ...(unlessAsked.length === 0 ? {} : { unlessAsked }) };
+};
+
+export function unfollowChange(
+  topics: readonly string[],
+  goesAlong = NO_LEAVES.goesAlong
+): FollowPayload {
   const unfollowed = new Set(rememberedTopics(topics).map(normalizeSubscriptionTopic));
   return {
     operation: "change",
     added: { unfollowed: [...unfollowed] },
-    removed: { topics: [...topics] },
+    removed: removedTopics(topics, goesAlong),
   };
 }
 
@@ -183,7 +196,8 @@ function stateOf({
 
 export function followChange(
   saved: LedgerState | undefined,
-  next: LedgerState
+  next: LedgerState,
+  goesAlong = NO_LEAVES.goesAlong
 ): FollowPayload | undefined {
   const [before, after] = [setsOf(saved), setsOf(next)];
   const missingFrom = (from: FollowSets, sets: FollowSets): FollowLists =>
@@ -197,7 +211,12 @@ export function followChange(
   const taken = after.rowTaken && !before.rowTaken ? { rowTaken: true as const } : {};
   return Object.keys({ ...added, ...removed, ...taken }).length === 0
     ? undefined
-    : { operation: "change", added, removed, ...taken };
+    : {
+        operation: "change",
+        added,
+        removed: { ...removed, ...(removed.topics && removedTopics(removed.topics, goesAlong)) },
+        ...taken,
+      };
 }
 
 export function relayPosition({

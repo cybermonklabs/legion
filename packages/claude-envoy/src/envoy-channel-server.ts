@@ -3800,9 +3800,10 @@ function installRelay(
     topics: readonly string[],
     unregistered: readonly string[] = topics,
     exactShortKeys: readonly string[] = [],
+    named: readonly string[] = topics,
   ): Promise<void> {
     dropFromTopics(topics)
-    topicTurns.remove(topics)
+    topicTurns.remove(topics, named)
     if (unregistered.length === 0 && exactShortKeys.length === 0) return Promise.resolve()
     const sessionID = identity.id
     return serialized(() => {
@@ -4063,6 +4064,7 @@ function installRecordRestore(
     showStatus,
     ledger,
     userTopics,
+    topicTurns,
     deliveryReply,
     tellAnswer,
     bridgeQueue,
@@ -4137,7 +4139,7 @@ function installRecordRestore(
     earlier?: Promise<void>,
   ): ReplayStateWriter => {
     const { sessionId } = active.binding
-    const writer = claudeRecordStateWriter(active, replay, earlier)
+    const writer = claudeRecordStateWriter(active, replay, earlier, () => topicTurns.leaves())
     vars.replayWriters.set(sessionId, writer)
     vars.stateWriter = writer
     vars.removals?.end()
@@ -5430,6 +5432,7 @@ function nativeChannelHost(
   scope: NativeHostScope,
 ): NativeChannelHost {
   const { vars, identity, sessionStderr, deliveryReply, userTopics, followedTopics } = scope
+  const { topicTurns } = scope
   const { closingRelays, ledger, refusedFollows, watchConnection } = scope
   const log = (line: string): void => sessionStderr(`envoy-channel: ${line}\n`)
   return {
@@ -5518,6 +5521,7 @@ function nativeChannelHost(
       scope.endFollows(topics)
     },
     knownTopics: () => vars.stateWriter?.knownTopics?.() ?? [],
+    leaves: () => topicTurns.leaves(),
     asked: () => userTopics.asked(),
     asks: (names) => void userTopics.ask(names),
     pathMoved: scope.requestHeartbeat,
@@ -5997,10 +6001,12 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
       const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()]
       vars.native?.changed(unregistered, "unfollow")
-      const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, exactShortKeys).then(
-        () => undefined,
-        messageFor,
-      )
+      const unsubscribing = dropFromTopicsAndRegistry(
+        removed,
+        unregistered,
+        exactShortKeys,
+        topics,
+      ).then(() => undefined, messageFor)
       const isSaved = await ledger.followedChanged(unregistered, exactShortKeys)
       const error = await unsubscribing
       return unsubscribeAnswer({

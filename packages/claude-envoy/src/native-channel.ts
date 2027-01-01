@@ -4,6 +4,7 @@ import type { EnvoyPresence } from "@legion/contracts/envoy-native"
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { PathServers } from "@legion/envoy-client/envoy-settings"
 import { LoggableError, messageFor } from "@legion/envoy-client/errors"
+import { keptByName } from "@legion/envoy-client/host/followed-topics"
 import type { HandledIdentity, PersonIdentity } from "@legion/envoy-client/host/identity"
 import {
   createNativeRegistry,
@@ -101,6 +102,7 @@ export interface NativeChannelHost {
   readonly began: NativeRegistryOptions["began"]
   readonly ended: (topics: readonly string[]) => void
   readonly knownTopics: () => readonly string[]
+  readonly leaves: NativeRegistryOptions["leaves"]
   readonly asked: () => readonly string[]
   readonly asks: (names: readonly string[]) => void
   readonly pathMoved: () => void
@@ -249,6 +251,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       clientInstanceID: host.clientInstanceID,
       native: session,
       view: runtime.read,
+      leaves: host.leaves,
       directory: host.directory,
       listener: host.listener,
       wasNative: (other) => nativeSessions.has(other),
@@ -422,7 +425,10 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         await runtime.savesSettled()
         const view = await runtime.read()
         const followed = followedIn(view)
-        const wishes = [...unsaved.values()].filter((change) => !agrees(followed, change))
+        const isKept = keptByName(savedFollows(view).asked, host.leaves().goesAlong)
+        const wishes = [...unsaved.values()].filter(
+          (change) => !agrees(followed, change) && !isKept(change.topic),
+        )
         if (wishes.length > 0) {
           const { step } = stepOfWishes(view, wishes, randomUUID)
           await runtime.append([

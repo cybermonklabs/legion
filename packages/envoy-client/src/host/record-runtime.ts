@@ -6,6 +6,7 @@ import {
 import type { DispatchDelivery } from "../delivery";
 import { messageFor } from "../errors";
 import { dispatchAnswer } from "./dispatch-answer";
+import { NO_LEAVES } from "./followed-topics";
 import { digestOfWords, type HandledIdentity } from "./identity";
 import {
   createDeliveryCoordinator,
@@ -33,7 +34,12 @@ import {
   type Unavailable,
 } from "./records";
 import type { RecordsOutage } from "./records-outage";
-import { createFollowWriter, type FollowWriter, type Removal } from "./removals";
+import {
+  createFollowWriter,
+  type FollowRecords,
+  type FollowWriter,
+  type Removal,
+} from "./removals";
 import { relayPosition, savedFollows } from "./saved-follows";
 import { answeredByListener } from "./session-mail-news";
 
@@ -133,6 +139,7 @@ export interface RecordRuntimeOptions {
   readonly journal: RecordJournal;
   readonly log: (message: string, detail: Readonly<Record<string, unknown>>) => void;
   readonly outage: RecordsOutage;
+  readonly leaves?: FollowRecords["leaves"];
 }
 
 export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntime {
@@ -263,6 +270,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   const follows = createFollowWriter({
     binding,
     now: Date.now,
+    leaves: options.leaves ?? (() => NO_LEAVES),
     inOrder,
     saved: async () => savedFollows(await view()).state,
     current: async () => savedFollows(await view()),

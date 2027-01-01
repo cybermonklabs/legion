@@ -758,6 +758,62 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   );
 
+  test.each([
+    ["the agent unsubscribes its wide form through the other one", "stays", false, true],
+    ["a person removes its wide form through the other one", "stays", true, true],
+    ["the agent unsubscribes both of its forms through the other one", "ends", false, false],
+  ])(
+    "a topic that one process was asked for by its name, where %s, %s for the next start",
+    async (_what, _end, isRemoval, stays) => {
+      const sessionID = "ses_rows_named_elsewhere";
+      const topic = "notifications.dispatch.issue.INFRA-92";
+      const wide = `${topic}.>`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 92 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const open = (name: string) =>
+        opened(processes, processes.start(name, { offset: 1_000 }), { sessionID, entries });
+      const ask = (host: PiHost, tool: string, topics: readonly string[]) =>
+        acted(scheduler, host, `${tool} ${topics}`, () => host.tool(tool, { topics }));
+      const first = await open("p1");
+      await ask(first, "envoy_subscribe", [wide]);
+      const second = await open("p2");
+      await ask(second, "envoy_subscribe", [topic]);
+      await scheduler.advance(10_000);
+      if (isRemoval) {
+        await scheduler.inject("p1:removal", () =>
+          dispatchRemoval(first, "rows-named-elsewhere", 9, first.process.now(), [wide])
+        );
+        await takeEveryFrame(scheduler, first);
+        await scheduler.settle();
+      } else await ask(first, "envoy_unsubscribe", stays ? [wide] : [wide, topic]);
+      for (const { process } of [first, second]) {
+        await scheduler.settle();
+        processes.kill(process);
+      }
+      await scheduler.settle();
+      const third = await open("p3");
+      try {
+        const followed = await scheduler.settled("p3's followed topics", third.followed());
+        const saved = savedIn(entries);
+        expect({
+          saved: [topic, wide].filter((each) => saved.state?.topics.includes(each)),
+          owed: saved.state?.unfollowed,
+          followed: [topic, wide].filter((each) => followed.includes(each)),
+          row: [topic, wide].filter((each) => registered(listener, sessionID, each)),
+        }).toEqual({
+          saved: stays ? [topic] : [],
+          owed: undefined,
+          followed: stays ? [topic] : [],
+          row: stays ? [topic] : [],
+        });
+      } finally {
+        await scheduler.settled("p3's shutdown", third.shutdown());
+      }
+    }
+  );
+
   test("a topic that a person took off through one process and another one followed again before it was killed stays on the row, and the first sends no second unsubscribe", async () => {
     const sessionID = "ses_rows_followed_after_removal";
     const topic = "notifications.dispatch.issue.INFRA-93";

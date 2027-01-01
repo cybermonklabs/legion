@@ -489,9 +489,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The step that saves the request asks it with the names in the records at that moment (`claimIn` in `src/host/removals.ts`), so a name that another process of the session saved or dropped counts, and a restart or a second process ends the saved topics and no others.
   A name that the own process has not saved yet counts too: the host first hands its list over, and the claim adds what a failed save left open.
   No list says which follows the agent asked for after the request, so `createRemovals` names the topics of those that were carried out to the claim, and it leaves them out.
-  The follow changes keep those names in `asked`, so the rule holds through a restart and in a fork.
+
+- The follow changes keep the names that the agent asked for in `asked`, so the rule for `<topic>.>` holds through a restart and in a fork.
   On the native path the host saves the names in a change of their own after the follow (`saveAsked`), and such a change does not count as a list of topics.
   An older build passes over the names, and one that saves the removal of a topic says nothing about its name, so the reader ends the name with the topic.
+  A saved line that ends `<topic>.>` names in `removed.unlessAsked` each topic that goes only for that reason, and the reader keeps such a topic where an earlier line names it in `asked` (`changed` in `src/host/saved-follows.ts`).
+  So a process ends no topic that another process of the session was asked for by its name, also where it has not read that ask, and in Oh My Pi no process reads it before the next start.
+  An older build does not know that mark and ends the topic, so the writer asks the records once more before it writes such a line and leaves out a topic that they name in `asked`.
+  On the native path the same question decides which unfollows go to Envoy (`keptByName` in `src/host/followed-topics.ts`).
   A host without records keeps the names only while its process runs, so after a restart `<topic>.>` takes both.
   An unsubscribe request names only topics that the session no longer follows in either spelling, and does not go out where none is left: the listener takes an empty list for every topic and role of the session.
   The removal of `<topic>.>` names `<topic>` to the listener also where the agent had ended that one before, since a registration of an older build lists both there.

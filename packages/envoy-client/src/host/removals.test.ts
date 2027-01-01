@@ -10,9 +10,10 @@ import {
   roleClaimMayLand,
   type UnsubscribeInput,
 } from "../transport";
-import { FollowedTopics, removalTopics } from "./followed-topics";
+import { FollowedTopics, NO_LEAVES, removalTopics } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import {
+  type FollowLists,
   type FollowPayload,
   type HostRecord,
   hostRecord,
@@ -74,6 +75,7 @@ const followRecords = (
 ): FollowRecords => ({
   binding: BINDING,
   now: () => T0,
+  leaves: () => NO_LEAVES,
   inOrder: (write) => write(),
   saved: async () => savedFollows(viewOf(records)).state,
   current: async () => savedFollows(viewOf(records)),
@@ -1296,9 +1298,11 @@ describe("the save of a request", () => {
 describe("the save of a list beside another process of the session", () => {
   function beside(...topics: readonly string[]) {
     const saved: HostRecord[] = [followRecord(topics)];
+    const turns = createTopicTurns(() => T0);
     let writes: Promise<unknown> = Promise.resolve();
     const writer = createFollowWriter({
       ...followRecords(saved, (batch) => saved.push(...batch)),
+      leaves: () => turns.leaves(),
       saved: async (known) => known ?? { topics: [...topics] },
       inOrder(write) {
         const written = writes.then(write);
@@ -1307,12 +1311,19 @@ describe("the save of a list beside another process of the session", () => {
       },
     });
     const read = () => writer.takeChanges(() => ({ topics: [] }));
-    const other = (kind: "added" | "removed", topic: string) => {
-      const lists = { added: {}, removed: {}, [kind]: { topics: [topic] } };
+    const other = (kind: "added" | "removed", topic: string, names: FollowLists = {}) => {
+      const lists = { added: {}, removed: {}, [kind]: { topics: [topic], ...names } };
       const change: FollowPayload = { operation: "change", ...lists };
       saved.push(hostRecord(BINDING, "follow-change", change, T0));
     };
-    return { writer, read, other, topics: () => savedFollows(viewOf(saved)).state?.topics };
+    return {
+      writer,
+      turns,
+      read,
+      other,
+      lines: () => saved.map(({ payload }) => payload),
+      topics: () => savedFollows(viewOf(saved)).state?.topics,
+    };
   }
 
   test("leaves a topic that a read before it finds, where the list was made before that read", async () => {
@@ -1329,6 +1340,19 @@ describe("the save of a list beside another process of the session", () => {
     other("added", TEAM);
     await writer.save({ topics: [TOPIC, OTHER_TOPIC] });
     expect(topics()).toEqual([TOPIC, TEAM, OTHER_TOPIC]);
+  });
+
+  test("leaves the topic of a wide form that it ends out of its line where the other one was asked for it by name, which an older build needs", async () => {
+    const { writer, turns, other, topics, lines } = beside(ISSUE, TOPIC);
+    other("added", ISSUE, { asked: [ISSUE] });
+    turns.remove([ISSUE, TOPIC], [TOPIC]);
+    await writer.save({ topics: [], unfollowed: [ISSUE, TOPIC] });
+    expect(lines().at(-1)).toEqual({
+      operation: "change",
+      added: { unfollowed: [TOPIC] },
+      removed: { topics: [TOPIC] },
+    });
+    expect(topics()).toEqual([ISSUE]);
   });
 
   test("gives its line the time at which the save was asked for, where the save waits", async () => {

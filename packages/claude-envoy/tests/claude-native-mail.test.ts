@@ -767,6 +767,33 @@ test.each([
   })
 })
 
+test.each([
+  { when: "is open", isSigningIn: false },
+  { when: "still signs in", isSigningIn: true },
+])(
+  "an unsubscribe of the wide form leaves a topic that another process was asked for by its name, where the path of this one $when",
+  async ({ isSigningIn }) => {
+    const wide = `${TEAM_TOPIC}.>`
+    const first = await startNative()
+    await tool(first, "envoy_subscribe", { topics: [wide] })
+    const { envoy, signIn } = signingIn()
+    const second = await startSession({ envoy, machine: first.machine })
+    if (!isSigningIn) await signIn()
+    await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] }).catch(() => undefined)
+    await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    await tool(second, "envoy_unsubscribe", { topics: [wide] }).catch(() => undefined)
+    if (isSigningIn) await signIn()
+    for (const run of [second, first, second])
+      await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+    expect({
+      asked: asksOf(second).filter((ask) => ask.includes(TEAM_TOPIC)),
+      follows: [first, second].map(({ process }) =>
+        [TEAM_TOPIC, wide].filter((topic) => process.session.topics().includes(topic)),
+      ),
+    }).toEqual({ asked: [`unfollow ${wide}`], follows: [[TEAM_TOPIC], [TEAM_TOPIC]] })
+  },
+)
+
 test("an unsubscribe ends a topic that another process of the session follows, once this one has read it", async () => {
   const first = await startNative()
   const second = await startNative({ machine: first.machine })

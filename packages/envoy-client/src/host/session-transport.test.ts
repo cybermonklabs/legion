@@ -9,6 +9,7 @@ import { messageFor } from "../errors";
 import type { RoleName } from "../native/host";
 import type { RoleHolder } from "../native/mail-options";
 import type { NatsToken } from "../nats-credential";
+import { NO_LEAVES } from "./followed-topics";
 import { createNativeRegistry, type NativeRegistry } from "./native-registry";
 import type { RecordRuntime } from "./record-runtime";
 import type { Binding } from "./records";
@@ -985,6 +986,7 @@ test.each([
     clientInstanceID: "process-1",
     native: desk.transport.native() ?? expect.unreachable(),
     view: () => desk.runtime.view(),
+    leaves: () => NO_LEAVES,
     directory: () => "/",
     listener: {
       getRole: async (name) => ({ role: name, holder: HOLDER, last_seen: T0, state: "live" }),

@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { type FollowPayload, hostRecord } from "./records";
+import type { LedgerState } from "../delivery-ledger";
+import { type FollowLists, type FollowPayload, hostRecord } from "./records";
 import { savedFollows, takeFollowsOfEnvoyAgent } from "./saved-follows";
 
 const KEPT = "notifications.team.kept";
@@ -63,6 +64,47 @@ function session(asked: object | string | undefined, saved = true) {
       }),
   };
 }
+
+describe("a saved line that ends a wide form and the topic before it", () => {
+  const WIDE = `${KEPT}.>`;
+  const ended = [KEPT, WIDE];
+  test.each<{
+    readonly what: string;
+    readonly asked: readonly string[];
+    readonly removed: FollowLists & { readonly unlessAsked?: readonly string[] };
+    readonly left: LedgerState;
+  }>([
+    {
+      what: "keeps the topic that was asked for by its name since",
+      asked: [KEPT],
+      removed: { topics: ended, unlessAsked: [KEPT] },
+      left: { topics: [KEPT], asked: [KEPT], unfollowed: [WIDE] },
+    },
+    {
+      what: "ends both where nobody asked for the topic by its name",
+      asked: [WIDE],
+      removed: { topics: ended, unlessAsked: [KEPT] },
+      left: { topics: [], unfollowed: ended },
+    },
+    {
+      what: "ends both where it names both",
+      asked: [KEPT, WIDE],
+      removed: { topics: ended },
+      left: { topics: [], unfollowed: ended },
+    },
+  ])("$what", ({ asked, removed, left }) => {
+    const changes: readonly FollowPayload[] = [
+      { operation: "change", added: { topics: ended }, removed: {} },
+      { operation: "change", added: { asked }, removed: {} },
+      { operation: "change", added: { unfollowed: ended }, removed },
+    ];
+    const records = changes.map((change) => ({
+      raw: "",
+      record: hostRecord(BINDING, "follow-change", change, 1),
+    }));
+    expect(savedFollows({ records }).state).toEqual(left);
+  });
+});
 
 describe("what a session follows when its plugin runs again after envoy-agent", () => {
   test("a topic that the agent left there stays left, and one that it followed there stays", async () => {

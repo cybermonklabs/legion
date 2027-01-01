@@ -14,6 +14,23 @@ export function endedTopics(
   );
 }
 
+export interface Leaves {
+  at(topic: string): number | undefined;
+  goesAlong(topic: string): boolean;
+}
+
+export const NO_LEAVES: Leaves = { at: () => undefined, goesAlong: () => false };
+
+export function keptByName(
+  asked: Iterable<string>,
+  goesAlong: Leaves["goesAlong"]
+): (topic: string) => boolean {
+  const names = new Set(asked);
+  return (topic) =>
+    goesAlong(topic) &&
+    topicForms(normalizeSubscriptionTopic(topic)).some((form) => names.has(form));
+}
+
 export function noLongerFollowed(
   topics: readonly string[],
   isFollowed: (topic: string) => boolean
