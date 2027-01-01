@@ -5,8 +5,8 @@
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -100,7 +100,7 @@
- 	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
+@@ -101,7 +101,7 @@
+ 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
  	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
  	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
 -	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)

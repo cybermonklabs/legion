@@ -505,11 +505,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   At start, the listener applies `ENVOY_SESSION_MAX_AGE` to an existing bucket's `MaxAge`; unset, the listener leaves an existing bucket as it is.
   That age bounds how long a record survives, not how long a session is alive: liveness is computed from each record's `UpdatedAt` (see “Session state”), never from the presence of a key
 - JetStream KV bucket `envoy_listener` with a 20m `MaxAge` for what a machine's listeners share: the delivery lease, its clean-hand-back and standby marks and the delivery ledger
-- JetStream KV bucket `envoy_last_seen` lets shared listeners on any machine read a lapsed session's `last_seen`.
-  Its `MaxAge` must cover that record's window, the session TTL and its last-seen retention (2h, never less than the TTL) past the last registration, plus the interest reaper's 15m: 4h15m at the default 2h TTL.
-  The hub's deploy makes it; no listener makes it or changes its age, and a listener that opens a bucket keeping its records for less logs a WARN and goes on with it.
-  A shared listener retries opening it on its main connection without holding back the lease or, after the first try (at most 6 s), readiness.
-  Edge listeners and shared listeners that have not opened it keep last-seen times in their own processes, so until the bucket exists two pods can answer one session's `last_seen` differently.
+- A lapsed session's `last_seen` comes from its known-session record (`last_seen` in `envoy_known_sessions`) for the session TTL and its last-seen retention (2h, never less than the TTL) past the last registration, 4h at the defaults (`session.SessionRegistry.LastSeenEntry`).
+  Every listener pod holds the same records, so every pod answers alike, and the record's projects decide which callers may see that time.
 - JetStream KV bucket `legion_agents`, no TTL and never deleted, for the Legion agent registry: one entry per Legion session the daemon ran, under `session.<id>`, the same entry under `role.<role_token>.<id>`, and, for an agent of an issue, under `issue.<ISSUE>.<id>`; a project controller's entry names no issue and has no issue key (`project.*` is the daemon's own and no listener read reaches it)
 - Each listener serves `envoy_interests` and `envoy_sessions` from an in-memory copy its watcher keeps (`internal/kvwatch`), and the role claims of `envoy_roles` too.
   The role claim watcher also reads its bucket in full on a schedule (`kvwatch.WithScheduledRead`, `roleClaimRepairInterval` in `internal/store/role_claim_repair.go`), so a claim the copy lost is put back and one the bucket no longer holds is taken out.
@@ -1219,16 +1216,14 @@ the same `503` where a store does not answer: its known-session record decides n
 relay subject is not probed, and no copy that an earlier attempt stored under the request's key
 answers it (`soughtSession`). Otherwise the `404` is only a target with no entry within the gone
 horizon and no known-session record. It reports that target's `state` as `gone`, and its
-`last_seen` while the registry can still name it (the session TTL and its last-seen retention past
-the last registration, 4 hours at the defaults: the time its `seen.` record in `envoy_last_seen`
-gives, or this listener's own on a listener that has not opened that bucket), and only where the
-private-project rule shows the caller the registration that time is of. The entry of that
-registration that the registry still holds decides, and a session it holds no entry of, one that
-lapsed before this listener started say, counts as one the rule may hide
-(`session.SessionRegistry.LastSeenEntry`); otherwise the answer leaves `last_seen` out. It leaves
-`last_seen` out too where neither an entry nor a record places the target and the private rule may
-hide a session from the caller. So a caller never reads a refusal as the end of a session that is
-merely quiet.
+`last_seen` while the registry can still name it: the entry this listener's cache holds until it
+expires, then the `last_seen` of the session's known-session record, for the session TTL and its
+last-seen retention past the last registration, 4 hours at the defaults, which every pod answers
+alike. It does so only where the private-project rule shows the caller the registration that time
+is of, by the entry's projects or the record's (`session.SessionRegistry.LastSeenEntry`);
+otherwise the answer leaves `last_seen` out. It leaves `last_seen` out too where neither an entry
+nor a record places the target and the private rule may hide a session from the caller. So a
+caller never reads a refusal as the end of a session that is merely quiet.
 A listener with no known-session store, or whose grant does not open its bucket yet, holds no
 records, so a target with no entry within the gone horizon gets the `404` there. While the copy of an
 opened bucket cannot be served (its first read not complete, or past its stale bound), nobody knows

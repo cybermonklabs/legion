@@ -77,7 +77,7 @@ func TestEveryListenerStateKeyIsAKeyNATSTakes(t *testing.T) {
 	})
 }
 
-func TestEveryLastSeenKeyIsAKeyNATSTakes(t *testing.T) {
+func TestEverySessionKeyTokenIsAKeyNATSTakes(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
@@ -85,29 +85,28 @@ func TestEveryLastSeenKeyIsAKeyNATSTakes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	const bucket = "last_seen_keys"
+	const bucket = "session_key_tokens"
 	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bucket, Storage: natsgo.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create the bucket %s: %v", bucket, err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 
+	ledger := bus.ListenerLedgerPrefix(bus.ListenerDurable("example-host")) + strings.Repeat("0", 32) + "."
 	longest := strings.Repeat("a", 128)
-	for _, row := range []struct{ name, sessionID, key string }{
-		{"a plain id", "ses_plain-1", "seen.ses_plain-1"},
-		{"the longest plain id", longest, "seen." + longest},
-		{"an id with a dot", "ses.dotted", "seen.=dc7e22ad3c69999f87519c5651a21fd4"},
-		{"an id with a colon", "ses:colon", "seen.=358b095cc04e04912c541babb37304f8"},
-		{"an id past the longest plain id", "ses_" + strings.Repeat("a", 125), "seen.=1feac611f1fa122366a2a2c3de568eb9"},
+	for _, row := range []struct{ name, sessionID, token string }{
+		{"a plain id", "ses_plain-1", "ses_plain-1"},
+		{"the longest plain id", longest, longest},
+		{"an id with a dot", "ses.dotted", "=dc7e22ad3c69999f87519c5651a21fd4"},
+		{"an id with a colon", "ses:colon", "=358b095cc04e04912c541babb37304f8"},
+		{"an id past the longest plain id", "ses_" + strings.Repeat("a", 125), "=1feac611f1fa122366a2a2c3de568eb9"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			key := bus.LastSeenKey(row.sessionID)
-			if key != row.key {
-				t.Fatalf("LastSeenKey(%q) = %q, want %q", row.sessionID, key, row.key)
+			token := bus.SessionKeyToken(row.sessionID)
+			if token != row.token {
+				t.Fatalf("SessionKeyToken(%q) = %q, want %q", row.sessionID, token, row.token)
 			}
-			if token := bus.SessionKeyToken(row.sessionID); key != bus.LastSeenPrefix+token {
-				t.Fatalf("LastSeenKey(%q) = %q, want LastSeenPrefix and SessionKeyToken's %q", row.sessionID, key, token)
-			}
+			key := ledger + token
 			value := "value of " + row.sessionID
 			if _, err := kv.Put(key, []byte(value)); err != nil {
 				t.Fatalf("put the key %q of %q: %v", key, row.sessionID, err)

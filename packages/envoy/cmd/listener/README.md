@@ -70,7 +70,7 @@ The `<durable>` of every key of this bucket, the lease's, the hand-back and stan
 So `host.example.internal`, whose durable is `listener-host%2Eexample%2Einternal`, holds the lease `lease.listener-host/252Eexample/252Einternal`, and an id with none of the characters the durable escapes keeps the key it has always had.
 The record lives for 20 minutes after its last write.
 Only its subscription evidence, not its age or expiry, permits a successor to receive beside a push binding.
-The bucket holds the lease, the clean-hand-back and standby marks, the delivery ledger and the pods' failed role renewals alone, so no record of it outlives its 20 minutes; the sessions' last-seen records, which must outlive the session's last-seen window, are in a bucket of their own, `envoy_last_seen` ("State the pods share" below).
+The bucket holds the lease, the clean-hand-back and standby marks, the delivery ledger and the pods' failed role renewals alone, so no record of it outlives its 20 minutes; a lapsed session's last-seen time comes from its known-session record ("State the pods share" below).
 The lease record's value is JSON: `holder` (the holding pod's instance), `boot` (random per process start), `acquisition_id` (new at every take), `deliver_subject`, `service_since`, `acquired_at`, `released`, `subscribed`, `former_boots` (below), and `stale_binding`, `unsettled` and `ack_wait_owed` ("Take-over" below);
 a field this build does not know is kept across every rewrite.
 `former_boots` names the boots that held the lease before `holder` (`formerBoots`, `lease_record.go`):
@@ -367,7 +367,7 @@ lease lost: another listener holds it`, `listener lease released: the receive co
 
 On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
-1. the self-health monitor, the background passes over the stores and the `listener_ready` loop stop, and so does the last-seen bucket's open while it still tries the bucket (`stopLastSeen`), and role handovers started by requests are cancelled and accept no new work;
+1. the self-health monitor, the background passes over the stores and the `listener_ready` loop stop, and role handovers started by requests are cancelled and accept no new work;
 
 2. receiving stops, inside a 10 s budget the HTTP stop shares:
    the holder-only loops are told to stop, and the listener waits, unless it has lost the lease, up to 125 ms (`handBackProbesWait`) for a paused session relay to confirm a message that its session has answered (`settleAnsweredProbes`).
@@ -451,7 +451,7 @@ Each kind of refusal backs off on a wait of its own, so a refusal of one kind th
   A server answers some requests from its cluster's state and not from the request, even where the answer reads like a refused setting:
   no member can place the copies `ENVOY_NATS_REPLICAS` asks for (`no suitable peers for placement`, JetStream error code 10005; `replicas > 1 not supported in non-clustered mode`, 10074), JetStream is temporarily unavailable (the meta group has no leader, `JetStream system temporarily unavailable`, 10008; `insufficient resources`, 10023), or the member asked leads no longer (10009).
   A NATS rolling restart and a cluster that is still forming answer so, and the same start succeeds once the members are back, with no setting changed; the start reads the code, never the text (`bus.ClusterStateAnswer`).
-  The start's opens of the stream (the NATS connect, `connectListener`), the spent-proof bucket (`openSpentProofBucket`), the store buckets (`openStartStore`), the listener state bucket (`openDeliveryLease`), the last-seen bucket (`startLastSeenBucket`) and, with `ENVOY_CI_LANE=on`, the CI events stream's read or create (`openCIEventsStream`) each log `start refused by the NATS cluster's state; retrying` at every such try, with what was refused (`stream`, `bucket` or `buckets`), the `setting` it asked (`ENVOY_NATS_REPLICAS=<n>`), the answer's `code`, the server's text in `error` and `retry_in`, and try again after a wait that starts at 1 s and doubles up to 30 s (`refusedBackoff`).
+  The start's opens of the stream (the NATS connect, `connectListener`), the spent-proof bucket (`openSpentProofBucket`), the store buckets (`openStartStore`), the listener state bucket (`openDeliveryLease`) and, with `ENVOY_CI_LANE=on`, the CI events stream's read or create (`openCIEventsStream`) each log `start refused by the NATS cluster's state; retrying` at every such try, with what was refused (`stream`, `bucket` or `buckets`), the `setting` it asked (`ENVOY_NATS_REPLICAS=<n>`), the answer's `code`, the server's text in `error` and `retry_in`, and try again after a wait that starts at 1 s and doubles up to 30 s (`refusedBackoff`).
   The CI events stream's copies are its topology row's, which no setting chooses, so its line names them as `declared_replicas` in place of the `setting`; the topology package returns the hub's answer, and the start reads the same codes from it (`ciLaneClusterState`).
   The reads of the notification stream's server time (`serverTimeStep`) and, with `ENVOY_GITHUB_CI_COPIES=on`, the CI copies stream's identity (`openCICopyEpoch`) use the same rule, naming the stream but no replica setting because they ask for no copies.
   The line is an ERROR from the first try, except for 10008 and 10023, what a routine JetStream leader change answers until its election ends: those are a WARN until the step's first of them came 30 s before, and an ERROR at each try after (`clusterUnavailableWarnFor`).
@@ -482,7 +482,7 @@ Each kind of refusal backs off on a wait of its own, so a refusal of one kind th
 ### A NATS that does not answer keeps the pod up, and the start waits for it
 
   A dial no server answers, a server that ends the handshake because the connect's CONNECT came after its `auth_timeout` (`nats: Authentication Timeout`), a request no server answers, an edge listener's read of the stream that drew no answer, a connection that closed under a step (the stream's ensure finding it closed as it reads the server's version among them), a request sent while nats.go reconnects the connection (`bus: NATS is reconnecting`, `bus.ErrReconnecting`), and a step the start's hang guard ends (36 s for one open of the stream or of a bucket, `bus.EnsureKeyValue`) are tried again every 2 s (`startRetry`, `natsConnectionError`) with a WARN, for as long as NATS takes:
-  `NATS connect failed; retrying`, `<store> open failed; retrying`, `spent-proof bucket open failed; retrying`, `listener state bucket open failed; retrying`, `last-seen bucket open failed; retrying`, `notification stream read failed; retrying`, `CI copies stream read failed; retrying`, `CI events stream read or create failed; retrying`, and, once the ten dials of the session consumers' or role lane's connection found no server, their connection-failed retry lines.
+  `NATS connect failed; retrying`, `<store> open failed; retrying`, `spent-proof bucket open failed; retrying`, `listener state bucket open failed; retrying`, `notification stream read failed; retrying`, `CI copies stream read failed; retrying`, `CI events stream read or create failed; retrying`, and, once the ten dials of the session consumers' or role lane's connection found no server, their connection-failed retry lines.
 
 An answer to the CI copies stream's identity read from a copy that is not the stream's leader (`bus.ErrNotFromLeader`) follows the same WARN and retry rule.
 That answer supplies no epoch; the start waits for the leader's answer.
@@ -495,23 +495,6 @@ ECS replaces an `aws:WebhookListener` task whose health check keeps failing: tha
 The listener state bucket's grant refusal ends nothing either: the pod delivers without a lease, tries the bucket again by this rule, and joins the lease with no restart once a grant lets it open the bucket ("Without the grant: no-lease mode" below).
 With `ENVOY_STREAMS_OPERATOR_MADE=1` a missing listener state bucket is no such refusal: the pod stays up and unready, and tries again on the 1 to 30 s backoff.
 Each try logs `listener state bucket missing, and this process makes no store; retrying until it exists` at ERROR, with an `error` that names the topology Job (`bus.MissingStore`).
-
-The last-seen bucket, `envoy_last_seen` ("State the pods share" below), ends nothing and holds nothing back either.
-Its open starts once the session registry is open, on the main client's connection, in a loop of its own that neither the lease's open nor the lease's join waits on (`startLastSeenBucket`).
-The start waits only for the loop's first try to end, whatever it came to, before `/v1` opens, and that try ends within 6 s (`lastSeenOpenBound`), so a healthy start has the bucket before its first registration.
-Each try that fails is tried again by the rule above:
-
-- a grant that refuses the bucket logs `last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying` at ERROR at each try, with the `bucket`, the `grant` it lacks, the refused `subject`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`refusedBackoff`);
-
-- an answer of the cluster's state logs `start refused by the NATS cluster's state; retrying` as above, with the `bucket`;
-
-- an account at one of its JetStream limits, or a server that fails the request, logs `last-seen bucket refused by the NATS account's limits or the server's state; keeping last-seen in process and retrying` at ERROR at each try, with the `bucket`, the answer's `code`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`refusedBackoff`);
-
-- any other failure, a bucket that does not exist yet and a try that drew no answer within its 6 s included, logs `last-seen bucket open failed; retrying` at WARN, with the `bucket`, `retry_in` 2 s and the `error`.
-
-None of them keeps the pod unready, and none ends it: the pod serves, keeps last-seen times in its own process meanwhile, and opens the bucket with no restart once the bucket exists and the grant, the cluster and the account take the open, logging `last-seen bucket opened: recording each session's last-seen time in it` at INFO.
-A try the shutdown cut logs nothing.
-An edge listener opens no last-seen bucket: its grant holds no call of it (`natsgrant.Edge`), so it logs `last-seen bucket not opened: an edge listener's grant holds no last-seen bucket; keeping last-seen in process` at INFO once and keeps last-seen times in process.
 
 ## Readiness: `/healthz`
 
@@ -638,17 +621,10 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   a pod that delivered without a lease and stood by names the holder it stood by for, and that holder's relays, when its term received beside this pod's binding, read the mark before they restart a session's consumer ("Without the grant: no-lease mode" below).
   A mark nobody reads leaves the bucket with its 20 minute `MaxAge`.
 
-- **Last seen** (`seen.<session token>` in the KV bucket `envoy_last_seen`, `bus.LastSeenBucket` and `bus.LastSeenKey`, the same session token as in the ledger key above):
-  every session registration write records when the session was last seen, only over an earlier time and at the revision of the record it read (`session.SessionRegistry`'s `recordSeen`), so a registration that stalls while a newer one records never moves the time back, and every pod of every machine that has opened the bucket answers a lapsed session's `last_seen` out of that record alone, so two such pods never answer one session differently - a pod that watched the session keeps no answer of its own.
-  The registry reports it for the session TTL and then its last-seen retention (`session.LastSeenMemory`, 2 hours, never less than the TTL) past the last write, 4 hours at the default 2 hour TTL (`session.SessionRegistry.LastSeenWindow`).
-  The bucket must keep each record for that window and the interest reaper's 15 minutes more (`store.InterestReapAllowance`), 4 h 15 min at the default session settings (`lastSeenMaxAge`), so that window, not the bucket, ends the answer on every pod at once.
-  A longer session TTL raises that age: `ENVOY_SESSION_MAX_AGE`, or a session bucket that already keeps its records longer, at 6 h makes it 12 h 15 min (`lastSeenAge`).
-  No listener makes the bucket or changes its age: the hub's deploy makes it, and each try of the listener opens the bucket that exists.
-  A bucket that keeps its keys for less than that age is logged at WARN, `last-seen bucket keeps a record for less than the listener needs, and the listener leaves its age as its maker set it: a lapsed session's last_seen can end before its last-seen window does`, with `max_age` and `needed`, and the pod goes on with it.
-  The records are in a bucket of their own so that their age keeps no lease or ledger record: `envoy_listener` keeps its keys 20 minutes.
-  The bucket is opened on the main client's connection, by a loop of its own that never ends the process ("Start" above), and opened again on each connection the client dials to replace a closed one, so the records and reads follow the client's connection; until it opens, at the start or later, and after a try on such a replacement failed, until a later try opens it, the pod keeps last-seen times in its own process, which a restart forgets.
-  So until the bucket exists, each pod tries the open again and answers from its own process, and two pods can answer one session's `last_seen` differently.
-  With no record in the bucket - it was never written, a bucket with a shorter age removed it, or it could not be read within the request's budget - no pod answers one.
+- **Last seen** (`last_seen` of the session's record in `envoy_known_sessions`):
+  a lapsed session's `last_seen` comes from its known-session record (`session.SessionRegistry.LastSeenEntry`), which every pod of every machine holds alike, so every pod answers one session the same, a pod started after the session lapsed included.
+  The registry reports it for the session TTL and then its last-seen retention (`session.LastSeenMemory`, 2 hours, never less than the TTL) past the last registration, 4 hours at the default 2 hour TTL (`session.SessionRegistry.LastSeenWindow`).
+  The record's projects decide which callers may see that time, and a record the store cannot serve answers none.
 
 - **Role-claim grace** counts from the machine's service start, `service_since` in the lease record:
   the server's time of the write that took the lease when no pod of the machine was serving (no record, an unstamped take, or one last written more than two TTLs before).
@@ -846,16 +822,13 @@ The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/
 That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `standby.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key ("State the pods share" says what the renewal keys hold).
 The listener's other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send (`natsgrant.ListenerState` names the call behind each subject);
 that is a subject's reach.
-The same grants hold the `envoy_last_seen` bucket, every session's last-seen record: the bucket stream's info, create and update, and a write and a read by key of every session's `seen.*` record (`natsgrant.LastSeen`).
-A hub's users gain it only when envoy-infra renders their grant again; a pod whose grant lacks it serves all the same, keeping last-seen in its own process, and opens the bucket once the grant carries it ("Start" above).
 The grant reads each of the listener's other buckets by key too, a direct get on the key's own subject, and on every bucket it refuses a get by revision, a direct get on the stream's bare subject.
-So the listener reads back each write it must stamp, the lease's acquiring write and a session registration in `envoy_sessions`, by key, and counts it as its own only at the revision it wrote;
-another revision there means a newer write landed first, except that a registration's read back that finds an older revision or no record, which a copy behind the stream's leader can answer, reads the key again from the leader, a stream message get the grant holds on `envoy_sessions` (`session.SessionRegistry`'s `recordSeen`).
+So the listener reads back the lease's acquiring write by key, and counts it as its own only at the revision it wrote;
+another revision there means a newer write landed first.
 A grant that allows the bucket and refuses the machine's lease key gives no delivery without a lease: the listener tries the key again and stays not ready.
 A listener whose grant refuses `envoy_listener` does not exit: it logs one ERROR, `listener lease unavailable: the NATS user lacks the grant for KV bucket envoy_listener; delivering without a lease`, and delivers as the machine's one deliverer, receiving from the durable only while no other subscriber holds it push-bound and waiting for as long as one does.
 `/healthz` says so in `lease`: `"lease":"unavailable: missing NATS grant for KV bucket envoy_listener"`.
 The shared state above falls back to the pod's own: the ledger is in process, the role-claim grace counts from the pod's own start, and the role grant guard reads only the failed renewals the pod itself recorded.
-Last-seen is the last-seen bucket's, which a pod without the lease opens all the same when its grant carries it, and keeps in process when it does not.
 Run one pod per machine id in this mode: it has no fencing against a second deliverer after a reconnect in place.
 The rule holds while any pod of the machine id runs with a grant that lacks `envoy_listener`: no second pod of the machine id may hold the lease meanwhile.
 One case the listener cannot cover breaks it, a pod whose grant lacks the bucket that first opens it after another pod of its machine id took the lease and received beside its binding:
@@ -874,7 +847,6 @@ The pod tries the bucket again on the lease's own connection by the start rule (
 A grant applied after the pod started is so taken within one wait, with no restart, and the pod joins the lease:
 
 - The shared state follows: the keeper keeps the bucket, the role-claim grace counts from the lease's `service_since`, and the ledger is the machine's shared one.
-  Last-seen does not follow the join: it is recorded in the last-seen bucket from the moment that bucket opens, which its own loop does, before the join, after it or at the start ("Start" above).
   A pair the pod delivered or attempted before the join is still answered from its own ledger for as long as that record stops a delivery, since the shared ledger holds nothing of it (`dedupe.Joining`).
   Another pod that meets a repeat of such a message forwards it again with no pair in the shared ledger, and the stream stores that forward once: every forward to a session carries one `Nats-Msg-Id` however often it is sent (`bus.ForwardMsgID`), which the stream keeps for its 72 h duplicate window, so the session is handed the message once.
 
@@ -905,12 +877,11 @@ A grant applied after the pod started is so taken within one wait, with no resta
   A try the stop cut, in that wait or in its open of the bucket, logs nothing of its own from the stop on, so a pod stopped while it still tries the bucket logs none of `listener state bucket refused by the NATS grant; delivering without a lease and retrying` at ERROR, `start refused by the NATS cluster's state; retrying` (`clusterStateLine`) and `listener state bucket open failed; retrying` at WARN for a retry it will not make.
   A shutdown that comes as the lease joins ends the term the pod received on without a lease, its subscription drained and what it holds NAKed, rather than handing that term to the lease (`durableReceiver.receive`); one that comes once the lease has taken the term over ends it as the holder's term, with the hand-back a holder's stop makes (`durableReceiver.run`).
 
-Deploy prerequisite: render and apply the NATS grant carrying `envoy_listener` and `envoy_last_seen` (for a `gcp:NatsHub`, its users, which gain `envoy_last_seen` only when envoy-infra renders their grant again;
+Deploy prerequisite: render and apply the NATS grant carrying `envoy_listener` (for a `gcp:NatsHub`, its users;
 for a host, its NATS authorization) before running a second pod of a machine id.
 
 An edge listener (`ENVOY_EDGE_PROJECTS` set) always runs in this mode.
 Its grant (`natsgrant.Edge`) holds no call of `envoy_listener`, so it opens no lease connection, logs one INFO, `delivery lease not opened: an edge listener's grant holds no listener state bucket; delivering without a lease`, and never tries the bucket again (`main.go`).
-It holds no call of `envoy_last_seen` either, so it opens no last-seen bucket, logs one INFO, `last-seen bucket not opened: an edge listener's grant holds no last-seen bucket; keeping last-seen in process`, and keeps last-seen times in process.
 `/healthz` says `"lease":"unavailable: missing NATS grant for KV bucket envoy_listener"` as above.
 Run one edge pod per machine id, since a second one has no lease to stand by under:
 a second edge pod for one machine id, a rolling update's surge pod included, can deliver a message twice.

@@ -99,7 +99,6 @@ func stores() []store {
 	bucket(bus.RoleOutcomesBucket, StoreAccount, noCalls)
 	bucket(native.PresenceBucket, PresenceAccount, noCalls)
 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
-	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
 	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
@@ -552,7 +551,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
 }
 
 func placements(step Step, storeAccounts []string) []Placement {

@@ -91,22 +91,10 @@ const (
 	// (ListenerStandbyPrefix), its delivery ledger (ListenerLedgerPrefix, internal/dedupe) and the
 	// failed renewals of role claims each pod recorded (ListenerRenewalFailurePrefix), which every
 	// pod of the machine reads. The listener keeps its keys 20 minutes past their last write
-	// (topology.ListenerStateMaxAge). Like LastSeenBucket it is in no ListenerBuckets list: its
-	// grant is narrower than KVWrite (natsgrant.ListenerState). The topology table owns its name
-	// and declares the same retention policy.
+	// (topology.ListenerStateMaxAge). It is in no ListenerBuckets list: its grant is narrower
+	// than KVWrite (natsgrant.ListenerState). The topology table owns its name and declares the
+	// same retention policy.
 	ListenerStateBucket = topology.ListenerStateBucket
-	// LastSeenBucket holds every session's last-seen record (LastSeenPrefix, internal/session),
-	// the answer every listener pod that has opened it gives for a lapsed session's last_seen (an
-	// edge listener, and a pod that has not opened it yet, answer from their own process). It
-	// is a bucket of its own because its records must outlive the session's last-seen window, 4
-	// hours at the default session settings, and the lease records beside them must not: a record
-	// must stay for that window and the interest reaper's allowance (cmd/listener's lastSeenAge),
-	// and ListenerStateBucket's for 20 minutes. No listener makes the bucket or changes its age:
-	// the listener only opens it, keeps last-seen times in its own process until the bucket is
-	// there, and logs a WARN when the bucket keeps a record for less than lastSeenAge. Like
-	// ListenerStateBucket it is in no ListenerBuckets list: its grant is narrower than KVWrite
-	// (natsgrant.LastSeen), and the keeper keeps it only once the listener has opened it.
-	LastSeenBucket = "envoy_last_seen"
 	// RefusalsBucket holds refusal history by machine. It is outside ListenerBuckets because
 	// its grant permits only the machine's own record subjects.
 	RefusalsBucket = "envoy_refusals"
@@ -225,20 +213,6 @@ func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool)
 	return config, true
 }
 
-// LastSeenPrefix begins each session's last-seen record in LastSeenBucket. The listener's grant
-// (natsgrant.LastSeen) allows a read and a write of these keys for every session, whichever
-// machine registered it: a role claim (RoleClaimBucket, one bucket for the whole fleet) names its
-// holder session and no machine, so GET /v1/roles/<role> on any listener answers a lapsed
-// holder's last_seen out of that session's record whichever machine the holder registered
-// through. A key scoped to the writing machine would leave every such read with no record to find.
-const LastSeenPrefix = "seen."
-
-// LastSeenKey is sessionID's last-seen record's key in LastSeenBucket: LastSeenPrefix and the
-// session's token (SessionKeyToken).
-func LastSeenKey(sessionID string) string {
-	return LastSeenPrefix + SessionKeyToken(sessionID)
-}
-
 // ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
 // key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
 // other machine's lease key. The machine's token in it is its durable's name in the bucket's
@@ -330,11 +304,10 @@ func listenerStateToken(durable string) string {
 var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // SessionKeyToken is the session's token in a delivery ledger key of ListenerStateBucket
-// (ListenerLedgerPrefix, internal/dedupe) and in a last-seen key of LastSeenBucket (LastSeenKey):
-// the id itself when plainSessionID holds, so an operator reading the bucket sees whose record it
-// is, else "=" and id.Keyed of the id, since an id can hold a character a KV key refuses (a dot
-// splits a token, `:` leaves nats.go's key alphabet) or run past the key bound. A plain id holds
-// no "=", so the two forms never meet.
+// (ListenerLedgerPrefix, internal/dedupe): the id itself when plainSessionID holds, so an
+// operator reading the bucket sees whose record it is, else "=" and id.Keyed of the id, since an
+// id can hold a character a KV key refuses (a dot splits a token, `:` leaves nats.go's key
+// alphabet) or run past the key bound. A plain id holds no "=", so the two forms never meet.
 func SessionKeyToken(sessionID string) string {
 	if plainSessionID.MatchString(sessionID) {
 		return sessionID

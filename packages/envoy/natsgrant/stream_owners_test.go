@@ -110,7 +110,7 @@ func TestNoUserButAStreamsOwnerCanRepublishOntoTheCILane(t *testing.T) {
 	const (
 		dest         = contracts.CITopicPrefix + "workflow_job.>"
 		interests    = "KV_" + bus.InterestBucket
-		lastSeen     = "KV_" + bus.LastSeenBucket
+		refusals     = "KV_" + bus.RefusalsBucket
 		interestKeys = "$KV." + bus.InterestBucket + "."
 	)
 	type user struct {
@@ -118,7 +118,7 @@ func TestNoUserButAStreamsOwnerCanRepublishOntoTheCILane(t *testing.T) {
 		writes      []string
 	}
 	refused := []user{
-		{"host", "_INBOX", []string{interestKeys + "host", "$KV." + bus.LastSeenBucket + "." + bus.LastSeenPrefix + "host", contracts.AgentTopicPrefix + "host"}},
+		{"host", "_INBOX", []string{interestKeys + "host", "$KV." + bus.RefusalsBucket + "." + bus.RefusalPrefix(bus.ListenerDurable("box-c")) + "digest.host", contracts.AgentTopicPrefix + "host"}},
 		{"edge listener", natsgrant.EdgeInboxPrefix("edge-a"), []string{interestKeys + "edge", contracts.AgentTopicPrefix + "edge"}},
 		{"daemon", "_INBOX", nil},
 		{"jsread", natsgrant.JSReadInbox, nil},
@@ -153,11 +153,11 @@ func TestNoUserButAStreamsOwnerCanRepublishOntoTheCILane(t *testing.T) {
 		subject string
 		body    []byte
 	}
-	lastSeenConfig := natsgo.StreamConfig{Name: lastSeen, Subjects: []string{"$KV." + bus.LastSeenBucket + ".>"}, Storage: natsgo.MemoryStorage}
+	refusalsConfig := natsgo.StreamConfig{Name: refusals, Subjects: []string{"$KV." + bus.RefusalsBucket + ".>"}, Storage: natsgo.MemoryStorage}
 	attempts := []attempt{
 		{"$JS.API.STREAM.UPDATE." + bus.Stream, republishing(notifications, contracts.AgentTopicPrefix+">")},
 		{"$JS.API.STREAM.UPDATE." + interests, republishing(interestInfo.Config, interestKeys+">")},
-		{"$JS.API.STREAM.CREATE." + lastSeen, republishing(lastSeenConfig, "$KV."+bus.LastSeenBucket+".>")},
+		{"$JS.API.STREAM.CREATE." + refusals, republishing(refusalsConfig, "$KV."+bus.RefusalsBucket+".>")},
 	}
 
 	for _, u := range refused {

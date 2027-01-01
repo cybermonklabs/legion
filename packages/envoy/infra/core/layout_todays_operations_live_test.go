@@ -562,7 +562,7 @@ var listenerExports = []struct{ account, stream string }{
 	{natslayout.RoleSuccessionAccount, kvStream(bus.RoleSuccessionBucket)},
 	{natslayout.PresenceAccount, kvStream(native.PresenceBucket)},
 	{natslayout.RedeliveryAccount, kvStream(bus.WebhookRedeliveryBucket)},
-	{natslayout.StoreAccount, kvStream(bus.LastSeenBucket)},
+	{natslayout.StoreAccount, kvStream(bus.ListenerStateBucket)},
 }
 
 func (d *todayRig) listenerExport(t *testing.T, member *rigStatic, machine, account, stream string) {
