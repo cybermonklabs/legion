@@ -1,9 +1,24 @@
 import { expect, test } from "bun:test"
-import { existsSync } from "node:fs"
-import { appendFile, readFile, rm, unlink, writeFile } from "node:fs/promises"
+import { AsyncLocalStorage } from "node:async_hooks"
+import { existsSync, fstatSync, readFileSync, type Stats, statSync } from "node:fs"
+import {
+  appendFile,
+  type FileHandle,
+  open,
+  readFile,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises"
 import { dirname, join } from "node:path"
-import type { HostRecord, RecordView } from "@legion/envoy-client/host/records"
-import { turn } from "@legion/test-fixtures/fake-clock"
+import type {
+  HostRecord,
+  RecordPrefixReference,
+  RecordView,
+} from "@legion/envoy-client/host/records"
+import { settledInRealTime, turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
   createHostFileRecords,
@@ -33,6 +48,14 @@ function store(file: string, steps?: HostFileSteps, of = binding) {
     confirmRows: async () => ({ kind: "absent" }),
     steps,
   })
+}
+
+async function restoredFile(id: string) {
+  const file = join(temp(), "records.jsonl")
+  const staged = `${file}.restore`
+  expect((await store(staged).append(binding, [record(id)])).kind).toBe("committed")
+  await rename(staged, file)
+  return file
 }
 
 test("new absence differs from initialized missing corrupt and unreadable records", async () => {
@@ -241,58 +264,111 @@ test("does not commit an append before exact record prefix confirmation", async 
   expect((await target.read(binding)).kind).toBe("unavailable")
 })
 
-test("two appenders and a killed owner retain committed records", async () => {
-  const file = join(temp(), "records.jsonl")
-  expect((await store(file).append(binding, [record("initial")])).kind).toBe("committed")
+test("two appenders wait on the same newly created lock until its owner dies", async () => {
+  const file = await restoredFile("initial")
+  const initial = await readFile(file, "utf8")
+  const source = JSON.stringify(join(import.meta.dir, "host-file-records.ts"))
+  const ready = Promise.withResolvers<unknown>()
   const owner = Bun.spawn(
     [
       process.execPath,
       "-e",
       `
-    import { dlopen, FFIType } from "bun:ffi";
-    import { open } from "node:fs/promises";
-    const file = await open(${JSON.stringify(file + ".lock")}, "r+");
-    const libc = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {flock:{args:[FFIType.i32,FFIType.i32],returns:FFIType.i32}});
-    if(libc.symbols.flock(file.fd, 2 | 4)!==0) process.exit(7);
-    console.log("locked");
-    await new Promise(() => {});
+    import { withHostFileLock } from ${source};
+    await withHostFileLock(${JSON.stringify(file)}, async (lock) => {
+      const { dev, ino } = await lock.stat();
+      process.send(dev + ":" + ino);
+      await Bun.stdin.text();
+    });
   `,
     ],
-    { stdout: "pipe", stderr: "pipe" },
+    { stdin: "pipe", stdout: "ignore", stderr: "pipe", ipc: (message) => ready.resolve(message) },
   )
-  const reader = owner.stdout.getReader()
+  const children: Pick<typeof owner, "exitCode" | "signalCode" | "kill" | "exited">[] = []
+  const ownerErrors = new Response(owner.stderr).text()
   try {
-    expect(new TextDecoder().decode((await reader.read()).value)).toContain("locked")
-    const children = ["a", "b"].map((prefix) =>
-      Bun.spawn(
+    const ownerNode = await settledInRealTime(
+      "the owner to acquire the record lock",
+      Promise.race([ready.promise, owner.exited]),
+    )
+    if (typeof ownerNode !== "string")
+      throw new Error((await ownerErrors) || `Lock owner exited: ${ownerNode}`)
+    const firstLock = await stat(`${file}.lock`)
+    expect(ownerNode).toBe(nodeOf(firstLock))
+    expect(firstLock.size).toBe(0)
+    const contenders = ["a", "b"].map((prefix) => {
+      const blocked = Promise.withResolvers<unknown>()
+      const child = Bun.spawn(
         [
           process.execPath,
           "-e",
           `
-      import { createHostFileRecords } from ${JSON.stringify(join(import.meta.dir, "host-file-records.ts"))};
+      import { fstatSync } from "node:fs";
+      import { open } from "node:fs/promises";
+      import { createHostFileRecords } from ${source};
+      const file = ${JSON.stringify(file)};
       const binding=${JSON.stringify(binding)};
-      const target=createHostFileRecords({file:${JSON.stringify(file)},binding,journal:async()=>({kind:"found",value:${JSON.stringify(journal)}}),findRow:async()=>({kind:"absent"}),confirmRows:async()=>({kind:"absent"})});
-      console.log("started");
+      let firstAppendChecks = 0;
+      let firstAppend = true;
+      const probe = await open(file, "r");
+      const handles = Object.getPrototypeOf(probe);
+      await probe.close();
+      const stat = handles.stat;
+      let firstLock;
+      handles.stat = function (...args) {
+        if (firstAppend && firstAppendChecks === 0) firstLock = this;
+        return stat.apply(this, args);
+      };
+      const steps = {
+        run: (work) => work(),
+        check: () => {
+          if (!firstAppend || ++firstAppendChecks !== 3) return;
+          const { dev, ino } = fstatSync(firstLock.fd);
+          process.send({ blockedOn: dev + ":" + ino });
+        },
+        end: async () => {},
+      };
+      const target=createHostFileRecords({file,binding,journal:async()=>({kind:"found",value:${JSON.stringify(journal)}}),findRow:async()=>({kind:"absent"}),confirmRows:async()=>({kind:"absent"}),steps});
       for(let i=0;i<8;i++){
         const answer=await target.append(binding,[{format:1,required:true,...binding,id:${JSON.stringify(prefix)}+i,recordedAt:1,kind:"relay-position",payload:{consumer:${JSON.stringify(prefix)}+i,sequence:1}}]);
         if(answer.kind!=="committed") throw new Error(JSON.stringify(answer));
+        if (firstAppend && firstAppendChecks < 3) process.send("committed before waiting");
+        firstAppend = false;
       }
     `,
         ],
-        { stdout: "pipe", stderr: "pipe" },
+        {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "pipe",
+          ipc: (message) => blocked.resolve(message),
+        },
+      )
+      children.push(child)
+      const finished = Promise.all([child.exited, new Response(child.stderr).text()])
+      return { waiting: Promise.race([blocked.promise, finished]), finished }
+    })
+    expect(
+      await settledInRealTime(
+        "both appenders to reach the lock retry",
+        Promise.all(contenders.map(({ waiting }) => waiting)),
       ),
-    )
-    for (const child of children) {
-      const started = child.stdout.getReader()
-      expect(new TextDecoder().decode((await started.read()).value)).toContain("started")
-      started.releaseLock()
-    }
+    ).toEqual([{ blockedOn: ownerNode }, { blockedOn: ownerNode }])
+    expect(await readFile(file, "utf8")).toBe(initial)
+    expect(owner.exitCode).toBeNull()
     owner.kill("SIGKILL")
-    await owner.exited
-    for (const child of children) {
-      expect(await new Response(child.stderr).text()).toBe("")
-      expect(await child.exited).toBe(0)
-    }
+    await settledInRealTime("the lock owner to exit", owner.exited)
+    expect(owner.signalCode).toBe("SIGKILL")
+    expect(
+      await settledInRealTime(
+        "both appenders to finish after the owner's death",
+        Promise.all(contenders.map(({ finished }) => finished)),
+      ),
+    ).toEqual([
+      [0, ""],
+      [0, ""],
+    ])
+    expect(nodeOf(await stat(`${file}.lock`))).toBe(ownerNode)
     const view = await store(file).read(binding)
     if (view.kind !== "found") throw new Error(JSON.stringify(view))
     expect(view.value.relayPositions.size).toBe(17)
@@ -304,9 +380,11 @@ test("two appenders and a killed owner retain committed records", async () => {
       ].sort(),
     )
   } finally {
-    reader.releaseLock()
-    owner.kill("SIGKILL")
-    await owner.exited
+    const spawned = [owner, ...children]
+    for (const child of spawned) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+    }
+    await Promise.all(spawned.map((child) => child.exited))
   }
 })
 
@@ -471,3 +549,552 @@ test("a step that waits for another process's lock starts no record once the ste
   expect((await appended).kind).toBe("unavailable")
   expect(existsSync(file)).toBe(false)
 })
+
+const SYNC_HELD = Symbol("a sync is held")
+
+const nodeOf = ({ dev, ino }: { readonly dev: number; readonly ino: number }) => `${dev}:${ino}`
+
+async function fileHandles(): Promise<Pick<FileHandle, "sync" | "write">> {
+  const probe = await open(import.meta.path, "r")
+  await probe.close()
+  const handles: object = Object.getPrototypeOf(probe)
+  if (!Object.hasOwn(handles, "sync") || !Object.hasOwn(handles, "write"))
+    throw new Error("FileHandle keeps sync or write off its prototype")
+  return handles as Pick<FileHandle, "sync" | "write">
+}
+
+interface FileHandleObserver {
+  readonly sync: (file: FileHandle, real: () => Promise<void>) => Promise<void>
+  readonly beforeWrite: ((file: FileHandle) => void) | undefined
+}
+
+const fileHandleScope = new AsyncLocalStorage<FileHandleObserver>()
+const fileHandleObservers = new Set<FileHandleObserver>()
+let restoreFileHandles: (() => void) | undefined
+
+function currentFileHandleObserver() {
+  const observer = fileHandleScope.getStore()
+  return observer !== undefined && fileHandleObservers.has(observer) ? observer : undefined
+}
+
+async function observeFileHandles(
+  sync: FileHandleObserver["sync"],
+  beforeWrite?: FileHandleObserver["beforeWrite"],
+) {
+  const handles = await fileHandles()
+  if (restoreFileHandles === undefined) {
+    const realSync = handles.sync
+    const realWrite = handles.write
+    handles.sync = function (this: FileHandle) {
+      const observer = currentFileHandleObserver()
+      const perform = () => realSync.call(this)
+      return observer === undefined ? perform() : observer.sync(this, perform)
+    }
+    handles.write = new Proxy(realWrite, {
+      apply(method, handle: FileHandle, args) {
+        currentFileHandleObserver()?.beforeWrite?.(handle)
+        return Reflect.apply(method, handle, args)
+      },
+    })
+    restoreFileHandles = () => {
+      handles.sync = realSync
+      handles.write = realWrite
+    }
+  }
+  const observer: FileHandleObserver = { sync, beforeWrite }
+  fileHandleObservers.add(observer)
+  return {
+    run: <T>(work: () => T): T => fileHandleScope.run(observer, work),
+    restore() {
+      if (fileHandleObservers.delete(observer) && fileHandleObservers.size === 0) {
+        restoreFileHandles?.()
+        restoreFileHandles = undefined
+      }
+    },
+  }
+}
+
+async function failSyncs(reason: string, fails: (stamp: Stats) => boolean) {
+  let failures = 0
+  const hooks = await observeFileHandles(async (handle, sync) => {
+    if (!fails(fstatSync(handle.fd))) return await sync()
+    failures += 1
+    throw new Error(reason)
+  })
+  return { ...hooks, failures: () => failures }
+}
+
+interface HeldSync {
+  readonly node: string
+  readonly lockSize: number | undefined
+  readonly fileSize: number | undefined
+}
+
+interface WriteObservation {
+  readonly node: string
+  readonly fileSize: number | undefined
+  readonly synced: readonly HeldSync[]
+}
+
+async function holdSyncs(file: string) {
+  const sizeOf = (path: string) => statSync(path, { throwIfNoEntry: false })?.size
+  const gates: (() => void)[] = []
+  const seen: HeldSync[] = []
+  const synced: HeldSync[] = []
+  const writes: WriteObservation[] = []
+  const pending = new Set<Promise<void>>()
+  const started = new Set<Promise<unknown>>()
+  let holding = true
+  let waiter = Promise.withResolvers<typeof SYNC_HELD>()
+  const hooks = await observeFileHandles(
+    (handle, sync) => {
+      const work = (async () => {
+        const held = {
+          node: nodeOf(fstatSync(handle.fd)),
+          lockSize: sizeOf(`${file}.lock`),
+          fileSize: sizeOf(file),
+        }
+        const gate = holding ? Promise.withResolvers<void>() : undefined
+        seen.push(held)
+        if (gate !== undefined) {
+          gates.push(gate.resolve)
+          waiter.resolve(SYNC_HELD)
+          await gate.promise
+        }
+        await sync()
+        synced.push(held)
+      })()
+      pending.add(work)
+      return work.finally(() => {
+        pending.delete(work)
+      })
+    },
+    (handle) => {
+      writes.push({
+        node: nodeOf(fstatSync(handle.fd)),
+        fileSize: sizeOf(file),
+        synced: [...synced],
+      })
+    },
+  )
+  const firstOf = <T>(work: Promise<T>) => {
+    started.add(work)
+    return settledInRealTime(
+      "a file sync or the record operation to finish",
+      Promise.race([work, waiter.promise]),
+    )
+  }
+  return {
+    seen: seen as readonly HeldSync[],
+    writes: writes as readonly WriteObservation[],
+    answered: <T>(work: Promise<T>) =>
+      work.then(() => ({ running: pending.size, synced: [...synced] as readonly HeldSync[] })),
+    running: () => pending.size,
+    synced: () => [...synced],
+    run: hooks.run,
+    firstOf,
+    async releaseAll<T>(work: Promise<T>): Promise<T> {
+      while ((await firstOf(work)) === SYNC_HELD) {
+        const release = gates.shift()
+        if (gates.length === 0) waiter = Promise.withResolvers()
+        release?.()
+      }
+      return await work
+    },
+    async restore() {
+      holding = false
+      for (const go of gates.splice(0)) go()
+      try {
+        await settledInRealTime("the record operations to finish", Promise.allSettled(started))
+        while (pending.size !== 0) {
+          await settledInRealTime("the released file syncs to finish", Promise.allSettled(pending))
+        }
+      } finally {
+        hooks.restore()
+      }
+    },
+  }
+}
+
+function keeperStore(file: string, asked?: (prefix: RecordPrefixReference) => Promise<void>) {
+  const confirmed: number[] = []
+  const target = createHostFileRecords({
+    file,
+    binding,
+    journal: async () => ({ kind: "found", value: journal }),
+    findRow: async () => ({ kind: "absent" }),
+    confirmRows: async () => ({ kind: "absent" }),
+    async confirmRecords(prefix) {
+      confirmed.push(prefix.endByteExclusive)
+      await asked?.(prefix)
+      return {
+        kind: "found",
+        value: {
+          binding,
+          journal,
+          frontier: {
+            kind: "bytes",
+            fileId: file,
+            startByte: 0,
+            endByteExclusive: prefix.endByteExclusive,
+            digest: prefix.digest,
+          },
+          fence: { kind: "keeper", generation: "2", owner: "owner" },
+          recordsThrough: prefix,
+        },
+      }
+    },
+  })
+  return { target, confirmed }
+}
+
+const MARKED = "initialized\n".length
+
+async function expectMarkSyncedBeforeAnswer(
+  atAnswer: Promise<{ readonly running: number; readonly synced: readonly HeldSync[] }>,
+  lock: string,
+) {
+  const { running, synced } = await atAnswer
+  expect(running).toBe(0)
+  expect(synced.filter(({ node }) => node === lock).map(({ lockSize }) => lockSize)).toContain(
+    MARKED,
+  )
+  return synced
+}
+
+function expectSyncsBeforeMark(
+  writes: readonly WriteObservation[],
+  {
+    records,
+    directory,
+    lock,
+  }: { readonly records: string; readonly directory: string; readonly lock: string },
+) {
+  expect(
+    writes
+      .filter(({ node }) => node === lock)
+      .map(({ fileSize, synced }) => ({
+        records:
+          fileSize !== undefined &&
+          fileSize > 0 &&
+          synced.some((sync) => sync.node === records && sync.fileSize === fileSize),
+        directory: synced.some(
+          (sync) => sync.node === directory && sync.fileSize !== undefined && sync.lockSize === 0,
+        ),
+      })),
+  ).toEqual([{ records: true, directory: true }])
+}
+
+test("the file handle seam sees only the syncs run inside its own scope", async () => {
+  const syncs = await holdSyncs(join(temp(), "records.jsonl"))
+  let unrelatedSyncs = 0
+  const unrelated = await open(join(temp(), "unrelated"), "w")
+  try {
+    const unrelatedObserver = await observeFileHandles(async () => {
+      unrelatedSyncs += 1
+    })
+    try {
+      expect(await syncs.firstOf(unrelated.sync().then(() => "synced"))).toBe("synced")
+      expect(unrelatedSyncs).toBe(0)
+      expect(
+        await syncs.firstOf(unrelatedObserver.run(() => unrelated.sync()).then(() => "synced")),
+      ).toBe("synced")
+      expect(unrelatedSyncs).toBe(1)
+      expect(syncs.seen).toEqual([])
+    } finally {
+      unrelatedObserver.restore()
+    }
+  } finally {
+    await unrelated.close()
+    await syncs.restore()
+  }
+})
+
+test("opening an empty store and taking its journal lock do not wait for syncs, and appends sync before confirmation", async () => {
+  const file = join(temp(), "home", "records.jsonl")
+  const atConfirmation: { readonly running: number; readonly covered: boolean }[] = []
+  const syncs = await holdSyncs(file)
+  const { target, confirmed } = keeperStore(file, async (prefix) => {
+    const running = syncs.running()
+    const done = syncs.synced()
+    const records = nodeOf(await stat(file))
+    atConfirmation.push({
+      running,
+      covered: done.some(
+        ({ node, fileSize }) => node === records && fileSize === prefix.endByteExclusive,
+      ),
+    })
+  })
+  try {
+    expect(await syncs.firstOf(syncs.run(() => target.read(binding)))).toEqual({ kind: "absent" })
+    expect(
+      await syncs.firstOf(
+        syncs.run(() => withHostFileLock(`${file}.journal`, async () => "taken")),
+      ),
+    ).toBe("taken")
+    expect((await stat(`${file}.lock`)).size).toBe(0)
+    const journalLock = await stat(`${file}.journal.lock`)
+    expect(journalLock.size).toBe(0)
+    expect(syncs.seen).toEqual([])
+    for (const id of ["first", "second"]) {
+      const before = confirmed.length
+      const appended = syncs.run(() => target.append(binding, [record(id)]))
+      const atAnswer = syncs.answered(appended)
+      const answer = await syncs.releaseAll(appended)
+      const { size } = await stat(file)
+      expect(answer).toMatchObject({
+        kind: "committed",
+        receipt: { fence: { kind: "keeper" }, recordsThrough: { endByteExclusive: size } },
+      })
+      expect(confirmed.slice(before)).toEqual([size])
+      expect(await readFile(file, "utf8")).toContain(`${JSON.stringify(record(id))}\n`)
+      const records = nodeOf(await stat(file))
+      const lock = nodeOf(await stat(`${file}.lock`))
+      const synced = await expectMarkSyncedBeforeAnswer(atAnswer, lock)
+      expect(
+        synced.filter(({ node }) => node === records).map(({ fileSize }) => fileSize),
+      ).toContain(size)
+    }
+    const records = nodeOf(await stat(file))
+    const lock = nodeOf(await stat(`${file}.lock`))
+    const directory = nodeOf(await stat(dirname(file)))
+    expectSyncsBeforeMark(syncs.writes, { records, directory, lock })
+    expect(
+      syncs.seen.filter(
+        ({ node, lockSize, fileSize }) =>
+          node === nodeOf(journalLock) ||
+          (node === lock && lockSize === 0) ||
+          (node === directory && fileSize === undefined),
+      ),
+    ).toEqual([])
+    expect(atConfirmation).toEqual([
+      { running: 0, covered: true },
+      { running: 0, covered: true },
+    ])
+  } finally {
+    await syncs.restore()
+  }
+})
+
+test("opening a missing or blank-line store and taking its journal lock issue no lock or directory syncs", async () => {
+  const file = join(temp(), "records.jsonl")
+  const missing = join(temp(), "home", "records.jsonl")
+  await writeFile(file, "\n")
+  const source = JSON.stringify(join(import.meta.dir, "host-file-records.ts"))
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `
+      import { fstatSync, writeSync } from "node:fs";
+      import { open } from "node:fs/promises";
+      import { createHostFileRecords, withHostFileLock } from ${source};
+      const { file, missing, binding, journal } = ${JSON.stringify({ file, missing, binding, journal })};
+      const probe = await open(file, "r");
+      const records = fstatSync(probe.fd);
+      const handles = Object.getPrototypeOf(probe);
+      await probe.close();
+      const unexpected = [];
+      let recordSyncs = 0;
+      for (const method of ["sync", "datasync"]) {
+        const perform = handles[method];
+        handles[method] = function () {
+          if (this.fd >= 0) {
+            const stamp = fstatSync(this.fd);
+            if (stamp.dev === records.dev && stamp.ino === records.ino) {
+              recordSyncs += 1;
+              return perform.call(this);
+            }
+            unexpected.push(stamp.isDirectory() ? "directory" : "file");
+          } else {
+            unexpected.push("closed file");
+          }
+          return Promise.resolve();
+        };
+      }
+      const outcomes = [];
+      process.once("exit", () => writeSync(1, JSON.stringify({ outcomes, unexpected, recordSyncs })));
+      for (const path of [missing, file]) {
+        const target = createHostFileRecords({
+          file: path, binding, journal: async () => ({kind:"found",value:journal}),
+          findRow: async () => ({kind:"absent"}), confirmRows: async () => ({kind:"absent"}),
+        });
+        outcomes.push(await target.read(binding));
+        outcomes.push(await withHostFileLock(path + ".journal", async () => "taken"));
+      }
+      `,
+    ],
+    { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+  )
+  try {
+    const [code, output, errors] = await settledInRealTime(
+      "the startup child to exit and report its syncs",
+      Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]),
+    )
+    expect(errors).toBe("")
+    expect(code).toBe(0)
+    expect(JSON.parse(output)).toEqual({
+      outcomes: [{ kind: "absent" }, "taken", { kind: "absent" }, "taken"],
+      unexpected: [],
+      recordSyncs: 1,
+    })
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+    await child.exited
+  }
+  for (const path of [missing, file]) {
+    expect((await stat(`${path}.lock`)).size).toBe(0)
+    expect((await stat(`${path}.journal.lock`)).size).toBe(0)
+  }
+  expect(await readFile(file, "utf8")).toBe("\n")
+})
+
+test("an append whose sync of its records fails is not committed, its keeper is not asked, and a new store does not read its bytes before they are synced", async () => {
+  const file = join(temp(), "records.jsonl")
+  const { target, confirmed } = keeperStore(file)
+  expect((await target.append(binding, [record("first")])).kind).toBe("committed")
+  const saved = await stat(file)
+  const before = confirmed.length
+  const hooks = await failSyncs(
+    "injected append sync failure",
+    (stamp) => nodeOf(stamp) === nodeOf(saved) && stamp.size !== saved.size,
+  )
+  try {
+    const answer = await hooks.run(() => target.append(binding, [record("second")]))
+    expect({ failures: hooks.failures(), answer, confirmed: confirmed.slice(before) }).toEqual({
+      failures: 1,
+      answer: { kind: "unavailable", reason: "injected append sync failure" },
+      confirmed: [],
+    })
+  } finally {
+    hooks.restore()
+  }
+  expect(await readFile(file, "utf8")).toContain(`${JSON.stringify(record("second"))}\n`)
+  const reader = keeperStore(file)
+  const reading = await failSyncs(
+    "injected read sync failure",
+    (stamp) => nodeOf(stamp) === nodeOf(saved),
+  )
+  try {
+    const answer = await reading.run(() => reader.target.read(binding))
+    expect({ failures: reading.failures(), answer, confirmed: reader.confirmed }).toEqual({
+      failures: 1,
+      answer: { kind: "unavailable", reason: "injected read sync failure" },
+      confirmed: [],
+    })
+  } finally {
+    reading.restore()
+  }
+})
+
+test.each([
+  ["metadata", (file: string) => file],
+  ["directory", dirname],
+  ["placeholder directory", dirname],
+  ["mark", (file: string) => `${file}.lock`],
+  ["append", (file: string) => file],
+] as const)(
+  "a first append whose sync of its %s fails returns unavailable and skips keeper confirmation",
+  async (failing, pathOf) => {
+    const file = join(temp(), "records.jsonl")
+    const hasPlaceholder = failing === "placeholder directory"
+    if (hasPlaceholder) {
+      const staged = `${file}.restore`
+      await writeFile(staged, "\n")
+      await rename(staged, file)
+    }
+    const { target, confirmed } = keeperStore(file)
+    const first = record("first")
+    const reason = `injected ${failing} sync failure`
+    const hooks = await failSyncs(reason, (stamp) => {
+      const expected = statSync(pathOf(file), { throwIfNoEntry: false })
+      if (expected === undefined || nodeOf(stamp) !== nodeOf(expected)) return false
+      if (failing === "mark") return stamp.size !== 0
+      if (stamp.isDirectory()) return true
+      return (
+        readFileSync(file, "utf8").includes(`${JSON.stringify(first)}\n`) === (failing === "append")
+      )
+    })
+    try {
+      const answer = await hooks.run(() => target.append(binding, [first]))
+      expect({ failures: hooks.failures(), answer, confirmed }).toEqual({
+        failures: 1,
+        answer: { kind: "unavailable", reason },
+        confirmed: [],
+      })
+      if (failing === "metadata" || failing === "directory" || hasPlaceholder) {
+        expect((await stat(`${file}.lock`)).size).toBe(0)
+      }
+    } finally {
+      hooks.restore()
+    }
+  },
+)
+
+test("a record file found without its lock, as a launcher restores it, is marked only after the syncs of its records and its directory end, and is found only once that mark is synced", async () => {
+  const file = await restoredFile("one")
+  const records = nodeOf(await stat(file))
+  const directory = nodeOf(await stat(dirname(file)))
+  const syncs = await holdSyncs(file)
+  try {
+    const reading = syncs.run(() => store(file).read(binding))
+    const atAnswer = syncs.answered(reading)
+    const answer = await syncs.releaseAll(reading)
+    if (answer.kind !== "found") throw new Error(JSON.stringify(answer))
+    expect(answer.value.relayPositions.get("one")).toBe(1)
+    const lock = nodeOf(await stat(`${file}.lock`))
+    expect(await readFile(`${file}.lock`, "utf8")).toBe("initialized\n")
+    expectSyncsBeforeMark(syncs.writes, { records, directory, lock })
+    await expectMarkSyncedBeforeAnswer(atAnswer, lock)
+    expect(syncs.seen.filter(({ node, lockSize }) => node === lock && lockSize === 0)).toEqual([])
+  } finally {
+    await syncs.restore()
+  }
+})
+
+test.each([
+  ["records", (file: string) => file],
+  ["directory", dirname],
+  ["directory before an append", dirname],
+  ["mark", (file: string) => `${file}.lock`],
+] as const)(
+  "a restored file whose sync of its %s fails is unavailable, and its keeper is not asked",
+  async (failing, pathOf) => {
+    const file = await restoredFile("one")
+    const original = await readFile(file, "utf8")
+    const { target, confirmed } = keeperStore(file)
+    const reason = `injected ${failing} sync failure`
+    const hooks = await failSyncs(
+      reason,
+      (stamp) =>
+        nodeOf(stamp) === nodeOf(statSync(pathOf(file))) &&
+        !(failing === "mark" && stamp.size === 0),
+    )
+    try {
+      const answer = await hooks.run(() =>
+        failing === "directory before an append"
+          ? target.append(binding, [record("two")])
+          : target.read(binding),
+      )
+      expect({ failures: hooks.failures(), answer, confirmed }).toEqual({
+        failures: 1,
+        answer: { kind: "unavailable", reason },
+        confirmed: [],
+      })
+      if (failing !== "mark") expect((await stat(`${file}.lock`)).size).toBe(0)
+    } finally {
+      hooks.restore()
+    }
+    if (failing !== "mark") {
+      const retried = await target.read(binding)
+      if (retried.kind !== "found") throw new Error(JSON.stringify(retried))
+      expect(retried.value.relayPositions.get("one")).toBe(1)
+      expect(await readFile(file, "utf8")).toBe(original)
+      expect(await readFile(`${file}.lock`, "utf8")).toBe("initialized\n")
+    }
+  },
+)

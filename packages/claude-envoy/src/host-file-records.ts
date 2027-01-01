@@ -149,21 +149,7 @@ async function lockedStep<T>(
   makeDirectory: boolean,
 ): Promise<T> {
   if (makeDirectory) await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  let created = false
-  const lock = await open(
-    `${path}.lock`,
-    constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | OPEN,
-    0o600,
-  ).then(
-    (file) => {
-      created = true
-      return file
-    },
-    (error: unknown) => {
-      if (!hasErrnoCode(error, "EEXIST")) throw error
-      return open(`${path}.lock`, constants.O_RDWR | OPEN)
-    },
-  )
+  const lock = await open(`${path}.lock`, constants.O_RDWR | constants.O_CREAT | OPEN, 0o600)
   try {
     if (!(await lock.stat()).isFile()) throw new Error("Host record lock is not a regular file")
     const system = lockCalls()
@@ -174,10 +160,6 @@ async function lockedStep<T>(
       if (errno !== 4 && errno !== 11 && !(process.platform === "darwin" && errno === 35))
         throw new Error(`Host record advisory lock failed with errno ${errno}`)
       await delay(5)
-    }
-    if (created) {
-      await lock.sync()
-      await syncDirectory(dirname(path))
     }
     check()
     return await operation(lock)
@@ -351,9 +333,9 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       if (completeBytes !== 0 || (repair && complete !== stamp.size)) await file.sync()
       if (!initialized && secret === undefined) return { kind: "absent" }
       if (!initialized && secret !== undefined) {
+        await syncDirectory(dirname(path))
         await writeAll(lock, Buffer.from("initialized\n"), 0)
         await lock.sync()
-        await syncDirectory(dirname(path))
       }
       const after = await file.stat()
       const named = await stat(path)

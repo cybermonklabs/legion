@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A Claude Code or Codex session that opens its host records no longer waits for the disk to save
+  each new, empty lock file and the directory that holds it. This removes up to four of the saves a
+  start waits for before it registers, so a start can be quicker where each save is slow.
+time: 2027-01-01T14:16:54Z
+custom:
+  Issue: INFRA-8090
