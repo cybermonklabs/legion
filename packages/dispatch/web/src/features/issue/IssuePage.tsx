@@ -892,7 +892,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       {views}
       <div
         // biome-ignore lint/plugin/literal-style: room for the composer and the button that stay over the end of the page
-        className={composerDocked ? "pb-56 sm:pb-16 xl:pb-0" : undefined}
+        className={composerDocked ? undefined : undefined}
       >
         <IssueFootReferences issueKey={issueKey} shown={activeTab !== "threads"} />
       </div>
