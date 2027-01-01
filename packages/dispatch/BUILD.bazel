@@ -385,6 +385,16 @@ bun_test(
 )
 
 bun_test(
+    name = "outside_agent_probe_test",
+    size = "small",
+    srcs = ["e2e/outside-agent-probe.test.ts"],
+    bun_args = ["e2e/outside-agent-probe.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
     name = "release_smoke_test",
     size = "small",
     srcs = ["e2e/release-smoke.test.ts"],
