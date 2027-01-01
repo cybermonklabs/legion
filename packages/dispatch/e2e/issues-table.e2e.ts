@@ -81,6 +81,7 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
+import { expectClear, expectReadable, pinnedGrounds, rowGround, themeGround } from "./row-grounds";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -1991,6 +1992,50 @@ test("a group heading shows every word of its name and its count, on more lines 
         await headingOf("Todo").evaluate(triangleContrast),
         `the triangle's contrast on its line in ${colorScheme}`
       ).toBeGreaterThanOrEqual(LEAST_CONTRAST);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): load the issues table and the Priorities table in light and in dark.
+test("a table's row is grey under the mouse to its pinned edge, and every word on it can be read", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await createIssue({ labels: ["bug"], project: "CORE", title: "Plain issue" });
+  const ranked = await createIssue({ priority: 1, project: "CORE", title: "Ranked issue" });
+  await patchIssue(ranked.key, { status: "in_progress" });
+  for (const title of ["First item", "Second item"])
+    await createPriority({ owner: "alice", title });
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
+  try {
+    const page = await context.newPage();
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      for (const { path, rows } of [
+        { path: "/projects/CORE/issues?nofilter=1", rows: "[data-issue-row]" },
+        { path: "/priorities", rows: "[data-priority-row]" },
+      ]) {
+        await page.goto(path);
+        const lines = page.locator(rows);
+        await expect(lines).toHaveCount(2);
+        const grey = await themeGround(page, "--color-surface-muted");
+        const white = await themeGround(page, "--color-surface");
+        for (const at of [0, 1]) {
+          const where = `${path} in ${colorScheme}, row ${at + 1}`;
+          const line = lines.nth(at);
+          await page.mouse.move(0, 0);
+          await expectClear(line, `${where} at rest`);
+          expect(await pinnedGrounds(line), `${where}, pinned cells at rest`).toEqual([white]);
+          await line.hover({ position: { x: 4, y: 4 } });
+          expect(await rowGround(line), `${where} under the mouse`).toBe(grey);
+          expect(await pinnedGrounds(line), `${where}, pinned cells under the mouse`).toEqual([
+            grey,
+          ]);
+          await expectReadable(line, `under the mouse, ${where}`);
+        }
+      }
     }
   } finally {
     await context.close();
