@@ -1,12 +1,45 @@
-/** @stack real a second page loads what the first one's author pasted and the server stored
+/** @stack real a second page loads a long document with an author mark in each paragraph, which the
+ * first page wrote and the server stored
  */
 
 import { createIssue, createProject, getArtifactText } from "./api";
 import { documentEditor, openSpec, paste } from "./editor";
+import { rewriteScripts } from "./rewrite-scripts";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-for (const count of [5000, 10000, 20000]) {
+interface Handle {
+  readonly view: {
+    readonly dom: Element;
+    readonly isDestroyed: boolean;
+    readonly state: {
+      readonly doc: { readonly content: { readonly size: number }; readonly childCount: number };
+      readonly schema: { readonly marks: Record<string, { create(attrs: object): object }> };
+      readonly tr: { addMark(from: number, to: number, mark: object): object };
+    };
+    dispatch(tr: object): void;
+  };
+}
+
+declare global {
+  interface Window {
+    __loadHandle?: Handle;
+  }
+}
+
+function capturing(source: string): { code: string; rewritten: number } {
+  let rewritten = 0;
+  const code = source.replace(
+    /(?<![.\w$#])([A-Za-z_$][\w$]*)\.setBlockMarks\(/g,
+    (_call, receiver: string) => {
+      rewritten += 1;
+      return `(globalThis.__loadHandle=${receiver}).setBlockMarks(`;
+    }
+  );
+  return { code, rewritten };
+}
+
+for (const count of [2000, 5000, 10000]) {
   // SLOW(>=2s): a long document is pasted, stored and opened again.
   test(`measures how long a page takes to open ${count} pasted paragraphs`, async ({ browser }) => {
     test.setTimeout(860_000);
@@ -18,6 +51,7 @@ for (const count of [5000, 10000, 20000]) {
     const alice = await asUser(browser, "alice");
     const bob = await asUser(browser, "bob");
     try {
+      await rewriteScripts(alice, capturing);
       const writer = await alice.newPage();
       await openSpec(writer, issue.key, "First.");
       await documentEditor(writer).click();
@@ -25,8 +59,20 @@ for (const count of [5000, 10000, 20000]) {
       let began = Date.now();
       await paste(writer, { html, text: last });
       told.push(`paste ${Date.now() - began} ms`);
+      told.push(
+        await documentEditor(writer).evaluate((dom) => {
+          const view = window.__loadHandle?.view;
+          if (view === undefined || view.dom !== dom) throw new Error("no editor was captured");
+          const { doc, schema, tr } = view.state;
+          const at = performance.now();
+          const mark = schema.marks.proofAuthored?.create({ by: "human:alice" });
+          if (mark === undefined) throw new Error("no proofAuthored mark");
+          view.dispatch(tr.addMark(0, doc.content.size, mark));
+          return `marked ${doc.childCount} blocks in ${Math.round(performance.now() - at)} ms`;
+        })
+      );
       await expect
-        .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown.includes(last), {
+        .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown.includes(`${last}</span>`), {
           timeout: 240_000,
         })
         .toBe(true);
@@ -35,7 +81,7 @@ for (const count of [5000, 10000, 20000]) {
       began = Date.now();
       await reader.goto(`/issues/${issue.key}/spec`);
       const whole = await expect(documentEditor(reader))
-        .toContainText(last, { timeout: 600_000 })
+        .toContainText(last, { timeout: 200_000 })
         .then(() => true)
         .catch(() => false);
       const paragraphs = await documentEditor(reader).locator("p").count();
