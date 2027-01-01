@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -34,8 +34,6 @@ func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route core.Ap
 	code, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), core.CallerRuleRefusalCodeForTest(route.Caller), 0)
 	return apitest.NotTheGatesRefusal(response, code, "")
 }
-
-var readOnlyServiceAloneTokens = []string{"the token narrowed from a pod-entry-no-person"}
 
 func readOnlyWalkTokens(t *testing.T, rig *testserver.BrokerTokenRig, caller *testserver.BrokerCaller) []testserver.ReadOnlyWalkToken {
 	t.Helper()
@@ -67,16 +65,10 @@ func readOnlyWalkTokens(t *testing.T, rig *testserver.BrokerTokenRig, caller *te
 		if cut != "" {
 			cuts++
 		}
-		tokens = append(tokens, testserver.ReadOnlyWalkToken{Name: name, Token: token, Cut: cut, Actor: actor, Credential: actor.Credential,
-			ServesCoveredRepositories: slices.Contains(readOnlyServiceAloneTokens, name)})
+		tokens = append(tokens, testserver.ReadOnlyWalkToken{Name: name, Token: token, Cut: cut, Actor: actor, Credential: actor.Credential})
 	}
 	if cuts == 0 {
 		t.Fatal("no token the walk sends carries a cut, and one must")
-	}
-	for _, name := range readOnlyServiceAloneTokens {
-		if _, sent := answers[name]; !sent {
-			t.Fatalf("readOnlyServiceAloneTokens names %q, which is no token the walk sends", name)
-		}
 	}
 	return append(tokens, testserver.ReadOnlyPersonalTokens(t, rig)...)
 }
@@ -106,10 +98,6 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 	switch route.Caller.Kind {
 	case core.CallerBrowserForTest, core.CallerBrowserSignInForTest, core.CallerPrivacyStoreForTest, core.CallerProjectRepositoryReaderForTest, core.CallerExclusionRosterReaderForTest, core.CallerAccessAccountForTest, core.CallerAdminForTest, core.CallerAdminApproveForTest:
 		return readWalkRuleRefusal
-	case core.CallerServiceAloneForTest:
-		if !token.ServesCoveredRepositories {
-			return readWalkRuleRefusal
-		}
 	case core.CallerUnscopedForTest:
 		if !token.Personal && token.Actor.Project != nil && *token.Actor.Project != "" {
 			return readWalkRuleRefusal

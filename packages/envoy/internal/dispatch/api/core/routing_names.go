@@ -96,7 +96,6 @@ const (
 	CallerResultSupersession      = routing.CallerResultSupersession
 	CallerResultsToken            = routing.CallerResultsToken
 	CallerRoleHolderDaemon        = routing.CallerRoleHolderDaemon
-	CallerServiceAlone            = routing.CallerServiceAlone
 	CallerSessionMoveConsumer     = routing.CallerSessionMoveConsumer
 	CallerSettings                = routing.CallerSettings
 	CallerSettingsOrController    = routing.CallerSettingsOrController

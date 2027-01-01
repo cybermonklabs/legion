@@ -184,7 +184,7 @@ func workerProcess() process {
 func apiProcess() process {
 	p := dispatchProcess(dispatchAPI, "api,rooms")
 	p.floor = 4
-	p.events = []event{reconnect, roleComment, ciVerificationRead}
+	p.events = []event{reconnect, roleComment}
 	return p
 }
 

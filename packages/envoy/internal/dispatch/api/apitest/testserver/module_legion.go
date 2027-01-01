@@ -5,8 +5,6 @@ package testserver
 import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
-	"GET /api/v2/projects/{key}/legion/fence": {Target: "/api/v2/projects/$project/legion/fence",
-		Statement: apitest.StatementOf(`\bselect\s+epoch,\s*raised_at,\s*raised_by\s+from\s+legion_fences\s+where\s+project_key\s*=\s*\$1\b`)},
 	"GET /api/v2/legion/admission-blocks": {Target: "/api/v2/legion/admission-blocks",
 		Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+s\s+left\s+join\s+legion_current\b`)},
 	apitest.OutsideTaskGrantsReadRow: {

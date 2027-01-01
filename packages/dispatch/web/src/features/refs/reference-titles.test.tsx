@@ -254,7 +254,7 @@ test("a reference to a deleted document says who deleted it, on an issue and on 
       new ApiError(410, {
         code: "ARTIFACT_DELETED",
         error:
-          "artifact launch-notes (Launch notes) was deleted by user bob at 2026-11-13T12:00:00Z; dispatch artifact-restore brings it back",
+          "artifact launch-notes (Launch notes) was deleted by user bob at 2026-11-13T12:00:00Z; this Dispatch does not restore documents yet",
       })
     )
   );

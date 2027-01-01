@@ -14,10 +14,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -47,7 +47,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -288,13 +287,12 @@ var plainTextFields = []plainTextField{
 	{report.Facts{}, "Verdict", plainFixedWord},
 	{report.ReviewCheckReadiness{}, "Reason", plainProgramWords},
 	{report.TaskCheck{}, "Reason", plainProgramWords},
-	{wire.PendingEntry{}, "Reason", plainUndrawn},
-	{wire.LauncherCredentialResp{}, "Reason", plainUndrawn},
+	{cipherwire.PendingEntry{}, "Reason", plainUndrawn},
+	{cipherwire.LauncherCredentialResp{}, "Reason", plainUndrawn},
 	{core.IssueCloseRecord{}, "Reason", plainUndrawn},
 	{issues.IssueReadV2{}, "StartHoldReason", plainProgramWords},
 	{access.AgentStateRowForTest{}, "MachineLabel", plainProgramWords},
 	{delivery.ForwardMergesResponseForTest{}, "Reason", plainProgramWords},
-	{core.GoingActionV2{}, "Description", plainProgramWords},
 	{envoy.Session{}, "MachineLabel", plainProgramWords},
 	{model.IssueRouteReach{}, "RouteStatusReason", plainProgramWords},
 	{goingrun.Run{}, "StopReason", plainProgramWords},
@@ -310,7 +308,6 @@ var plainTextFields = []plainTextField{
 	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
 	{core.RouteIndexEntry{}, "Description", plainProgramWords},
 	{core.RouteIndexV2Entry{}, "Description", plainProgramWords},
-	{toolspec.ToolField{}, "Description", plainProgramWords},
 	{search.SearchRecordReadForTest{}, "Words", "the words that a person typed into the search"},
 	{search.SearchRecordReadForTest{}, "FallbackReason", plainProgramWords},
 	{model.SpecCheckRunRead{}, "Reason", plainProgramWords},

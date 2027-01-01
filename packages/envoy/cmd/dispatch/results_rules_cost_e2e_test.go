@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -316,7 +316,7 @@ func (b *costBuild) run(t *testing.T) {
 	b.server.github.setMain(costCommitMoved, costChecksFile)
 	b.steps.during(costStepMoved, func() { b.server.sync(t, costProject, costCommitMoved) })
 	for _, name := range rulesBackgroundLeases {
-		if held, err := duty.LeaseHeld(testwait.Context(t), b.server.database.Pool, name); err != nil || !held {
+		if held, err := dutytest.LeaseHeld(testwait.Context(t), b.server.database.Pool, name); err != nil || !held {
 			t.Errorf("the lease %s reads held %t (%v) at the run's end, want held by the test", name, held, err)
 		}
 	}

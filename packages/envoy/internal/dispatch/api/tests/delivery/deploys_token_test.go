@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -29,8 +29,8 @@ import (
 
 const (
 	deploysRouteRefusal = "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
-		"GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (" +
-		"GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran"
+		"GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection route (" +
+		"GET /api/v2/openapi): nothing ran"
 )
 
 func requireDeploysTokenRefusal(t *testing.T, method, path string, response *httptest.ResponseRecorder, message string) {
@@ -72,7 +72,7 @@ func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 	} {
 		req := httptest.NewRequest(route.Method, "/api/v2/probe", nil)
 		req = core.AdmitCallerForTest(req, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
-			Actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}},
+			Actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: cipheroauth.ProjectScopeDeploys}},
 		}))
 		res := httptest.NewRecorder()
 		api.ServerWriteNeedsASignedInPersonForTest(s, route, func(w http.ResponseWriter, _ *http.Request) {
@@ -105,11 +105,10 @@ func deploysLimitedToken() testserver.LimitedToken {
 		Listed:  func(route core.ApiRouteForTest) bool { return route.DeploysScope || route.CallerIntrospection },
 		Refusal: apicode.DeploysOnlyToken.Name(),
 		ListAnswers: map[string]apitest.LimitedAnswer{
-			v2Deploy:                        {Status: http.StatusBadRequest, Code: "DEPLOY_INPUT"},
-			whoami:                          {Status: http.StatusOK, Code: ""},
-			me:                              {Status: http.StatusOK, Code: ""},
-			apitest.IntrospectionDocument:   {Status: http.StatusOK, Code: ""},
-			apitest.IntrospectionInvocation: {Status: http.StatusOK, Code: ""},
+			v2Deploy:                      {Status: http.StatusBadRequest, Code: "DEPLOY_INPUT"},
+			whoami:                        {Status: http.StatusOK, Code: ""},
+			me:                            {Status: http.StatusOK, Code: ""},
+			apitest.IntrospectionDocument: {Status: http.StatusOK, Code: ""},
 		},
 	}
 }
@@ -368,7 +367,7 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 	const token, public = "the-deploy-records-token", "the-job-token-it-replaces"
 	rig.Broker.Says(token, apitest.DeploysOnlyToken(caller.Jkt))
 	publicAnswer := apitest.DeploysOnlyToken(caller.Jkt)
-	publicAnswer.ProjectScope, publicAnswer.Scope = ciphertoken.ProjectScopePublic, ""
+	publicAnswer.ProjectScope, publicAnswer.Scope = cipheroauth.ProjectScopePublic, ""
 	rig.Broker.Says(public, publicAnswer)
 
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, "DEPL", "A public project's issue", "A document to approve.\n")

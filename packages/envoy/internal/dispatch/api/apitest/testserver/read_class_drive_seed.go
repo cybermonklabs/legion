@@ -20,11 +20,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -33,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -100,14 +98,12 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 	sessions := make([]string, 0, samples)
 	interests := make(map[string][]string, samples)
 	windowRepos := make([]string, 0, samples)
-	windowCaps := make(mergewindow.QueueCaps, samples)
 	for i := range samples {
 		project, session, _ := apitest.DriveSampleIdentity(i)
 		sessions = append(sessions, strings.ReplaceAll(apitest.DriveSessionsJSON[1:len(apitest.DriveSessionsJSON)-1], apitest.DriveSession, session))
 		interests[session] = []string{"notifications.dispatch.issue." + project + "-1.>", "notifications.dispatch.document." + project + ".>"}
 		owner, repo := apitest.DriveWindowRepository(i)
 		windowRepos = append(windowRepos, owner+"/"+repo)
-		windowCaps[owner+"/"+repo] = apitest.DriveWindowCap
 	}
 	githubBase := world.Github.Serve(t)
 	world.Rig = NewBrokerTokenRigOn(t, TestServerOptions{
@@ -123,8 +119,6 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		GithubOAuth:           githuboauth.New(apitest.DriveAppClientID, apitest.DriveAppClientSecret, githubBase, githubBase),
 		EnvoyURL:              DriveListener(t, "["+strings.Join(sessions, ",")+"]", interests),
 		MergeWindowRepos:      windowRepos,
-		MergeWindowQueueCaps:  windowCaps,
-		CiStamps:              StampedCIStamps{},
 	})
 	world.Rows = GetRowsOf(ServedRoutes(world.Rig.Served))
 	world.Tracer.WaitWork = world.WaitReadWork
@@ -184,7 +178,7 @@ func (w *DriveWorld) machineTokens(t *testing.T, expiry time.Time) apitest.Drive
 		t.Fatalf("the golden machine-login answer names %q with the cut %q, want %s and no cut", answer.Person, answer.AsOf, apitest.DrivePerson)
 	}
 	writer := answer
-	writer.ProjectScope, writer.Scope = ciphertoken.ProjectScopePerson, ""
+	writer.ProjectScope, writer.Scope = cipheroauth.ProjectScopePerson, ""
 	return apitest.DriveMachineTokens{
 		ReadOnly: "the-drive-read-only-token", Writer: "the-drive-writer-token",
 		ReadOnlyAnswer: answer, WriterAnswer: writer,
@@ -319,7 +313,7 @@ func (w *DriveWorld) SeedOutsideGrantRead(t *testing.T) {
 	project := core.LegionProjectOfForTest(grant.TeamIssue)
 	const readToken = "the-drive-outside-grant-read-only-token"
 	narrowed := LiveDaemonTokenOf(daemon.Broker.Jkt, project)
-	narrowed.ProjectScope, narrowed.Scope = oauthwire.ProjectScopeReadNamed, ciphertoken.ScopeRead
+	narrowed.ProjectScope, narrowed.Scope = cipheroauth.ProjectScopeReadNamed, cipheroauth.ScopeRead
 	w.Rig.Broker.Says(readToken, narrowed)
 	w.outsideGrant = grant
 	w.Values["outsideExecutor"] = project
@@ -532,17 +526,6 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 
 	w.SeedWrites(t)
 	w.Values["answersSince"] = url.QueryEscape(DatabaseNow(t, w.Raw.Pool).UTC().Truncate(time.Second).Add(-time.Hour).Format(time.RFC3339))
-
-	if i == 0 {
-		apitest.OpenCIPass(t, w.Raw, uuid.NewString(), time.Minute)
-	}
-	var nearCopy string
-	if err := w.Raw.Pool.QueryRow(context.Background(), `
-		select id::text from near_copy_checks where project_key = $1 order by created_at limit 1
-	`, project).Scan(&nearCopy); err != nil {
-		t.Fatalf("read the near-copy gate's answer to a drive project create: %v", err)
-	}
-	w.Values["nearCopy"] = nearCopy
 
 	if _, err := w.Raw.Pool.Exec(context.Background(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)

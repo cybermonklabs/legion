@@ -155,7 +155,7 @@ func TestTheJudgeReadsPublicDispatchWithAccessAccountsListed(t *testing.T) {
 		apitest.RequireTaken(t, "owner reads "+path, f.rig.AsPerson(t, http.MethodGet, path, nil), http.StatusOK)
 		f.expectStatus(t, f.judge, http.MethodGet, path, http.StatusNotFound)
 	}
-	apitest.HoldBrokerExchanges(t, "packages/envoy/internal/cipher/judge/testdata/dispatch-answers.json",
+	holdBrokerExchanges(t, "packages/envoy/internal/cipher/judge/testdata/dispatch-answers.json",
 		f.issueExchange(t, public), f.specExchange(t, public), f.askExchange(t, publicAsk),
 		f.issueExchange(t, private), f.askExchange(t, privateAsk),
 		f.personExchange(t, apitest.BrokerTestPerson), f.membershipExchange(t, apitest.PrivateTestProject, ""), f.membershipExchange(t, apitest.BrokerTestProject, ""),
@@ -454,10 +454,8 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 	if reads != len(own) {
 		t.Errorf("the walk met %d of the %s token's own reads, want %d", reads, service, len(own))
 	}
-	for _, name := range []string{apitest.IntrospectionDocument, apitest.IntrospectionInvocation} {
-		if !slices.Contains(introspection, name) {
-			t.Errorf("the walk met no caller-introspection route %s, only %v", name, introspection)
-		}
+	if want := []string{apitest.IntrospectionDocument}; !slices.Equal(introspection, want) {
+		t.Errorf("the walk met the caller-introspection routes %v, want %v", introspection, want)
 	}
 
 	sockets := http.NewServeMux()

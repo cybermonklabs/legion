@@ -17,7 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -168,7 +169,7 @@ func tokenReaderAs(t *testing.T, f *testserver.SightFixture, session, person str
 	token := name + ", " + uuid.NewString()
 	answer.Session, answer.Person, answer.Projects = session, person, []string{project}
 	f.Rig.Broker.Says(token, answer)
-	return eventReader{name: name, ownOnly: answer.ProjectScope == ciphertoken.ProjectScopeNamed, request: func(path string) *http.Request {
+	return eventReader{name: name, ownOnly: answer.ProjectScope == cipheroauth.ProjectScopeNamed, request: func(path string) *http.Request {
 		return caller.Presenting(t, http.MethodGet, path, token, nil)
 	}}
 }

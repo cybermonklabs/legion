@@ -55,8 +55,6 @@ func NewSuggestionSourceForTest(f core.SuggestionSourceFieldsForTest) *Suggestio
 	return &SuggestionSource{Actor: f.Actor, ArtifactID: f.ArtifactID, AskID: f.AskID, IssueKey: f.IssueKey, Kind: f.Kind}
 }
 
-var NullableTextForTest = NullableText
-
 var ReadBM25ForTest = readBM25
 
 var ReadSearchEngineForTest = ReadSearchEngine

@@ -15,8 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -212,13 +212,13 @@ func TestALookUpSeesWhatItsCallerSeesAndALimitedTokenItsProjectAlone(t *testing.
 	}
 	named := func(project, person string) string {
 		says := apitest.PersonScopedTokenAnswer(caller.Jkt)
-		says.ProjectScope, says.Projects = ciphertoken.ProjectScopeNamed, []string{project}
+		says.ProjectScope, says.Projects = cipheroauth.ProjectScopeNamed, []string{project}
 		return token(says, person)
 	}
 	delegated := func(project, person string) string {
 		says := apitest.PersonScopedTokenAnswer(caller.Jkt)
-		says.Subject, says.Scope, says.ProjectScope, says.Projects = says.Session, "", ciphertoken.ProjectScopeDelegated, []string{project}
-		says.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + project}
+		says.Subject, says.Scope, says.ProjectScope, says.Projects = says.Session, "", cipheroauth.ProjectScopeDelegated, []string{project}
+		says.Act = &cipheroauth.Actor{Subject: cipheroauth.LegionDaemonSessionPrefix + project}
 		return token(says, person)
 	}
 	results := token(apitest.ResultsOnlyToken(caller.Jkt, repeatsHidden), stranger)

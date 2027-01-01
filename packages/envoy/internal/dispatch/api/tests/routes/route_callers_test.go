@@ -16,8 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -190,9 +189,6 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"a project repositories' reader's rule naming a code", "GET " + access.ProjectRepositoriesPatternForTest, []string{"/api/v2"}, func(row *core.RouteRowForTest) {
 			row.Caller.Refusal = apicode.ProjectRepositoryReaderRequired
 		}},
-		{"a service caller's rule naming a code", "GET /covered-repositories", []string{"/api/v2"}, func(row *core.RouteRowForTest) {
-			row.Caller.Refusal = apicode.ServiceCallerRequired
-		}},
 		{"an unscoped rule naming a code", "GET /legion/admission-blocks", []string{"/api/v2"}, func(row *core.RouteRowForTest) {
 			row.Caller.Refusal = apicode.ProjectScope
 		}},
@@ -318,15 +314,15 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	session := func(id string) core.ResolvedCallerForTest {
 		return *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: id, Credential: &model.Credential{Session: id}, Proven: true}})
 	}
-	results := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{ResultsOnly: true, CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}}})
+	results := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{ResultsOnly: true, CI: &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 1}}}})
 	serviceAccountOf := func(subject string, owner *string) core.ResolvedCallerForTest {
 		return *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new(subject), Owner: owner, Credential: &model.Credential{ServiceAccount: true}}})
 	}
 	serviceAccount := func(subject string) core.ResolvedCallerForTest { return serviceAccountOf(subject, nil) }
 	jobToken := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-job", Service: new("example/job"), Project: new("ACME"),
-		Credential: &model.Credential{Session: "s-job", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}}}})
+		Credential: &model.Credential{Session: "s-job", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"ACME"}}}})
 	daemonToken := func(project string, holdsStatus bool) core.ResolvedCallerForTest {
-		credential := &model.Credential{Session: core.LegionDaemonSessionPrefixForTest + project, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}}
+		credential := &model.Credential{Session: core.LegionDaemonSessionPrefixForTest + project, ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project}}
 		if holdsStatus {
 			credential.Scopes = []string{model.ScopeLegionStatus}
 		}
@@ -351,7 +347,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	longStrangerUpload := `{"actor":{"kind":"session","id":"someone-else"},"name":"notes.md","content":"` +
 		strings.Repeat("x", int(core.MaxJSONRequestBytesForTest)) + `"}`
 	accountEntry := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-account", Service: new("example/account"),
-		Credential: &model.Credential{Session: "s-account", ProjectScope: ciphertoken.ProjectScopeNamed}}})
+		Credential: &model.Credential{Session: "s-account", ProjectScope: cipheroauth.ProjectScopeNamed}}})
 	personChallenge := core.InsufficientScopeChallengeForTest(model.ScopePerson)
 	issueCreateChallenge := core.InsufficientScopeChallengeForTest(model.ScopeIssueCreate)
 	approveChallenge := core.InsufficientScopeChallengeForTest(model.ScopeApprove)
@@ -363,7 +359,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	email := map[string]string{"email": "bob@example.com"}
 	issueCreateToken := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopeIssueCreate}, TokenID: "t"}}})
 	controllerToken := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-controller", Owner: new("alice@example.com"), Project: new("ACME"), Proven: true,
-		Credential: &model.Credential{Session: "s-controller", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeIssueCreate}}}})
+		Credential: &model.Credential{Session: "s-controller", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeIssueCreate}}}})
 	const (
 		hiddenAsk             = "0f16f503-1cb8-4776-85ac-d20c96c54c95"
 		followedDocument      = "00000000-0000-0000-0000-000000000001"
@@ -373,7 +369,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	)
 	rosterReader := func(service string) core.ResolvedCallerForTest {
 		return *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new(service),
-			Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Session: service}}})
+			Credential: &model.Credential{ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone, Session: service}}})
 	}
 
 	reportCases := func(daemonAlone bool) []callerCase {
@@ -530,20 +526,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "the shared token naming the path's session", caller: shared, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, decode: true, admitted: true},
 			{why: "the shared token naming no session, which the handler refuses", caller: shared, path: map[string]string{"session_id": "s-1"}, body: "{}", decode: true, admitted: true},
 			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-1"}, body: "{}", decode: true, refusal: apicode.SessionScope},
-		}},
-		{"GET /api/v2/covered-repositories", []callerCase{
-			{why: "a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},
-			{why: "a person at a browser", caller: person, refusal: apicode.ServiceCallerRequired},
-			{why: "a personal token that holds person", caller: personToken, refusal: apicode.ServiceCallerRequired},
-			{why: "the shared token", caller: shared, refusal: apicode.ServiceCallerRequired},
-			{why: "a session's broker token", caller: session("s-1"), dpop: true, refusal: apicode.ServiceCallerRequired},
-			{why: "a verified service account", caller: serviceAccount("system:serviceaccount:other:other"), admitted: true},
-			{why: "a verified service account the project repositories' readers list", caller: serviceAccount(listedReader), admitted: true},
-			{why: "a service account that acts for a person", caller: serviceAccountOf("system:serviceaccount:other:other", new("alice@example.com")), refusal: apicode.ServiceCallerRequired},
-			{why: "a service-account credential that names no service", caller: *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: &model.Credential{ServiceAccount: true}}}), refusal: apicode.ServiceCallerRequired},
-			{why: "a service named on a credential that is no service account's and names no project scope", caller: *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new("example/job"), Credential: &model.Credential{}}}), dpop: true, refusal: apicode.ServiceCallerRequired},
-			{why: "a job's broker token naming its one project", caller: jobToken, dpop: true, refusal: apicode.ServiceCallerRequired},
-			{why: "an account entry's broker token naming no person and no project", caller: accountEntry, dpop: true, admitted: true},
 		}},
 		{"GET /api/v2/legion/admission-blocks", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},

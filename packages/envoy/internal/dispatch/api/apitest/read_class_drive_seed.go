@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
@@ -29,7 +29,6 @@ const (
 	DriveRepo           = "acme/widgets"
 	DriveSpecRepo       = "legion/arch"
 	DriveWindowRepo     = "acme/gadgets"
-	DriveWindowCap      = 2
 	DriveSessionsJSON   = `[{"session_id":"` + DriveSession + `","title":"The drive's session","roles":["implementer"],` +
 		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
 )

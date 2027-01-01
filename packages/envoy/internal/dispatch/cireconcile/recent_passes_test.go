@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -44,7 +44,7 @@ const recentPasses = `
 	order by p.started_at desc, p.id desc`
 
 func RecentPasses(ctx context.Context, pool *store.Pool, liveWindow time.Duration) ([]PassRecord, error) {
-	held, err := duty.LeaseHeld(ctx, pool, Lease)
+	held, err := dutytest.LeaseHeld(ctx, pool, Lease)
 	if err != nil {
 		return nil, err
 	}

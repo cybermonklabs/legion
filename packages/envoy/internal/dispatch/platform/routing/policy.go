@@ -187,7 +187,6 @@ const (
 	CallerFollower
 	CallerProjectRepositoryReader
 	CallerAccessAccount
-	CallerServiceAlone
 	CallerSubscriptionRemover
 	CallerUnscoped
 	CallerProjectController

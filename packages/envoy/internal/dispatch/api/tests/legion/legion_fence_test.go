@@ -1258,97 +1258,26 @@ func TestARaiseOfOneProjectLeavesAnother(t *testing.T) {
 	rig.requireRaisesCounted(t, before, map[string]int64{"raised": 3, "unchanged": 1})
 }
 
-// TestTheFenceRead: GET /api/v2/projects/{key}/legion/fence answers epoch 0 with
-// raised_at and raised_by null before any raise, and the raised fence after. A raise to 2 under a
-// key, then a raise to 3: a repeat under that key answers the first call's answer, epoch 2, as a
-// replay that counts nothing, and the GET answers 3. A read counts nothing of either counter.
-//
-// The read holds a private project to the callers that see it, by the request's one read of what
-// its caller sees (the sight gate, SightPath, and GetLegionFence): its owner at a browser and a
-// token of the owner that lists it read its fence; another person at a browser, a token of the
-// owner that lists another project, and another project's daemon are each answered 404
-// PROJECT_NOT_FOUND, with the body of a key no project holds, as a write's project check answers a
-// private project's object as one that does not exist (project_scope.go) and the going POST answers
-// a project-scoped credential for such a project (createGoingRequestFrom), and with the code each
-// of those callers gets from another read of the project, GET /projects/{key}/artifacts.
-func TestTheFenceRead(t *testing.T) {
+// TestARepeatedRaiseUnderItsKeyAnswersTheFirstRaise: after a raise to 2 under a key and a raise to
+// 3, a repeat under that key answers the first call's answer, epoch 2, as a replay that counts
+// nothing, and the fence stays at 3.
+func TestARepeatedRaiseUnderItsKeyAnswersTheFirstRaise(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
-	read := func(project, token string) *httptest.ResponseRecorder {
-		t.Helper()
-		path := "/api/v2/projects/" + project + "/legion/fence"
-		if token == "" {
-			return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.BrokerTestPerson))
-		}
-		return rig.Serve(rig.caller.Presenting(t, http.MethodGet, path, token, nil))
-	}
 	before, checks := rig.raiseCounts(t), fenceCheckSamples(t, rig.registry)
-	response := read(fenceTestProject, "")
-	answer := requireFenceAnswer(t, "the read before any raise", response, fenceTestProject, 0)
-	members := apitest.DecodeBody[map[string]any](t, response)
-	for _, member := range []string{"raised_at", "raised_by"} {
-		if value, held := members[member]; !held || value != nil {
-			t.Errorf("the read before any raise answered %s, want %s null", response.Body.String(), member)
-		}
-	}
-	requireSameFence(t, "the read before any raise", answer, legion.Fence{Project: fenceTestProject})
 	const key = "the-raise-to-2"
 	first := requireFenceAnswer(t, "the raise to 2 under a key",
 		rig.Serve(rig.raiseRequest(t, fenceTestProject, fenceDaemonTokenOf(fenceTestProject), 2, key)), fenceTestProject, 2)
-	requireFenceAnswer(t, "the raise to 3", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
+	third := requireFenceAnswer(t, "the raise to 3", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 	repeat := rig.Serve(rig.raiseRequest(t, fenceTestProject, fenceDaemonTokenOf(fenceTestProject), 2, key))
 	again := requireFenceAnswer(t, "the repeat under the raise to 2's key", repeat, fenceTestProject, 2)
 	if !apitest.Replayed(repeat) || !again.RaisedAt.Equal(*first.RaisedAt) || *again.RaisedBy != *first.RaisedBy {
 		t.Errorf("the repeat under %s answered %s (replayed %v), want the first call's answer replayed", key, repeat.Body.String(), apitest.Replayed(repeat))
 	}
-	stood := rig.fence(t, fenceTestProject)
-	requireSameFence(t, "the read after the raise to 3", requireFenceAnswer(t, "the read after the raise to 3",
-		read(fenceTestProject, fenceDaemonTokenOf(fenceTestProject)), fenceTestProject, 3), stood)
-
-	rig.createProject(t, fencePrivateProject)
-	rig.makePrivate(t, fencePrivateProject)
-	const listsIt, listsAnother = "a-token-of-the-owner-listing-the-private-project", "a-token-of-the-owner-listing-another"
-	for token, project := range map[string]string{listsIt: fencePrivateProject, listsAnother: fenceOtherProject} {
-		answer := apitest.LiveNamedToken(rig.caller.Jkt)
-		answer.Projects = []string{project}
-		rig.Broker.Says(token, answer)
-	}
-	missing := apitest.DecodeBody[apitest.RefusalAnswer](t, apitest.WantStatus(t, "the read of a project no row holds", read("NOPE", ""), http.StatusNotFound))
-	if missing.Code != apicode.ProjectNotFound.Name() {
-		t.Fatalf("the read of a project no row holds answered %+v, want 404 PROJECT_NOT_FOUND", missing)
-	}
-	for name, response := range map[string]*httptest.ResponseRecorder{
-		"its owner at a browser":          read(fencePrivateProject, ""),
-		"a token of its owner listing it": read(fencePrivateProject, listsIt),
-	} {
-		requireFenceAnswer(t, name+" reading the private project's fence", response, fencePrivateProject, 0)
-	}
-	documents := "/api/v2/projects/" + fencePrivateProject + "/artifacts"
-	for name, as := range map[string]func(path string) *httptest.ResponseRecorder{
-		"another person at a browser": func(path string) *httptest.ResponseRecorder {
-			return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), "bob"))
-		},
-		"a token of its owner listing another project": func(path string) *httptest.ResponseRecorder {
-			return rig.Serve(rig.caller.Presenting(t, http.MethodGet, path, listsAnother, nil))
-		},
-		"FENCEB's daemon": func(path string) *httptest.ResponseRecorder {
-			return rig.Serve(rig.caller.Presenting(t, http.MethodGet, path, fenceDaemonTokenOf(fenceOtherProject), nil))
-		},
-	} {
-		hidden := apitest.DecodeBody[apitest.RefusalAnswer](t, apitest.WantStatus(t, name+" reading the private project's fence",
-			as("/api/v2/projects/"+fencePrivateProject+"/legion/fence"), http.StatusNotFound))
-		if hidden != missing {
-			t.Errorf("%s reading the private project's fence answered %+v, want the answer of a project no row holds, %+v", name, hidden, missing)
-		}
-		other := apitest.DecodeBody[apitest.RefusalAnswer](t, apitest.WantStatus(t, name+" reading the private project's documents", as(documents), http.StatusNotFound))
-		if other.Code != hidden.Code {
-			t.Errorf("%s reading the private project's fence answered %s, and its documents (GET %s) %s, want the code of the project's other reads",
-				name, hidden.Code, documents, other.Code)
-		}
-	}
+	requireSameFence(t, "the fence after the repeat", third, rig.fence(t, fenceTestProject))
 	rig.requireRaisesCounted(t, before, map[string]int64{"raised": 2})
 	if after := fenceCheckSamples(t, rig.registry); after != checks {
-		t.Errorf("the reads and the raises moved %s:\nbefore %q\nafter  %q", requestkit.LegionFenceChecksMetricForTest, checks, after)
+		t.Errorf("the raises moved %s:\nbefore %q\nafter  %q", requestkit.LegionFenceChecksMetricForTest, checks, after)
 	}
 }
 

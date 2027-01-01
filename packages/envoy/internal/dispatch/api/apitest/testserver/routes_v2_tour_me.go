@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -77,14 +77,6 @@ func meTourSteps() []TourStep {
 	ask := func(t *testing.T, tour *RouteTour) string { return tour.Ask(t, tour.Issue(t)) }
 	now := func() string { return apitest.DriveClock(0, time.RFC3339Nano) }
 	steps := []TourStep{
-		{
-			Method: http.MethodGet, Pattern: "/me/invocations/{id}", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				id := "invocation-" + uuid.NewString()
-				apitest.SeedInvocationReadOwner(t, tour.Database, "alice", id, strings.Repeat("a", 64))
-				return TourRequest{Path: map[string]string{"id": id}, Query: url.Values{"step_key": {"unsent"}}, As: alice}
-			},
-		},
 		{
 			Method: http.MethodGet, Pattern: "/me", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
@@ -321,7 +313,7 @@ func credentialTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/machine-logins", Status: http.StatusOK,
 			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
 				tour.Secrets.Answer(http.MethodGet, "/v1/launcher-credentials", http.StatusOK,
-					wire.LauncherCredentialsResponse{Credentials: apitest.TourMachineLogins("alice")})
+					cipherwire.LauncherCredentialsResponse{Credentials: apitest.TourMachineLogins("alice")})
 				return TourRequest{As: alice}
 			},
 		},

@@ -52,16 +52,6 @@ func LeaseHeldCondition(lock, name string) string {
 		  and %[1]s.classid = %[2]d::oid and %[1]s.objid = hashtext(%[3]s)::oid`, lock, advisorystore.LeaseNamespace, name)
 }
 
-var leaseHeld = `select exists (select from pg_locks l where ` + LeaseHeldCondition("l", "$1") + `)`
-
-func LeaseHeld(ctx context.Context, db LeaseReader, name string) (bool, error) {
-	var held bool
-	if err := db.QueryRow(ctx, leaseHeld, name).Scan(&held); err != nil {
-		return false, fmt.Errorf("read whether the lease %s is held: %w", name, err)
-	}
-	return held, nil
-}
-
 const (
 	readPeriod = `select exists (
 			select 1 from duty_passes
