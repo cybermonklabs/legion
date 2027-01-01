@@ -124,7 +124,18 @@ const (
 	StopKubelet StopSource = "kubelet-terminated"
 	// StopCompute: Compute Engine reports the recorded instance stopped or deleted.
 	StopCompute StopSource = "compute-instance-stopped-or-deleted"
+	// StopWorkerRestarted: Agent Substrate reports that the Worker of the recorded worker pod, with
+	// the same pod UID, registered a later epoch than the one the activation ran under
+	// (WorkerStatus.registered_epoch), so the worker process that hosted the activation exited and
+	// lost its sandboxes.
+	StopWorkerRestarted StopSource = "worker-process-restarted"
+	// StopChildrenEnded: PID 1 of the recorded activation answered on the actor's link that it
+	// ended every other process of its PID namespace and exits (launcher_children_ended), which a
+	// crash in a live worker, such as a failed atelet call or a probe that timed out, leaves running.
+	StopChildrenEnded StopSource = "pid1-children-ended"
 )
+
+const childrenEndWait = 30 * time.Second
 
 // StopProof reads what can confirm that a recorded worker stopped: the worker pod and its node on
 // the worker cluster, and the node's Compute Engine instance. It never reads the actor. Locate
@@ -453,16 +464,41 @@ func (r *Runtime) stopSource(ctx context.Context, owner Owner, rec Recovery) Sto
 	if rec.Saved {
 		return StopSuspended
 	}
-	if r.stopProof == nil || rec.Worker.Activation == "" {
+	if rec.Worker.Activation == "" {
 		return ""
 	}
-	source, err := r.stopProof.Stopped(ctx, rec.Worker)
-	if err != nil {
-		r.log.Warn("actor runtime: the stop of an actor's old worker could not be read; it confirms nothing",
-			"actor", owner.Name, "pod", rec.Worker.Pod, "node", rec.Worker.Node, "instance", rec.Worker.Instance, "error", err)
+	if r.stopProof != nil {
+		source, err := r.stopProof.Stopped(ctx, rec.Worker)
+		if err != nil {
+			r.log.Warn("actor runtime: the stop of an actor's old worker could not be read; it confirms nothing",
+				"actor", owner.Name, "pod", rec.Worker.Pod, "node", rec.Worker.Node, "instance", rec.Worker.Instance, "error", err)
+		}
+		if source != "" {
+			return source
+		}
+	}
+	return r.childrenEnded(ctx, owner, rec.Worker.Activation)
+}
+
+func (r *Runtime) childrenEnded(ctx context.Context, owner Owner, activation string) StopSource {
+	link := r.links.Link(owner.UID, owner.UID)
+	if link == nil {
 		return ""
 	}
-	return source
+	asking, cancel := context.WithTimeout(ctx, childrenEndWait)
+	defer cancel()
+	ended, err := link.EndChildren(asking, activation)
+	switch {
+	case err != nil:
+		r.log.Warn("actor runtime: PID 1 on an actor's link did not answer the end of its activation's processes; it confirms nothing",
+			"actor", owner.Name, "activation", activation, "error", err)
+		return ""
+	case !ended.Ended || ended.ActivationUID != activation:
+		r.log.Info("actor runtime: PID 1 on an actor's link ended no process of the recorded activation; it confirms nothing",
+			"actor", owner.Name, "activation", activation, "answered", ended.ActivationUID, "reason", ended.Error)
+		return ""
+	}
+	return StopChildrenEnded
 }
 
 func (r *Runtime) confirm(ctx context.Context, records RecoveryRecords, owner Owner, sleep Sleep, rec Recovery) (substrate.Actor, error) {

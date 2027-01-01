@@ -301,3 +301,39 @@ func TestTheDrainCountsTheRolesWhoseTurnRunsAndLeavesThemRunning(t *testing.T) {
 			kept, trap.Process.Pid, alive, errors.Is(err, os.ErrNotExist))
 	}
 }
+
+// The actor link takes launcher_end_children and answers launcher_children_ended of its ID on the
+// same connection. A launcher that is not PID 1 ends nothing, says so, does not exit, and serves
+// the next request.
+func TestTheActorLinkAnswersAnEndOfChildrenAndALauncherNotPIDOneEndsNone(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	var exited atomic.Bool
+	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) {
+		if err := os.WriteFile(filepath.Join(cfg.ActorMetadata, actorActivationFile), []byte("act-7f3a-1\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		cfg.fencedExit = func() { exited.Store(true) }
+	})
+	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+		t.Fatalf("the adoption's answer is %+v, want OK", answer)
+	}
+	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
+	if err := link.writer.WriteFrame(shimwire.LauncherEndChildren{ID: "end-1", ActivationUID: "act-7f3a-1"}); err != nil {
+		t.Fatal(err)
+	}
+	answer, ok := received(ctx, t, r.daemon.actor, r.done, "the answer to launcher_end_children").(shimwire.LauncherChildrenEnded)
+	if !ok || answer.ID != "end-1" || answer.Ended || !strings.Contains(answer.Error, "PID 1") {
+		t.Fatalf("the actor link answered %#v, want launcher_children_ended{id: end-1} that ended nothing since it is not PID 1", answer)
+	}
+	if err := link.writer.WriteFrame(shimwire.LauncherSavedList{ID: "list-after-end"}); err != nil {
+		t.Fatal(err)
+	}
+	if result, ok := received(ctx, t, r.daemon.actor, r.done, "the saved list after launcher_end_children").(shimwire.LauncherSavedListResult); !ok || result.ID != "list-after-end" {
+		t.Fatalf("after launcher_end_children the actor link answered %#v, want the saved list on the same connection", result)
+	}
+	if exited.Load() {
+		t.Fatal("a launcher that ended nothing exited")
+	}
+}

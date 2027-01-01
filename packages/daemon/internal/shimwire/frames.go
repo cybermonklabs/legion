@@ -66,6 +66,8 @@ const (
 	TypeLauncherSavedListResult      = "launcher_saved_list_result"
 	TypeLauncherDrain                = "launcher_drain"
 	TypeLauncherDrainTaken           = "launcher_drain_taken"
+	TypeLauncherEndChildren          = "launcher_end_children"
+	TypeLauncherChildrenEnded        = "launcher_children_ended"
 	TypeTurnEndAck                   = "turn_end_ack"
 )
 
@@ -309,6 +311,29 @@ type LauncherDrain struct {
 // the daemon has recorded the notice, so the launcher forgets it.
 type LauncherDrainTaken struct {
 	ID string `json:"id"`
+}
+
+// LauncherEndChildren is the daemon's request, on an actor link, that PID 1 of the activation
+// ActivationUID end every other process of the actor and then exit. The owner sends it while it
+// confirms, for a recovery, that this activation stopped, and starts the actor again on an answer
+// that says they ended. PID 1 answers launcher_children_ended of the same ID, and of another
+// activation ends nothing.
+type LauncherEndChildren struct {
+	ID            string `json:"id"`
+	ActivationUID string `json:"activationUid"`
+}
+
+// LauncherChildrenEnded answers LauncherEndChildren of the same ID. ActivationUID is the activation
+// that PID 1 read when it answered. Ended says that PID 1 of the request's activation sent SIGKILL
+// to every other process of its PID namespace, reaped them until /proc named no process but
+// itself, synced the filesystems, and exits after this answer; the exit of a PID namespace's first
+// process ends any process left in it. Error says why it did not, with Ended false: another
+// activation, a launcher that is not PID 1, or processes that stayed.
+type LauncherChildrenEnded struct {
+	ID            string `json:"id"`
+	ActivationUID string `json:"activationUid,omitempty"`
+	Ended         bool   `json:"ended"`
+	Error         string `json:"error,omitempty"`
 }
 
 type LauncherMemoryGuard struct {
@@ -817,6 +842,8 @@ func (LauncherSavedList) FrameType() string            { return TypeLauncherSave
 func (LauncherSavedListResult) FrameType() string      { return TypeLauncherSavedListResult }
 func (LauncherDrain) FrameType() string                { return TypeLauncherDrain }
 func (LauncherDrainTaken) FrameType() string           { return TypeLauncherDrainTaken }
+func (LauncherEndChildren) FrameType() string          { return TypeLauncherEndChildren }
+func (LauncherChildrenEnded) FrameType() string        { return TypeLauncherChildrenEnded }
 func (ModelTotals) FrameType() string                  { return TypeModelTotals }
 func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
 func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
@@ -1049,6 +1076,38 @@ func (f LauncherDrainTaken) MarshalJSON() ([]byte, error) {
 func (f LauncherDrainTaken) Validate() error {
 	if f.ID == "" {
 		return fmt.Errorf("%w: launcher_drain_taken carries no id", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func (f LauncherEndChildren) MarshalJSON() ([]byte, error) {
+	type plain LauncherEndChildren
+	return marshalFrame(TypeLauncherEndChildren, plain(f))
+}
+
+func (f LauncherEndChildren) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_end_children carries no id", ErrMalformedFrame)
+	case !plainName(f.ActivationUID):
+		return fmt.Errorf("%w: launcher_end_children names activation %q, which is no activation UID", ErrMalformedFrame, redact.Runes(f.ActivationUID, 80))
+	}
+	return nil
+}
+
+func (f LauncherChildrenEnded) MarshalJSON() ([]byte, error) {
+	type plain LauncherChildrenEnded
+	return marshalFrame(TypeLauncherChildrenEnded, plain(f))
+}
+
+func (f LauncherChildrenEnded) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_children_ended carries no id", ErrMalformedFrame)
+	case f.Ended && !plainName(f.ActivationUID):
+		return fmt.Errorf("%w: launcher_children_ended says the children ended and names no activation", ErrMalformedFrame)
+	case f.Ended && f.Error != "":
+		return fmt.Errorf("%w: launcher_children_ended says the children ended and gives an error", ErrMalformedFrame)
 	}
 	return nil
 }
@@ -1673,6 +1732,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherDrain](trimmed)
 	case TypeLauncherDrainTaken:
 		return decodeInto[LauncherDrainTaken](trimmed)
+	case TypeLauncherEndChildren:
+		return decodeInto[LauncherEndChildren](trimmed)
+	case TypeLauncherChildrenEnded:
+		return decodeInto[LauncherChildrenEnded](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:

@@ -252,6 +252,20 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 			}
 			continue
 		}
+		if end, ok := frame.(shimwire.LauncherEndChildren); ok && p.actor {
+			if err := end.Validate(); err != nil {
+				return true, fmt.Errorf("command: %w", err)
+			}
+			answer := endChildren(end, p.currentActivation, childrenEndBound)
+			p.logf("launcher: launcher_end_children %s for activation %s: ended %t %s", end.ID, end.ActivationUID, answer.Ended, answer.Error)
+			if err := writer.WriteFrame(answer); err != nil {
+				return true, fmt.Errorf("answer launcher_end_children: %w", err)
+			}
+			if answer.Ended {
+				p.exitFenced()
+			}
+			continue
+		}
 		adopt, ok := frame.(shimwire.LauncherAdopt)
 		if !ok {
 			return true, fmt.Errorf("command: got %T", frame)
@@ -681,6 +695,14 @@ func (p *poolLink) sendDrain(reason string) (drain shimwire.LauncherDrain, sent 
 		return drain, false, err
 	}
 	return drain, true, nil
+}
+
+func (p *poolLink) exitFenced() {
+	if p.cfg.fencedExit != nil {
+		p.cfg.fencedExit()
+		return
+	}
+	os.Exit(0)
 }
 
 // currentActivation reads the actor's activation UID now. Agent Substrate writes a new one at each

@@ -148,6 +148,7 @@ func newRecoveryRig(t *testing.T, opts ...func(*Options)) (*rig, *recoveryOwners
 		o.Owners = owners
 		o.StopProof = proof
 	}}, opts...)...)
+	g.keepChildren = true
 	return g, owners, proof
 }
 
@@ -325,8 +326,8 @@ func TestACrashIsPlacedByAgentSubstratesClockAndANodeByItsUID(t *testing.T) {
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
-	if worker.Started.IsZero() || worker.NodeUID == "" {
-		t.Fatalf("the spawn recorded no start or node UID for the worker of its activation: %+v", worker)
+	if worker.Started.IsZero() || worker.NodeUID == "" || worker.Worker == "" || worker.Epoch != 1 {
+		t.Fatalf("the spawn recorded no start, node UID, Worker or epoch for the worker of its activation: %+v", worker)
 	}
 	if err := g.r.WorkerGone(g.ctx, WorkerLoss{Node: worker.Node, NodeUID: "uid-of-an-earlier-node"}); err != nil {
 		t.Fatal(err)
@@ -433,6 +434,44 @@ func TestTheBootSweepTakesTheLossOfAWorkerThatWentWhileNoDaemonWatched(t *testin
 	untilRecovered(t, g, owners, actor, from)
 	if restart := lastRestart(t, owners.recoveryOf(actor.UID)); restart.Cause != CauseWorkerGone {
 		t.Fatalf("the restart record is %+v, want one caused by %q", restart, CauseWorkerGone)
+	}
+}
+
+// A crash in a live worker, which no kubelet, Compute Engine or Worker epoch confirms, recovers once
+// PID 1 of the recorded activation answers on the actor's link that it ended every other process.
+// While PID 1 ends none, the actor stays stopped and the owner asks again.
+func TestACrashInALiveWorkerRecoversOncePIDOneEndsTheActivationsProcesses(t *testing.T) {
+	g, owners, _ := newRecoveryRig(t)
+	actor := spawnTester(t, g, owners)
+	worker := owners.recoveryOf(actor.UID).Worker
+	g.mu.Lock()
+	g.keepChildren = true
+	g.mu.Unlock()
+	crashAt(t, g, actor)
+	if err := g.r.ActorCrashed(g.ctx, actor.UID, "a probe timed out", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	asked := func() []string {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return slices.Clone(g.endChildren[actor.UID])
+	}
+	untilTrue(t, "two asks of PID 1", func() bool { return len(asked()) >= 2 })
+	if calls := slices.DeleteFunc(g.callLog(), func(call string) bool { return call != "RevertActor" }); len(calls) != 0 {
+		t.Fatalf("%d RevertActor calls went out while PID 1 ended no process", len(calls))
+	}
+	from := len(g.callLog())
+	g.mu.Lock()
+	g.keepChildren = false
+	g.mu.Unlock()
+	untilRecovered(t, g, owners, actor, from)
+	for _, activation := range asked() {
+		if activation != worker.Activation {
+			t.Fatalf("the owner asked PID 1 to end the processes of activation %s, not the recorded %s", activation, worker.Activation)
+		}
+	}
+	if restart := lastRestart(t, owners.recoveryOf(actor.UID)); restart.Cause != CauseCrashed || !restart.Cold {
+		t.Fatalf("the restart record is %+v, want a cold restart caused by %q", restart, CauseCrashed)
 	}
 }
 

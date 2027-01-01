@@ -22,6 +22,12 @@ import (
 // issue volume is mounted at /legion, and the daemon holds the actor and its volume on that error.
 // No daemon before this entry takes an actor link: such a daemon refuses `runtime: actors`, so no
 // launcher of this entry meets one that lacks the frame.
+// While the daemon confirms, for a recovery, that an activation stopped, it may send the new
+// `launcher_end_children` frame (shimwire.LauncherEndChildren) with the activation's UID on the
+// actor link; the actor's PID 1 answers `launcher_children_ended` of the same id
+// (shimwire.LauncherChildrenEnded) and, when it ended every other process of that activation,
+// exits. A launcher that lacks these frames ends the connection at the request, which confirms
+// nothing.
 //
 // A claim that runs in an actor has a locator of the runtime `actors` (runtime.RuntimeActors) with
 // the key `actor`: its atespace, name, UID, role and role generation (runtime.ActorLocator). It is

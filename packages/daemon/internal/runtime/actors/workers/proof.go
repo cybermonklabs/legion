@@ -48,10 +48,12 @@ type Instances interface {
 }
 
 // Proof is the actor runtime's StopProof on a worker cluster: Kube reads the worker pods and
-// nodes, and Instances the nodes' Compute Engine instances.
+// nodes, Instances the nodes' Compute Engine instances, and Workers Agent Substrate's Worker
+// resources; a nil Workers reads no epoch.
 type Proof struct {
 	Kube      kubernetes.Interface
 	Instances Instances
+	Workers   substrate.Workers
 }
 
 var _ actors.StopProof = Proof{}
@@ -84,8 +86,10 @@ func (p Proof) Locate(ctx context.Context, activation string, placement substrat
 // node with the worker's node UID is Ready with a heartbeat after that finish, so its kubelet was
 // alive to report the ends.
 // StopCompute: Compute Engine holds no instance of the worker's name, or holds one with another id,
-// or holds that id TERMINATED or STOPPED. A missing pod, a node that is gone, a refused read or a
-// timeout confirms nothing: Stopped is then empty, with the error of any read that failed.
+// or holds that id TERMINATED or STOPPED. StopWorkerRestarted: Agent Substrate's Worker of the
+// worker's name has the worker's pod UID and a registered epoch above the epoch the activation ran
+// under. A missing pod, a node that is gone, a Worker of another pod, a refused read or a timeout
+// confirms nothing: Stopped is then empty, with the error of any read that failed.
 func (p Proof) Stopped(ctx context.Context, worker actors.Worker) (actors.StopSource, error) {
 	kubelet, kubeErr := p.kubeletStopped(ctx, worker)
 	if kubelet {
@@ -95,7 +99,25 @@ func (p Proof) Stopped(ctx context.Context, worker actors.Worker) (actors.StopSo
 	if instance {
 		return actors.StopCompute, nil
 	}
-	return "", errors.Join(kubeErr, computeErr)
+	restarted, epochErr := p.workerRestarted(ctx, worker)
+	if restarted {
+		return actors.StopWorkerRestarted, nil
+	}
+	return "", errors.Join(kubeErr, computeErr, epochErr)
+}
+
+func (p Proof) workerRestarted(ctx context.Context, worker actors.Worker) (bool, error) {
+	if p.Workers == nil || worker.Worker == "" || worker.PodUID == "" || worker.Epoch <= 0 {
+		return false, nil
+	}
+	read, err := p.Workers.GetWorker(ctx, worker.Worker)
+	switch {
+	case errors.Is(err, substrate.ErrGone):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read Agent Substrate's worker %s: %w", worker.Worker, err)
+	}
+	return read.PodUID == worker.PodUID && read.RegisteredEpoch > worker.Epoch, nil
 }
 
 func (p Proof) kubeletStopped(ctx context.Context, worker actors.Worker) (bool, error) {

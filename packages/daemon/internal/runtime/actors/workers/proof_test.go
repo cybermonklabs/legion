@@ -29,6 +29,19 @@ func (t instanceTable) Get(_ context.Context, project, zone, name string) (Insta
 	return instance, nil
 }
 
+type workerTable map[string]substrate.Worker
+
+func (t workerTable) GetWorker(_ context.Context, name string) (substrate.Worker, error) {
+	if name == "fail" {
+		return substrate.Worker{}, errors.New("agent substrate refused the read")
+	}
+	worker, ok := t[name]
+	if !ok {
+		return substrate.Worker{}, substrate.ErrGone
+	}
+	return worker, nil
+}
+
 var finishedAt = time.Date(2027, 1, 1, 21, 0, 0, 0, time.UTC)
 
 func workerPod(uid string, terminated ...bool) *corev1.Pod {
@@ -63,9 +76,10 @@ func recordedWorker() actors.Worker {
 // Stopped confirms only the kubelet's report that each container of the recorded pod ended, read
 // from the pod or, once the pod object is gone, from the end the record holds, on the recorded node
 // while it was Ready after the ends, or Compute Engine's report that the recorded instance is
-// stopped or deleted. A missing pod with no recorded end, a pod or node of another UID, a running
-// container, a heartbeat from before the end, a running instance and a refused read confirm
-// nothing.
+// stopped or deleted, or Agent Substrate's report that the recorded pod's Worker registered a
+// later epoch. A missing pod with no recorded end, a pod or node of another UID, a running
+// container, a heartbeat from before the end, a running instance, a Worker of another pod or of the
+// same epoch, and a refused read confirm nothing.
 func TestStoppedConfirmsOnlyTheKubeletOrComputeEndOfTheRecordedWorker(t *testing.T) {
 	t.Parallel()
 	running := instanceTable{"proj-a/us-central1-b/gke-node-a": {ID: 4242, Status: "RUNNING"}}
@@ -74,6 +88,7 @@ func TestStoppedConfirmsOnlyTheKubeletOrComputeEndOfTheRecordedWorker(t *testing
 		name    string
 		objects []runtime.Object
 		table   instanceTable
+		workers workerTable
 		edit    func(*actors.Worker)
 		want    actors.StopSource
 		wantErr bool
@@ -104,14 +119,24 @@ func TestStoppedConfirmsOnlyTheKubeletOrComputeEndOfTheRecordedWorker(t *testing
 		{name: "compute engine refuses the read", table: running, edit: func(w *actors.Worker) { w.Project = "fail" }, wantErr: true},
 		{name: "the record names no instance id", table: instanceTable{}, edit: func(w *actors.Worker) { w.InstanceID = 0 }},
 		{name: "the record names no node UID", objects: []runtime.Object{workerPod("pod-uid", true), workerNode("node-uid", corev1.ConditionTrue, after)}, table: running, edit: func(w *actors.Worker) { w.NodeUID = "" }},
+		{name: "the pod's worker registered a later epoch", table: running, workers: workerTable{"worker-a": {Name: "worker-a", PodUID: "pod-uid", RegisteredEpoch: 4}}, want: actors.StopWorkerRestarted},
+		{name: "the pod's worker runs the activation's epoch", table: running, workers: workerTable{"worker-a": {Name: "worker-a", PodUID: "pod-uid", RegisteredEpoch: 3}}},
+		{name: "a worker of another pod holds the name at a later epoch", table: running, workers: workerTable{"worker-a": {Name: "worker-a", PodUID: "other-uid", RegisteredEpoch: 9}}},
+		{name: "agent substrate holds no worker of the name", table: running, workers: workerTable{}},
+		{name: "agent substrate refuses the worker read", table: running, workers: workerTable{}, edit: func(w *actors.Worker) { w.Worker = "fail" }, wantErr: true},
+		{name: "the record names no epoch", table: running, workers: workerTable{"worker-a": {Name: "worker-a", PodUID: "pod-uid", RegisteredEpoch: 4}}, edit: func(w *actors.Worker) { w.Epoch = 0 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			worker := recordedWorker()
+			worker.Worker, worker.Epoch = "worker-a", 3
 			if tc.edit != nil {
 				tc.edit(&worker)
 			}
 			proof := Proof{Kube: fake.NewClientset(tc.objects...), Instances: tc.table}
+			if tc.workers != nil {
+				proof.Workers = tc.workers
+			}
 			got, err := proof.Stopped(t.Context(), worker)
 			if got != tc.want || (err != nil) != tc.wantErr {
 				t.Fatalf("Stopped = %q, %v; want %q, error %t", got, err, tc.want, tc.wantErr)

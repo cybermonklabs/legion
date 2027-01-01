@@ -32,6 +32,8 @@ func lifecycleContext(ctx context.Context) (context.Context, context.CancelFunc)
 	return context.WithTimeout(context.WithoutCancel(ctx), lifecycleTimeout)
 }
 
+var _ Workers = (*grpcClient)(nil)
+
 var newTokenSource = idtoken.NewTokenSource
 
 type grpcClient struct{ control ateapi.ControlClient }
@@ -114,6 +116,17 @@ func (c *grpcClient) CreateActor(ctx context.Context, atespace, name, template s
 		return Actor{}, fmt.Errorf("CreateActor %s/%s: %w", atespace, name, err)
 	}
 	return named(Ref{Atespace: atespace, Name: name}, a)
+}
+
+func (c *grpcClient) GetWorker(ctx context.Context, name string) (Worker, error) {
+	w, err := c.control.GetWorker(ctx, &ateapi.GetWorkerRequest{Worker: &ateapi.ObjectRef{Name: name}})
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			err = fmt.Errorf("%w: %w", ErrGone, err)
+		}
+		return Worker{}, fmt.Errorf("GetWorker %s: %w", name, err)
+	}
+	return Worker{Name: w.GetMetadata().GetName(), PodUID: w.GetWorkerPodUid(), RegisteredEpoch: w.GetStatus().GetRegisteredEpoch()}, nil
 }
 
 func (c *grpcClient) GetActor(ctx context.Context, ref Ref) (Actor, error) {

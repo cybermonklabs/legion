@@ -74,6 +74,21 @@ type Placement struct {
 	Epoch                        int64
 }
 
+// Worker is what Agent Substrate holds of one Worker resource: its name, the Kubernetes UID of its
+// pod, and status.registered_epoch, the epoch of the worker process that registered last. Agent
+// Substrate documents that only one worker process runs in a pod at a time, and that a process
+// registers only an epoch it acquired, so a rise means every earlier process has exited and lost
+// its sandboxes.
+type Worker struct {
+	Name, PodUID    string
+	RegisteredEpoch int64
+}
+
+// Workers reads Agent Substrate's Worker resources by name. The client that New returns has it.
+type Workers interface {
+	GetWorker(ctx context.Context, name string) (Worker, error)
+}
+
 // RuleKind is the protocol of one egress rule.
 type RuleKind int
 

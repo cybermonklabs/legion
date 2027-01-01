@@ -46,8 +46,8 @@ func TestTheDaemonGivesTheActorRuntimeTheWorkerClustersStopProof(t *testing.T) {
 		t.Fatalf("workers = %+v, want the worker cluster's client, its namespaces and the crash subscription", read)
 	}
 	proof, ok := prepareActors(cfg, overrides{}, reads, quietLogger(), &plan{project: "legion"}).options(substrate.New(nil), nil, nil).StopProof.(workers.Proof)
-	if !ok || proof.Kube != read.kube || proof.Instances == nil {
-		t.Fatalf("the runtime's stop proof is %#v, want the worker cluster's proof with Compute Engine's instances", proof)
+	if !ok || proof.Kube != read.kube || proof.Instances == nil || proof.Workers == nil {
+		t.Fatalf("the runtime's stop proof is %#v, want the worker cluster's proof with Compute Engine's instances and Agent Substrate's workers", proof)
 	}
 	missing := cfgOf(&config.ActorWorkers{Kubeconfig: filepath.Join(t.TempDir(), "missing"), Namespaces: []string{"ate-workers"}})
 	if _, err := readActors(missing); err == nil {

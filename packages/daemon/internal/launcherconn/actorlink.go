@@ -136,8 +136,8 @@ func (l *Links) All() []*Link {
 }
 
 // ServeLauncher reads the launcher's answers until the connection ends. A frame the link does not
-// take ends it: an adoption's answer always; a saved-report list and a drain only on a link
-// accepted with actor frames.
+// take ends it: an adoption's answer always; a saved-report list, a drain and an answer to
+// launcher_end_children only on a link accepted with actor frames.
 func (k *Link) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shimwire.Writer) {
 	k.mu.Lock()
 	k.conn, k.write = conn, writer
@@ -165,6 +165,11 @@ func (k *Link) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shimwi
 			k.deliver(value.ID, value)
 		case shimwire.LauncherSavedListResult:
 			if !k.actorFrames {
+				return
+			}
+			k.deliver(value.ID, value)
+		case shimwire.LauncherChildrenEnded:
+			if !k.actorFrames || value.Validate() != nil {
 				return
 			}
 			k.deliver(value.ID, value)
@@ -277,9 +282,9 @@ func (k *Link) Adopt(ctx context.Context, frame shimwire.LauncherAdopt) (shimwir
 	return result, nil
 }
 
-// ErrNoActorFrames is SavedList's refusal on a link whose acknowledgement carried no actor frames:
-// its launcher would end the connection at the request.
-var ErrNoActorFrames = errors.New("the launcher link was not acknowledged with actor frames, so it takes no launcher_saved_list")
+// ErrNoActorFrames is the refusal of SavedList and EndChildren on a link whose acknowledgement
+// carried no actor frames: its launcher would end the connection at the request.
+var ErrNoActorFrames = errors.New("the launcher link was not acknowledged with actor frames, so it takes no actor request")
 
 // SavedList asks the actor's launcher for the saved reports with no final answer on its volume and
 // waits for the list, until ctx ends or the connection does.
@@ -295,6 +300,28 @@ func (k *Link) SavedList(ctx context.Context) (shimwire.LauncherSavedListResult,
 	result, ok := answer.(shimwire.LauncherSavedListResult)
 	if !ok {
 		return shimwire.LauncherSavedListResult{}, fmt.Errorf("launcher_saved_list: answered by a %s frame", answer.FrameType())
+	}
+	return result, nil
+}
+
+// EndChildren asks PID 1 of the actor, on its actor link, to end every other process of the
+// activation activation and exit, and waits for its answer until ctx ends or the connection does.
+// Only an answer whose Ended is true and whose ActivationUID is activation says they ended.
+func (k *Link) EndChildren(ctx context.Context, activation string) (shimwire.LauncherChildrenEnded, error) {
+	if !k.actorFrames {
+		return shimwire.LauncherChildrenEnded{}, ErrNoActorFrames
+	}
+	request := shimwire.LauncherEndChildren{ID: rand.Text(), ActivationUID: activation}
+	if err := request.Validate(); err != nil {
+		return shimwire.LauncherChildrenEnded{}, err
+	}
+	answer, err := k.request(ctx, request, request.ID)
+	if err != nil {
+		return shimwire.LauncherChildrenEnded{}, fmt.Errorf("launcher_end_children: %w", err)
+	}
+	result, ok := answer.(shimwire.LauncherChildrenEnded)
+	if !ok {
+		return shimwire.LauncherChildrenEnded{}, fmt.Errorf("launcher_end_children: answered by a %s frame", answer.FrameType())
 	}
 	return result, nil
 }

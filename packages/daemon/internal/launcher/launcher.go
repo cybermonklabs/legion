@@ -81,6 +81,7 @@ type Config struct {
 	actorTokens                                       *actorTokenSource
 	actorSignals                                      func(chan<- os.Signal) func()
 	selfPID                                           int
+	fencedExit                                        func()
 
 	// actorActivation reads the actor's current activation UID at each call (ReadActorActivation).
 	actorActivation func() (string, error)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -217,4 +219,60 @@ func (e *pidOneEnd) own(cmd *exec.Cmd) func() error {
 	wait := sync.OnceValue(cmd.Wait)
 	e.waits = append(e.waits, func() { _ = wait() })
 	return wait
+}
+
+// PID 1 ends every other process of its PID namespace for launcher_end_children of its own
+// activation: a child, a child in a process group of its own with its child, and an orphan PID 1
+// adopted. For another activation it ends none, and a launcher that is not PID 1 ends none.
+func TestEndChildrenEndsEveryOtherProcessOfTheActivation(t *testing.T) {
+	t.Parallel()
+	activation := func() (string, error) { return "act-1", nil }
+	if got := endChildren(shimwire.LauncherEndChildren{ID: "e1", ActivationUID: "act-1"}, activation, time.Second); got.Ended || !strings.Contains(got.Error, "PID 1") {
+		t.Fatalf("endChildren outside PID 1 = %+v, want nothing ended and the reason", got)
+	}
+	t.Logf("%s", runAsPIDOne(t, "TestEndChildrenPIDOneHelper"))
+}
+
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
+func TestEndChildrenPIDOneHelper(t *testing.T) {
+	if os.Getenv(pidOneHelperEnv) != "1" {
+		return
+	}
+	if os.Getpid() != 1 {
+		t.Fatal("the end-children helper is not PID 1")
+	}
+	endPIDOne(t)
+	child := exec.Command("sleep", "600")
+	group := exec.Command("sh", "-c", "sleep 600 & wait")
+	group.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	for _, command := range []*exec.Cmd{child, group} {
+		if err := command.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := exec.Command("sh", "-c", "sleep 600 & exit 0").Run(); err != nil {
+		t.Fatal(err)
+	}
+	others := func() []int {
+		pids, err := procPIDs("/proc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(pids, func(pid int) bool { return pid == 1 })
+	}
+	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the four processes", func() bool { return len(others()) >= 4 })
+	activation := func() (string, error) { return "act-1", nil }
+	if got := endChildren(shimwire.LauncherEndChildren{ID: "e0", ActivationUID: "act-2"}, activation, 5*time.Second); got.Ended || got.ActivationUID != "act-1" || got.Error == "" {
+		t.Fatalf("endChildren for another activation = %+v, want nothing ended, the activation PID 1 runs and the reason", got)
+	}
+	if left := others(); len(left) < 4 {
+		t.Fatalf("a request for another activation left only %v of the four processes", left)
+	}
+	got := endChildren(shimwire.LauncherEndChildren{ID: "e1", ActivationUID: "act-1"}, activation, 5*time.Second)
+	if !got.Ended || got.ActivationUID != "act-1" || got.Error != "" || got.ID != "e1" {
+		t.Fatalf("endChildren for PID 1's activation = %+v, want its children ended", got)
+	}
+	if left := others(); len(left) != 0 {
+		t.Fatalf("after endChildren the PID namespace holds %v beside PID 1", left)
+	}
 }

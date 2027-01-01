@@ -998,3 +998,61 @@ func serverCertificate(t *testing.T, host string) (tls.Certificate, *x509.CertPo
 	roots.AddCert(leaf)
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, roots
 }
+
+type workerControl struct {
+	ateapi.UnimplementedControlServer
+	workers map[string]*ateapi.Worker
+}
+
+func (c workerControl) GetWorker(_ context.Context, r *ateapi.GetWorkerRequest) (*ateapi.Worker, error) {
+	w, ok := c.workers[r.GetWorker().GetName()]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "worker not found")
+	}
+	return w, nil
+}
+
+// GetWorker reads a Worker's name, the UID of its pod and its registered epoch; a Worker that
+// Agent Substrate does not hold is ErrGone.
+func TestGetWorkerReadsThePodAndTheRegisteredEpoch(t *testing.T) {
+	l, err := testport.ListenLoopback()
+	must(t, err)
+	g := grpc.NewServer()
+	ateapi.RegisterControlServer(g, workerControl{workers: map[string]*ateapi.Worker{"worker-a": {
+		Metadata: &ateapi.ResourceMetadata{Name: "worker-a"}, WorkerPodUid: "pod-uid",
+		Status: &ateapi.WorkerStatus{RegisteredEpoch: 4, IssuedEpoch: 5},
+	}}})
+	go func() { _ = g.Serve(l) }()
+	t.Cleanup(g.Stop)
+	conn, err := grpc.NewClient(l.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	workers, ok := New(conn).(Workers)
+	if !ok {
+		t.Fatal("the client New returns reads no Worker")
+	}
+	got, err := workers.GetWorker(t.Context(), "worker-a")
+	must(t, err)
+	if want := (Worker{Name: "worker-a", PodUID: "pod-uid", RegisteredEpoch: 4}); got != want {
+		t.Fatalf("GetWorker = %+v, want %+v", got, want)
+	}
+	_, err = workers.GetWorker(t.Context(), "worker-b")
+	is(t, "GetWorker of a missing worker", err, ErrGone)
+}
+
+// A resume's answer names the Worker and the epoch of the activation's worker process, and the
+// time of the write that set the activation running.
+func TestAResumeAnswerNamesTheWorkerItsEpochAndTheWritesTime(t *testing.T) {
+	r := fake(t)
+	a := create(t, r.c, "placed")
+	before := time.Now()
+	resumed, err := r.c.ResumeActor(t.Context(), a.Ref)
+	must(t, err)
+	p := resumed.Placement
+	if p.Worker == "" || p.Epoch != 1 || p.PodUID == "" || p.Node == "" {
+		t.Fatalf("the resume's placement is %+v, want its Worker, epoch 1, pod UID and node", p)
+	}
+	if resumed.Updated.Before(before.Add(-time.Minute)) || resumed.Updated.After(time.Now().Add(time.Minute)) {
+		t.Fatalf("the resume's answer says it was written at %v, not during the call at %v", resumed.Updated, before)
+	}
+}

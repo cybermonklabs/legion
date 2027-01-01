@@ -166,13 +166,15 @@ type rig struct {
 	loseDelete atomic.Bool
 	// rolesUp holds, for each actor since its last launch, a channel closed once each role of
 	// its first adoption has said hello.
-	rolesUp     map[string]chan struct{}
-	boots       string
-	calls       []string
-	pid1        map[string]*shimwire.Writer
-	holdStop    chan struct{}
-	holdRevert  map[string]chan struct{}
-	refuseStart atomic.Bool
+	rolesUp      map[string]chan struct{}
+	boots        string
+	calls        []string
+	pid1         map[string]*shimwire.Writer
+	holdStop     chan struct{}
+	holdRevert   map[string]chan struct{}
+	refuseStart  atomic.Bool
+	endChildren  map[string][]string
+	keepChildren bool
 }
 
 func (g *rig) called(call string) {
@@ -301,7 +303,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
-		boots: boots, pid1: map[string]*shimwire.Writer{}, holdRevert: map[string]chan struct{}{},
+		boots: boots, pid1: map[string]*shimwire.Writer{}, holdRevert: map[string]chan struct{}{}, endChildren: map[string][]string{},
 	}
 	g.owners.addIssue(testIssue, testTree)
 	g.owners.addIssue(otherIssue, "LEGION-209")
@@ -406,6 +408,22 @@ func (g *rig) launch(actor substrate.Actor) {
 				g.mu.Lock()
 				g.drains[actor.UID] = append(g.drains[actor.UID], frame.ID)
 				g.mu.Unlock()
+			case shimwire.LauncherEndChildren:
+				g.mu.Lock()
+				g.endChildren[actor.UID] = append(g.endChildren[actor.UID], frame.ActivationUID)
+				answer := shimwire.LauncherChildrenEnded{ID: frame.ID, ActivationUID: actor.ActivationUID}
+				if frame.ActivationUID == actor.ActivationUID && !g.keepChildren {
+					answer.Ended = true
+					g.launched[actor.UID] = false
+				} else {
+					answer.Error = "PID 1 ends no process of this activation"
+				}
+				g.mu.Unlock()
+				_ = writer.WriteFrame(answer)
+				if answer.Ended {
+					_ = conn.Close()
+					return
+				}
 			}
 		}
 	}()
