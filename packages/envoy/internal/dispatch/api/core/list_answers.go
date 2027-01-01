@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"hash"
 	"io"
@@ -160,13 +161,10 @@ func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 	writeListAnswerBytes(w, false, encoded)
 }
 
-// encodeListAnswer gives the bytes of list's answer and whether they are compressed. Compress asks
-// for that, and the list is then compressed as it is encoded, so its plain bytes are never held
-// together. A list below CompressibleMinimum stays plain.
 func encodeListAnswer(list any, compress bool) (body ListAnswerBytes, gzipped bool, err error) {
 	var encoded bytes.Buffer
 	if !compress {
-		if err := encodeJSONLine(&encoded, list); err != nil {
+		if err := json.NewEncoder(&encoded).Encode(list); err != nil {
 			return nil, false, fmt.Errorf("encode the list answer: %w", err)
 		}
 		return encoded.Bytes(), false, nil
@@ -183,7 +181,7 @@ func encodeListAnswer(list any, compress bool) (body ListAnswerBytes, gzipped bo
 	if err := writer.Close(); err != nil {
 		return nil, false, fmt.Errorf("close the compressed list answer: %w", err)
 	}
-	return encoded.Bytes(), true, nil
+	return bytes.Clone(encoded.Bytes()), true, nil
 }
 
 type countedWriter struct {

@@ -3,8 +3,10 @@ package core
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -32,6 +34,18 @@ func eventsWithOneTree(rows int, tree string) []model.Event {
 	return events
 }
 
+func eventsWithTextsOfTheirOwn(rows int) []model.Event {
+	events := eventsWithOneTree(rows, `{"type":"doc"}`)
+	for i := range events {
+		var text strings.Builder
+		for part := range 16 {
+			_, _ = fmt.Fprintf(&text, "%x", sha256.Sum256([]byte(fmt.Sprint(i, part))))
+		}
+		events[i].Payload = json.RawMessage(`{"body":"` + text.String() + `"}`)
+	}
+	return events
+}
+
 func jsonEncoderLine(t *testing.T, body any) []byte {
 	t.Helper()
 	var line bytes.Buffer
@@ -40,6 +54,8 @@ func jsonEncoderLine(t *testing.T, body any) []byte {
 	}
 	return line.Bytes()
 }
+
+func roomy(answer []byte) bool { return cap(answer) > len(answer)+len(answer)/4+512 }
 
 func readForTrees(t *testing.T) *http.Request {
 	t.Helper()
@@ -52,10 +68,12 @@ func TestAnAnswerWithTreesHasTheBytesOfJSONsEncoder(t *testing.T) {
 	t.Parallel()
 	events := eventsWithOneTree(20, `{"type":"doc","content":[{"type":"text","text":"<>&`+"\u2028\u2029"+`"}]}`)
 	for name, body := range map[string]any{
-		"no event":      []model.Event{},
-		"the events":    events,
-		"scoped events": ScopedEvents(events),
-		"a log's page":  LogPage[model.Event]{Items: events, Limit: 20},
+		"no event":                           []model.Event{},
+		"the events":                         events,
+		"scoped events":                      ScopedEvents(events),
+		"a log's page":                       LogPage[model.Event]{Items: events, Limit: 20},
+		"100 events with texts of their own": eventsWithTextsOfTheirOwn(100),
+		"145 events with texts of their own": eventsWithTextsOfTheirOwn(145),
 	} {
 		want := jsonEncoderLine(t, body)
 
@@ -70,9 +88,16 @@ func TestAnAnswerWithTreesHasTheBytesOfJSONsEncoder(t *testing.T) {
 			t.Errorf("%s: the plain list has %d bytes, compressed %t, error %v, want the encoder's %d", name, len(plain), gzipped, err, len(want))
 		}
 
+		if roomy(plain) {
+			t.Errorf("%s: the plain list holds room for %d bytes, want little more than its %d", name, cap(plain), len(plain))
+		}
+
 		packed, gzipped, err := encodeListAnswer(body, true)
 		if err != nil || gzipped != (len(want) >= CompressibleMinimum) {
 			t.Fatalf("%s: a list of %d bytes is compressed %t, error %v", name, len(want), gzipped, err)
+		}
+		if roomy(packed) {
+			t.Errorf("%s: the list asked for compressed holds room for %d bytes, want little more than its %d", name, cap(packed), len(packed))
 		}
 		if gzipped {
 			unpacked, err := gzip.NewReader(bytes.NewReader(packed))
@@ -105,6 +130,7 @@ func TestAnAnswerDoesNotHoldATreeForEachRowThatRepeatsIt(t *testing.T) {
 		allocated := func(rows int) uint64 {
 			body := eventsWithOneTree(rows, tree)
 			encode(body)
+			runtime.GC()
 			runtime.GC()
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)

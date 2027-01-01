@@ -1681,7 +1681,6 @@ func WriteTreesJSON(w http.ResponseWriter, r *http.Request, body any) {
 	panic(http.ErrAbortHandler)
 }
 
-// encodeJSONLine writes the line json.Encoder writes for body, piece by piece and not held whole.
 func encodeJSONLine(out io.Writer, body any) error {
 	if err := jsonv2.MarshalWrite(out, body, json.DefaultOptionsV1()); err != nil {
 		return fmt.Errorf("encode JSON: %w", err)
