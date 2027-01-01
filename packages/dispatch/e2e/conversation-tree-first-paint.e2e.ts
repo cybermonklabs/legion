@@ -161,14 +161,20 @@ function scrollBesideTheTree(): void {
   }
 }
 
-/** How far the box that holds `row` has scrolled. */
-function scrollOfBoxAround(row: Element): number {
-  for (let box = row.parentElement; box !== null; box = box.parentElement) {
-    const overflow = getComputedStyle(box).overflowY;
-    const scrolls = overflow === "auto" || overflow === "scroll";
-    if (scrolls && box.scrollHeight > box.clientHeight) return box.scrollTop;
-  }
-  return document.scrollingElement?.scrollTop ?? 0;
+interface TreeRowScrolls {
+  treeRowsScrolled: string[];
+}
+
+/** From the page's first script on, records each tree row that is asked to scroll into view. */
+function recordTreeRowScrolls(): void {
+  const page = window as unknown as TreeRowScrolls;
+  page.treeRowsScrolled = [];
+  const own = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element, ...options) {
+    const row = this.closest("[data-tree-row]")?.getAttribute("data-tree-row");
+    if (row != null) page.treeRowsScrolled.push(row);
+    own.apply(this, options);
+  };
 }
 
 // SLOW(>=2s): four page loads, each with the questions' read held back.
@@ -195,6 +201,7 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
   const row = page.locator(`[data-tree-row="ask/${open}"]`);
   const edit = page.getByRole("button", { name: "Edit title", exact: true });
   const editor = page.getByRole("textbox", { name: "Issue title" });
+  await page.addInitScript(recordTreeRowScrolls);
 
   for (const size of [
     { height: 844, width: 390 },
@@ -237,9 +244,9 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
       await expect(row, "the first focus did not go to the waiting question's row").toBeFocused();
       await expect(row, "the first focus left the waiting question out of sight").toBeInViewport();
       expect(
-        await row.evaluate(scrollOfBoxAround),
-        "the waiting question stood in sight with no scroll, so this step shows nothing"
-      ).toBeGreaterThan(0);
+        await page.evaluate(() => (window as unknown as TreeRowScrolls).treeRowsScrolled),
+        "after the program's scroll, the first focus did not bring the waiting question into view"
+      ).toContain(`ask/${open}`);
     });
   }
 });
