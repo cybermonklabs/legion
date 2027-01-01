@@ -2,11 +2,16 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -305,25 +310,51 @@ func TestAQuestionUnderAReusedIDIsItsTypistsWhenAServerThatIsBehindSettlesIt(t *
 
 func TestAQuestionAnAgentsWriteRenamesKeepsTheAuthorThatOnlyTheStoreHolds(t *testing.T) {
 	t.Parallel()
-	alice, bob := model.Actor{Kind: "user", ID: "alice-on-task-b"}, model.Actor{Kind: "user", ID: "bob-on-task-a"}
+	alice, bob := model.Actor{Kind: "user", ID: "alice-on-task-b"}, model.Actor{Kind: "user", ID: "bob"}
+	carol := model.Actor{Kind: "user", ID: "carol-on-task-a"}
 	agent := model.Actor{Kind: "session", ID: "session-agent-writer"}
 	const question = "Who signs off on the launch?"
+	ask := func(question string) string {
+		return ":::ask{#shared urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+	}
+	taskA := func(pair processPair) *Service { return pair.taskA }
+	taskB := func(pair processPair) *Service { return pair.taskB }
 	for _, test := range []struct {
 		name    string
+		replace bool
+		asks    func(pair processPair) *Service
 		settles func(pair processPair) *Service
 	}{
-		{"the server that wrote it settles", func(pair processPair) *Service { return pair.taskA }},
-		{"the other server settles", func(pair processPair) *Service { return pair.taskB }},
+		{name: "the server that wrote it settles", asks: taskA, settles: taskA},
+		{name: "the other server settles", asks: taskA, settles: taskB},
+		{name: "the room that writes is behind and remembers an earlier question of that id", replace: true, asks: taskB, settles: taskA},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			pair := newProcessPair(t)
-			editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, bob, appendBlocks(t, ":::ask{#shared urgency=\"med\" multiple=\"false\"}\n"+question+"\n:::\n"))
-			waitForLandedAppends(t, pair.taskA, pair.artifactID)
-			editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, alice, prependParagraphWithID(t, "Alice's preface.", "shared"))
-			waitForLandedAppends(t, pair.taskB, pair.artifactID)
-			if outcome, err := pair.taskA.catchUpRoom(t.Context(), pair.database.Pool, pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
-				t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+			type edit struct {
+				on *Service
+				by model.Actor
+				do func(*pmdoc.Node) *pmdoc.Node
+			}
+			edits := []edit{
+				{test.asks(pair), bob, appendBlocks(t, ask(question))},
+				{pair.taskB, alice, prependParagraphWithID(t, "Alice's preface.", "shared")},
+			}
+			if test.replace {
+				edits = append([]edit{{pair.taskA, carol, appendBlocks(t, ask("An earlier question?"))}, {pair.taskB, alice, removeBlockWithID("shared")}}, edits...)
+			}
+			for index, edit := range edits {
+				editAsBrowserPeer(t, edit.on, pair.artifactID, uint64(index+1), edit.by, edit.do)
+				waitForLandedAppends(t, edit.on, pair.artifactID)
+			}
+			if behind := roomBehind(t, pair.taskA, pair.artifactID); !behind {
+				t.Fatal("task A's room stands at the head, so nothing here is tested")
+			}
+			if !test.replace {
+				if outcome, err := pair.taskA.catchUpRoom(t.Context(), pair.database.Pool, pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
+					t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+				}
 			}
 			if _, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line.\n"}}, agent, nil); err != nil {
 				t.Fatalf("the agent's edit: %v", err)
@@ -346,6 +377,181 @@ func TestAQuestionAnAgentsWriteRenamesKeepsTheAuthorThatOnlyTheStoreHolds(t *tes
 			}
 			requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
 		})
+	}
+}
+
+func TestAQuestionUnderAReusedIDIsItsWritersWhereNoPageWasOpen(t *testing.T) {
+	t.Parallel()
+	first, second := model.Actor{Kind: "session", ID: "session-first-writer"}, model.Actor{Kind: "session", ID: "session-second-writer"}
+	person := model.Actor{Kind: "user", ID: "bob"}
+	const question = "Which region goes last?"
+	ask := func(question string) string {
+		return ":::ask{#reused urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+	}
+	byAgent := func(t *testing.T, service *Service, artifactID string, agent model.Actor, op model.EditOp) {
+		t.Helper()
+		if _, err := joinedApplyOps(service, artifactID, []model.EditOp{op}, agent, nil); err != nil {
+			t.Fatalf("the edit of %s: %v", agent.ID, err)
+		}
+	}
+	for _, test := range []struct {
+		name   string
+		asks   func(t *testing.T, service *Service, artifactID string)
+		author model.Actor
+	}{
+		{"an agent writes the question anew", func(t *testing.T, service *Service, artifactID string) {
+			byAgent(t, service, artifactID, second, model.EditOp{Op: "insert", After: "end", Markdown: ask(question)})
+		}, second},
+		{"a person opens the document and pastes the question", func(t *testing.T, service *Service, artifactID string) {
+			editAsConnectedPeer(t, service, artifactID, 1, person, appendBlocks(t, ask(question)))
+		}, person},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Opening.\n")
+			byAgent(t, service, artifactID, first, model.EditOp{Op: "insert", After: "end", Markdown: ask("Which region goes first?")})
+			byAgent(t, service, artifactID, second, model.EditOp{Op: "delete", Block: "reused"})
+			if service.srv.GetDoc(artifactID) != nil {
+				t.Fatal("the document has a room after the agents' edits, so nothing here is tested")
+			}
+			test.asks(t, service, artifactID)
+
+			settleCurrentGeneration(t, service, artifactID)
+			if author := askAuthorByQuestion(t, service, artifactID, question); author != test.author {
+				t.Errorf("the question opened with author %+v, want %+v", author, test.author)
+			}
+			requireNoRecordedAskAuthors(t, service.store, artifactID)
+		})
+	}
+}
+
+func TestTheSourcesOfAQuestionsAuthorPutWhatIsNotStoredYetBeforeTheStore(t *testing.T) {
+	t.Parallel()
+	actor := func(id string) model.Actor { return model.Actor{Kind: "user", ID: id} }
+	state := &roomState{
+		askAuthors: map[string]model.Actor{"stored": actor("earlier"), "typed": actor("earlier"), "un\x00storable": actor("remembered")},
+		inflight: map[uint64]*inflightCredit{
+			12: {seq: 12, askAuthors: map[string]model.Actor{"typed": actor("last")}},
+			11: {seq: 11, askAuthors: map[string]model.Actor{"typed": actor("first")}},
+		},
+	}
+	sources := state.askSources()
+	sources.recorded = map[string]model.Actor{"stored": actor("newest"), "typed": actor("earlier")}
+	for id, want := range map[string]string{"stored": "newest", "typed": "last", "un\x00storable": "remembered"} {
+		if author, named := sources.author(id, SettlementActor); !named || author != actor(want) {
+			t.Errorf("the author of %q is %+v (%t), want %s", id, author, named, want)
+		}
+	}
+}
+
+func TestAnEditThatDoesNotWriteAQuestionAnewKeepsItsStoredAuthor(t *testing.T) {
+	t.Parallel()
+	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
+	agent := model.Actor{Kind: "session", ID: "session-agent-writer"}
+	const (
+		ask      = ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n"
+		decision = ":::decision{#shared}\nShip it.\n:::\n"
+	)
+	edits := func(ops ...model.EditOp) func(*Service, string) error {
+		return func(service *Service, artifactID string) error {
+			_, err := joinedApplyOps(service, artifactID, ops, agent, nil)
+			return err
+		}
+	}
+	for _, test := range []struct {
+		name   string
+		asked  string
+		before func(t *testing.T, service *Service, artifactID string)
+		edit   func(*Service, string) error
+	}{
+		{
+			name:  "an edit beside a decision and a later question of its id",
+			asked: decision,
+			before: func(t *testing.T, service *Service, artifactID string) {
+				editAsConnectedPeer(t, service, artifactID, 2, bob, appendBlocks(t, ask))
+			},
+			edit: edits(model.EditOp{Op: "insert", After: "end", Markdown: "The agent's line.\n"}),
+		},
+		{
+			name:  "an edit that makes an unreadable question readable",
+			asked: ask,
+			before: func(t *testing.T, service *Service, artifactID string) {
+				editAsConnectedPeer(t, service, artifactID, 2, bob, func(tree *pmdoc.Node) *pmdoc.Node {
+					question := tree.Children[len(tree.Children)-1]
+					question.Children[1].Children[0].Children[0].Children = []*pmdoc.Node{{Type: "text", Text: ": 60 seconds"}}
+					return tree
+				})
+			},
+			edit: edits(model.EditOp{Op: "replace", Find: ": 60 seconds", With: "Short: 60 seconds"}),
+		},
+		{
+			name:  "an upload over a document that cannot be read",
+			asked: ask,
+			before: func(t *testing.T, service *Service, artifactID string) {
+				if err := service.srv.Apply(t.Context(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+					transact(func(txn *crdt.Transaction) {
+						doc.GetXmlFragment(fragmentName).InsertElement(txn, 0, crdt.NewYXmlElement("list_item"))
+					})
+				}); err != nil {
+					t.Fatalf("write an element outside the schema: %v", err)
+				}
+				waitForLandedAppends(t, service, artifactID)
+				if _, err := service.Text(t.Context(), artifactID); !errors.Is(err, ErrDocSchema) {
+					t.Fatalf("read the document with an element outside the schema: %v, want ErrDocSchema", err)
+				}
+			},
+			edit: func(service *Service, artifactID string) error {
+				_, err := joinedReplaceText(service, artifactID, "Repaired.\n\n"+ask, agent)
+				return err
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			editAsConnectedPeer(t, service, artifactID, 1, alice, appendBlocks(t, test.asked))
+			waitForLandedAppends(t, service, artifactID)
+			test.before(t, service, artifactID)
+			waitForLandedAppends(t, service, artifactID)
+			if err := test.edit(service, artifactID); err != nil {
+				t.Fatalf("the agent's edit: %v", err)
+			}
+			if recorded := recordedAskAuthors(t, service.store, artifactID); recorded["shared"] != alice {
+				t.Errorf("after the edit the recorded authors are %v, want alice for the block that alice wrote", recorded)
+			}
+		})
+	}
+}
+
+func TestADecisionThatAWriteRenamesIsDecidedByItsAuthorInTheVersionOfThatWrite(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	alice, bob := model.Actor{Kind: "user", ID: "alice-on-task-b"}, model.Actor{Kind: "user", ID: "bob-on-task-a"}
+	agent := model.Actor{Kind: "session", ID: "session-agent-writer"}
+	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, bob, appendBlocks(t, ":::decision{#shared}\nShip it.\n:::\n"))
+	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, alice, prependParagraphWithID(t, "Alice's preface.", "shared"))
+	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	if err := joinedWrite(pair.taskA, func(ctx context.Context) error {
+		if _, err := pair.taskA.ApplyOps(ctx, pair.artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line.\n"}}, agent, nil); err != nil {
+			return err
+		}
+		_, err := pair.taskA.NamedVersion(ctx, pair.artifactID, "The launch", agent)
+		return err
+	}); err != nil {
+		t.Fatalf("the agent's edit and its version: %v", err)
+	}
+	var deciders []string
+	if err := pair.database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(to_id order by seq), '{}') from graph_tuples where kind = $1 and from_id like $2 || '%'
+	`, graphstore.TupleDecidedBy, pair.artifactID).Scan(&deciders); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(deciders, []string{bob.ID}) {
+		t.Errorf("the version of the write that renames the decision stores the deciders %v, want bob alone", deciders)
 	}
 }
 

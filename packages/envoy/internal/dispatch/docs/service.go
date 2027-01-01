@@ -1783,7 +1783,8 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		return report
 	}
 	state := s.lockState(artifactID)
-	carried := state.recordStampedAskBlocks(stamped.renamed)
+	unstored := state.unstoredAskAuthors()
+	state.recordStampedAskBlocks(stamped.renamed)
 	s.unlockState(artifactID, state)
 	abandon := func(err error) BlockIDBackfill {
 		s.failRoom(artifactID, err)
@@ -1824,7 +1825,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	if err := ledger.storeRepair(storeCtx, tx, artifactID, cursor, update); err != nil {
 		return abandon(fmt.Errorf("append identity update: %w", err))
 	}
-	if err := recordStampedAskAuthors(storeCtx, tx, artifactID, stamped.renamed, carried); err != nil {
+	if err := recordStampedAskAuthors(storeCtx, tx, artifactID, stamped.renamed, unstored); err != nil {
 		return abandon(err)
 	}
 	stored, err := s.committedTree(storeCtx, tx, artifactID, nil)

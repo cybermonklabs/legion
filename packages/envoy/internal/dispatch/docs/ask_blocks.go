@@ -686,37 +686,41 @@ func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, er
 }
 
 func addedAskBlockIDs(before, after *pmdoc.Node) (added, anew map[string]struct{}) {
-	types, readable := map[string]string{}, map[string]struct{}{}
+	type identity struct{ id, nodeType string }
+	held, readable := map[identity]struct{}{}, map[string]struct{}{}
 	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
-		switch {
-		case pmdoc.TypeWaitsOnPerson(node.Type):
-			types[node.ID()] = node.Type
+		waits := pmdoc.TypeWaitsOnPerson(node.Type)
+		if waits || node.Type == "decision" || node.Type == "reading" {
+			held[identity{node.ID(), node.Type}] = struct{}{}
+		}
+		if waits {
 			if _, err := parseAskBlock(node); err == nil {
 				readable[node.ID()] = struct{}{}
 			}
-		case node.Type == "decision" || node.Type == "reading":
-			types[node.ID()] = node.Type
 		}
 		return true
 	})
 	added, anew = map[string]struct{}{}, map[string]struct{}{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
 		id := node.ID()
+		_, kept := held[identity{id, node.Type}]
 		switch {
 		case pmdoc.TypeWaitsOnPerson(node.Type):
-			if _, err := parseAskBlock(node); err == nil {
-				if _, held := readable[id]; !held {
-					added[id] = struct{}{}
-				}
+			if _, read := readable[id]; read {
+				return true
+			}
+			if _, err := parseAskBlock(node); err != nil {
+				return true
 			}
 		case node.Type == "decision" || node.Type == "reading":
-			if id != "" && types[id] != node.Type {
-				added[id] = struct{}{}
+			if kept || id == "" {
+				return true
 			}
 		default:
 			return true
 		}
-		if _, held := added[id]; held && types[id] != node.Type {
+		added[id] = struct{}{}
+		if !kept && before != nil {
 			anew[id] = struct{}{}
 		}
 		return true

@@ -530,6 +530,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		state.askBlocks = nil
 	} else {
 		state.observeAskBlocks(loaded.askBlocks, nil)
+		if state.liveWriter == nil {
+			state.pendingAskAuthors = nil
+		}
 	}
 	if state.failed == nil && owed && !settlementLoads {
 		s.scheduleSettleLocked(room, state)
@@ -749,17 +752,13 @@ func soleWriter(state *roomState) (sole *model.Actor, ambiguous bool) {
 }
 
 func (s *Service) observeAskBlocksForUpdate(room string, asks readAsks, origin any) map[string]model.Actor {
-	state := s.lockState(room)
-	defer s.unlockState(room, state)
-	_, remote := origin.(*remoteUpdateOrigin)
-	if remote {
-		state.forgetStoredAskAuthors()
-	}
 	if asks.ids == nil {
 		return nil
 	}
+	state := s.lockState(room)
+	defer s.unlockState(room, state)
 	var author *model.Actor
-	if remote {
+	if _, remote := origin.(*remoteUpdateOrigin); remote {
 		author = nil
 	} else if sole, ambiguous := soleWriter(state); ambiguous {
 		author = new(SettlementActor)

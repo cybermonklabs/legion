@@ -2231,8 +2231,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				if err := pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
 					return err
 				}
-				s.registerStampedAskBlocks(ctx, artifactID, stamped)
-				return nil
+				return s.registerStampedAskBlocks(ctx, artifactID, stamped)
 			})
 		})
 		if mutationErr != nil {
@@ -2436,7 +2435,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 				if updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
 					return
 				}
-				s.registerStampedAskBlocks(ctx, artifactID, stamped)
+				updateErr = s.registerStampedAskBlocks(ctx, artifactID, stamped)
 			})
 			return updateErr
 		})
@@ -2580,22 +2579,24 @@ func (s *Service) serviceTransact(transact func(func(*crdt.Transaction))) (wrapp
 	return wrapped, release
 }
 
-func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, stamped []stampedAsk) {
+func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, stamped []stampedAsk) error {
 	if len(stamped) == 0 {
-		return
+		return nil
 	}
-	write := joinedLiveWrite(ctx, room)
-	renamed := make(map[string]string, len(stamped))
+	write, ledger := joinedLiveWrite(ctx, room), ledgerFrom(ctx)
+	renamed := make(map[string]struct{}, len(stamped))
 	for _, ask := range stamped {
-		renamed[ask.minted] = ask.previous
-		if ask.copied {
-			renamed[ask.minted] = ""
-		}
+		renamed[ask.minted] = struct{}{}
 	}
 	state := s.lockState(room)
-	carried := state.carriedAskAuthors(stamped)
+	unstored := state.unstoredAskAuthors()
 	s.unlockState(room, state)
-	ledgerFrom(ctx).stageRenamedAsks(write, renamed, carried)
+	carried, err := carriedAskAuthors(ctx, ledger.tx, room, stamped, unstored)
+	if err != nil {
+		return err
+	}
+	ledger.stageRenamedAsks(write, renamed, carried)
+	return nil
 }
 
 func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, actor *model.Actor) (renderedTree, authorCapture, error) {
