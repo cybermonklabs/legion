@@ -108,6 +108,7 @@ type step3Search struct {
 	target string
 	words  string
 	place  int
+	found  *int
 }
 
 type step3Run struct {
@@ -276,11 +277,14 @@ const step3Reread = `(select coalesce(string_agg('''' || replace(replace(w.lexem
 			  join (select unnest(pieces) as piece, unnest(starts) as start from #lists_@ where artifact_id = v.artifact_id and number = v.number) u on u.piece = (e.at >> 16)) t
 			where p.artifact_id = v.artifact_id and p.section = (v.number - 1) / % * % + 1 and v.number - p.section between p.spans[w.i] >> 7 and p.spans[w.i] & 127)`
 
+// step3Person is who asks here. The server records each search, so a later run must not take these for recorded ones.
+const step3Person = "alice"
+
 func (b *step3Bench) ask(search step3Search, form step3Form) step3Run {
 	b.t.Helper()
 	run := step3Run{n: search.n, row: search.row, failed: search.failed, form: form.name, together: 1, startedAtUnix: time.Now().Unix()}
 	started := time.Now()
-	response := apitest.DispatchRequest(b.t, b.handler, http.MethodGet, search.target, nil, "alice")
+	response := apitest.DispatchRequest(b.t, b.handler, http.MethodGet, search.target, nil, step3Person)
 	run.ms, run.status = float64(time.Since(started).Microseconds())/1000, response.Code
 	if response.Code != http.StatusOK {
 		return run
@@ -1015,11 +1019,11 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 // step3Recorded reads the copy's own record of real searches at a past time. Their words go into the requests and nowhere else.
 func step3Recorded(b *step3Bench) []step3Search {
 	b.t.Helper()
-	rows, err := b.pool.Query(b.t.Context(), `with past as (select id, words, filters, keywords_only, page_limit, page_offset, searched_at - (filters->>'as_of')::timestamptz as back, status <> 'ok' as failed from search_records
-		 where filters ? 'as_of' and not words_cut and source <> 'answerer' and (not filters ? 'kinds' or filters->'kinds' ? 'document') and coalesce((filters->>'project_count')::int, 0) <= 10),
+	rows, err := b.pool.Query(b.t.Context(), `with past as (select id, words, filters, keywords_only, page_limit, page_offset, searched_at - (filters->>'as_of')::timestamptz as back, status <> 'ok' as failed, total from search_records
+		 where caller_id is distinct from $1 and filters ? 'as_of' and not words_cut and source <> 'answerer' and (not filters ? 'kinds' or filters->'kinds' ? 'document') and coalesce((filters->>'project_count')::int, 0) <= 10),
 		told as (select *, case when back < interval '1 hour' then '1 under 1 hour' when back < interval '1 day' then '2 to 1 day' when back < interval '7 days' then '3 to 7 days' when back < interval '30 days' then '4 to 30 days' else '5 over 30 days' end as how from past),
 		turns as (select *, row_number() over (partition by how, failed order by md5(id::text)) as turn from told)
-		select row_number() over (order by turn, how, failed)::int, how, failed, words, filters, keywords_only, page_limit, page_offset from turns where turn <= case when failed then 10 else 30 end order by 1`)
+		select row_number() over (order by turn, how, failed)::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total from turns where turn <= case when failed then 10 else 30 end order by 1`, cmp.Or(os.Getenv("STEP3_NOT_BY"), step3Person))
 	if err != nil {
 		b.t.Fatalf("read the recorded searches: %v", step3Told(err))
 	}
@@ -1028,7 +1032,7 @@ func step3Recorded(b *step3Bench) []step3Search {
 		var keywords bool
 		var limit int
 		var offset int64
-		if err = row.Scan(&search.n, &search.row, &search.failed, &search.words, &filters, &keywords, &limit, &offset); err != nil {
+		if err = row.Scan(&search.n, &search.row, &search.failed, &search.words, &filters, &keywords, &limit, &offset, &search.found); err != nil {
 			return search, err
 		}
 		values := url.Values{"q": {search.words}, "limit": {strconv.Itoa(limit)}, "offset": {strconv.FormatInt(offset, 10)}, "as_of": {filters.AsOf}}
@@ -1140,6 +1144,33 @@ func (b *step3Bench) unlikeControl(address string) {
 	}
 }
 
+// asRecorded counts the searches that today's form answers with as many matches as their record holds.
+// Someone else may see other projects than the person who asked then, so the numbers need not match.
+func (b *step3Bench) asRecorded(searches []step3Search) {
+	b.t.Helper()
+	totals := map[int]int{}
+	for _, run := range b.runs {
+		if run.form == step3Forms[0].name && run.status == http.StatusOK {
+			totals[run.n] = run.total
+		}
+	}
+	same, of := 0, 0
+	for _, search := range searches {
+		total, is := totals[search.n]
+		if search.found == nil || !is {
+			continue
+		}
+		of++
+		if total == *search.found {
+			same++
+		}
+	}
+	b.t.Logf("%d of %d recorded searches find as many matches as when they were recorded", same, of)
+	if os.Getenv("STEP3_NOT_BY") != "" && (of == 0 || 2*same < of) {
+		b.t.Error("the person who asks is the one who asked then, and most searches find another number of matches, so they are not asked as they were")
+	}
+}
+
 func (b *step3Bench) standingRows() string {
 	b.t.Helper()
 	return step3One[string](b, "the rows of the tables searched", `select format('document_search %s, search_text_versions %s, artifact_versions %s, of them waiting for their words %s', (select count(*) from public.document_search), (select count(*) from public.search_text_versions), (select count(*) from public.artifact_versions), (select count(*) from public.artifact_versions where search is null and mime is null))`)
@@ -1154,7 +1185,21 @@ func step3Moments(searches []step3Search) (moments []string) {
 	return moments
 }
 
+// TestStep3 measures the database that STEP3_DSN names. Without one it makes a database up, and then measures that one again
+// the way it would measure a given one, with the searches that it recorded itself.
 func TestStep3(t *testing.T) {
+	address := step3Measure(t)
+	if os.Getenv("STEP3_DSN") != "" || t.Failed() {
+		return
+	}
+	t.Run("as a given database", func(t *testing.T) {
+		t.Setenv("STEP3_DSN", address)
+		t.Setenv("STEP3_NOT_BY", "nobody")
+		step3Measure(t)
+	})
+}
+
+func step3Measure(t *testing.T) (address string) {
 	setting := func(name string, otherwise int) int {
 		value, err := strconv.Atoi(cmp.Or(os.Getenv(name), strconv.Itoa(otherwise)))
 		if err != nil {
@@ -1162,7 +1207,8 @@ func TestStep3(t *testing.T) {
 		}
 		return value
 	}
-	b, address := &step3Bench{t: t, shown: map[string]int{}, texts: map[[2]any][]byte{}, first: map[int]string{}}, os.Getenv("STEP3_DSN")
+	b := &step3Bench{t: t, shown: map[string]int{}, texts: map[[2]any][]byte{}, first: map[int]string{}}
+	address = os.Getenv("STEP3_DSN")
 	var searches []step3Search
 	var database *store.Store
 	if address == "" {
@@ -1261,7 +1307,7 @@ func TestStep3(t *testing.T) {
 		}
 		b.controls(searches)
 		if t.Failed() {
-			return
+			return address
 		}
 	}
 	b.warmThenCold(searches)
@@ -1313,6 +1359,7 @@ func TestStep3(t *testing.T) {
 		}
 	}
 	t.Logf("all searches in %.0f s", time.Since(started).Seconds())
+	b.asRecorded(searches)
 	b.judge()
 	b.others()
 	standing := func() {
@@ -1333,6 +1380,7 @@ func TestStep3(t *testing.T) {
 		b.others()
 		standing()
 	}
+	return address
 }
 
 // warmThenCold shows that a warm search reads next to nothing, and that after empty each page comes from the disk: it takes
