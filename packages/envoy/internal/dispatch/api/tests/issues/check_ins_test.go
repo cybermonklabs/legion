@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -48,9 +49,42 @@ type recordedReminder struct {
 		DueAt      time.Time `json:"due_at"`
 		RecordedAt time.Time `json:"recorded_at"`
 		Message    string    `json:"message"`
-	} `json:"reminder"`
-	NextDueAt time.Time `json:"next_due_at"`
-	Now       time.Time `json:"now"`
+	} `json:"check_in_reminder"`
+	CheckIn   checkInView `json:"check_in"`
+	NextDueAt time.Time   `json:"-"`
+	Now       time.Time   `json:"-"`
+}
+
+// recordedOf reads the answer of a recorded reminder, with the next due time and now of the
+// check-in that the answer holds.
+func recordedOf(t *testing.T, response *httptest.ResponseRecorder) recordedReminder {
+	t.Helper()
+	recorded := apitest.DecodeBody[recordedReminder](t, response)
+	if recorded.Reminder.ID == "" || recorded.CheckIn.NextDueAt == nil {
+		t.Fatalf("the answer holds no reminder or no next due time: %s", response.Body)
+	}
+	recorded.NextDueAt, recorded.Now = *recorded.CheckIn.NextDueAt, recorded.CheckIn.Now
+	return recorded
+}
+
+// reminderBody is the body of a PATCH that records the reminder of checkIn for due.
+func reminderBody(checkIn string, due time.Time) map[string]any {
+	return map[string]any{"check_in_reminder": map[string]any{"check_in_id": checkIn, "due_at": due}}
+}
+
+// dueOf is the due time of the check-in id now, as a read gives it as next_due_at, and the time of
+// the fixture's clock where no check-in has the id.
+func (f checkInFixture) dueOf(t *testing.T, id string) time.Time {
+	t.Helper()
+	var due *time.Time
+	if err := f.Database.Pool.QueryRow(t.Context(), `select anchor_at + interval_hours * interval '1 hour' from check_ins where id::text = $1`,
+		id).Scan(&due); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("read the due time of check-in %s: %v", id, err)
+	}
+	if due == nil {
+		return f.clock.Now()
+	}
+	return *due
 }
 
 type notDueRefusal struct {
@@ -65,15 +99,43 @@ type sessionCheckIns struct {
 }
 
 type sessionCheckIn struct {
-	ID            string     `json:"id"`
-	IssueKey      string     `json:"issue_key"`
-	ThreadID      string     `json:"thread_id"`
-	ThreadURL     string     `json:"thread_url"`
-	State         string     `json:"state"`
-	IssueOpen     bool       `json:"issue_open"`
-	IntervalHours int        `json:"interval_hours"`
-	Prompt        string     `json:"prompt"`
-	NextDueAt     *time.Time `json:"next_due_at"`
+	ID            string
+	IssueKey      string
+	ThreadID      string
+	State         string
+	IssueOpen     bool
+	IntervalHours int
+	Prompt        string
+	NextDueAt     *time.Time
+}
+
+type checkInListPage struct {
+	Items []struct {
+		Key      string       `json:"key"`
+		ClosedAt *time.Time   `json:"closed_at"`
+		CheckIn  *checkInView `json:"check_in"`
+	} `json:"items"`
+}
+
+func sessionCheckInsOf(t *testing.T, response *httptest.ResponseRecorder) sessionCheckIns {
+	t.Helper()
+	page := apitest.DecodeBody[checkInListPage](t, response)
+	listed := sessionCheckIns{CheckIns: []sessionCheckIn{}}
+	for _, item := range page.Items {
+		if item.CheckIn == nil {
+			t.Fatalf("the list holds %s with no check-in: %s", item.Key, response.Body)
+		}
+		listed.Now = item.CheckIn.Now
+		listed.CheckIns = append(listed.CheckIns, sessionCheckIn{
+			ID: item.CheckIn.ID, IssueKey: item.Key, ThreadID: item.CheckIn.ThreadID, State: item.CheckIn.State, IssueOpen: item.ClosedAt == nil,
+			IntervalHours: item.CheckIn.IntervalHours, Prompt: item.CheckIn.Prompt, NextDueAt: item.CheckIn.NextDueAt,
+		})
+	}
+	return listed
+}
+
+func checkInListTarget(session string) string {
+	return "/api/v2/issues?include=check_in&check_in=" + url.QueryEscape(session)
 }
 
 func (f checkInFixture) bearer(t *testing.T, token, method, target string, payload map[string]any, key string) *httptest.ResponseRecorder {
@@ -99,8 +161,14 @@ func (f checkInFixture) bearer(t *testing.T, token, method, target string, paylo
 
 func (f checkInFixture) recordAs(t *testing.T, token, issue, checkIn, session, key string) *httptest.ResponseRecorder {
 	t.Helper()
-	return f.bearer(t, token, http.MethodPost, checkInRemindersTarget(issue),
-		map[string]any{"check_in_id": checkIn, "actor": apitest.AnswersActor(session)}, key)
+	return f.recordAtAs(t, token, issue, checkIn, session, key, f.dueOf(t, checkIn))
+}
+
+func (f checkInFixture) recordAtAs(t *testing.T, token, issue, checkIn, session, key string, due time.Time) *httptest.ResponseRecorder {
+	t.Helper()
+	body := reminderBody(checkIn, due)
+	body["actor"] = apitest.AnswersActor(session)
+	return f.bearer(t, token, http.MethodPatch, checkInTarget(issue), body, key)
 }
 
 func (f checkInFixture) provedReminderRecorder(t *testing.T, broker *ciphertokentest.StubBroker, person string) func(string, string) *httptest.ResponseRecorder {
@@ -111,7 +179,7 @@ func (f checkInFixture) provedReminderRecorder(t *testing.T, broker *ciphertoken
 	const token = "proved-reminder-recorder"
 	broker.Says(token, answer)
 	return func(id, key string) *httptest.ResponseRecorder {
-		req := caller.Presenting(t, http.MethodPost, checkInRemindersTarget(f.Issue), token, map[string]any{"check_in_id": id})
+		req := caller.Presenting(t, http.MethodPatch, checkInTarget(f.Issue), token, reminderBody(id, f.dueOf(t, id)))
 		if key != "" {
 			req.Header.Set(contracts.IdempotencyKeyHeader, key)
 		}
@@ -129,15 +197,15 @@ func (f checkInFixture) record(t *testing.T, issue, checkIn, session string) *ht
 func (f checkInFixture) recorded(t *testing.T, step, issue, checkIn, session string) recordedReminder {
 	t.Helper()
 	response := f.record(t, issue, checkIn, session)
-	requireStatus(t, step, response, http.StatusCreated, "")
-	return apitest.DecodeBody[recordedReminder](t, response)
+	requireStatus(t, step, response, http.StatusOK, "")
+	return recordedOf(t, response)
 }
 
 func (f checkInFixture) listOf(t *testing.T, session string) sessionCheckIns {
 	t.Helper()
-	response := f.bearer(t, "agent-token", http.MethodGet, "/api/v2/agents/"+url.PathEscape(session)+"/check-ins", nil, "")
+	response := f.bearer(t, "agent-token", http.MethodGet, checkInListTarget(session), nil, "")
 	requireStatus(t, session+" lists its check-ins", response, http.StatusOK, "")
-	return apitest.DecodeBody[sessionCheckIns](t, response)
+	return sessionCheckInsOf(t, response)
 }
 
 func (f checkInFixture) lastChange(t *testing.T, step string) model.CheckInChangedPayload {
@@ -158,7 +226,7 @@ func (f checkInFixture) issueCheckIn(t *testing.T, issue, thread string) checkIn
 	t.Helper()
 	read := f.readIssue(t, issue, "alice")
 	if read.CheckIn == nil || read.CheckIn.ThreadID != thread {
-		t.Fatalf("GET /issues/%s/check-in reads %+v, want the check-in of thread %s", issue, read.CheckIn, thread)
+		t.Fatalf("GET /issues/%s?include=check_in reads %+v, want the check-in of thread %s", issue, read.CheckIn, thread)
 	}
 	return *read.CheckIn
 }

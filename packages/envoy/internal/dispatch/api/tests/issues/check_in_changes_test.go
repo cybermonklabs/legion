@@ -51,11 +51,12 @@ type checkInReminderLine struct {
 }
 
 type issueCheckIn struct {
+	Key     string       `json:"key"`
 	CheckIn *checkInView `json:"check_in"`
 }
 
 type issueCheckInReminders struct {
-	Reminders []checkInReminderLine `json:"reminders"`
+	Reminders []checkInReminderLine `json:"check_in_reminders"`
 }
 
 type checkInFixture struct {
@@ -84,15 +85,43 @@ func newCheckInFixtureServing(t *testing.T, start time.Time, serving testserver.
 	return f
 }
 
-func checkInTarget(issue string) string { return "/api/v2/issues/" + issue + "/check-in" }
+func checkInTarget(issue string) string { return "/api/v2/issues/" + issue }
 
-func checkInRemindersTarget(issue string) string { return checkInTarget(issue) + "/reminders" }
+func checkInReadTarget(issue string) string { return checkInTarget(issue) + "?include=check_in" }
+
+func checkInRemindersTarget(issue string) string {
+	return checkInTarget(issue) + "?include=check_in_reminders"
+}
+
+// checkInBody is the body of a PATCH of the issue's check-in: checkIn is the member check_in, and
+// nil removes the check-in.
+func checkInBody(checkIn map[string]any) map[string]any { return map[string]any{"check_in": checkIn} }
+
+func (f checkInFixture) setCheckIn(t *testing.T, issue string, checkIn map[string]any, as string) *httptest.ResponseRecorder {
+	t.Helper()
+	return f.send(t, http.MethodPatch, checkInTarget(issue), checkInBody(checkIn), as)
+}
+
+// checkInOf is the member check_in of an answer that holds the issue, with the issue's key.
+func checkInOf(t *testing.T, response *httptest.ResponseRecorder) checkInView {
+	t.Helper()
+	read := apitest.DecodeBody[issueCheckIn](t, response)
+	if read.CheckIn == nil {
+		t.Fatalf("the answer holds no check-in: %s", response.Body)
+	}
+	read.CheckIn.IssueKey = read.Key
+	return *read.CheckIn
+}
 
 func (f checkInFixture) readIssue(t *testing.T, issue, as string) issueCheckIn {
 	t.Helper()
-	response := f.send(t, http.MethodGet, checkInTarget(issue), nil, as)
+	response := f.send(t, http.MethodGet, checkInReadTarget(issue), nil, as)
 	requireStatus(t, "read the issue's check-in", response, http.StatusOK, "")
-	return apitest.DecodeBody[issueCheckIn](t, response)
+	read := apitest.DecodeBody[issueCheckIn](t, response)
+	if read.CheckIn != nil {
+		read.CheckIn.IssueKey = read.Key
+	}
+	return read
 }
 
 func (f checkInFixture) readReminders(t *testing.T, issue, as string) []checkInReminderLine {
@@ -133,9 +162,9 @@ func (f checkInFixture) thread(t *testing.T, body string) string {
 
 func (f checkInFixture) turnOn(t *testing.T, thread, session, as string) checkInView {
 	t.Helper()
-	response := f.send(t, http.MethodPut, checkInTarget(f.issueOf(t, thread)), map[string]any{"thread_id": thread, "session_id": session}, as)
-	requireStatus(t, "turn on a check-in", response, http.StatusCreated, "")
-	return apitest.DecodeBody[checkInView](t, response)
+	response := f.setCheckIn(t, f.issueOf(t, thread), map[string]any{"thread_id": thread, "session_id": session}, as)
+	requireStatus(t, "turn on a check-in", response, http.StatusOK, "")
+	return checkInOf(t, response)
 }
 
 func (f checkInFixture) changes(t *testing.T) []model.CheckInChangedPayload {

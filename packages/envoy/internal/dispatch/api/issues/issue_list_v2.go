@@ -2,6 +2,7 @@ package issues
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -33,6 +34,7 @@ type issueListItemV2 struct {
 	LastEventID *int64              `json:"last_event_id"`
 	Steps       *[]model.StepRecord `json:"steps,omitempty"`
 	StepCount   *int                `json:"step_count,omitempty"`
+	CheckIn     json.RawMessage     `json:"check_in,omitempty"`
 }
 
 type IssueListPageV2 struct {
@@ -67,6 +69,12 @@ func newChangedAfterPageV2(items []issueListItemV2, query core.PageQuery, throug
 }
 
 func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page IssueListPageV2, billingOwner bool, link string) {
+	if listsCheckIns(r) {
+		if err := s.fillIssueListCheckIns(r.Context(), page.Items); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	if billingOwner {
 		if err := readIssueBillingOwners(r.Context(), s.Deps.Store.Pool, page.Items); err != nil {
 			s.WriteHandlerError(w, r, err)

@@ -324,9 +324,8 @@ var plainTextFields = []plainTextField{
 	{deliverymodel.DeliverySettings{}, "LastError", plainProgramWords},
 	{goingplan.Row{}, "Reason", plainProgramWords},
 	{legion.HeldIssue{}, "Reason", plainProgramWords},
-	{api.CheckInViewForTest{}, "Prompt", plainUndrawn},
-	{api.CheckInReminderViewForTest{}, "Text", plainUndrawn},
-	{api.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
+	{issues.CheckInView{}, "Prompt", plainUndrawn},
+	{issues.CheckInReminderView{}, "Text", plainUndrawn},
 }
 
 func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {

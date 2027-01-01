@@ -190,7 +190,7 @@ type projectIssuesV2Query struct {
 
 type IssueReadV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders"`
 	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
@@ -215,6 +215,8 @@ type IssueReadV2 struct {
 	ApprovalGate         *[]displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	ConversationNodes    *bool                            `json:"conversation_nodes,omitempty"`
 	ComponentsReasonTree displaymodel.DisplayTree         `json:"components_reason_tree,omitempty"`
+	CheckIn              json.RawMessage                  `json:"check_in,omitempty"`
+	CheckInReminders     *[]CheckInReminderView           `json:"check_in_reminders,omitempty"`
 }
 
 type IssueReachV2 struct {
@@ -230,6 +232,8 @@ type PatchIssueV2Input struct {
 	UnlinkChildren        *bool                   `json:"unlink_children,omitempty"`
 	DryRun                *bool                   `json:"dry_run,omitempty"`
 	IncludeParent         *bool                   `json:"include_parent,omitempty"`
+	CheckIn               json.RawMessage         `json:"check_in,omitempty"`
+	CheckInReminder       json.RawMessage         `json:"check_in_reminder,omitempty"`
 }
 
 func (body PatchIssueV2Input) IsStatusChange() bool {
@@ -269,6 +273,9 @@ func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool
 	statusChange := s.StatusChangeKeyedRoute()
 	admission := core.KeyedRoute{Replay: issueAdmissionReplay(s.Server)}
 	return func(r *http.Request) (core.KeyedRoute, bool) {
+		if part, raw, ok := issuePartOf(r); ok {
+			return part.keyed(s, r, raw), true
+		}
 		body := core.V2Body[PatchIssueV2Input](r)
 		switch {
 		case body.IsStatusChange():
@@ -283,6 +290,9 @@ func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool
 
 func (body PatchIssueV2Input) StatusChangeInput() (issuekit.StatusChangeInput, error) {
 	fields := body.UpdateIssueInput
+	if body.CheckIn != nil || body.CheckInReminder != nil {
+		return issuekit.StatusChangeInput{}, core.Errorf(apicode.StatusChangeInput, "send check_in and check_in_reminder each alone, with actor at most, never beside status-change options")
+	}
 	if body.DesignGates != nil || body.DesignGatesOpen != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.Assignee != nil ||
@@ -554,6 +564,10 @@ func (s *Server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	if part, raw, ok := issuePartOf(r); ok {
+		part.write(s, w, r, raw)
 		return
 	}
 	body := core.V2Body[PatchIssueV2Input](r)
@@ -1190,7 +1204,8 @@ type IssueFiltersV2 struct {
 	Ancestor     *string        `query:"ancestor"`
 	Key          []string       `query:"key"`
 	ChangedAfter *int64         `query:"changed_after" min:"0"`
-	Include      []string       `query:"include,comma" enum:"billing_owner_email,steps" renders:"steps"`
+	CheckIn      *string        `query:"check_in"`
+	Include      []string       `query:"include,comma" enum:"billing_owner_email,steps,check_in" renders:"steps"`
 }
 
 func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2) (login string, ok bool) {
@@ -1252,6 +1267,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	if filters.ChangedAfter != nil && steps {
 		core.WriteError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps")
+		return
+	}
+	if err := checkInFilterRefusal(filters); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	apiform.WarnLoneCR(r.Context(), "label", filters.Label...)
@@ -1325,6 +1344,18 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		keySet = refKeys
 	case ref != nil:
 		filterSet.Key = true
+	}
+	if filters.CheckIn != nil {
+		checkIns, err := CheckInSessionKeys(r.Context(), s.Deps.Store.Pool, *filters.CheckIn)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		filterSet.Key = true
+		if keySet != nil {
+			checkIns = append([]string{}, intersectKeySlices(keySet, checkIns)...)
+		}
+		keySet = checkIns
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
 	if !steps && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {

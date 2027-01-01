@@ -566,6 +566,9 @@ var (
 )
 
 func (s *Server) judgeIssuePatch(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	if part, err := judgeIssuePart(caller, step.Decoded.Members); part {
+		return nil, err
+	}
 	body := step.Decoded.Body.(PatchIssueV2Input)
 	key := step.Path.PathValue("key")
 	if body.ExternalLinks != nil && len(*body.ExternalLinks) > 0 {
