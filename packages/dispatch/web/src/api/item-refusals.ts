@@ -28,20 +28,15 @@ export function itemOfRead(queryKey: QueryKey): string | undefined {
   return undefined;
 }
 
-/** Which items a read answered with 403 or 404, for the whole life of one query client. A
- *  refusal holds until a read of the same item that started after it succeeds: a read that was
- *  already out when the refusal came, or a write into the cache, does not undo it. A page that
- *  takes a refused row away marks its item withdrawn, so a row that a list read from before the
- *  refusal brings back stays away for as long as the refusal holds. A page that goes while the
- *  read of a row it holds is out leaves the item to that read: a 403 or 404 withdraws it, and
- *  any other end of a read of the item, an abort included, forgets it. */
+/** Which items a read answered with 403 or 404, for one reader of one query client. A refusal
+ *  holds until a read of the same item that started after it succeeds: a read that was already
+ *  out when the refusal came, or a write into the cache, does not undo it. A change of the
+ *  reader forgets every refusal with the reader's other reads. */
 export class ItemRefusals {
   #order = 0;
   #version = 0;
   readonly #client: QueryClient;
   readonly #refused = new Map<string, number>();
-  readonly #withdrawn = new Set<string>();
-  readonly #left = new Set<string>();
   readonly #started = new Map<string, number>();
   readonly #listeners = new Set<() => void>();
 
@@ -67,16 +62,11 @@ export class ItemRefusals {
     return this.#refused.has(`ask:${id}`);
   }
 
-  withdraw(item: string): void {
-    if (this.#refused.has(item)) this.#withdrawn.add(item);
-  }
-
-  withdrawn(item: string): boolean {
-    return this.#withdrawn.has(item);
-  }
-
-  leave(item: string): void {
-    this.#left.add(item);
+  forget(): void {
+    if (this.#refused.size === 0 && this.#started.size === 0) return;
+    this.#refused.clear();
+    this.#started.clear();
+    this.#tell();
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -100,14 +90,9 @@ export class ItemRefusals {
     if (action.type === "error" || action.type === "failed") {
       if (isMissingOrForbidden(action.error)) {
         this.#refused.set(item, ++this.#order);
-        if (this.#left.delete(item)) this.#withdrawn.add(item);
         this.#tell();
-      } else if (action.type === "error") this.#left.delete(item);
+      }
       if (action.type === "failed") this.#started.set(query.queryHash, ++this.#order);
-      return;
-    }
-    if (action.type === "setState" && query.state.fetchStatus === "idle") {
-      this.#left.delete(item);
       return;
     }
     if (action.type !== "success" || action.manual === true) return;
@@ -118,11 +103,9 @@ export class ItemRefusals {
     ) {
       return;
     }
-    this.#left.delete(item);
     const refusal = this.#refused.get(item);
     if (refusal === undefined || refusal > (this.#started.get(query.queryHash) ?? 0)) return;
     this.#refused.delete(item);
-    this.#withdrawn.delete(item);
     this.#tell();
   }
 

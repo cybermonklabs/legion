@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 
 import { frameAndTasks } from "../../__tests__/frames";
 import { ApiError, api } from "../../api/client";
+import { keepItemRefusals } from "../../api/item-refusals";
+import { removeReaderReads } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
 import { inboxIssue, mockIssueReads, renderInbox, rowIds } from "./inbox-page-fixture";
@@ -95,7 +97,7 @@ test("a held row under the focus that the list only leaves out, and whose ask re
   }
 });
 
-test("a row whose ask read was refused stays away when a list read from before the refusal lands after it, and after the Inbox mounts again on the same client", async () => {
+test("a row whose ask read was refused goes, and a list answer from before the refusal brings it back neither in this mount nor after the Inbox mounts again on the same client", async () => {
   const user = userEvent.setup();
   const askA = inboxIssue("ask-a", "CORE-1", "Ship it?");
   const askB = inboxIssue("ask-b", "CORE-2", "Ship the docs?");
@@ -121,7 +123,10 @@ test("a row whose ask read was refused stays away when a list read from before t
     expect(rowIds(), "while the ask read is out").toContain("ask-a");
 
     const earlier = Promise.withResolvers<Awaited<ReturnType<typeof api.getInbox>>>();
-    getInbox.mockImplementation(() => earlier.promise);
+    const listsBefore = getInbox.mock.calls.length;
+    getInbox.mockImplementation(async () =>
+      getInbox.mock.calls.length === listsBefore + 1 ? earlier.promise : [askB]
+    );
     let older: Promise<void> = Promise.resolve();
     act(() => {
       older = queryClient.refetchQueries({ queryKey: ["inbox"] });
@@ -131,6 +136,9 @@ test("a row whose ask read was refused stays away when a list read from before t
       await frameAndTasks();
     });
     expect(rowIds(), "after the refusal").not.toContain("ask-a");
+    await waitFor(() =>
+      expect(getInbox.mock.calls.length, "the list is read again").toBe(listsBefore + 2)
+    );
 
     await act(async () => {
       earlier.resolve([askA, askB]);
@@ -155,7 +163,7 @@ test("a row whose ask read was refused stays away when a list read from before t
   }
 });
 
-test("a held row whose ask read is refused after the Inbox went away stays away when the Inbox mounts again and a list read from before the refusal lands", async () => {
+test("a held row whose ask read is refused after the Inbox went away stays away when the Inbox mounts again, and the list read that was out at the leave lands nothing", async () => {
   const user = userEvent.setup();
   const askA = inboxIssue("ask-a", "CORE-1", "Ship it?");
   const askB = inboxIssue("ask-b", "CORE-2", "Ship the docs?");
@@ -181,7 +189,10 @@ test("a held row whose ask read is refused after the Inbox went away stays away 
     expect(rowIds(), "while the ask read is out").toContain("ask-a");
 
     const earlier = Promise.withResolvers<Awaited<ReturnType<typeof api.getInbox>>>();
-    getInbox.mockImplementation(() => earlier.promise);
+    const listsBefore = getInbox.mock.calls.length;
+    getInbox.mockImplementation(async () =>
+      getInbox.mock.calls.length === listsBefore + 1 ? earlier.promise : [askB]
+    );
     let older: Promise<void> = Promise.resolve();
     act(() => {
       older = queryClient.refetchQueries({ queryKey: ["inbox"] });
@@ -197,6 +208,9 @@ test("a held row whose ask read is refused after the Inbox went away stays away 
 
     unmount = renderInbox("/", { client: queryClient, pane: false }).unmount;
     await screen.findByTestId("ask-ask-b");
+    await waitFor(() =>
+      expect(getInbox.mock.calls.length, "the new mount reads the list").toBe(listsBefore + 2)
+    );
     await act(async () => {
       earlier.resolve([askA, askB]);
       await older;
@@ -211,5 +225,96 @@ test("a held row whose ask read is refused after the Inbox went away stays away 
     getIssue.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
+  }
+});
+
+async function refuseHeldAsk(user: ReturnType<typeof userEvent.setup>) {
+  const askA = inboxIssue("ask-a", "CORE-1", "Ship it?");
+  const askB = inboxIssue("ask-b", "CORE-2", "Ship the docs?");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([askA, askB]);
+  const getAsk = mockAskReads([askA, askB]);
+  const readAsk = getAsk.getMockImplementation();
+  const getIssue = mockIssueReads();
+  const first = renderInbox("/", { pane: false });
+  const card = await screen.findByTestId("ask-ask-a");
+  await user.click(within(card).getByLabelText("Your answer"));
+  const refusal = Promise.withResolvers<never>();
+  refusal.promise.catch(() => undefined);
+  getAsk.mockImplementation((id: string) =>
+    id === "ask-a" || readAsk === undefined ? refusal.promise : readAsk(id)
+  );
+  getInbox.mockResolvedValue([askB]);
+  await act(async () => {
+    await first.queryClient.refetchQueries({ queryKey: ["inbox"] });
+  });
+  expect(rowIds(), "while the ask read is out").toContain("ask-a");
+  await act(async () => {
+    refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }));
+    await frameAndTasks();
+  });
+  expect(rowIds(), "after the refusal").not.toContain("ask-a");
+  return {
+    askA,
+    askB,
+    first,
+    getAsk,
+    getInbox,
+    readAsk,
+    restore: () => {
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    },
+  };
+}
+
+test("a row withdrawn by a refusal is drawn again from a fresh list read alone when access comes back, in this mount and after the Inbox mounts again", async () => {
+  const user = userEvent.setup();
+  const refused = await refuseHeldAsk(user);
+  const { askA, askB, first, getAsk, getInbox } = refused;
+  let unmount = first.unmount;
+  try {
+    getAsk.mockImplementation((id: string) =>
+      id === "ask-a"
+        ? new Promise<never>(() => undefined)
+        : (refused.readAsk?.(id) ?? Promise.reject(new Error("no read")))
+    );
+    getInbox.mockResolvedValue([askA, askB]);
+    await act(async () => {
+      await first.queryClient.refetchQueries({ queryKey: ["inbox"] });
+      await frameAndTasks();
+    });
+    expect(rowIds(), "a fresh list read in this mount").toContain("ask-a");
+    first.unmount();
+    unmount = renderInbox("/", { client: first.queryClient, pane: false }).unmount;
+    await screen.findByTestId("ask-ask-a");
+    expect(rowIds(), "after the Inbox mounts again").toContain("ask-a");
+  } finally {
+    unmount();
+    refused.restore();
+  }
+});
+
+test("after another person signs in on the same tab, the register and the Inbox's lists hold nothing of the one before, and the new reader sees the row", async () => {
+  const user = userEvent.setup();
+  const refused = await refuseHeldAsk(user);
+  const { askA, askB, first, getAsk, getInbox } = refused;
+  let unmount = first.unmount;
+  try {
+    first.unmount();
+    unmount = () => undefined;
+    act(() => removeReaderReads(first.queryClient));
+    expect(keepItemRefusals(first.queryClient).refused("ask:ask-a"), "the register").toBe(false);
+    expect(first.queryClient.getQueryData(["inbox"]), "the list").toBeUndefined();
+    getAsk.mockImplementation((id: string) =>
+      refused.readAsk === undefined ? Promise.reject(new Error("no read")) : refused.readAsk(id)
+    );
+    getInbox.mockResolvedValue([askA, askB]);
+    unmount = renderInbox("/", { client: first.queryClient, pane: false }).unmount;
+    await screen.findByTestId("ask-ask-a");
+    expect(rowIds()).toContain("ask-b");
+  } finally {
+    unmount();
+    refused.restore();
   }
 });

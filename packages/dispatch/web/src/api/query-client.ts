@@ -597,6 +597,7 @@ export function onRemoveReaderReads(remove: (client: QueryClient) => void): void
 
 export function removeReaderReads(client: QueryClient): void {
   client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+  keepItemRefusals(client).forget();
   for (const remove of readerReadRemovers) remove(client);
 }
 

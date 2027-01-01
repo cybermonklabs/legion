@@ -86,6 +86,7 @@ import {
   entryRecord,
   type IssueThreadOpening,
   isHandoffEntry,
+  issueThreadLists,
   useIssueThread,
   useIssueThreads,
 } from "./useIssueThreads";
@@ -632,7 +633,7 @@ function ThreadsOfIssue({
   const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
     idOf: threadsRowId,
     itemQuery: threadsItemQuery(issueKey),
-    listed: (id) => entryOf.get(id)?.row,
+    lists: issueThreadLists(issueKey),
   });
   const closedOf = (row: ThreadsRow) =>
     row.kind === "handoff" ||

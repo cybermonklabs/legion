@@ -19,14 +19,21 @@ export interface WithdrawnItems<Row> {
   readonly withdrawn: (id: string) => boolean;
 }
 
+/** The rows a page still holds after they left its data, each read by its own item, and
+ *  withdrawn while that read is refused (403 or 404). Nothing is kept across mounts. When a
+ *  held row's item is refused, the page's own list reads are asked for again, which cancels a
+ *  list read that is out, so no list answer from before the refusal lands after it. When the
+ *  page goes while the read of a held row is out, its list reads are cancelled and marked old
+ *  with no read, so the next mount reads them again. `lists` are the keys, or key prefixes, of
+ *  the reads the page's rows come from. */
 export function useWithdrawnItems<Row>({
   idOf,
   itemQuery,
-  listed,
+  lists,
 }: {
   readonly idOf: (row: Row) => string;
   readonly itemQuery: (row: Row) => ItemQuery | undefined;
-  readonly listed: (id: string) => Row | undefined;
+  readonly lists: readonly QueryKey[];
 }): WithdrawnItems<Row> {
   const client = useQueryClient();
   const refusals = keepItemRefusals(client);
@@ -35,26 +42,41 @@ export function useWithdrawnItems<Row>({
   const held = useRef<ReadonlyMap<string, Row>>(new Map());
   const heldReads = useRef<readonly ItemQuery[] | undefined>(undefined);
   const heldNow = useRef<readonly ItemQuery[]>([]);
+  const listsNow = useRef(lists);
+  listsNow.current = lists;
+  const [asked] = useState(() => new Set<string>());
+  const [toAsk] = useState(() => new Set<string>());
   const [, redraw] = useReducer((count: number) => count + 1, 0);
   useSyncExternalStore(refusals.subscribe, refusals.version);
   useSyncExternalStore(subscribe, () => reads.getCurrentResult());
+  for (const { queryKey } of heldNow.current) {
+    const item = itemOfRead(queryKey);
+    if (item !== undefined && refusals.refused(item) && !asked.has(item)) toAsk.add(item);
+  }
   useEffect(() => {
     const queries = heldReads.current;
-    if (queries === undefined) return;
-    heldReads.current = undefined;
-    reads.setQueries(queries.map((query) => ({ ...query, refetchOnMount: "always" as const })));
+    if (queries !== undefined) {
+      heldReads.current = undefined;
+      reads.setQueries(queries.map((query) => ({ ...query, refetchOnMount: "always" as const })));
+    }
+    for (const item of asked) if (!refusals.refused(item)) asked.delete(item);
+    if (toAsk.size === 0) return;
+    for (const item of toAsk) asked.add(item);
+    toAsk.clear();
+    for (const queryKey of listsNow.current) void client.invalidateQueries({ queryKey });
   });
   useEffect(
     () => () => {
-      for (const { queryKey } of heldNow.current) {
-        const item = itemOfRead(queryKey);
-        const read = client.getQueryState(queryKey);
-        if (item !== undefined && read !== undefined && read.fetchStatus !== "idle") {
-          refusals.leave(item);
-        }
+      const out = heldNow.current.some(
+        ({ queryKey }) => (client.getQueryState(queryKey)?.fetchStatus ?? "idle") !== "idle"
+      );
+      if (!out) return;
+      for (const queryKey of listsNow.current) {
+        void client.cancelQueries({ queryKey });
+        void client.invalidateQueries({ queryKey, refetchType: "none" });
       }
     },
-    [client, refusals]
+    [client]
   );
   const itemOf = (row: Row | undefined): string | undefined => {
     const query = row === undefined ? undefined : itemQuery(row);
@@ -80,14 +102,6 @@ export function useWithdrawnItems<Row>({
       heldNow.current = heldReads.current;
       if ([...now].some(([id, row]) => !before.has(id) && refused(row))) redraw();
     },
-    withdrawn: (id) => {
-      const kept = itemOf(held.current.get(id));
-      if (kept !== undefined && refusals.refused(kept)) {
-        refusals.withdraw(kept);
-        return true;
-      }
-      const item = itemOf(listed(id));
-      return item !== undefined && refusals.withdrawn(item);
-    },
+    withdrawn: (id) => refused(held.current.get(id)),
   };
 }

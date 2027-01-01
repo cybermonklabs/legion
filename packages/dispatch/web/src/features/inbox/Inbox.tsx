@@ -14,7 +14,13 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useCredentialRequests } from "../../api/credential-pending";
-import { agentMessageThreadQuery, askThreadQuery, whoAmIQuery } from "../../api/queries";
+import {
+  agentMessageThreadQuery,
+  askThreadQuery,
+  inboxKey,
+  inboxThreadsKey,
+  whoAmIQuery,
+} from "../../api/queries";
 import { type ItemQuery, useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
@@ -216,6 +222,8 @@ const MARK_ALL_GLYPH = "check";
 /** **New message**'s glyph, drawn before its words and alone below 640 px of the bar's width,
  *  where its words stay its name. */
 const NEW_MESSAGE_GLYPH = "pencil";
+
+const INBOX_LISTS = [inboxKey, inboxThreadsKey];
 
 /** The size the Inbox draws its selection bar at, the comfortable one: the one value the bar
  *  takes (`SelectionBar`'s `size`) and its actions' chrome reads, so the two cannot drift apart. */
@@ -1870,11 +1878,10 @@ function InboxBody({
       </RowsLeftContext>
     </RowDismissContext>
   );
-  const candidateOf = new Map(candidates.map((row) => [rowId(row), row]));
   const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
     idOf: rowId,
     itemQuery: inboxItemQuery,
-    listed: (id) => candidateOf.get(id),
+    lists: INBOX_LISTS,
   });
   const listPane = {
     acts: {
@@ -2753,7 +2760,7 @@ function InboxBody({
     const drawn = withHeldBands(bands, list.keptBands, presentedBands.current.headings)
       .map((band) => {
         const banded = withHeld(
-          band.rows.filter((row) => !heldById.has(rowId(row)) && !withdrawn(rowId(row))),
+          band.rows.filter((row) => !heldById.has(rowId(row))),
           list.held.flatMap((placed) => (placed.group === band.key ? [placed.row] : [])),
           presented.current,
           rowId
