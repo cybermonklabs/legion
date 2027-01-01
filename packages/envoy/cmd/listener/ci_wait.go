@@ -6,8 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -21,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -48,96 +45,39 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 		}
 		owner, repo, _ := strings.Cut(wait.Repo, "/")
 		subject := contracts.GithubSubject(owner, repo, "pr."+wait.PR+".checks")
-		now := time.Now()
-		waitUntil := now.Add(wait.Timeout)
-		if !wait.Deadline.IsZero() && wait.Deadline.Before(waitUntil) {
-			waitUntil = wait.Deadline
-		}
-		if !waitUntil.After(now) {
-			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
-			return
-		}
-		ctx, cancel := context.WithDeadline(r.Context(), waitUntil)
-		defer cancel()
-		if d.checkWaitShutdown != nil {
-			var cancelShutdown context.CancelCauseFunc
-			ctx, cancelShutdown = context.WithCancelCause(ctx)
-			defer cancelShutdown(nil)
-			stop := context.AfterFunc(d.checkWaitShutdown, func() { cancelShutdown(errCheckWaitLost) })
-			defer stop()
-			if d.checkWaitShutdown.Err() != nil {
-				cancelShutdown(errCheckWaitLost)
-			}
-		}
-		if expires, proved := verifiedCredentialExpires(r); proved && !expires.IsZero() {
-			var cancelCredential context.CancelFunc
-			ctx, cancelCredential = context.WithDeadlineCause(ctx, expires, errCheckWaitCredential)
-			defer cancelCredential()
-		}
-		deadline, _ := ctx.Deadline()
-		if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(checkWaitCleanupTimeout + time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			writeOutage(w, listenerwire.CodeCheckWaitUnavailable, "check subscription could not set its write deadline")
-			return
-		}
-		authorized := func() error {
-			projects, edge := heldProjects(r)
-			if !edge {
-				return nil
-			}
-			if d.repositories == nil {
-				return errRepositoriesUnknown
-			}
-			return waitForCheckAuthorization(ctx, func() error {
-				repositories, err := d.repositories.readFresh(ctx, projects)
-				if err == nil && !repositoryNamed(repositories, owner, repo) {
-					return errCheckWaitRepository
+		checkWaitRoute.serve(w, r, d, logger, wait.Timeout, wait.Deadline, func(ctx context.Context) ([]byte, func(), error) {
+			authorized := func() error {
+				projects, edge := heldProjects(r)
+				if !edge {
+					return nil
 				}
-				return err
-			})
-		}
-		var payload string
-		err := authorized()
-		if err == nil {
-			var cleanup func()
-			payload, cleanup, err = waitForCheckSettlement(ctx, d.client, subject, wait, current, func() error {
+				if d.repositories == nil {
+					return errRepositoriesUnknown
+				}
+				return waitForCheckAuthorization(ctx, func() error {
+					repositories, err := d.repositories.readFresh(ctx, projects)
+					if err == nil && !repositoryNamed(repositories, owner, repo) {
+						return errCheckWaitRepository
+					}
+					return err
+				})
+			}
+			if err := authorized(); err != nil {
+				return nil, nil, err
+			}
+			payload, cleanup, err := waitForCheckSettlement(ctx, d.client, subject, wait, current, func() error {
 				if err := authorized(); err != nil {
 					return err
 				}
 				return revalidateCheckWaitCredential(r.WithContext(ctx))
 			})
-			if cleanup != nil {
-				defer func() {
-					if r.Context().Err() == nil {
-						_ = http.NewResponseController(w).Flush()
-					}
-					cleanup()
-				}()
+			return []byte(payload), cleanup, err
+		}, func(err error) int {
+			if errors.Is(err, errCheckWaitRepository) {
+				return http.StatusForbidden
 			}
-		}
-		switch {
-		case r.Context().Err() != nil:
-			return
-		case errors.Is(context.Cause(ctx), errCheckWaitCredential):
-			writeJSON(w, http.StatusUnauthorized, listenerwire.APIError{
-				Code:  listenerwire.CheckWaitCredentialExpired,
-				Error: errCheckWaitCredential.Error(),
-			})
-		case errors.Is(err, errCheckWaitCredentialRefused):
-			writeJSONError(w, http.StatusUnauthorized, "Envoy credential no longer authorizes this wait")
-		case errors.Is(context.Cause(ctx), errCheckWaitLost):
-			writeOutage(w, listenerwire.CodeListenerStopping, "check subscription unavailable")
-		case (errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(waitUntil)) && !errors.Is(err, errCheckWaitLost):
-			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
-		case errors.Is(err, errCheckWaitRepository):
-			writeJSONError(w, http.StatusForbidden, err.Error())
-		case err != nil:
-			logger.Warn("check wait could not read a settlement", slog.String("error", err.Error()))
-			writeOutage(w, listenerwire.CodeCheckWaitUnavailable, "check subscription unavailable")
-		default:
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "no-store")
-			_, _ = w.Write([]byte(payload))
-		}
+			return 0
+		})
 	}
 }
 
@@ -177,90 +117,48 @@ func (latest *checkWaitResult) baseVersion() checkWaitRecordVersion {
 	return checkWaitVersion(latest.summary)
 }
 
-func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error) (_ string, cleanup func(), err error) {
-	if ctx.Err() != nil {
-		return "", nil, context.Cause(ctx)
-	}
-	deadline, _ := ctx.Deadline()
-	if client == nil {
-		return "", nil, errCheckWaitLost
-	}
-	setup, stopSetup := context.WithTimeout(ctx, bus.RequestTimeout)
-	defer stopSetup()
-	name := "ci-wait-" + id.New()
-	cleanup = func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkWaitCleanupTimeout)
-		defer cancel()
-		_ = client.DeleteNotificationConsumer(cleanup, name)
-	}
-	refused := false
-	defer func() {
-		switch {
-		case err == nil:
-			cleanup()
-			cleanup = nil
-		case !refused && !errors.Is(err, ctx.Err()):
-			err = fmt.Errorf("%w: %w", errCheckWaitLost, err)
-		}
-	}()
-	pull, err := client.CreateNotificationPull(setup, jetstream.ConsumerConfig{
-		Name:              name,
+func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error) (string, func(), error) {
+	var latest checkWaitResult
+	body, cleanup, err := notificationWaitPull(client, "ci-wait-", jetstream.ConsumerConfig{
 		FilterSubject:     subject,
 		DeliverPolicy:     jetstream.DeliverAllPolicy,
 		AckPolicy:         jetstream.AckNonePolicy,
 		MemoryStorage:     true,
 		InactiveThreshold: checkWaitInactive,
-	})
-	if err != nil {
-		return "", cleanup, err
-	}
-	err = pull.CheckInfo(setup)
-	stopSetup()
-	if err != nil {
-		return "", cleanup, err
-	}
-	var latest checkWaitResult
-	for ctx.Err() == nil {
-		msg, err := pull.Next(ctx, time.Until(deadline)+time.Second)
-		if err != nil {
-			return "", cleanup, err
-		}
+	}).read(ctx, client, func(msg *nats.Msg) ([]byte, error) {
 		meta, err := msg.Metadata()
 		if err != nil {
-			return "", cleanup, err
+			return nil, err
 		}
 		latest.observe(msg, subject, wait, meta.Sequence.Stream)
-		if meta.NumPending == 0 && latest.payload != "" {
-			// Authorization comes before the leader read: a rerun recorded during its reads fails that read, and the open consumer still delivers the rerun's settlement.
-			if err := authorize(); err != nil {
-				refused = true
-				return "", cleanup, err
-			}
-			confirmed, err := current(ctx, wait, subject, &latest)
-			if err != nil {
-				return "", cleanup, err
-			}
-			if !confirmed {
-				continue
-			}
-			if latest.merged {
-				encoded, err := json.Marshal(mergedCheckWaitReply{
-					Summary:        latest.summary,
-					Merged:         true,
-					BaseSettlement: latest.baseVersion(),
-				})
-				if err != nil {
-					return "", cleanup, err
-				}
-				if len(encoded) > listenerwire.CheckWaitMaxPayload {
-					return "", cleanup, errors.New("merged check settlement exceeds the response limit")
-				}
-				return string(encoded), cleanup, nil
-			}
-			return latest.payload, cleanup, nil
+		if meta.NumPending != 0 || latest.payload == "" {
+			return nil, nil
 		}
-	}
-	return "", cleanup, ctx.Err()
+		// Authorization comes before the leader read: a rerun recorded during its reads fails that read, and the open consumer still delivers the rerun's settlement.
+		if err := authorize(); err != nil {
+			return nil, waitRefusal{err}
+		}
+		confirmed, err := current(ctx, wait, subject, &latest)
+		if err != nil || !confirmed {
+			return nil, err
+		}
+		if !latest.merged {
+			return []byte(latest.payload), nil
+		}
+		encoded, err := json.Marshal(mergedCheckWaitReply{
+			Summary:        latest.summary,
+			Merged:         true,
+			BaseSettlement: latest.baseVersion(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(encoded) > listenerwire.CheckWaitMaxPayload {
+			return nil, errors.New("merged check settlement exceeds the response limit")
+		}
+		return encoded, nil
+	})
+	return string(body), cleanup, err
 }
 
 type checkWaitResult struct {

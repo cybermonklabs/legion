@@ -86,6 +86,22 @@ func sessionConsumerCalls() []string {
 	}
 }
 
+// ciCopyWaitCalls are the calls of a listener's bounded read of the CI copy stream, the event wait of a subject of the ci
+// kind: the create of a consumer whose create subject names its one filter, which must lie under the stream's subjects,
+// and the read, pull and delete of a consumer. No call acknowledges, so the consumer takes no acknowledgement. A NATS
+// wildcard matches a whole token, so these name any consumer of the stream: the auth service issues the grant through
+// ProtectedConsumers.Deny, which takes the create, pull and delete of Dispatch's consumer (bus.DispatchCIDurable) away
+// from every listener, and the messages a consumer reads are those the stream's MSG.GET already reads.
+func ciCopyWaitCalls() []string {
+	stream := topology.CICopiesStream
+	return []string{
+		jsAPI + "CONSUMER.CREATE." + stream + ".*." + cievidence.CopiesSubjects,
+		jsAPI + "CONSUMER.INFO." + stream + ".*",
+		jsAPI + "CONSUMER.MSG.NEXT." + stream + ".*",
+		jsAPI + "CONSUMER.DELETE." + stream + ".*",
+	}
+}
+
 func ConsumerRepairs() []string {
 	stream := kvStream + bus.ConsumerRepairsBucket
 	return []string{
@@ -103,7 +119,8 @@ func Presence() []string {
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
 // (listenerGrant), then the merge-state bucket's purge, which retires a record's earlier
 // generations without leaving a tombstone in that unexpiring bucket (internal/mergestate), and which
-// no Host, Dispatch or session set holds, then the session consumers' calls (sessionConsumerCalls)
+// no Host, Dispatch or session set holds, then the reads of the CI copy stream with its event wait's
+// consumer calls (ciCopyWaitCalls), then the session consumers' calls (sessionConsumerCalls)
 // and the read of the stream's consumer names (migrationNames), with which a start that owns the
 // stream lists its consumers before it moves the role lanes off a stream an older listener made
 // with them. Only a listener's start owns the stream, and the listener beside envoy-dispatch
@@ -159,6 +176,7 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.INFO."+topology.CICopiesStream)
+	grant.Publish = append(grant.Publish, ciCopyWaitCalls()...)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
@@ -381,6 +399,9 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept, resume and takeover
 //     subjects wherever a client subscribes them: the cycle refusal holds only for the
 //     notification stream's own consumers.
+//   - Its CI copy wait calls (ciCopyWaitCalls) also name any consumer of the CI copy stream, Dispatch's apart, so a
+//     consumer it creates there can push any CI copy, of any repository, to a subscriber as above. That is no read past
+//     the stream's MSG.GET, which already hands the edge every copy.
 //   - Today's agent, relay and resume subjects name no project, so it can publish on any
 //     session's, and a consumer on any filter reads any stored message.
 //   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,

@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/natsconn"
@@ -193,13 +194,25 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 
 // NotificationPull reads an ephemeral consumer on the connection that created it.
 type NotificationPull struct {
-	watch connWatch
-	name  string
-	own   *natsconn.OwnDeliveries
+	watch  connWatch
+	stream string
+	name   string
+	create string
+	own    *natsconn.OwnDeliveries
 }
 
 // CreateNotificationPull creates an ephemeral notification consumer for a bounded read.
 func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.ConsumerConfig) (*NotificationPull, error) {
+	return c.createPull(ctx, Stream, consumerAPI("CREATE", config.Name), config)
+}
+
+// CreateCICopyPull creates an ephemeral consumer on the CI copy stream (cievidence.CopiesStream) for a bounded read.
+// Its create names the consumer's one filter subject, the only create a listener's grant takes on that stream.
+func (c *Client) CreateCICopyPull(ctx context.Context, config jetstream.ConsumerConfig) (*NotificationPull, error) {
+	return c.createPull(ctx, cievidence.CopiesStream, ciCopyConsumerAPI("CREATE", config.Name)+"."+config.FilterSubject, config)
+}
+
+func (c *Client) createPull(ctx context.Context, stream, create string, config jetstream.ConsumerConfig) (*NotificationPull, error) {
 	changed := c.ConnectionChanged()
 	conn := c.ConnectedConn()
 	if conn == nil {
@@ -213,11 +226,13 @@ func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.Co
 		return nil, context.Cause(ctx)
 	}
 	pull := &NotificationPull{
-		watch: watch,
-		name:  config.Name,
-		own:   natsconn.NewOwnDeliveries(Stream, config.Name, c.log(), c.ownClock()),
+		watch:  watch,
+		stream: stream,
+		name:   config.Name,
+		create: create,
+		own:    natsconn.NewOwnDeliveries(stream, config.Name, c.log(), c.ownClock()),
 	}
-	data, err := json.Marshal(consumerConfigRequest{Stream: Stream, Config: &config, Action: "create"})
+	data, err := json.Marshal(consumerConfigRequest{Stream: stream, Config: &config, Action: "create"})
 	if err != nil {
 		return nil, err
 	}
@@ -225,6 +240,17 @@ func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.Co
 		return nil, err
 	}
 	return pull, nil
+}
+
+func ciCopyConsumerAPI(op, name string) string {
+	return "$JS.API.CONSUMER." + op + "." + cievidence.CopiesStream + "." + name
+}
+
+func (p *NotificationPull) subject(op string) string {
+	if op == "CREATE" {
+		return p.create
+	}
+	return "$JS.API.CONSUMER." + op + "." + p.stream + "." + p.name
 }
 
 // CheckInfo confirms that the new consumer is readable.
@@ -250,9 +276,18 @@ func (p *NotificationPull) consumerAction(ctx context.Context, op string, data [
 
 // DeleteNotificationConsumer removes the named consumer on the client's current connection.
 func (c *Client) DeleteNotificationConsumer(ctx context.Context, name string) error {
+	return c.deletePullConsumer(ctx, consumerAPI("DELETE", name))
+}
+
+// DeleteCICopyConsumer removes the named consumer of the CI copy stream on the client's current connection.
+func (c *Client) DeleteCICopyConsumer(ctx context.Context, name string) error {
+	return c.deletePullConsumer(ctx, ciCopyConsumerAPI("DELETE", name))
+}
+
+func (c *Client) deletePullConsumer(ctx context.Context, subject string) error {
 	response, _, err := Bounded(ctx, nil, func() (consumerResponse, error) {
 		var response consumerResponse
-		err := c.consumerRequest(ctx, consumerAPI("DELETE", name), nil, &response)
+		err := c.consumerRequest(ctx, subject, nil, &response)
 		return response, err
 	})
 	if err != nil {
@@ -326,7 +361,7 @@ func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op st
 		return nil, err
 	}
 	defer endReplies(sub, false)
-	subject := consumerAPI(op, p.name)
+	subject := p.subject(op)
 	return refusedByContext(client, requestCtx, func() []string { return []string{subject} }, func(sendCtx context.Context) (*nats.Msg, error) {
 		if sendCtx.Err() != nil {
 			return nil, context.Cause(sendCtx)

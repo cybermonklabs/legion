@@ -2769,25 +2769,12 @@ func (g githubRepositoryTopic) lifecycleOnly() bool {
 		strings.Trim(g.rest[1], "0123456789") == ""
 }
 
-func subjectMatches(pattern, subject string) bool {
-	want, got := strings.Split(pattern, "."), strings.Split(subject, ".")
-	for i, token := range want {
-		if token == ">" {
-			return i == len(want)-1 && len(got) > i
-		}
-		if i >= len(got) || (token != "*" && token != got[i]) {
-			return false
-		}
-	}
-	return len(want) == len(got)
-}
-
 func lifecycleOnlyWarning(parsed githubRepositoryTopic, topic string, topics []string) string {
 	if !parsed.lifecycleOnly() {
 		return ""
 	}
 	review := topic + ".review"
-	if slices.ContainsFunc(topics, func(other string) bool { return subjectMatches(other, review) }) {
+	if slices.ContainsFunc(topics, func(other string) bool { return listenerwire.SubjectMatches(other, review) }) {
 		return ""
 	}
 	return fmt.Sprintf("%s carries only the pull request's own events (opened, synchronize, closed and its other actions): subscribe to %s.> for its reviews, comments, mentions and checks as well", topic, topic)

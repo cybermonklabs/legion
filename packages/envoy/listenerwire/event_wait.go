@@ -142,7 +142,7 @@ func eventWaitQueryFields(texts []string) []EventField {
 // value, or a number or boolean whose JSON text is the value; for Contains, a string that holds the
 // value.
 func (w EventWait) Matches(envelope Envelope) bool {
-	if envelope.Source != "github" || !subjectMatches(w.Subject, envelope.Topic) {
+	if envelope.Source != "github" || !SubjectMatches(w.Subject, envelope.Topic) {
 		return false
 	}
 	if len(w.Match)+len(w.Contains) == 0 {
@@ -196,17 +196,17 @@ func eventFieldText(payload map[string]any, path string) (string, bool) {
 	return "", false
 }
 
-func subjectMatches(pattern, subject string) bool {
-	patternTokens, subjectTokens := strings.Split(pattern, "."), strings.Split(subject, ".")
-	for i, token := range patternTokens {
-		switch {
-		case token == ">":
-			return i < len(subjectTokens)
-		case i >= len(subjectTokens):
-			return false
-		case token != "*" && token != subjectTokens[i]:
+// SubjectMatches reports whether subject, a subject without wildcards, is one of pattern, a NATS filter subject: each *
+// stands for one token, and a last > for one or more.
+func SubjectMatches(pattern, subject string) bool {
+	want, got := strings.Split(pattern, "."), strings.Split(subject, ".")
+	for i, token := range want {
+		if token == ">" {
+			return i == len(want)-1 && len(got) > i
+		}
+		if i >= len(got) || (token != "*" && token != got[i]) {
 			return false
 		}
 	}
-	return len(patternTokens) == len(subjectTokens)
+	return len(want) == len(got)
 }

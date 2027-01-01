@@ -598,7 +598,7 @@ func watchSubjects(t *testing.T, url string, subjects ...string) *subjectWatch {
 	watcher := testnats.Connect(t, url)
 	t.Cleanup(watcher.Close)
 	sub, err := watcher.Subscribe(">", func(msg *natsgo.Msg) {
-		if msg.Subject != w.control && !slices.ContainsFunc(w.patterns, func(pattern string) bool { return subjectMatches(pattern, msg.Subject) }) {
+		if msg.Subject != w.control && !slices.ContainsFunc(w.patterns, func(pattern string) bool { return listenerwire.SubjectMatches(pattern, msg.Subject) }) {
 			return
 		}
 		w.mu.Lock()

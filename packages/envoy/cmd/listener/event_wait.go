@@ -3,188 +3,205 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const eventWaitDeadline = "no matching event before the deadline"
 
-var errEventWaitSubject = errors.New("at an edge listener a wait names one repository of the caller's projects")
+var (
+	errEventWaitSubject = errors.New("at an edge listener a wait names one repository of the caller's projects")
+	// errEventWaitUnstored refuses a wait whose start lies before what the stream it reads still holds.
+	errEventWaitUnstored = errors.New("the stream no longer holds every event since the wait's start")
+)
 
 func eventWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		now := time.Now()
-		wait := listenerwire.EventWaitQuery(r.URL.Query())
+		values, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "the query holds a pair that is no URL encoding")
+			return
+		}
+		wait := listenerwire.EventWaitQuery(values)
 		problem := wait.Problem()
 		switch {
 		case problem != "":
 		case bus.CheckFilterSubject(wait.Subject) != nil:
 			problem = "subject is no NATS filter subject"
-		case wait.Since.Before(now.Add(-listenerwire.EventWaitLookback)):
+		case wait.Since.Before(time.Now().Add(-listenerwire.EventWaitLookback)):
 			problem = "since must lie within the 24h before the request"
 		}
 		if problem != "" {
 			writeJSONError(w, http.StatusBadRequest, problem)
 			return
 		}
-		waitUntil := now.Add(wait.Timeout)
-		if !wait.Deadline.IsZero() && wait.Deadline.Before(waitUntil) {
-			waitUntil = wait.Deadline
-		}
-		if !waitUntil.After(now) {
-			writeJSONError(w, http.StatusRequestTimeout, eventWaitDeadline)
-			return
-		}
-		ctx, cancel := context.WithDeadline(r.Context(), waitUntil)
-		defer cancel()
-		if d.checkWaitShutdown != nil {
-			var cancelShutdown context.CancelCauseFunc
-			ctx, cancelShutdown = context.WithCancelCause(ctx)
-			defer cancelShutdown(nil)
-			stop := context.AfterFunc(d.checkWaitShutdown, func() { cancelShutdown(errCheckWaitLost) })
-			defer stop()
-			if d.checkWaitShutdown.Err() != nil {
-				cancelShutdown(errCheckWaitLost)
-			}
-		}
-		if expires, proved := verifiedCredentialExpires(r); proved && !expires.IsZero() {
-			var cancelCredential context.CancelFunc
-			ctx, cancelCredential = context.WithDeadlineCause(ctx, expires, errCheckWaitCredential)
-			defer cancelCredential()
-		}
-		deadline, _ := ctx.Deadline()
-		if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(checkWaitCleanupTimeout + time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			writeOutage(w, listenerwire.CodeEventWaitUnavailable, "event subscription could not set its write deadline")
-			return
-		}
 		projects, edge := heldProjects(r)
 		access := eventWaitAccess{projects: projects, edge: edge, repositories: d.repositories}
-		var body []byte
-		err := access.checkSubject(ctx, wait.Subject)
-		if err == nil {
-			var cleanup func()
-			body, cleanup, err = waitForEvent(ctx, d.client, wait, func(msg *nats.Msg) (bool, error) {
-				if shown, err := access.shows(ctx, msg); err != nil || !shown {
+		eventWaitRoute.serve(w, r, d, logger, wait.Timeout, wait.Deadline, func(ctx context.Context) ([]byte, func(), error) {
+			if err := access.checkSubject(ctx, wait.Subject); err != nil {
+				return nil, nil, err
+			}
+			return waitForEvent(ctx, d.client, wait, func(subject string, data []byte) (bool, error) {
+				if shown, err := access.shows(ctx, subject, data); err != nil || !shown {
 					return shown, err
 				}
 				return true, revalidateCheckWaitCredential(r.WithContext(ctx))
 			})
-			if cleanup != nil {
-				defer func() {
-					if r.Context().Err() == nil {
-						_ = http.NewResponseController(w).Flush()
-					}
-					cleanup()
-				}()
+		}, func(err error) int {
+			switch {
+			case errors.Is(err, errEventWaitSubject), errors.Is(err, errCheckWaitRepository):
+				return http.StatusForbidden
+			case errors.Is(err, errEventWaitUnstored):
+				return http.StatusGone
 			}
-		}
-		switch {
-		case r.Context().Err() != nil:
-			return
-		case errors.Is(context.Cause(ctx), errCheckWaitCredential):
-			writeJSON(w, http.StatusUnauthorized, listenerwire.APIError{
-				Code:  listenerwire.CheckWaitCredentialExpired,
-				Error: errCheckWaitCredential.Error(),
-			})
-		case errors.Is(err, errCheckWaitCredentialRefused):
-			writeJSONError(w, http.StatusUnauthorized, "Envoy credential no longer authorizes this wait")
-		case errors.Is(context.Cause(ctx), errCheckWaitLost):
-			writeOutage(w, listenerwire.CodeListenerStopping, "event subscription unavailable")
-		case (errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(waitUntil)) && !errors.Is(err, errCheckWaitLost):
-			writeJSONError(w, http.StatusRequestTimeout, eventWaitDeadline)
-		case errors.Is(err, errEventWaitSubject), errors.Is(err, errCheckWaitRepository):
-			writeJSONError(w, http.StatusForbidden, err.Error())
-		case err != nil:
-			logger.Warn("event wait could not read an event", slog.String("subject", wait.Subject), slog.String("error", err.Error()))
-			writeOutage(w, listenerwire.CodeEventWaitUnavailable, "event subscription unavailable")
-		default:
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "no-store")
-			_, _ = w.Write(body)
-		}
+			return 0
+		}, slog.String("subject", wait.Subject))
 	}
 }
 
-func waitForEvent(ctx context.Context, client *bus.Client, wait listenerwire.EventWait, release func(*nats.Msg) (bool, error)) (_ []byte, cleanup func(), err error) {
-	if ctx.Err() != nil {
-		return nil, nil, context.Cause(ctx)
-	}
-	if client == nil {
-		return nil, nil, errCheckWaitLost
-	}
-	deadline, _ := ctx.Deadline()
-	setup, stopSetup := context.WithTimeout(ctx, bus.RequestTimeout)
-	defer stopSetup()
-	name := "event-wait-" + id.New()
-	cleanup = func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkWaitCleanupTimeout)
-		defer cancel()
-		_ = client.DeleteNotificationConsumer(cleanup, name)
-	}
-	refused := false
-	defer func() {
-		if err != nil && !refused && !errors.Is(err, ctx.Err()) {
-			err = fmt.Errorf("%w: %w", errCheckWaitLost, err)
-		}
-	}()
-	pull, err := client.CreateNotificationPull(setup, jetstream.ConsumerConfig{
-		Name:              name,
+// waitForEvent returns the first envelope stored since the wait's start on its subject that matches it and that release
+// shows the caller. A subject whose kind is ci is read from the CI copy stream, where the listener stores each CI delivery's
+// copy, and the copy is returned under its subject of GitHub's lane; any other subject is read from the notification stream.
+func waitForEvent(ctx context.Context, client *bus.Client, wait listenerwire.EventWait, release func(subject string, data []byte) (bool, error)) ([]byte, func(), error) {
+	config := jetstream.ConsumerConfig{
 		FilterSubject:     wait.Subject,
 		DeliverPolicy:     jetstream.DeliverByStartTimePolicy,
 		OptStartTime:      &wait.Since,
 		AckPolicy:         jetstream.AckNonePolicy,
 		MemoryStorage:     true,
 		InactiveThreshold: checkWaitInactive,
-	})
-	if err != nil {
-		return nil, cleanup, err
 	}
-	err = pull.CheckInfo(setup)
-	stopSetup()
-	if err != nil {
-		return nil, cleanup, err
+	pull, frame := notificationWaitPull(client, "event-wait-", config), notificationFrame(wait.Subject)
+	if filter, ok := ciCopyFilter(wait.Subject); ok {
+		if ctx.Err() != nil {
+			return nil, nil, context.Cause(ctx)
+		}
+		if client == nil {
+			return nil, nil, errCheckWaitLost
+		}
+		if err := ciCopiesHoldSince(ctx, client, wait.Since); err != nil {
+			return nil, nil, err
+		}
+		config.FilterSubject = filter
+		pull = waitPull{prefix: "event-wait-", config: config, create: client.CreateCICopyPull, remove: client.DeleteCICopyConsumer}
+		frame = ciCopyFrame
 	}
-	namesKind := contracts.NamesGithubNamedOnlyKind(wait.Subject)
-	for ctx.Err() == nil {
-		msg, err := pull.Next(ctx, time.Until(deadline)+time.Second)
+	return pull.read(ctx, client, func(msg *nats.Msg) ([]byte, error) {
+		subject, body, ok := frame(msg)
+		if !ok {
+			return nil, nil
+		}
+		envelope, err := listenerwire.DecodeEnvelope(body)
+		if err != nil || envelope.Topic != subject || !wait.Matches(envelope) {
+			return nil, nil
+		}
+		shown, err := release(subject, body)
 		if err != nil {
-			return nil, cleanup, err
-		}
-		if !namesKind && contracts.IsGithubNamedOnlySubject(msg.Subject) {
-			continue
-		}
-		envelope, err := listenerwire.DecodeEnvelope(msg.Data)
-		if err != nil || envelope.Topic != msg.Subject || !wait.Matches(envelope) {
-			continue
-		}
-		shown, err := release(msg)
-		if err != nil {
-			refused = true
-			return nil, cleanup, err
+			return nil, waitRefusal{err}
 		}
 		if !shown {
-			continue
+			return nil, nil
 		}
-		body := bytes.TrimSpace(msg.Data)
 		if len(body) > listenerwire.EventWaitMaxPayload {
-			refused = true
-			return nil, cleanup, errors.New("the matching envelope exceeds the response limit")
+			return nil, waitRefusal{errors.New("the matching envelope exceeds the response limit")}
 		}
-		return body, cleanup, nil
+		return body, nil
+	})
+}
+
+// notificationFrame reads a message of the notification stream as it is stored. It skips a kind a subscriber gets only by
+// naming it unless pattern names that kind.
+func notificationFrame(pattern string) func(*nats.Msg) (string, []byte, bool) {
+	namesKind := contracts.NamesGithubNamedOnlyKind(pattern)
+	return func(msg *nats.Msg) (string, []byte, bool) {
+		if !namesKind && contracts.IsGithubNamedOnlySubject(msg.Subject) {
+			return "", nil, false
+		}
+		return msg.Subject, bytes.TrimSpace(msg.Data), true
 	}
-	return nil, cleanup, context.Cause(ctx)
+}
+
+// ciCopyFrame reads a message of the CI copy stream as the copy that GitHub's lane carries: the copy's own envelope, which
+// the stream holds under its copy subject, under its subject of GitHub's lane. It skips anything else.
+func ciCopyFrame(msg *nats.Msg) (string, []byte, bool) {
+	topic, ok := ciCopyTopic(msg.Subject)
+	if !ok {
+		return "", nil, false
+	}
+	copied, err := roleframe.DecodeEnvelope(msg.Data)
+	if err != nil || copied.Source != "github" || copied.Topic != msg.Subject || copied.DedupeKey != contracts.GithubCICopyDedupeKey(copied.SourceEventID) {
+		return "", nil, false
+	}
+	copied.Topic = topic
+	body, err := json.Marshal(copied)
+	return topic, body, err == nil
+}
+
+// ciCopyFilter is the subject of the CI copy stream for a subject of GitHub's lane whose kind is ci and that can name a
+// copy (an event and a further token, or >): its owner, repository and further tokens under cievidence.CopiesSubjectPrefix.
+// It reports false for any other subject, as for Envoy's own one-token lanes of the ci kind (ci.repair, ci.receipt), which
+// the notification stream holds.
+func ciCopyFilter(subject string) (string, bool) {
+	rest, ok := strings.CutPrefix(subject, contracts.GithubTopicPrefix)
+	parts := strings.SplitN(rest, ".", 4)
+	if !ok || len(parts) != 4 || parts[2] != contracts.GithubCIKind || (parts[3] != ">" && !strings.Contains(parts[3], ".")) {
+		return "", false
+	}
+	return cievidence.CopiesSubjectPrefix + parts[0] + "." + parts[1] + "." + parts[3], true
+}
+
+// ciCopyTopic is the subject of GitHub's lane of a copy that the CI copy stream holds on subject.
+func ciCopyTopic(subject string) (string, bool) {
+	rest, ok := strings.CutPrefix(subject, cievidence.CopiesSubjectPrefix)
+	parts := strings.SplitN(rest, ".", 3)
+	if !ok || len(parts) != 3 {
+		return "", false
+	}
+	return contracts.GithubTopicPrefix + parts[0] + "." + parts[1] + "." + contracts.GithubCIKind + "." + parts[2], true
+}
+
+// ciCopiesHoldSince refuses a wait with errEventWaitUnstored where the CI copy stream is absent, or has removed a copy that
+// could have been stored at or after since: its oldest copy is newer than since, or, where it holds none, its last one was
+// stored at or after since. A stream that removed nothing holds every copy.
+func ciCopiesHoldSince(ctx context.Context, client *bus.Client, since time.Time) error {
+	info, _, err := bus.BoundedOnConnection(ctx, client, func() (*nats.StreamInfo, error) {
+		return client.JS().StreamInfo(cievidence.CopiesStream, nats.Context(ctx))
+	})
+	switch {
+	case errors.Is(err, nats.ErrStreamNotFound):
+		return fmt.Errorf("%w: this Envoy stores no CI copies (%s is absent)", errEventWaitUnstored, cievidence.CopiesStream)
+	case err != nil:
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return fmt.Errorf("%w: read %s: %w", errCheckWaitLost, cievidence.CopiesStream, err)
+	}
+	state := info.State
+	switch {
+	case state.FirstSeq <= 1:
+		return nil
+	case state.Msgs == 0 && !since.After(state.LastTime):
+		return fmt.Errorf("%w: every CI copy up to %s was removed", errEventWaitUnstored, state.LastTime.UTC().Format(time.RFC3339Nano))
+	case state.Msgs > 0 && since.Before(state.FirstTime):
+		return fmt.Errorf("%w: the oldest CI copy it holds was stored at %s", errEventWaitUnstored, state.FirstTime.UTC().Format(time.RFC3339Nano))
+	}
+	return nil
 }
 
 type eventWaitAccess struct {
@@ -204,15 +221,14 @@ func (a eventWaitAccess) checkSubject(ctx context.Context, subject string) error
 	return a.requireRepository(ctx, func(repositories []string) bool { return repositoryAmong(repositories, owner, name) })
 }
 
-func (a eventWaitAccess) shows(ctx context.Context, msg *nats.Msg) (bool, error) {
+func (a eventWaitAccess) shows(ctx context.Context, subject string, data []byte) (bool, error) {
 	if !a.edge {
 		return true, nil
 	}
-	subject := msg.Subject
 	if contracts.IsGithubCIKindSubject(subject) && a.repositories != nil {
 		subject = a.repositories.renames.CanonicalTopic(subject)
 	}
-	owner, name, named, err := eventRepository(subject, msg.Data)
+	owner, name, named, err := eventRepository(subject, data)
 	if err != nil || !named {
 		return false, nil
 	}

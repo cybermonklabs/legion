@@ -1650,8 +1650,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener uses `AckNone` for this consumer, sends no acknowledgments and saves no resume position.
   It attempts to delete the named consumer under a separate, one-second cleanup deadline even if cancellation interrupts creation.
   A consumer that appears after the delete, or that the listener cannot reach to delete, expires after a minute of inactivity.
+
 - To answer an event wait, the listener reads `ENVOY_NOTIFICATIONS` from the wait's start time through a temporary pull consumer of the same kind (`DeliverByStartTime`, `AckNone`, the same cleanup and expiry) and returns the first envelope on the subject whose payload matches the wait.
   The start time is compared with the time the stream stored each message, so a message stored between the caller's write and its wait is read.
+  A `ci` subject that names an event (`ci.<event>.<action>`, or `ci.>`) is read the same way from `ENVOY_CI_COPIES`, where the webhook listener stores each CI delivery's copy and a reference reaches `ENVOY_NOTIFICATIONS` only for a followed subject: the consumer is created through the create subject that names its one filter, the copy subject under `envoy.ci.copies.` that the wait's subject maps to, and each copy is returned under its subject of GitHub's lane.
+  Before it creates that consumer, the listener reads the stream's state and refuses the wait (`410`) where the stream does not exist or has removed a copy that could have been stored at or after the start.
+  The listener's and the edge's NATS grants hold that create, with the consumer's read, pull and delete, on `ENVOY_CI_COPIES` alone (`natsgrant.ciCopyWaitCalls`); the auth service takes those calls on Dispatch's consumer away from them.
 
 - The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as it reads it right before each write, and keeps atomic batches off.
   An update that is sent again, after one that got no answer or that overlapped another start's, uses a read from before a pause of 25 ms.

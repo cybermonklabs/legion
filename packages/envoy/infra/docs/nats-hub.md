@@ -347,6 +347,17 @@ callout, move the auth service to a release that grants it
 lists the consumers this way: on a hub whose grant lacks the read, such a listener's start fails at
 its first page while the stream still carries the role lanes.
 
+`ListenerPermissions`, and the sets built on it, `EdgePermissions` among them, also hold the calls of
+the event wait's read of the CI copy stream (`natsgrant.ciCopyWaitCalls`): the create of a consumer
+through the create subject that names its one filter,
+`$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.*.envoy.ci.copies.>`, and the info, next-message pull and
+delete of `$JS.API.CONSUMER.<call>.ENVOY_CI_COPIES.*`. `DispatchPermissions`, a `machineId` user and
+a `sessionUser` user hold none of them, and the auth service takes them away on `dispatch-ci`.
+Until a listener's grant carries them, its event wait on a `ci` subject answers `503`
+`event_wait_unavailable`; every other wait is unchanged. Render the hubs' users with the calls, and,
+where listeners connect through the auth callout, move the auth service to a release that grants
+them; a listener takes them with the grant of its next connection.
+
 The listener's send route asks whether a session's plugin still holds a NATS connection with one
 core request on the session's relay subject, `notifications.envoy.deliver.<session id>`, answered
 on a reply subject that names the session, `<reply inbox>.<session id>.<random token>`

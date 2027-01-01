@@ -403,7 +403,7 @@ const jetStreamAPISubjects = "$JS.API.>"
 func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...string) *jetStreamAPIProbe {
 	t.Helper()
 	for _, subject := range subjects {
-		if !subjectMatches(jetStreamAPISubjects, subject) {
+		if !listenerwire.SubjectMatches(jetStreamAPISubjects, subject) {
 			t.Fatalf("watch %s: the probe takes the calls on %s alone", subject, jetStreamAPISubjects)
 		}
 	}
@@ -412,7 +412,7 @@ func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...
 	watcher := testnats.Connect(t, uri)
 	t.Cleanup(watcher.Close)
 	subscription, err := watcher.Subscribe(jetStreamAPISubjects, func(msg *natsgo.Msg) {
-		if !strings.HasPrefix(msg.Reply, probe.prefix) || !slices.ContainsFunc(subjects, func(subject string) bool { return subjectMatches(subject, msg.Subject) }) {
+		if !strings.HasPrefix(msg.Reply, probe.prefix) || !slices.ContainsFunc(subjects, func(subject string) bool { return listenerwire.SubjectMatches(subject, msg.Subject) }) {
 			return
 		}
 		select {

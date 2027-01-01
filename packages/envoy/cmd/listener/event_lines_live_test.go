@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func listenerEventLines(t *testing.T, output string) []map[string]any {
@@ -857,7 +858,7 @@ func matches(c linequery.Consumer, m linequery.StoredMessage) bool {
 	if len(filters) == 0 {
 		filters = []string{">"}
 	}
-	return slices.ContainsFunc(filters, func(filter string) bool { return subjectMatches(filter, m.Subject) })
+	return slices.ContainsFunc(filters, func(filter string) bool { return listenerwire.SubjectMatches(filter, m.Subject) })
 }
 
 func lastMarkIn(t *testing.T, lines []map[string]any, minute string) time.Time {

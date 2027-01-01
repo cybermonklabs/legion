@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -74,7 +75,7 @@ func TestEventWaitReturnsTheFirstMatchStoredSinceItsStart(t *testing.T) {
 		}
 	})
 	t.Run("a live event", func(t *testing.T) {
-		answer := startEventWait(t, client, mux, subject, eventWaitPath(subject, time.Now(), "5s", "match", "key=live", "contains", "body=needle"))
+		answer := startEventWait(t, client, mux, bus.Stream, subject, eventWaitPath(subject, time.Now(), "5s", "match", "key=live", "contains", "body=needle"))
 		publishEventWaitFixture(t, client, subject, `{"repo":"example/repo","key":"live","body":"no pin"}`)
 		live, _ := publishEventWaitFixture(t, client, subject, `{"repo":"example/repo","key":"live","body":"a needle inside"}`)
 		reply := testwait.Receive(t, "the live event", answer)
@@ -89,19 +90,18 @@ func TestEventWaitReadsANamedOnlyKindOnlyWhenTheSubjectNamesIt(t *testing.T) {
 	client := setupPublishTestClient(t)
 	mux := eventWaitMux(client)
 	since := time.Now()
-	const subject = "notifications.github.example.repo.ci.check_run.completed"
-	want, _ := publishEventWaitFixture(t, client, subject, `{"repository":{"full_name":"example/repo"},"check_run":{"id":7,"conclusion":"success"}}`)
+	const subject = "notifications.github.example.repo.body"
+	want, _ := publishEventWaitFixture(t, client, subject, `{"repo":"example/repo","number":7}`)
 	for _, test := range []struct {
 		pattern string
 		status  int
 	}{
 		{"notifications.github.example.repo.>", http.StatusRequestTimeout},
-		{"notifications.github.example.repo.*.check_run.completed", http.StatusRequestTimeout},
-		{"notifications.github.example.repo.ci.>", http.StatusOK},
+		{"notifications.github.example.repo.*", http.StatusRequestTimeout},
 		{subject, http.StatusOK},
 	} {
 		t.Run(test.pattern, func(t *testing.T) {
-			reply := serveEventWait(mux, eventWaitPath(test.pattern, since, "500ms", "match", "check_run.id=7"))
+			reply := serveEventWait(mux, eventWaitPath(test.pattern, since, "500ms", "match", "number=7"))
 			if reply.Code != test.status || (test.status == http.StatusOK && strings.TrimSpace(reply.Body.String()) != want) {
 				t.Fatalf("HTTP %d %s, want %d", reply.Code, reply.Body, test.status)
 			}
@@ -124,6 +124,7 @@ func TestEventWaitRefusesWhatNoWaitCanAnswer(t *testing.T) {
 		{"since older than a day", eventWaitPath(subject, now.Add(-25*time.Hour), "1s")},
 		{"a match with no equals sign", eventWaitPath(subject, now, "1s", "match", "key")},
 		{"a timeout beyond a day", eventWaitPath(subject, now, "25h")},
+		{"a pair that is no URL encoding", eventWaitPath(subject, now, "1s", "match", "key=k1") + "&contains=body%3D%zz"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			reply := serveEventWait(mux, test.path)
@@ -231,7 +232,7 @@ func TestEventWaitThroughLegionSendsNoGitHubRequest(t *testing.T) {
 	const subject = "notifications.github.example.repo.pr.7.comment"
 	since := time.Now().UTC()
 	want, _ := publishEventWaitFixture(t, client, subject, `{"repo":"example/repo","number":"7","body":"attempt 1234 done"}`)
-	run := func(t *testing.T, args ...string) (stdout, stderr string, code int) {
+	run := func(t *testing.T, subject string, args ...string) (stdout, stderr string, code int) {
 		t.Helper()
 		cmd := exec.CommandContext(testwait.Context(t), binary, append([]string{"events", "wait", "--subject", subject, "--since", since.Format(time.RFC3339Nano)}, args...)...)
 		cmd.Env = append(os.Environ(), "ENVOY_URL="+server.URL, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -250,15 +251,30 @@ func TestEventWaitThroughLegionSendsNoGitHubRequest(t *testing.T) {
 		return out.String(), errs.String(), code
 	}
 	t.Run("a matching event", func(t *testing.T) {
-		stdout, stderr, code := run(t, "--deadline", "5s", "--match", "number=7", "--contains", "body=attempt 1234")
+		stdout, stderr, code := run(t, subject, "--deadline", "5s", "--match", "number=7", "--contains", "body=attempt 1234")
 		if code != 0 || strings.TrimSpace(stdout) != want {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 0 and %s", code, stdout, stderr, want)
 		}
 	})
 	t.Run("no event before the deadline", func(t *testing.T) {
-		stdout, stderr, code := run(t, "--deadline", "1s", "--match", "number=8")
+		stdout, stderr, code := run(t, subject, "--deadline", "1s", "--match", "number=8")
 		if code != 3 || stdout != "deadline\n" {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 3 and deadline", code, stdout, stderr)
+		}
+	})
+	t.Run("a CI kind where this Envoy stores no CI copies", func(t *testing.T) {
+		stdout, stderr, code := run(t, eventWaitCopySubject, "--deadline", "10s", "--match", "check_run.name=lint")
+		if code != 4 || stdout != "" || !strings.Contains(stderr, "stores no CI copies") || !strings.HasSuffix(stderr, " on "+eventWaitCopySubject+"\n") {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 4 naming the absent copy stream", code, stdout, stderr)
+		}
+	})
+	t.Run("a CI copy from GitHub's signed delivery", func(t *testing.T) {
+		addEventWaitCopyStreams(t, client.JS())
+		eventWaitGitHub(t, client, true)(t, 1, checkRunDelivery("lint", 10))
+		stdout, stderr, code := run(t, eventWaitCopySubject, "--deadline", "5s", "--match", "check_run.name=lint", "--match", "check_run.head_sha="+eventWaitCopyHead)
+		envelope, err := listenerwire.DecodeEnvelope([]byte(strings.TrimSpace(stdout)))
+		if code != 0 || err != nil || envelope.Topic != eventWaitCopySubject || !strings.Contains(envelope.Payload, `"id":10`) {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 0 and the copy of check run 10", code, stdout, stderr)
 		}
 	})
 }
@@ -293,18 +309,29 @@ func publishEventWaitFixture(t *testing.T, client *bus.Client, subject, payload 
 	return string(bytes.TrimSpace(stored.Data)), stored.Time
 }
 
-func startEventWait(t *testing.T, client *bus.Client, handler http.Handler, subject, path string) <-chan *httptest.ResponseRecorder {
+// startEventWait serves the wait at path and returns its answer once the wait holds a pull on its consumer of stream,
+// whose filter is filter.
+func startEventWait(t *testing.T, client *bus.Client, handler http.Handler, stream, filter, path string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	return startEventWaitFor(t, client, handler, httptest.NewRequest(http.MethodGet, path, nil), stream, filter)
+}
+
+func startEventWaitFor(t *testing.T, client *bus.Client, handler http.Handler, request *http.Request, stream, filter string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	answer := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answer <- serveEventWait(handler, path) }()
+	go func() {
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, request)
+		answer <- reply
+	}()
 	testwait.Eventually(t, "the wait to hold a pending pull", func() bool {
 		select {
 		case reply := <-answer:
 			t.Fatalf("wait returned before publication: HTTP %d %s", reply.Code, reply.Body)
 		default:
 		}
-		for info := range client.JS().ConsumersInfo(bus.Stream, nats.Context(testwait.Context(t))) {
-			if info.Config.FilterSubject == subject && strings.HasPrefix(info.Name, "event-wait-") && info.NumWaiting > 0 {
+		for info := range client.JS().ConsumersInfo(stream, nats.Context(testwait.Context(t))) {
+			if info.Config.FilterSubject == filter && strings.HasPrefix(info.Name, "event-wait-") && info.NumWaiting > 0 {
 				return true
 			}
 		}
