@@ -1064,6 +1064,10 @@ type ClaimFailed struct {
 	// RetroOnly says that the fact only ends the open retro the claim works, and the claim's task observation handles the
 	// rest of the failure: the claim is in task custody (the daemon's failsAnOpenRetro).
 	RetroOnly bool `json:",omitzero"`
+
+	// FailedAt is when the claim failed. It is zero in a fact an earlier release wrote, and for a claim that failed before
+	// claims kept the time.
+	FailedAt time.Time `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
