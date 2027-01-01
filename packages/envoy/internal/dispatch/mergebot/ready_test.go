@@ -31,6 +31,9 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"its tree turned it back to a draft", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.Draft = true
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutDraft}},
+		{"it was last read as a draft and its state is not read now", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.Draft, p.Unread = true, []string{mergewindow.UnreadState}
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactState}},
 		{"it waits for the queue cap", func(_ *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Evaluation.Admissions[0].Kind = mergewindow.WaitsForCap
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutWaitsForCap}},
