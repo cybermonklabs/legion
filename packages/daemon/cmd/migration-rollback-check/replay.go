@@ -253,9 +253,9 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 }
 
 // writeReplayWaysBack writes, beside the candidate migrations, the way back of each one the previous
-// release lacks, newest first: the ways back an operator runs before the previous release's own. The
-// template's applier reads the whole candidate set through migrations.Load; this reads only its new
-// files.
+// release lacks, newest first: the ways back an operator runs before the previous release's own. It
+// marks each way back that keeps its migration's schema_version row. The template's applier reads the
+// whole candidate set through migrations.Load; this reads only its new files.
 func writeReplayWaysBack(candidateDir, previousDir string) error {
 	previous, err := filepath.Glob(filepath.Join(previousDir, "*.up.sql"))
 	if err != nil {
@@ -288,9 +288,10 @@ func writeReplayWaysBack(candidateDir, previousDir string) error {
 	}
 	slices.SortFunc(added, func(a, b migrations.Migration) int { return cmp.Compare(b.Version, a.Version) })
 	type wayBack struct {
-		Version int    `json:"version"`
-		Name    string `json:"name"`
-		Block   string `json:"block"`
+		Version     int    `json:"version"`
+		Name        string `json:"name"`
+		Block       string `json:"block"`
+		KeepsItsRow bool   `json:"keepsItsRow"`
 	}
 	newer := []wayBack{}
 	for _, migration := range added {
@@ -301,13 +302,20 @@ func writeReplayWaysBack(candidateDir, previousDir string) error {
 		if err != nil {
 			return fmt.Errorf("read the candidate's way back of %s: %w", migration.Name, err)
 		}
-		newer = append(newer, wayBack{migration.Version, migration.Name, block})
+		newer = append(newer, wayBack{migration.Version, migration.Name, block, keepsItsRow(migration.Version, block)})
 	}
 	data, err := json.Marshal(newer)
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(candidateDir, replayWaysBack), data, 0o600)
+}
+
+// keepsItsRow reports whether the way back of version leaves its migration's schema_version row. A way
+// back normally deletes that row, so a later chain on the same database asks and skips it.
+func keepsItsRow(version int, block string) bool {
+	deletes := regexp.MustCompile(`(?i)delete\s+from\s+(public\.)?schema_version\s+where\s+version\s*=\s*` + strconv.Itoa(version) + `\b`)
+	return !deletes.MatchString(block)
 }
 
 func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string, pending int) (replaySuite, error) {
@@ -611,7 +619,12 @@ const replayWaysBackHook = "rollback_replay_ways_back.go"
 
 // replayWaysBackSource runs, on the candidate-migrated run, the way back of each candidate migration
 // the database records, newest first, before the chain of the previous release's ways back. It asks
-// the database through exec, so a database that the candidate never migrated runs none of them.
+// the database through exec, so a database that the candidate never migrated runs none of them. A way
+// back that keeps its schema_version row runs once in a test: after it, the database still records its
+// migration. The memory is kept for the test, not for the database, and is never emptied: a test that
+// runs the chain on a second database the candidate migrated, or rolls such a migration forward again,
+// skips that way back there, so its previous chain runs on the candidate's schema. That can only fail a
+// test that an operator's rollback would pass: a false refusal. A project key is checked as Run checks it.
 const replayWaysBackSource = `package testrollback
 
 import (
@@ -620,8 +633,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
+
+var rollbackReplayRan = struct {
+	sync.Mutex
+	versions map[testing.TB]map[int]bool
+}{versions: map[testing.TB]map[int]bool{}}
 
 func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) error) {
 	t.Helper()
@@ -634,14 +653,21 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 		t.Fatalf("rollback replay: read the candidate's ways back: %v", err)
 	}
 	var newer []struct {
-		Version int
-		Name    string
-		Block   string
+		Version     int
+		Name        string
+		Block       string
+		KeepsItsRow bool
 	}
 	if err := json.Unmarshal(data, &newer); err != nil {
 		t.Fatalf("rollback replay: read the candidate's ways back: %v", err)
 	}
 	for _, wayBack := range newer {
+		rollbackReplayRan.Lock()
+		ran := rollbackReplayRan.versions[t][wayBack.Version]
+		rollbackReplayRan.Unlock()
+		if ran {
+			continue
+		}
 		unrecorded := fmt.Sprintf("rollback replay: version %d is not recorded", wayBack.Version)
 		probe := fmt.Sprintf("do $rollback_replay$ begin if not exists (select from schema_version where version = %d) then "+
 			"raise exception '%s'; end if; end $rollback_replay$;", wayBack.Version, unrecorded)
@@ -658,6 +684,9 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 			}
 			blocks = nil
 			for _, project := range projects {
+				if project == "" || strings.Contains(project, "<PROJECT>") {
+					t.Fatalf("rollback replay: the candidate's way back of %s needs a project key, got %q", wayBack.Name, project)
+				}
 				blocks = append(blocks, strings.ReplaceAll(wayBack.Block, "<PROJECT>", project))
 			}
 		}
@@ -665,6 +694,14 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 			if err := exec(block); err != nil {
 				t.Fatalf("rollback replay: run the candidate's way back of %s before the previous release's: %v", wayBack.Name, err)
 			}
+		}
+		if wayBack.KeepsItsRow {
+			rollbackReplayRan.Lock()
+			if rollbackReplayRan.versions[t] == nil {
+				rollbackReplayRan.versions[t] = map[int]bool{}
+			}
+			rollbackReplayRan.versions[t][wayBack.Version] = true
+			rollbackReplayRan.Unlock()
 		}
 	}
 }
