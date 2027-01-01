@@ -853,7 +853,7 @@ test("the empty state keeps its dashed frame, message, and one working action", 
   await expect(empty).toHaveAttribute("data-testid", "empty-results");
   await expect(empty).toHaveAttribute("tabindex", "-1");
   await expect(empty).toHaveCSS("border-top-style", "dashed");
-  await expect(empty).toHaveCSS("border-top-left-radius", "12px");
+  await expect(empty).toHaveCSS("border-top-left-radius", "8px");
   await expect(empty).toHaveCSS("padding-inline-start", "16px");
   await expect(empty).toHaveCSS("padding-block-start", "24px");
   await expect(empty).toHaveCSS("text-align", "center");

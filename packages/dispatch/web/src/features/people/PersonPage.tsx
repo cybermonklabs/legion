@@ -1,10 +1,10 @@
+import { EmptyState } from "@legion/design/compositions";
 import { ChipText } from "@legion/design/ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
-import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { PageHeader } from "../../components/PageHeader";

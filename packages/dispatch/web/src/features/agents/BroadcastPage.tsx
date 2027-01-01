@@ -1,3 +1,4 @@
+import { EmptyState } from "@legion/design/compositions";
 import { Button, ChipText } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -12,7 +13,6 @@ import type {
   BroadcastRecipient,
   MessageDeliveryMode,
 } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
