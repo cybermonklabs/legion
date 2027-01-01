@@ -332,6 +332,13 @@ func (r *workerAloneRig) checkCoverageReport() {
 	})
 }
 
+func (r *workerAloneRig) checkSearchIndexReport() {
+	r.waitFor("the worker's whole report of the search indexes' segments", func() bool {
+		return r.p.loggedLine(logLine("dispatch: segments of a search index", "index", "search_items_bm25_message")) &&
+			r.p.loggedLine(logLine("dispatch: segments of the search indexes reported"))
+	})
+}
+
 func (r *workerAloneRig) seedDisplayTrees() {
 	doc := r.seedDocument("display-tree", "Display tree document.")
 	for _, stmt := range []string{

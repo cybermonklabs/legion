@@ -120,6 +120,8 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 		needed := []string{tags[i], tags[i] + "/dispatch-health", tags[i] + "/dispatch-registry", tags[i] + "/dispatch-event-wakes", store.ListenerApplicationPrefix + id}
 		if setting.set&workerRole != 0 {
+			// The index retirement drops its indexes at about the time that this test counts the connections.
+			allowed[store.IndexBuildApplication] = true
 			needed = append(needed, tags[i]+"/dispatch-relay")
 		}
 		for _, name := range needed {

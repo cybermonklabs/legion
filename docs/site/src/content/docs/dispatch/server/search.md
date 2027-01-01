@@ -356,6 +356,27 @@ A round that `duty_passes` records can also be missing from the log: a full queu
 So an alert for a missing report asks for at least one whole report in a time that spans several rounds, and never for exactly one in each.
 A log rule cannot work out how long is too long, since that depends on the number of items, so the worker does and writes the window and its verdict in each line of a kind ([configuration reference](/legion/dispatch/reference/configuration/), `DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE`).
 
+Each `worker` process writes to its log every five minutes how many segments each keyword index has, how many saved rows the indexes have not written out, and how the queue of changed items stands, for an operator's alerts.
+A search reads every segment of an index, so searches get slower where nobody joins them.
+A line `dispatch: segments of a search index` names the index, `joins` is the value of `DISPATCH_SEARCH_INDEX_JOINS`, and `small` counts its segments on the three lowest levels.
+`over_small=true` says that they are more than 100, and `over_minutes` for how long each report has found that.
+It is a warning from 30 minutes on: the joins do not keep up, or nobody makes any.
+For a shorter time more than 100 can gather beside one large join without a fault.
+After a build of an index its large segments count as `small` too, until their first join.
+`large` counts the segments on the levels above.
+A line `dispatch: too many large segments of a search index` is a warning that an index has more than 100 of them: no join makes them few again, so build the index anew ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
+A line `dispatch: saved rows that the search indexes have not written out` has the number of `rows`, up to 5,000, and is a warning where two reports in a row found more than 2,000 (`stands=true`) and `DISPATCH_SEARCH_KEYWORD_LIST` is `one`: each search then scores every one of them itself.
+With `kinds` no search reads these rows, and up to 5,000 are normal.
+No row leaves that number while `pg_repack` rebuilds `search_items`, or while a transaction that is older than its save stays open, so either can bring the warning although the worker does its work.
+A line `dispatch: the queue of changed search items` has the number of `rows` that wait in `search_items_queue` and the smallest id (`first`) that names no text file, and is a warning with `stands=true` where that id is the same as in the last round: the worker takes nothing, and search shows none of the changes that wait.
+An item that runs into a limit of the database server does not make the queue stand, since each try moves it to the queue's end, while any other error of an item does.
+The line says nothing of an uploaded text file that waits or cannot be written.
+The lines of a round reach the log together or not at all, so a round is whole when its last line, `dispatch: segments of the search indexes reported`, is written.
+On a database that ranks without `pg_textsearch` a round is the line of the queue and that last line, with `indexes=0`.
+A round that could not read the segments, or got no answer in 30 seconds, writes `dispatch: segments of the search indexes not reported` with the error instead.
+A full log queue drops a round whole, and a stop can end before the queue is written out.
+So an alert for a missing report asks for at least one whole report in half an hour, and never for one in each five minutes: none in that time says that no `worker` process runs this job, or that each of its reads failed, and then the error lines say why.
+
 A queue must start after its process registers so processes starting with different embedders agree on one active identity rather than dropping each other's vectors.
 A process with a different identity can return keyword-only results without a degradation mark because search compares only vectors of its own identity.
 After an identity change, meaning search finds only text embedded under the new identity until the queue catches up, and a search at a past time never finds by meaning what was embedded again after that time; the absence of a degradation mark does not prove complete coverage.
