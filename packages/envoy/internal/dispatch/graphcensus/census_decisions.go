@@ -1,7 +1,6 @@
 package graphcensus
 
 import (
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -52,18 +51,8 @@ func placedLinks(kinds string) string {
 		            then coalesce(held.kind || '>` + refs.BlockNodeKind + `:' || split_part(n.id, '#', 1) || '#' || ` +
 		askBlockID(`n.id`, `held.to_id`) + `, held.kind || '>' || held.to_kind || ':' || held.to_id)
 		            else held.kind || '>' || held.to_kind || ':' || held.to_id end),
-		(held.kind = '` + graphstore.TuplePartOf + `' and not held.states_document and (
-			select first.source_event <> ` + strconv.FormatInt(graphstore.NoEvent, 10) + ` and coalesce((
-				select stated.seq > first.seq and (stated.to_id = '` + graphstore.StateGone + `'
-				       or stated.to_id <> '` + graphstore.StateLive + `' and stated.source_event <> first.source_event)
-				from graph_tuples stated
-				where stated.from_kind = '` + refs.BlockNodeKind + `' and stated.from_id = n.id
-				  and stated.to_kind = '` + graphstore.KindValue + `' and stated.kind = '` + graphstore.AttributeState + `'
-				order by stated.seq limit 1), true)
-			from graph_tuples first
-			where first.from_kind = '` + refs.BlockNodeKind + `' and first.from_id = n.id
-			  and first.to_kind <> '` + graphstore.KindValue + `' and first.kind = '` + graphstore.TuplePartOf + `'
-			order by first.seq limit 1),
+		(held.kind = '` + graphstore.TuplePartOf + `' and not held.states_document
+			and public.dispatch_block_live_placement(n.id) is not null,
 		 '` + refs.TupleInDocument + `>artifact:' || split_part(n.id, '#', 1))
 	 ) as placed (stands, link)
 	 where held.asserted and placed.stands)`

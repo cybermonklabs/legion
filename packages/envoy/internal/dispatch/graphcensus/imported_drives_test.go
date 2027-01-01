@@ -434,7 +434,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				t.Fatalf("the tick indexed %d document(s) (%d live ahead), want the notes alone", tick.Documents, tick.LiveAhead)
 			}
 		},
-		Counts: newBlockCounted,
+		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{{refs.BlockNodeKind, refs.TupleInDocument}: {"block"}}),
 	}, {
 		// A run of the command bar alice asks under the issue's project: its interaction node,
 		// written before its going_requests row, and its one frame, the no-model error the answer
@@ -691,6 +691,8 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 			}
 		},
 		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
+			{refs.BlockNodeKind, refs.TupleInDocument}:               {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeState}:          {"block"},
 			{refs.BlockNodeKind, graphstore.AttributeVisibility}:     {"block"},
 			{refs.BlockNodeKind, graphstore.AttributeProject}:        {"block"},
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {graphstore.KindComment},
@@ -704,7 +706,7 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 }
 
 // The terms that count what several drives here append: a block a version states afresh, with its
-// state, its in_document and its part_of, which the term block counts; a session's
+// part_of, which the term block counts; a session's
 // node with its two base attributes, made by the first write that records the session, which the
 // term session counts; a run's interaction node, with its base attributes, its words, ends_at and
 // source values and its authored_by, which the term interaction counts, and the one frame value of
@@ -714,9 +716,7 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 // ask, which the term ask_follower counts.
 var (
 	newBlockCounted = map[graphcensus.StoredKind][]string{
-		{refs.BlockNodeKind, graphstore.AttributeState}: {"block"},
-		{refs.BlockNodeKind, refs.TupleInDocument}:      {"block"},
-		{refs.BlockNodeKind, graphstore.TuplePartOf}:    {"block"},
+		{refs.BlockNodeKind, graphstore.TuplePartOf}: {"block"},
 	}
 	sessionNodeCounted = map[graphcensus.StoredKind][]string{
 		{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},

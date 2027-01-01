@@ -24,12 +24,13 @@ const (
 	historyReturner = "\n:::callout{#returner kind=\"note\" title=\"\"}\nThe block that a version drops and the next one brings back.\n:::\n"
 )
 
-// The store is read whole, then with some rows of each document in the shorter form, and then without each row that
-// another row holds: the first in_document of a block whose first part_of has the same event, time and writer, its first
-// state, live, and the writer of a tuple whose event has the same actor. Every read answers the same, to a reader of
-// the private project and to one who may not see it, over a block that moved, two that came back, one that is gone and
-// a document whose blocks a tick indexed after its version was written. The census finds no difference, and the
-// backfill writes nothing back. At last a version reads the blocks that the store holds, with and without a join.
+// The versions store their rows in the shorter form. The store is read with each row in full, then with some rows of
+// each document in the shorter form, and then without each row that another row holds: the first in_document of a
+// block whose first part_of has the same event, time and writer, its first state, live, and the writer of a tuple
+// whose event has the same actor. Every read answers the same, to a reader of the private project and to one who may
+// not see it, over a block that moved, two that came back, one that is gone and a document whose blocks a tick
+// indexed after its version was written. The census finds no difference, and the backfill writes nothing back. At
+// last a version reads the blocks that the store holds, with and without a join.
 func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -145,6 +146,30 @@ func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 			t.Fatalf("backfill the store: %v", err)
 		}
 	}
+	requireTheShorterForm := func(written string) {
+		t.Helper()
+		for _, keeps := range []struct {
+			kind, which string
+			want        []int
+		}{
+			{refs.TupleInDocument, "each return, and each join whose time is not its part_of's", []int{0, 1, 0, 1, 1, 1}},
+			{graphstore.AttributeState, "each state gone and each return", []int{0, 2, 1, 2, 0, 0}},
+		} {
+			kept := make([]int, len(addresses))
+			for index, address := range addresses {
+				held, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, address, keeps.kind)
+				if err != nil {
+					t.Fatalf("read the %s tuples of %s: %v", keeps.kind, address, err)
+				}
+				kept[index] = len(held)
+			}
+			if !slices.Equal(kept, keeps.want) {
+				t.Fatalf("the blocks %v keep %v %s tuples %s, want %v: %s", addresses, kept, keeps.kind, written, keeps.want, keeps.which)
+			}
+		}
+	}
+	requireTheShorterForm("as the versions wrote them")
+	storetest.StoreRowsWhole(t, database)
 	backfill()
 	whole := read()
 	for _, proof := range []struct{ read, answer string }{
@@ -196,25 +221,7 @@ func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 
 	storetest.LeaveWritersToEvents(t, database)
 	storetest.LeaveFirstRowsToPlacements(t, database)
-	for _, keeps := range []struct {
-		kind, which string
-		want        []int
-	}{
-		{refs.TupleInDocument, "each return, and each join whose time is not its part_of's", []int{0, 1, 0, 1, 1, 1}},
-		{graphstore.AttributeState, "each state gone and each return", []int{0, 2, 1, 2, 0, 0}},
-	} {
-		kept := make([]int, len(addresses))
-		for index, address := range addresses {
-			held, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, address, keeps.kind)
-			if err != nil {
-				t.Fatalf("read the %s tuples of %s: %v", keeps.kind, address, err)
-			}
-			kept[index] = len(held)
-		}
-		if !slices.Equal(kept, keeps.want) {
-			t.Fatalf("the blocks %v keep %v %s tuples, want %v: %s", addresses, kept, keeps.kind, keeps.want, keeps.which)
-		}
-	}
+	requireTheShorterForm("once the rows that another row holds are taken away")
 	shortened := storedTupleLog(t, database)
 	requireTheSame("without the rows that another row holds", read())
 	backfill()
