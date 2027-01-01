@@ -551,8 +551,9 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 	rig := testserver.NewTaskWorkflowRig(t)
 	runs, cutNow := runsAndCutsOf(t, rig.RouteTour)
 	early := cutNow()
-	apitest.WantStatus(t, "write the plan that the import replaces", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
-		apitest.DefaultPlanBody(apitest.DaemonSessionOf(core.LegionProjectOfForTest(rig.Issue.Key)), 1)), http.StatusOK)
+	plan := apitest.DefaultPlanBody(apitest.DaemonSessionOf(core.LegionProjectOfForTest(rig.Issue.Key)), 1)
+	plan["tasks"] = []map[string]any{{"id": "default", "steps": []string{"implementer", "tester", "acceptance:owner"}}}
+	apitest.WantStatus(t, "write the plan that the import replaces", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, plan), http.StatusOK)
 	rig.WriteEarlierTester(t, nil, nil)
 	path := "/api/v2/issues/" + rig.Issue.Key + "/runs"
 	before, unimported := readAs[apiissues.IssueRuns](t, rig.Handler, path, "alice"), cutNow()
@@ -700,12 +701,7 @@ func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 	reported := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report the continued run", rig.Submit(t, id, launch["binding_id"].(string), worker,
 		report.Facts{Summary: "Tested to the end", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: `{"tested":"HEAD"}`}), http.StatusOK))
 
-	apitest.SeedExec(t, rig.Database, "give the launch and the report values that the old record does not hold", `
-		with launched as (
-			update workflow_run_launches set execution_model = 'provider/ran', placement = placement || jsonb_build_object('pull_request', 7, 'revision', $2::text)
-			where run_id = $1
-		)
-		update workflow_run_reports set rating = 4, rating_reason = 'It held.' where run_id = $1`, id, apitest.HeadX)
+	nameOtherFacts(t, rig, id)
 
 	for name, read := range reads {
 		got, want := read(), before[name]
@@ -722,11 +718,24 @@ func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 	}
 	requireRunsOfThen(t, then, runs(rig.Issue.Key, unreported), nil)
 	requireRunsOfThen(t, then, runs(rig.Issue.Key, between), map[string][]string{id: {"ended_at", "model", "result"}})
-	now, undated := runs(rig.Issue.Key, ""), map[string][]string{}
-	for _, run := range now {
-		undated[run.(answer)["id"].(string)] = []string{"result"}
+
+	after, undated := runs(rig.Issue.Key, ""), map[string][]string{id: {"model", "result"}}
+	for _, run := range after {
+		if next := run.(answer)["id"].(string); next != id {
+			undated[next] = []string{"result"}
+		}
 	}
-	requireRunsOfThen(t, now, runs(rig.Issue.Key, cutNow()), undated)
+	requireRunsOfThen(t, after, runs(rig.Issue.Key, cutNow()), undated)
+}
+
+func nameOtherFacts(t *testing.T, rig testserver.TaskWorkflowRig, id string) {
+	t.Helper()
+	apitest.SeedExec(t, rig.Database, "give the launch and the report values that the old record does not hold", `
+		with launched as (
+			update workflow_run_launches set ended_at = coalesce(ended_at, clock_timestamp()), execution_model = 'provider/ran', placement = placement || jsonb_build_object('pull_request', 7, 'revision', $2::text)
+			where run_id = $1
+		)
+		update workflow_run_reports set rating = 4, rating_reason = 'It held.' where run_id = $1`, id, apitest.HeadX)
 }
 
 func continueTheImport(t *testing.T, rig testserver.TaskWorkflowRig, continued testserver.TaskContinuation) {
@@ -807,6 +816,7 @@ func TestAStepThatHasAnEndOfItsOwnKeepsItWhenItsImportIsContinued(t *testing.T) 
 		before[name] = read()
 	}
 	continueTheImport(t, rig, continued)
+	nameOtherFacts(t, rig, continued.Attempt["id"].(string))
 	for name, read := range reads {
 		if got := read(); got["result"] != "passed" || got["ended_at"] == nil || !reflect.DeepEqual(got, before[name]) {
 			t.Errorf("%s: after the import is continued the step is %v, want the one of before %v", name, got, before[name])
