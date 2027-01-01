@@ -56,14 +56,14 @@ func TestAFailedTakeReportsTheSessionKeysItAlreadyTook(t *testing.T) {
 	refused := indexRetirementKey
 	otherTaskConnExec(t, conn, `create function public.pg_try_advisory_lock(k bigint) returns boolean language plpgsql as $$
 begin
-	if k = `+strconv.FormatInt(refused.key, 10)+` then raise exception 'the test refuses the second key' using errcode = '57014'; end if;
+	if k = `+strconv.FormatInt(refused.key, 10)+` then raise exception 'the test refuses the second key' using errcode = 'query_canceled'; end if;
 	return pg_catalog.pg_try_advisory_lock(k);
 end $$;
 set search_path = public, pg_catalog`)
 	keys := []indexBuildKey{meaningVectorsIndexBuildKey, refused}
 	taken, err := takeIndexBuildKeys(ctx, conn, keys...)
 	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-		t.Fatalf("take = %v, want SQLSTATE 57014", err)
+		t.Fatalf("take = %v, want SQLSTATE %s", err, pgerrcode.QueryCanceled)
 	}
 	if len(taken) != 1 || taken[0].key != keys[0].key {
 		t.Fatalf("the failed take returned %v; want %s, which remains held", taken, keys[0].name)
