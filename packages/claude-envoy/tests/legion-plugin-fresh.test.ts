@@ -239,18 +239,25 @@ test("an agent that lists a skill which only a person may start holds the skill'
 })
 
 test("the two thermonuclear reviewers of every role hold their rubric", async () => {
-  const rubrics = await personSkills()
-  expect([...rubrics.keys()]).toEqual(["thermonuclear-code-quality", "thermonuclear-deep-review"])
+  const names = ["thermonuclear-code-quality", "thermonuclear-deep-review"]
+  expect([...(await personSkills()).keys()]).toEqual(names)
+  const skills = resolve(import.meta.dir, "..", "..", "..", "skills")
   for (const row of ROLE_SKILL_ROWS) {
     for (const directory of ["agents", join("legion", "agents")]) {
-      for (const [name, rubric] of rubrics) {
-        const text = await readFile(join(scratch, "roles", row, directory, `${name}.md`), "utf8")
+      const built = join(scratch, "roles", row, directory)
+      for (const file of await readdir(built)) {
+        const text = await readFile(join(built, file), "utf8")
+        expect(text, `${row}/${file}`).not.toMatch(/^skills:.*thermonuclear/m)
+      }
+      for (const name of names) {
+        const source = await readFile(join(skills, name, "SKILL.md"), "utf8")
+        const rubric = source.slice(source.indexOf("\n---\n") + "\n---\n".length)
+        expect(rubric, name).toStartWith("\n# ")
+        const text = await readFile(join(built, `${name}.md`), "utf8")
         expect(
           text.endsWith(`This is \`skill://${name}\`, whole:\n${rubric}`),
           `${row}/${name}`,
         ).toBe(true)
-        expect(rubric, name).toContain("**Done when:**")
-        expect(text, `${row}/${name}`).not.toMatch(/^skills:.*thermonuclear/m)
       }
     }
   }
