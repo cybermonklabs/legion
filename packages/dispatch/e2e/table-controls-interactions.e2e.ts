@@ -26,6 +26,7 @@ import {
   putProjectDefaultRepository,
   resolveAsk,
   resolveComment,
+  seedQueued,
 } from "./api";
 import { openCardRecipients, pressMenuItem } from "./ask-card";
 import { connectedDot, documentEditor } from "./editor";
@@ -41,7 +42,7 @@ import {
   rowControls,
 } from "./filters";
 import { focusHolder } from "./focus";
-import { discardPending, refuseChanges, seedQueued } from "./foot-floats";
+import { discardPending, refuseChanges } from "./foot-floats";
 import { nextFrames, resizeTo, settledScrollTop } from "./frames";
 import { functionInPage } from "./function-in-page";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
