@@ -90,9 +90,10 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		ReviewAppLogin:      reviewAppLogin,
 		CommentReviews:      project.CommentReviews,
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
-		Experiments:          cfg.ExperimentsDeclared(),
+		Experiments:  cfg.ExperimentsDeclared(),
+		WorkspaceDir: engineWorkspaceDir(cfg),
+
 		RecoverDeliveredEnds: true,
-		WorkspaceDir:         engineWorkspaceDir(cfg),
 	}
 }
 
