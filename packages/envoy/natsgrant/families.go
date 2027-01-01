@@ -27,6 +27,11 @@ var levelOnePrivateWakes = contracts.PrivateSubject("*", contracts.LegionWakeSub
 // stream has a barrier of its own (RoleMailBarriers). The record of login level 4 denies it.
 const levelFourRoleBarrier = native.RoleMailboxPrefix + "hold.barrier"
 
+// levelFourWaitingItems are subjects that no program publishes or reads. The record of login level 4
+// denies them, and a release answers at a level only while it keeps each of the level's denies
+// (natslevel.MayOffer).
+const levelFourWaitingItems = kvSubjects + "envoy_waiting_items.>"
+
 const (
 	writerBrokerWake    = "kind:" + KindBrokerWake
 	writerCatchupStore  = "kind:" + KindCatchupStore
@@ -137,7 +142,7 @@ func protectedFamilies() []protectedFamily {
 		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
 		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		sessionListenerWritten(kvSubjects+native.PresenceBucket+"._listeners", append([]string{writerHeldOperator, writerStoreOperator}, edge...)...),
-		sessionListenerWritten(kvSubjects+bus.WaitingItemsBucket+".>", writerHeldOperator, writerStoreOperator),
+		sessionListenerWritten(levelFourWaitingItems, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_session_records.>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.FanoutBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator, operatorBuilder(OperatorPhasePrepare), operatorBuilder(OperatorPhaseReleased)),
 		family(kvSubjects+topology.FanoutLivenessBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator),
