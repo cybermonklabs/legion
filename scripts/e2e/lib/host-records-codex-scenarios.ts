@@ -56,7 +56,7 @@ import {
   codexLegionRoleStays,
   codexWorkerPluginRestart,
 } from "./host-records-codex-review-cases";
-import { codexLoadedRoleResume } from "./host-records-codex-role-resume";
+import { codexLoadedRoleResume, codexRoleResumeWithALateServer, codexRoleResumeWithAnEarlyServer } from "./host-records-codex-role-resume";
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import { runClosed } from "./host-records-codex-closed";
@@ -868,6 +868,12 @@ export class CodexScenarios {
     let hasFailed = false;
     try {
       switch (`${schedule.case}/${schedule.name}`) {
+        case "handled/early-role-resume":
+          await codexRoleResumeWithAnEarlyServer(this, dir);
+          break;
+        case "handled/late-role-resume":
+          await codexRoleResumeWithALateServer(this, dir);
+          break;
         case "handled/loaded-role-resume":
           await codexLoadedRoleResume(this, dir);
           break;

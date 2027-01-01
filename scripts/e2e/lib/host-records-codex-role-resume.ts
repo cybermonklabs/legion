@@ -13,7 +13,7 @@ import {
   threadsThatShow,
   unloadThreadsAfter,
 } from "./host-records-codex-pod";
-import { inspect, type QueueRun } from "./host-records-codex-process";
+import { freeze, inspect, type QueueRun, signal } from "./host-records-codex-process";
 import { engineOf, find, type Message, stopped } from "./host-records-codex-role-new";
 import { shownRows } from "./host-records-codex-rollout";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
@@ -39,7 +39,9 @@ async function waitFor(what: string, holds: () => boolean, ms: number): Promise<
   }
 }
 
-export async function codexLoadedRoleResume(scenarios: CodexScenarios, dir: string): Promise<void> {
+export async function codexLoadedRoleResume(
+  scenarios: CodexScenarios, dir: string, nextServerStarts?: "after-the-prompt" | "before-the-prompt"
+): Promise<void> {
   const { relay, rig } = scenarios;
   const host = scenarios.host(dir);
   const running = { scenarios, host };
@@ -115,6 +117,143 @@ export async function codexLoadedRoleResume(scenarios: CodexScenarios, dir: stri
     requireUnpromptedChild(beforeLeavingFork);
     premise(sourceClaimAfterFork.holder === source,
       "The retaining native /fork moved SOURCE's listener role before the preparatory LEFT resume");
+    const ownerDirectory = join(host.stateDir, "codex-servers", String(before.engine.pid));
+    const readOwner = (): { seq: number; pid: number; started: string | null; standby: boolean } | undefined => {
+      if (!existsSync(ownerDirectory)) return undefined;
+      const entries = readdirSync(ownerDirectory).filter((name) => /^\d+\.json$/.test(name)).flatMap((name) => {
+        const raw = present(join(ownerDirectory, name));
+        premise(raw !== "", `A Codex server ownership entry was unreadable: ${name}`);
+        const entry = JSON.parse(raw) as Json;
+        premise(typeof entry.pid === "number", `A Codex server ownership entry has no PID: ${name}`);
+        const running = inspect(entry.pid);
+        const started = typeof entry.started === "string" ? entry.started : null;
+        return running !== undefined && (started === null || started === running.started)
+          ? [{ seq: Number.parseInt(name), pid: entry.pid as number, started, standby: entry.standby === true }]
+          : [];
+      }).sort((a, b) => a.seq - b.seq);
+      const owner = entries[0];
+      return owner && !existsSync(join(ownerDirectory, `${owner.seq}.${owner.pid}.stopping`)) ? owner : undefined;
+    };
+    const roleOfAReturnBeforeTheNextServerStarts = async (): Promise<void> => {
+      const waiting = sourceServers[0]!;
+      const owner = readOwner();
+      premise(owner !== undefined && before.plugins.some(({ pid }) => pid === owner.pid),
+        "LEFT's first plugin server does not own this Codex before the return");
+      const isFirstServerGone = () =>
+        before.plugins.every(({ pid, started }) => inspect(pid)?.started !== started);
+      const rolesSaved = (): Json => {
+        const directory = join(host.stateDir, "roles");
+        return existsSync(directory)
+          ? Object.fromEntries(readdirSync(directory).map((name) => [name, present(join(directory, name))]))
+          : {};
+      };
+      const registrationOf = async (session: string): Promise<Json> => {
+        const answer = await fetch(`${rig.listener}/v1/registry/${session}?view=registration`, {
+          signal: AbortSignal.timeout(5_000),
+        });
+        return answer.ok
+          ? { status: answer.status, by: ((await answer.json()) as Json).client_instance_id ?? null }
+          : { status: answer.status };
+      };
+      const standing = async (): Promise<Json> => ({
+        source, left, child, waiting: inspect(waiting.pid) ?? null, owner: readOwner() ?? null,
+        session: sessionRecord() ?? null, rolesSaved: rolesSaved(),
+        registrations: { source: await registrationOf(source), left: await registrationOf(left) },
+        servers: host.pluginProcesses().map(({ pid, started, state }) => ({ pid, started, state })),
+      });
+      let thawed: Promise<void> | undefined;
+      try {
+        await asSetup(freeze(waiting.pid));
+        note("next-server-stopped", await asSetup(standing()));
+        try {
+          await nativeResume(host, left, initialLeftAnchor.words, sourceAnchor.words, async () => {
+            await reached("LEFT's first plugin server to end before the prompt", () =>
+              isFirstServerGone() ? true : undefined, 30_000);
+            if (nextServerStarts !== "before-the-prompt") return;
+            note("next-server-starts-before-the-prompt", await asSetup(standing()));
+            signal(waiting.pid, "SIGCONT");
+            await reached("SOURCE's server to hold the role for SOURCE before the prompt", async () =>
+              readOwner()?.pid === waiting.pid && (await registrationOf(source)).status === 200 &&
+                (await relay.get(rig.listener, `/v1/roles/${role.name}`)).holder === source ? true : undefined, 30_000);
+            note("next-server-serves-source", await asSetup(standing()));
+            thawed = Promise.resolve();
+          }, () => {
+            if (nextServerStarts === "before-the-prompt") return;
+            thawed = (async () => {
+              try {
+                const saved = rolesSaved();
+                premise(sessionRecord()?.session_id === left,
+                  "The person's first prompt after the return was not recorded before the next server started");
+                premise(inspect(waiting.pid)?.state === "T", "The next server did not stand still across the return");
+                premise(String(saved[`${encodeURIComponent(source)}.json`] ?? "").includes(role.name) &&
+                  saved[`${encodeURIComponent(left)}.json`] === undefined,
+                "The role was not saved under SOURCE alone when the next server started");
+                note("next-server-starts-after-the-prompt", await standing());
+              } finally {
+                signal(waiting.pid, "SIGCONT");
+              }
+            })();
+            thawed.catch(() => undefined);
+          });
+        } catch (error) {
+          if (thawed !== undefined) await asSetup(thawed);
+          if (error instanceof DeadlineError &&
+            error.message.startsWith(`Timed out waiting for Codex plugin registration for ${left} (`))
+            throw new Error("The thread did not register again after the return", { cause: error });
+          await asSetup(Promise.reject(error));
+        }
+        premise(thawed !== undefined, "The return had no first prompt");
+        await asSetup(thawed);
+      } finally {
+        if (inspect(waiting.pid)?.state === "T") signal(waiting.pid, "SIGCONT");
+      }
+      await reached("SOURCE's server to own this Codex", () =>
+        readOwner()?.pid === waiting.pid ? true : undefined, 30_000);
+      note("left-registered-again", await asSetup(standing()));
+      let behind: DeadlineError | undefined;
+      try {
+        await role.heldBy(left);
+      } catch (error) {
+        if (!(error instanceof DeadlineError)) await asSetup(Promise.reject(error));
+        behind = error as DeadlineError;
+      }
+      let shownIn: string[] | undefined;
+      try {
+        const words = await asSetup(role.send("after-the-return"));
+        await waitFor("the role's message to show in LEFT", () =>
+          threadsThatShow(host, words).includes(left), behind === undefined ? ARRIVAL_MS : 30_000);
+        shownIn = threadsThatShow(host, words);
+        const beforeAnotherPrompt = await asSetup(standing());
+        let holderAfterAnotherPrompt: unknown;
+        if (behind !== undefined) {
+          await asSetup(host.prompt(marker("another-prompt-after-the-return")));
+          await Bun.sleep(ROLE_MOVE_MS);
+          const claim = await fetch(`${rig.listener}/v1/roles/${role.name}`, { signal: AbortSignal.timeout(5_000) });
+          holderAfterAnotherPrompt = claim.ok ? ((await claim.json()) as Json).holder ?? null : claim.status;
+        }
+        note("role-after-the-return", { stayedBehind: behind === undefined ? null : String(behind), role: role.name,
+          words, shownIn, standing: beforeAnotherPrompt, holderAfterAnotherPrompt: holderAfterAnotherPrompt ?? null,
+          shownInAtTheEnd: threadsThatShow(host, words), screen: await asSetup(host.screen()) });
+        await asSetup(host.capture("late-server-role"));
+      } catch (error) {
+        if (behind === undefined) throw error;
+        note("evidence-after-the-red-failed", { error: String(error) });
+      }
+      if (behind !== undefined)
+        throw new Error(
+          `The role did not come back with the thread; its message shows in ${shownIn === undefined ? "a place that was not read" : shownIn.length === 0 ? "no thread" : shownIn.join(", ")}`,
+          { cause: behind });
+      const savedForLeft = () =>
+        present(join(host.stateDir, "roles", `${encodeURIComponent(left)}.json`)).includes(role.name);
+      await waitFor("the role to be saved for LEFT", savedForLeft, 30_000);
+      assert(savedForLeft(), "The role came back, but it is not saved for the thread");
+      assert.deepEqual(shownIn, [left], "The role's message does not show once in LEFT alone");
+    };
+    if (nextServerStarts !== undefined) {
+      await roleOfAReturnBeforeTheNextServerStarts();
+      failed = false;
+      return;
+    }
     await asSetup(nativeResume(host, left, initialLeftAnchor.words, sourceAnchor.words));
     await asSetup(role.heldBy(left));
     await reached("the left thread's restored saved role", () =>
@@ -184,23 +323,6 @@ export async function codexLoadedRoleResume(scenarios: CodexScenarios, dir: stri
     requireLoadedSource("after-setup-resume-left");
     const sourceServer = sourceServers[0]!;
     const threads = [source, left, child];
-    const ownerDirectory = join(host.stateDir, "codex-servers", String(before.engine.pid));
-    const readOwner = (): { seq: number; pid: number; started: string | null; standby: boolean } | undefined => {
-      if (!existsSync(ownerDirectory)) return undefined;
-      const entries = readdirSync(ownerDirectory).filter((name) => /^\d+\.json$/.test(name)).flatMap((name) => {
-        const raw = present(join(ownerDirectory, name));
-        premise(raw !== "", `A Codex server ownership entry was unreadable: ${name}`);
-        const entry = JSON.parse(raw) as Json;
-        premise(typeof entry.pid === "number", `A Codex server ownership entry has no PID: ${name}`);
-        const running = inspect(entry.pid);
-        const started = typeof entry.started === "string" ? entry.started : null;
-        return running !== undefined && (started === null || started === running.started)
-          ? [{ seq: Number.parseInt(name), pid: entry.pid as number, started, standby: entry.standby === true }]
-          : [];
-      }).sort((a, b) => a.seq - b.seq);
-      const owner = entries[0];
-      return owner && !existsSync(join(ownerDirectory, `${owner.seq}.${owner.pid}.stopping`)) ? owner : undefined;
-    };
     const readyOwner = await reached("the original SOURCE server to own the legacy Codex runtime", () => {
       const owner = readOwner();
       return owner?.pid === sourceServer.pid && owner.started === sourceServer.started ? owner : undefined;
@@ -508,3 +630,9 @@ export async function codexLoadedRoleResume(scenarios: CodexScenarios, dir: stri
     await endHost(host, failed);
   }
 }
+
+export const codexRoleResumeWithALateServer = (scenarios: CodexScenarios, dir: string): Promise<void> =>
+  codexLoadedRoleResume(scenarios, dir, "after-the-prompt");
+
+export const codexRoleResumeWithAnEarlyServer = (scenarios: CodexScenarios, dir: string): Promise<void> =>
+  codexLoadedRoleResume(scenarios, dir, "before-the-prompt");
