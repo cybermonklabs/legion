@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -213,6 +215,58 @@ func TestTheCopyBringsEachOldRowIntoTheGraphOnceWhoeverTakesItsNextStep(t *testi
 	testCopy(database, noLog).run(t.Context())
 	if again := copyOne[string](t, database, `select string_agg(xmin::text, ' ' order by seq) from graph_tuples`); again != written {
 		t.Error("a second run of a proved copy writes facts again")
+	}
+}
+
+func TestAStepOfTheCopyReadsTheRowsOfItsIssueAlone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const issues, factsOfAnIssue = 500, 11
+	copyRun(t, database,
+		`insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+		select 'CORE-' || number, 'CORE', number, 'An issue', '{"kind":"user","id":"alice"}', 'n' || number from generate_series(1, `+strconv.Itoa(issues)+`) as number`)
+	beforeTheCopy(t, database,
+		`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		select 'step', 's' || number, 'step', 'project', 'live', jsonb_build_object('issue', 'CORE-' || number), '2026-12-03Z', `+copyMaker+`, 0
+		from generate_series(1, `+strconv.Itoa(issues)+`) as number`,
+		`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'step', 's' || number, case fact when 1 then 'part_of' else 'role' end, case fact when 1 then 'issue' else 'value' end,
+			case fact when 1 then 'CORE-' || number else 'role ' || fact end, '2026-12-03Z', `+copyMaker+`, 0, true
+		from generate_series(1, `+strconv.Itoa(factsOfAnIssue)+`) as fact, generate_series(1, `+strconv.Itoa(issues)+`) as number`)
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze workflow_nodes, workflow_tuples`); err != nil {
+		t.Fatal(err)
+	}
+
+	job := testCopy(database, noLog)
+	job.sizes = defaultStoreCopySizes
+	held, read := store.TableCopy{Counts: map[string]int64{}}, map[string]int64{}
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := job.copyItem(t.Context(), tx, &held, copyPlace{Phase: copyWorkflows}, "CORE-250"); err != nil {
+			return err
+		}
+		rows, err := tx.Query(t.Context(), `select relname, seq_tup_read + coalesce(idx_tup_fetch, 0) from pg_stat_xact_user_tables
+			where relname in ('workflow_nodes', 'workflow_tuples')`)
+		if err != nil {
+			return err
+		}
+		var table string
+		var count int64
+		_, err = pgx.ForEachRow(rows, []any{&table, &count}, func() error {
+			read[table] = count
+			return nil
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if held.Counts["nodes"] != 1 || held.Counts["facts"] != factsOfAnIssue {
+		t.Fatalf("the step copied %v, want 1 node and %d facts", held.Counts, factsOfAnIssue)
+	}
+	for _, table := range []string{"workflow_nodes", "workflow_tuples"} {
+		if read[table] == 0 || read[table] > 10*factsOfAnIssue {
+			t.Errorf("the step read %d rows of %s for an issue with 1 node and %d facts, among %d issues", read[table], table, factsOfAnIssue, issues)
+		}
 	}
 }
 

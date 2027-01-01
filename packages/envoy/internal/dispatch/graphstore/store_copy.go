@@ -321,13 +321,19 @@ var copiedItems = map[string]copiedItem{
 		following: `select to_id from public.workflow_tuples
 			where to_kind = 'issue' and to_id > $1 and kind = 'part_of' order by to_id limit 1`,
 		nodes:  `(n.kind, n.id) in (` + partsOfIssue + `)`,
-		tuples: `(t.from_kind, t.from_id) in (` + partsOfIssue + `)`,
+		tuples: `t.seq = any(array(` + factsOfIssue + `))`,
 		lock:   lockItemsIssue,
 	},
 }
 
 const partsOfIssue = `select part.from_kind, part.from_id from public.workflow_tuples part
 	where part.to_kind = 'issue' and part.to_id = $1 and part.kind = 'part_of'`
+
+const factsOfIssue = `select fact.seq from (` + partsOfIssue + `) part, lateral (
+		select v.seq from public.workflow_tuples v where v.from_kind = part.from_kind and v.from_id = part.from_id and v.to_kind = 'value'
+		union all
+		select l.seq from public.workflow_tuples l where l.from_kind = part.from_kind and l.from_id = part.from_id and l.to_kind <> 'value'
+	) fact`
 
 func lockNextItem(ctx context.Context, tx pgx.Tx, place copyPlace) (string, error) {
 	kind, byItem := copiedItems[place.Phase]
