@@ -57,7 +57,7 @@ func TestTheArchitectureNotesHoldFanout(t *testing.T) {
 		"internal/copyrules":         "envoy-listener",
 		"internal/catchup/listentry": "envoy-read-service",
 	} {
-		if got := owner(claims, source+claimed); got != want {
+		if got := claimant(claims, source+claimed); got != want {
 			t.Errorf("the note %q claims %s, want %s", got, source+claimed, want)
 		}
 	}
@@ -65,7 +65,7 @@ func TestTheArchitectureNotesHoldFanout(t *testing.T) {
 	imported := map[string]notes.DependencyKind{}
 	for _, root := range []string{"cmd/fanout", "internal/fanout"} {
 		for _, name := range importsUnder(t, filepath.Join(checkout, source, root)) {
-			if id := owner(claims, source+name); id != "envoy-fanout" {
+			if id := claimant(claims, source+name); id != "envoy-fanout" {
 				imported[id] = notes.Build
 			}
 		}
@@ -82,7 +82,7 @@ func TestTheArchitectureNotesHoldFanout(t *testing.T) {
 	}
 }
 
-func owner(claims map[string]string, name string) string {
+func claimant(claims map[string]string, name string) string {
 	for ; name != "."; name = path.Dir(name) {
 		if id := claims[name]; id != "" {
 			return id

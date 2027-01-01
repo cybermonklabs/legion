@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -400,6 +400,9 @@
+@@ -409,6 +409,9 @@
  	work.m = &m
  	if onList {
  		s := c.session(listed)

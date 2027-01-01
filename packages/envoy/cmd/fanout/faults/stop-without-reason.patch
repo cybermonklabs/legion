@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/service/slices.go
 +++ b/packages/envoy/internal/fanout/service/slices.go
-@@ -242,11 +242,6 @@
+@@ -244,11 +244,6 @@
  	}
  	stop := native.FanoutStop{Cause: native.FanoutStopHubRefused, Since: s.clock.Now().UnixNano()}
  	s.logger.Error("fan-out stands still", "cause", stop.Cause, "since", time.Unix(0, stop.Since).UTC())
@@ -11,4 +11,4 @@
 -	}
  }
  
- type work struct{ service *Service }
+ func (s *Service) unlisted() error {

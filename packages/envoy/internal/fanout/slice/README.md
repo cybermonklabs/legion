@@ -3,14 +3,14 @@
 `Take(ctx, cfg, takeover)` claims a slice and reads what its new owner starts from.
 `New(cfg, dependencies).Run(ctx, start)` runs that slice for that one claim.
 It reads the log in order, asks `route` who gets each message, sends each copy through `copywrite`, stores each session's row and moves the slice's place through `state`.
-`Run` returns when `ctx` ends, or with `ErrClaimLost`, `ErrStoreChanged`, `ErrRowContradicts` or `state.ErrOwnerNumberLowered`.
-After each of these errors the slice needs a new claim and a new `Start`.
+`Run` returns when `ctx` ends, with `ErrGiven` once `StorePlace` has given the slice back, or with `ErrClaimLost`, `ErrStoreChanged`, `ErrRowContradicts` or `state.ErrOwnerNumberLowered`.
+After each of the last four the slice needs a new claim and a new `Start`.
 
 ## Boundaries
 
 `Take` writes only the loss values, the place after a recovery, a note of a loss sign and why it waits.
 `Start` names everything that it read.
-The package needs two inputs of the session records, `Entries` and `ListOrigin`, and has stand-ins for them only in its tests.
+The package needs two inputs of the session records, `Entries` and `ListOrigin`, which `records` gives in the program.
 `Start.Lists` has to hold each name of another slice whose replacement chain can lead into this one, because the loop does not look such a name up.
 The old-log pass hears of each mark through `Dependencies.Marked` and gives the owed copies through `Owed` and `CaughtUp`.
 The pass decides its own order and pace.
@@ -204,6 +204,18 @@ Where a gap with the same id stands and does not spare the session, the new one 
 While the place's own message or the start shows a sign, or a gap is owed for an old place, the place says nothing, since each write would make it look young.
 The place says once why it stands and since when, and the next write that moves it takes the reason away.
 `sign_note` stands for a note of any slice under the present identities, and `loss_look` for a look that has no answer, a hole that is not settled, or a copy number above the mailboxes.
+
+## The next connections, a stand and the end
+
+`Move` opens both readings anew and has the claim renewed before the next write of a place, a mark or a sign, since a write of the old connections can still land.
+What an older reading still brings is dropped.
+`Stand` stores the given stop once at the stored positions, and then the slice sends nothing until the next `Move`.
+It reads on meanwhile, up to its look-ahead.
+`Settle` ends both readings and returns when no write is open, or when its context ends.
+`StorePlace` then looks once more and stores the place, and the log place covers only what is stored.
+A look that takes more than half of the given time is not waited for: the older place stays, and the next owner reads more.
+The mailbox place keeps the hold for a former owner's late copies.
+A `StorePlace` without an answer lets the slice read on.
 
 ## Identities
 

@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -12,15 +14,19 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/fanout/followers"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
+	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const privateEvery = 10 * time.Second
 
 type privateList struct {
 	conn *nats.Conn
+	now  func() followers.Instant
 
 	mu      sync.Mutex
 	newest  followers.PrivateList
+	names   []string
 	refused bool
 }
 
@@ -30,8 +36,20 @@ func (p *privateList) list() followers.PrivateList {
 	return p.newest
 }
 
+func (p *privateList) judged() visible.PrivateList {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch p.newest.Doubt(p.now()) {
+	case "":
+		return visible.PrivateList{State: visible.ListWhole, Projects: p.names}
+	case native.FanoutIncompletePrivateListUnsynced:
+		return visible.PrivateList{State: visible.ListPartial}
+	}
+	return visible.PrivateList{State: visible.ListUnread}
+}
+
 func (s *Service) startPrivateList(life *Life, conn *nats.Conn) *privateList {
-	p := &privateList{conn: conn}
+	p := &privateList{conn: conn, now: s.now}
 	s.readPrivateList(life.ctx, p)
 	s.running.Go(func() {
 		for s.clock.Sleep(life.ctx, privateEvery) == nil {
@@ -64,6 +82,6 @@ func (s *Service) readPrivateList(ctx context.Context, p *privateList) {
 	}
 	p.refused = err != nil
 	if err == nil || !unanswered.Is(err) && ctx.Err() == nil {
-		p.newest = read
+		p.newest, p.names = read, slices.Collect(maps.Keys(read.Projects))
 	}
 }

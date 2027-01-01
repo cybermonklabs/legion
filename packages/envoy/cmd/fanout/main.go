@@ -27,11 +27,13 @@ type build func(values service.Values, logger *slog.Logger) *service.Service
 
 func main() {
 	ctx, stop := serviceboot.SignalContext(context.Background())
-	code := run(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr, func(values service.Values, logger *slog.Logger) *service.Service {
-		return service.New(values, logger, clock.Real(), nil)
-	})
+	code := run(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr, newFanout)
 	stop()
 	os.Exit(code)
+}
+
+func newFanout(values service.Values, logger *slog.Logger) *service.Service {
+	return service.New(values, logger, clock.Real(), service.Copying(values))
 }
 
 func run(parent context.Context, args, environ []string, stdout, stderr io.Writer, build build) int {

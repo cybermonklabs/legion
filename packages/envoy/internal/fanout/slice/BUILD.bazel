@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags natslive
 # gazelle:exclude behind_live_test.go
+# gazelle:exclude end_live_test.go
 # gazelle:exclude ended_live_test.go
 # gazelle:exclude frontier_test.go
 # gazelle:exclude handover_live_test.go
@@ -38,9 +39,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "slice",
     srcs = [
+        "ancestry.go",
         "clock.go",
         "compare.go",
         "core.go",
+        "end.go",
         "entries.go",
         "first.go",
         "frontier.go",
@@ -199,6 +202,39 @@ go_test(
         "loss_rig_live_test.go",
         "rig_live_test.go",
         "takeover_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "end_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "end_live_test.go",
+        "rig_live_test.go",
     ],
     deadline = 60,
     embed = [":slice"],
@@ -1024,7 +1060,7 @@ _CONTROLS = [
     ("running-owner-no-chain-compare", ":list_chain_live_test", "TestOneOwnerTellsABrokenChainBeforeTheNewListsCopies", "a list that names a lost one before it gave the mailbox", ":slice"),
     ("running-owner-number-only", ":slice_live_test", "TestARunningOwnerWritesItsWholeRowBackOverAnOlderOne", "the row written back lost state beside its numbers:", ":slice"),
     ("running-owner-restores-stale-revision", ":slice_live_test", "TestARunningOwnerWritesItsWholeRowBackOverAnOlderOne", "the row was written back on revision", ":slice"),
-    ("short-count-taken", ":reader_reset_live_test", "TestANewOwnerBeginsOnlyWithEveryRowAndMark/a_mark_and_a_server_that_has_just_started", "and the new owner begins with 0 rows", "//packages/envoy/internal/bus"),
+    ("short-count-taken", ":reader_reset_live_test", "TestANewOwnerBeginsOnlyWithEveryRowAndMark/a_mark_and_a_server_that_has_just_started", "and the takeover ended with list the keys newest", "//packages/envoy/internal/bus"),
     ("sign-across-identities", ":move_live_test", "TestARowsListOfAnEarlierLogIsNoSign", "a row that names a list of an earlier log identity ended the takeover with", ":slice"),
     ("sign-in-is-no-place", ":handover_live_test", "TestAReplacedSessionIsUnfinishedUntilItsMailIsStoredAndHandled", "a sign-in above the place: mail waits = false", ":slice"),
     ("sign-stops-own-slice", ":loss_live_test", "TestANoteOfAnotherSliceStopsThisOneUntilItIsGone", "while another slice's note stands the session has copies of", ":slice"),

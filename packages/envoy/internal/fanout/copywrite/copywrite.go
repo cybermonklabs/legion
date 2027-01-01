@@ -819,3 +819,11 @@ func (w *Writer) Close(ctx context.Context) error {
 		return ctx.Err()
 	}
 }
+
+// SetQuietOpen changes how many copies may be open at once for sessions that had none for a while.
+func (w *Writer) SetQuietOpen(n int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.cfg.QuietOpen = max(n, 1)
+	w.startLocked()
+}

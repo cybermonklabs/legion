@@ -50,6 +50,7 @@ type Service struct {
 	pace       owner.Config
 	now        func() followers.Instant
 	answerWait time.Duration
+	quiet      int
 
 	work, opening context.Context
 	running       sync.WaitGroup
@@ -77,7 +78,7 @@ func New(settings Values, logger *slog.Logger, c clock.Clock, take Take) *Servic
 		newGate: func(connections ...func() *nats.Conn) *bus.HubGate {
 			return bus.NewHubGate(natsversion.ServiceFanOut, connections...)
 		},
-		rule: natsversion.CurrentHubRule(), draw: rand.Float64, now: followers.Now, answerWait: answerWait,
+		rule: natsversion.CurrentHubRule(), draw: rand.Float64, now: followers.Now, answerWait: answerWait, quiet: settings.QuietCopies,
 		idle: make(chan error, 1), held: map[int]*holding{}, refusals: map[string]error{},
 	}
 	if len(settings.NativeURLs) != 0 {
@@ -143,6 +144,9 @@ func (s *Service) health() listenerwire.Health {
 	err := s.Ready()
 	if err == nil && s.take == nil {
 		err = errNoSlices
+	}
+	if err == nil {
+		err = s.unlisted()
 	}
 	if err == nil {
 		s.served.Store(true)
