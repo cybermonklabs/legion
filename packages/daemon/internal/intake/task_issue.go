@@ -1179,15 +1179,15 @@ func StandingStatusReadCoversHistory(ctx context.Context, read func(context.Cont
 		if err != nil {
 			return err
 		}
-		if payload.Key != issue || payload.LegionLabelChange != "" || len(payload.Changed) == 0 ||
-			payload.Status == "" || payload.Status == "todo" || record.OutOfWorkflow(payload.Status) {
+		if payload.Key != issue || payload.LegionLabelChange != "" || len(payload.Changed) == 0 {
 			covered = false
 		}
 		for _, field := range payload.Changed {
 			switch field {
 			case "title":
 			case "status":
-				if event.daemonActor() {
+				if !dispatch.ByPerson(event.Actor.Actor, nil) || payload.Status == "" ||
+					payload.Status == "todo" || record.OutOfWorkflow(payload.Status) {
 					covered = false
 				}
 			default:

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -635,11 +636,17 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 		t.Parallel()
 		rig := newIssueReconcileRig(t)
 		useStandingStatusWorker(t, rig)
-		park := rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) {
+		controller := dispatch.Actor{Kind: "session", ID: "ses-controller"}
+		park := rig.client.moveWith(t, reconcileRunning, "status", controller, map[string]any{
+			"status_role": string(claim.RoleController),
+		}, func(issue *dispatch.IssueSummary) {
 			issue.Status = "backlog"
 		})
-		later := rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) {
+		rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) {
 			issue.Status = "needs_review"
+		})
+		later := rig.client.move(t, reconcileRunning, "title", func(issue *dispatch.IssueSummary) {
+			issue.Title = "A later title"
 		})
 
 		rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
@@ -652,6 +659,28 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 		}
 		if got := readIssue(t, rig.w.pool, reconcileRunning); got.StoppedBy != reconcileRunning || got.StopSeq != park.Seq {
 			t.Fatalf("the reload recorded stop by %q at revision %d, want %s at revision %d", got.StoppedBy, got.StopSeq, reconcileRunning, park.Seq)
+		}
+	})
+	t.Run("a title edit while todo", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t)
+		useStandingStatusWorker(t, rig)
+		if _, err := rig.w.pool.Exec(t.Context(), `update issues set dispatch_status = 'todo' where key = $1`, reconcileRunning); err != nil {
+			t.Fatal(err)
+		}
+		rig.client.move(t, reconcileRunning, "title", func(issue *dispatch.IssueSummary) {
+			issue.Status = "todo"
+			issue.Title = "Renamed while Todo"
+		})
+		later := rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) {
+			issue.Status = "needs_review"
+		})
+		left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+		got := readIssue(t, rig.w.pool, reconcileRunning)
+		if got.LastDispatchSeq != later.Seq || got.Title != "Renamed while Todo" || got.DispatchStatus != "needs_review" ||
+			got.Status != "in_progress" || got.Phase != phase.Implementing || left.issues[reconcileRunning] {
+			t.Fatalf("the title edit before the move left revision %d, title %q, Dispatch status %q, local status %q, phase %s, retry owed=%t",
+				got.LastDispatchSeq, got.Title, got.DispatchStatus, got.Status, got.Phase, left.issues[reconcileRunning])
 		}
 	})
 	t.Run("a session status still needs its event", func(t *testing.T) {

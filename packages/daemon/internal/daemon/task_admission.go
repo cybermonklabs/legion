@@ -41,7 +41,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 }
 
 func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary,
-	reads map[string]intake.DispatchIssue, boot bool, owe func(string),
+	reads map[string]dispatch.Issue, boot bool, owe func(string),
 ) error {
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
@@ -360,19 +360,20 @@ func (w *workflowRuntime) canTakeStandingStatus(issue *record.Issue, read intake
 		issue.DispatchStatus != read.Status
 }
 
-func (w *workflowRuntime) readStandingStatus(ctx context.Context, before record.Issue, listed, read intake.DispatchIssue) (intake.DispatchIssue, bool, error) {
+func (w *workflowRuntime) readStandingStatus(ctx context.Context, before record.Issue, listed intake.DispatchIssue, row dispatch.Issue) (intake.DispatchIssue, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancel()
-	if read.Key == "" {
-		row, err := w.dispatch.IssueRow(ctx, listed.Key)
+	if row.Key == "" {
+		var err error
+		row, err = w.dispatch.IssueRow(ctx, listed.Key)
 		if err != nil {
 			return intake.DispatchIssue{}, false, err
 		}
-		if row.Project != w.dispatchProject {
-			return intake.DispatchIssue{}, false, fmt.Errorf("Dispatch read %s in project %s, expected %s", row.Key, row.Project, w.dispatchProject)
-		}
-		read = intake.ObservedIssue(row)
 	}
+	if row.Project != w.dispatchProject {
+		return intake.DispatchIssue{}, false, fmt.Errorf("Dispatch read %s in project %s, expected %s", row.Key, row.Project, w.dispatchProject)
+	}
+	read := intake.ObservedIssue(row)
 	if read.Seq != listed.Seq || read.Status != listed.Status || !w.canTakeStandingStatus(&before, read) {
 		return intake.DispatchIssue{}, false, fmt.Errorf("Dispatch did not show the standing issue %s at listed revision %d", listed.Key, listed.Seq)
 	}
