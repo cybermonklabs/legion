@@ -12,6 +12,8 @@ body: |-
   that fails to open refuses a close or a reopen only where the close or the reopen has to open it.
   A document that is rebuilt from its saved version now shows within seconds how its questions ended,
   not only once its issue closes.
+  A close now also counts a check that was added to the Verification document a moment before. Until
+  the server showed that edit in its open copy of the document, a close could pass without the check.
 time: 2026-12-30T12:00:00Z
 custom:
     Issue: INFRA-10403

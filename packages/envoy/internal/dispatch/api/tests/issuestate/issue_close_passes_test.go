@@ -531,13 +531,18 @@ func closeWithWorkOwed(t *testing.T, route closeRoute) {
 
 func (r *closeRig) failToOpen(t *testing.T, name string) (release func()) {
 	t.Helper()
+	return r.parkAWrite(t, name, "Stored and not published.\n")
+}
+
+func (r *closeRig) parkAWrite(t *testing.T, name, markdown string) (release func()) {
+	t.Helper()
 	document := r.cases[name]
 	r.closing.SetWriterWaitForTest(2*time.Second, time.Second)
 	if err := r.closing.ArmLiveWritePause(document, docs.PauseAfterCommit); err != nil {
 		t.Fatalf("%s: arm the pause after a write's commit: %v", name, err)
 	}
 	wrote := make(chan *httptest.ResponseRecorder, 1)
-	go func() { wrote <- insertAtTheEnd(t, r.handler, document, "Stored and not published.\n") }()
+	go func() { wrote <- insertAtTheEnd(t, r.handler, document, markdown) }()
 	if err := r.closing.AwaitLiveWriteParked(testwait.Context(t), document, docs.PauseAfterCommit); err != nil {
 		t.Fatalf("%s: the write never parked between its commit and its publish: %v", name, err)
 	}

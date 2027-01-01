@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -424,6 +426,44 @@ func TestAStateWriteReadsGitHubAgainOnceItsDocumentHasSettled(t *testing.T) {
 			}
 			if parentReads, childReads = github.Reads(parentHead)-parentReads, github.Reads(childHead)-childReads; parentReads != 2 || childReads != 1 {
 				t.Errorf("the write listed the runs of the parent's head %d times and of the child's head %d times, want 2 and 1", parentReads, childReads)
+			}
+		})
+	}
+}
+
+func TestACloseReadsACheckThatIsStoredAndNotYetInTheOpenDocument(t *testing.T) {
+	t.Parallel()
+	byRoute := func(route closeRoute) func(*testing.T, testserver.CloseRig) *httptest.ResponseRecorder {
+		return func(t *testing.T, rig testserver.CloseRig) *httptest.ResponseRecorder {
+			return route.send(t, rig.Handler, rig.Issue, "done")
+		}
+	}
+	for name, sendClose := range map[string]func(*testing.T, testserver.CloseRig) *httptest.ResponseRecorder{
+		"PATCH":           byRoute(patchRoute),
+		"the state route": byRoute(stateRoute),
+		"the close route": func(t *testing.T, rig testserver.CloseRig) *httptest.ResponseRecorder {
+			return rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig, documents := testserver.NewParkingCloseRig(t, "VCLP")
+			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+			verification := rig.Verification(t, "Nothing to check.\n")
+			rig.ProtectedMerge(t, 70)
+			testserver.AwaitBackgroundWrites(t, rig.Served)
+			apitest.ConnectBrowserPeer(t, documents, verification)
+			before := rig.Status(t)
+			parked := &closeRig{
+				database: rig.Database, handler: rig.Handler, closing: documents, cases: map[string]string{"verification.md": verification},
+			}
+			parked.parkAWrite(t, "verification.md", apitest.CloseDocumentCheck)
+			response := sendClose(t, rig)
+			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "d1") {
+				t.Errorf("the close answered %d %s, want %d and d1 named", response.Code, response.Body.String(), http.StatusConflict)
+			}
+			if now := rig.Status(t); now != before {
+				t.Errorf("the issue is %s after the close, want %s", now, before)
 			}
 		})
 	}
