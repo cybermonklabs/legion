@@ -1028,10 +1028,11 @@ A member leaves:
   facts that the bot reads from GitHub.
   It asks once a minute where it must read GitHub, and at each step for a fact that Dispatch
   stores. It asks the members side by side, and a member for which no answer comes within 5 seconds
-  (`mergebot.GitHubAskLimit`) lacks the fact. The count is for one fact, and all the GitHub facts that
-  Dispatch stores of a pull request, such as its review decision and its checks, share one count: it
-  begins again where the member had the fact in between, or where the landing waits for something
-  else. It is also the process's own: a restart begins it again. The delivery
+  (`mergebot.GitHubAskLimit`) lacks the fact. The count is for one kind of GitHub fact. The facts
+  that Dispatch stores for a pull request, such as its review decision and checks, share one count.
+  A repository wait preserves the answers already collected. The count starts again when the fact
+  comes back, the bot waits for a different kind of fact or a member wait needs no GitHub fact.
+  A process restart also starts the count again. The delivery
   rank, the results of the issue and the own `ci` of a pull request are no such facts, since Dispatch
   judges them: for these only the bot's next group counts. A member does not leave by this rule before
   the second call of its merge, and it does not leave once the journal holds its merge: the landing then

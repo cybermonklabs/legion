@@ -289,13 +289,13 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 		member = wait.member.Number
 		memberSince = l.noteMemberWait(member, now, false)
 	}
-	known := clock.answers
-	clock.answers = gitHubAnswers{}
 	if wait.fact != "" && wait.member != nil {
 		var askErr error
-		if clock.answers, askErr = l.askGitHub(ctx, known, *wait.member, wait.fact, now); askErr != nil {
+		if clock.answers, askErr = l.askGitHub(ctx, clock.answers, *wait.member, wait.fact, now); askErr != nil {
 			return errors.Join(err, askErr)
 		}
+	} else if wait.member != nil {
+		clock.answers = gitHubAnswers{}
 	}
 	longWait := now.Sub(clock.at) >= LandingWaitLimit
 	fields := func(reason string, since time.Time) []any {
