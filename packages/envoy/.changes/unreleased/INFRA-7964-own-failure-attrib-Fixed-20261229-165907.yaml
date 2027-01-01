@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The merge bot's build-service tester uses a base file only from a run bound to the staging's base. That run is a full run of `main`, and it counts only when its result's commit, parent and tree match its recorded intent and the parent is the commit's parent. `merge-bot-check failed-targets` now writes one failure record for each Biome diagnostic of a failed target tagged `biome-output`, the tag `bun_script_test` gives each `bun x biome` step, and for a target marked whole-tree the diagnostic's file as a named path, so a Biome failure the base already shows is no longer blamed on a staged pull request. A Biome log that holds any line Biome does not write, or that lacks its summary or its closing `check` message, gives no records, and an untagged log keeps its whole-log record even when it holds a line like Biome's summary.
-time: 2026-12-29T16:59:07Z
-custom:
-  Issue: INFRA-7964

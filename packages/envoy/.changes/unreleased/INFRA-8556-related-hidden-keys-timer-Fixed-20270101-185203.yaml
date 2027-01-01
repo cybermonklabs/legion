@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The read of the project keys that a reader does not see, which the related-term counts send for a reader who does not see every row, now counts in the request's access time.
-time: 2027-01-01T18:52:03Z
-custom:
-  Issue: INFRA-8556

@@ -1,8 +1,0 @@
-ASK_BLOCK_TEXT ask block unrepresentable
-ASSIGNEE_NOT_ALLOWED assignee nobody signed in as
-DELETE_COUNT_NOT_READ delete count above the document's
-DOCUMENT_DELETED_SINCE_READ document deleted since its read
-INVALID_ASK ask input invalid
-INVALID_MARKDOWN document's block pointer breaks a rule
-NODE_CHANGED words revision moved
-TARGET_NOT_FOUND ask block missing

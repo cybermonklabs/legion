@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The worker image no longer ships `/home/legion/.codex`.
-  Its build ran `codex --version` with the default Codex home, and Codex wrote a directory of helper links there.
-  A start script of an image built on the worker image that links `~/.codex` to persistent storage found that real directory, left it in place, and so lost the Codex state at each restart.
-  The build now runs that check with a scratch Codex home that it discards, and stops if `/home/legion/.codex` exists.
-time: 2026-12-31T03:07:45Z
-custom:
-    Issue: INFRA-9166

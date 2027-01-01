@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-    An implementer can start a new round at the current verified head of its assigned pull request after a repository rename, even if another repository takes the old name. The daemon still asks for the exact recorded head on an ordinary same-name launch.
-time: 2027-01-01T17:08:01Z
-custom:
-    Issue: INFRA-3570

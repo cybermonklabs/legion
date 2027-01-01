@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  At `DISPATCH_ROLE_DELIVERY=service`, a comment or a direct message that is too large for one message
-  arrives without its long parts, such as the replacement text of a suggestion, as at `listener`, and the
-  agent reads the item in Dispatch. Dispatch writes one WARN line at each try of such a message: `dispatch:
-  a message is too large for the role service, so it goes out again with the payload left out`.
-time: 2027-01-01T01:35:00Z
-custom:
-  Issue: INFRA-9354

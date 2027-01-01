@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A retired document that still owes a settlement settles again. Its room closed as soon as the
-  settlement loaded it, so each attempt could end with the work still owed.
-time: 2026-12-30T14:00:00Z
-custom:
-    Issue: INFRA-10403

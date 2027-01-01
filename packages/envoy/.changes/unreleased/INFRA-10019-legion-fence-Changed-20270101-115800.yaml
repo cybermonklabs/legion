@@ -1,5 +1,0 @@
-kind: Changed
-body: "Under Dispatch's row policies, a write of a Legion daemon is judged against its project's fence also where the writer may not see that project. No request runs under the policies yet, so no answer changes."
-time: 2027-01-01T11:58:00.000000Z
-custom:
-  Issue: INFRA-10019

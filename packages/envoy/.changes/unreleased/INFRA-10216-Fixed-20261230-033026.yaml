@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The merge window no longer gives up a whole repository as unread ("GitHub not read since ...") because the reads it owes piled up or a read failed while its events were caught up. A complete read now ends the owed repairs of the pull requests it read whole. A repair pass that owes more than it reads, or whose events are behind, now has the next pass read the repository whole. A repository still gives way while its events are behind. A pull request whose read stays owed for more than 15 minutes is unread on its own. The repository repair log line now lists what a partial read left (`left`).
-time: 2026-12-30T03:30:26Z
-custom:
-  Issue: INFRA-10216

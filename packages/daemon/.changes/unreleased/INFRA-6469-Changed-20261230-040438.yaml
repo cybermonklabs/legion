@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A reviewer, a worker and a merger name the failure they may retry once as a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error), and a reviewer reruns it as the pod instructions say.
-time: 2026-12-30T04:04:38Z
-custom:
-  Issue: INFRA-6469

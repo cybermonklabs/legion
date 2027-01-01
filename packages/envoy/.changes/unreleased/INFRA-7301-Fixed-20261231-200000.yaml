@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  An edit that gives a paragraph a new block ID but leaves the text as it was, in a document whose stored history had passed the size that Dispatch can decode, now records that the document owes a settlement. Before, a restart right after such an edit could leave the new block ID out of meaning search until the next edit.
-time: 2026-12-31T20:00:00Z
-custom:
-  Issue: INFRA-7301

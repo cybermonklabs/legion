@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Document creation and upload store a version's task run starts from the tree they wrote, without
-  parsing the written Markdown again, also after a version that the same write queued.
-time: 2026-12-31T14:00:00Z
-custom:
-  Issue: INFRA-7366

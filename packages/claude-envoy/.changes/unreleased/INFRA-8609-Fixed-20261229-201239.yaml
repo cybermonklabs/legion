@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Claude sessions run by the launcher register and report ready before their first message,
-  without waiting for a transcript or a saved marker. Their Envoy role claim keeps its first-turn wait.
-  Other sessions keep waiting for the transcript and, when required, the launcher's saved marker.
-time: 2026-12-29T20:12:39Z
-custom:
-    Issue: INFRA-8609

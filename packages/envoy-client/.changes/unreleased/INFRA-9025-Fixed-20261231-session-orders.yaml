@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Session mail's step holds the place for a live copy of which only the mailbox and the number can be read, so no receipt passes a message that the agent has not got. An end of the session names the list that the service stored last, also where the answer came to a sign-in that another one had overtaken. A sign-in no longer waits some seconds after an older read heard that the service has no list. Nothing uses session mail yet.
-time: 2026-12-31T02:00:00Z
-custom:
-  Issue: INFRA-9025

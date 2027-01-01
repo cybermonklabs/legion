@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  The workflow snapshot (`GET /api/v2/issues/{key}/workflow`) gives each attempt's report `received_at`, the time Dispatch received the report. The tester wait notice counts its ten minutes from that time, so a daemon that reads the snapshot can measure a report's age on the same clock. The field is optional: an older Dispatch and the other answers that carry a receipt send none, and `report.Receipt.ReceivedAt` is nil then, never a zero time. Dispatch sets the time itself and ignores a value that an import sends.
-time: 2027-01-01T08:05:51Z
-custom:
-  Issue: INFRA-10393

@@ -1,9 +1,0 @@
-kind: Changed
-body: >-
-  Dispatch no longer schedules a tester after a merge. An architect can record required
-  after-merge check results or add a task with role design to record them. A result
-  can cover several deliveries when its tested build contains their merges.
-  Previously taken production attempts can still report.
-time: 2027-01-01T00:44:56Z
-custom:
-  Issue: INFRA-3570

@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  A Codex subagent's entry names the call that started it: the spawn_agent call, or in
-  Code Mode the script's spawn record. A follow-up or send_input that runs the subagent
-  again keeps that call. The spawn call's result names the subagent with its state.
-time: 2026-12-30T10:04:10.000000000Z
-custom:
-  Issue: LINUX-2501

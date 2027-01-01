@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  The secrets broker keeps for good what each session's access tokens were issued for: the person, the service, the person a machine's token is held for, the project scope and the projects, with the time of the first token. Triggers of migration 0075 write them to `oauth_token_facts` when a token's row is deleted, also by a broker of the release before. A deletion whose facts cannot be kept fails: the sweep then stands still and logs `broker sweeper: delete spent OAuth state`, and retiring a replaced machine login answers 500. The migration also records each session the broker knows on that day, with its principals, in `sessions_before_token_facts`, and `envoy-broker old-sessions` counts them by kind of principal and by service account.
-time: 2026-12-28T21:50:00Z
-custom:
-  Issue: INFRA-10021

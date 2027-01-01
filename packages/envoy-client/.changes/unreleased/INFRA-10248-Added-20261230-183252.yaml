@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-    `DispatchClient` reads a session's check-ins with `sessionCheckIns` and records due reminders
-    under a request key with `recordCheckInReminder`. The result reports a recorded reminder,
-    a changed due time, a refusal, or an unavailable answer.
-time: 2026-12-30T18:32:52Z
-custom:
-    Issue: INFRA-10248

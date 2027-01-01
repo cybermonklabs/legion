@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch next-issue` takes whether an issue waits on a blocker from Dispatch (`eligible`), and no longer reads each blocker itself.
-time: 2026-12-31T04:25:00Z
-custom:
-  Issue: INFRA-10018

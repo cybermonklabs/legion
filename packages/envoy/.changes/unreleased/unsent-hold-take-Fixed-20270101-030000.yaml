@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A server that stops while it waits for a database connection to take a hold on a background job no longer warns that it left the hold behind.
-  It had taken nothing, and the needless clean-up made the stop up to 1 s longer.
-time: 2027-01-01T03:00:00Z
-custom:
-    Issue: unsent-hold-take

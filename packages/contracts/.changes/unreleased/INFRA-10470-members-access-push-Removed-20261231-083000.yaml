@@ -1,8 +1,0 @@
-kind: Removed
-body: |-
-  The `/api/v1` document (`schemas/dispatch-openapi/`) no longer describes `GET /api/v1/members`,
-  `GET /api/v1/projects/{key}/access`, `POST /api/v1/me/push-subscriptions` and
-  `DELETE /api/v1/me/push-subscriptions/{id}`. The `/api/v2` document keeps all four.
-time: 2026-12-31T08:30:00Z
-custom:
-  Issue: INFRA-10470

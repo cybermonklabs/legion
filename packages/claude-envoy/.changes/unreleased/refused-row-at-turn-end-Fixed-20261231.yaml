@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A message whose row Claude Code refuses until a turn ends by itself comes again by itself. Before, it
-  waited until a person typed the next prompt.
-time: 2026-12-31T06:25:00Z
-custom:
-  Issue: INFRA-8612

@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  The record of a session's move can say which mail ended unread before the move (`lost`): when the oldest
-  of it was stored, whether older mail can be missing too, and the facts by which a reader judges whether
-  the session may know of it. Every program of this release accepts a record with the field, and none
-  writes or shows it yet: a program of an earlier release refuses such a record.
-time: 2027-01-01T04:02:00Z
-custom:
-    Issue: INFRA-8537

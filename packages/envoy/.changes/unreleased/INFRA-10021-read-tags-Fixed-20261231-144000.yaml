@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  While a project is private, a read that names an agent of that project is answered anew by its tag once the reader no longer sees the agent. The new answer leaves out the title, folder, machine and terminal of the agent's session.
-time: 2026-12-31T14:40:00Z
-custom:
-  Issue: INFRA-10021

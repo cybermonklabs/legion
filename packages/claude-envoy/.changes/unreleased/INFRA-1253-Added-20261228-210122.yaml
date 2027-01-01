@@ -1,5 +1,0 @@
-kind: Added
-body: The Codex `dispatch` tool takes the commands `requirement` and `check`, and runs them with the session's own credential, as it runs the other Dispatch writes.
-time: 2026-12-28T21:01:22Z
-custom:
-  Issue: INFRA-1253

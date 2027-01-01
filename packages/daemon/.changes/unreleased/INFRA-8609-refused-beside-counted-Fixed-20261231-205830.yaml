@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  An agent whose launcher runs it gets no turn about a refused report any more while the launcher deletes the files of that report and of the corrected one that counts.
-time: 2026-12-31T20:58:30Z
-custom:
-    Issue: INFRA-8609

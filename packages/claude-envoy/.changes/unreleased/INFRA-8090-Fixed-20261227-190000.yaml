@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  When a message reaches a native Codex role while Envoy is handing one to Codex, Envoy no longer
-  freezes for half a second and refuses the message with `database is locked`.
-time: 2026-12-27T19:00:00Z
-custom:
-    Issue: INFRA-8090

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Outbox send times count otherwise-unclassified destinations as `other`, not as
-  agent sessions. Recognised sessions and deliberate owner-topic and task-wake
-  kinds keep their labels.
-time: 2026-12-29T10:20:00Z
-custom:
-  Issue: INFRA-7297

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The role service judges the completion marker `synced` of the NATS bucket `envoy_private_projects`
-  by the listener's rule.
-  A marker with an empty value, or with one that is no time, no longer makes the list whole, and the
-  role service then says of no project that it is public.
-time: 2026-12-31T07:30:00Z
-custom:
-  Issue: INFRA-9504

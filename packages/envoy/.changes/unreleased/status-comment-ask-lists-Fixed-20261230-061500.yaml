@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  `GET /api/v1/inbox` and `GET /api/v2/asks?include=thread` show generated status comments by the same project access that selected their asks, including when access changes during a request.
-  `GET /api/v1/events/log` and `GET /api/v2/events` show who recorded a plan, and the other issues it names, by the project access that selected the plan.
-time: 2026-12-30T06:15:00.000000000Z
-custom:
-    Issue: status-comment-ask-lists

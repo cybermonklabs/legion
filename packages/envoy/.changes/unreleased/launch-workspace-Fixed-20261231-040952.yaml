@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  Dispatch keeps the recorded worktree placement of an imported or continued task when its next
-  launch follows a checkout mismatch. It also retires a revisionless imported worktree launch
-  that names no pull request.
-time: 2026-12-31T04:09:52Z
-custom:
-    Issue: INFRA-3570

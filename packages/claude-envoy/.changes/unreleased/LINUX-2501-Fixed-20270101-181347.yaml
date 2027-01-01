@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  In Dispatch's live agent view of a Claude Code session, a tool call that the Claude Code process
-  was running when it stopped now reads incomplete after a restart. Before, such a call kept "in
-  progress" for ever. A call of the Claude Code process that runs now still reads in progress, also
-  when the live view itself restarts.
-time: 2027-01-01T18:13:47Z
-custom:
-    Issue: LINUX-2501

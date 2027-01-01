@@ -1,9 +1,0 @@
-kind: Removed
-body: |-
-  `gcp:Dispatch` no longer takes `nativeRemovalStep` and no longer renders
-  `DISPATCH_NATIVE_REMOVAL_STEP`. Dispatch still accepts the variable and reads none of it. A stack
-  that sets the input must take it out with this release, and each stack's first update replaces its
-  app pods once.
-time: 2026-12-27T12:45:00Z
-custom:
-    Issue: INFRA-9377

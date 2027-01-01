@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  An answer or an error report that Dispatch already holds gets the stored one back when the session sends it again after the comment or the message was deleted. Before, `POST /api/v1/comments/{id}/reply`, `POST /api/v2/comments/{id}/replies`, `POST /api/v1/messages/{id}/reply` and `POST /api/v2/messages/{id}/replies` answered `409 POST_DELETED`, so a session whose first response was lost recorded a failure for an answer that arrived. A first answer to a deleted post is still `409 POST_DELETED`.
-time: 2026-12-31T06:06:00Z
-custom:
-  Issue: INFRA-10465

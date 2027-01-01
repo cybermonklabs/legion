@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-    `legion gh wait-ci --repo OWNER/REPO --pr NUMBER --sha FULL_SHA` waits for the named pull request head on Envoy with zero GitHub requests.
-    It prints the settlement as JSON and distinguishes cancelled checks, a deadline and an unavailable subscription.
-time: 2026-12-29T17:24:31Z
-custom:
-    Issue: INFRA-3663

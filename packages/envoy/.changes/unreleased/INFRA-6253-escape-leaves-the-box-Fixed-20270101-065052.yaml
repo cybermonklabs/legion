@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Escape in the reply box under a thread, or on its Send, takes one step again. On the Inbox page and an issue's Threads tab beside the list, and in the Inbox drawer, it goes to the thread's row, and the drawer stays open. In the single layout the box keeps the caret, and Send goes back to the list. The words stay in the box. Before, the box and Send kept each press of Escape and nothing happened.
-time: 2027-01-01T06:50:52Z
-custom:
-  Issue: INFRA-6253

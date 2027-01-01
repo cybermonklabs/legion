@@ -1,5 +1,0 @@
-kind: Fixed
-body: When the page loses its connection to Dispatch for a moment, or a person's access groups change, the Plan view keeps its rows, its switch and the focused row while Legion's runs are read again, and says that they load; none of the runs read before stays drawn. The history in Details draws none of the entries read before, keeps the focus in the history, then reads again as many pages as the reader had drawn, draws the same entries with the same count under Show more, and puts the focus back on the entry that held it. An event pinned on the issue page says that its words load until the history is read again, then draws them, with its row, its History link, its Unpin and the focus kept; a pin of an event its reader may no longer see now says so, where it drew nothing before. These loading lines are announced to screen readers as a status.
-time: 2027-01-01T00:48:35Z
-custom:
-  Issue: INFRA-9221

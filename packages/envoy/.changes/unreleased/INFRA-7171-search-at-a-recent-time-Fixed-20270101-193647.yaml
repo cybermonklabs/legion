@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A search at a recent past time is no longer refused because another transaction was just beginning or
-  ending when Dispatch looked. Dispatch took that transaction for one whose start it may not read. It now
-  looks again, up to twice, and counts only a transaction that still shows no start.
-time: 2027-01-01T19:36:47Z
-custom:
-  Issue: INFRA-7171

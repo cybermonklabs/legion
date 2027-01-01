@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A changed default branch is recorded also in a repository with more than about 9,000 finished pull requests. Dispatch writes the corrections of their `pull_request.finalized` events in batches of 500 and keeps the number of the last corrected pull request in the new column `repository_default_branches.corrections_after`, so a later pass goes on after a stop. A failed write of a repository's GitHub id keeps its wait of ten minutes when another process records the branch, and the new column `repository_default_branch_read_retries.write_failed` marks such a wait. Where the time of a pass is over, only the first repository of that pass waits, so a healthy repository keeps its place behind failing ones. A repository without a recorded id is read before those that have one.
-time: 2026-12-30T13:00:00Z
-custom:
-  Issue: INFRA-7288

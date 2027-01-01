@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The help of `dispatch issue`, `dispatch ask` and `dispatch doc-edit` says that the command runs the
-  related-item check once more when the write's search by meaning runs out of time.
-time: 2026-12-31T06:00:57Z
-custom:
-  Issue: INFRA-7302

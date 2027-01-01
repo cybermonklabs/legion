@@ -1,5 +1,0 @@
-kind: Fixed
-body: The Dispatch read-role cutover grants safe columns of earlier migrations that it had left out, and task-run starts after its producer on fresh databases.
-time: 2026-12-26T01:20:00Z
-custom:
-  Issue: INFRA-10022

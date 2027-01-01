@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  An event row may say its kind in `eventKind`: `notice` for a runtime notice, or `compaction` for
-  a compaction. `readAgentStreamEventKind` reads it, and any other value reads as no kind. An event
-  from an older plugin carries none and still draws as before.
-time: 2026-12-30T09:21:19Z
-custom:
-  Issue: LINUX-2501

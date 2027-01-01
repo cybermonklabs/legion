@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  The lists of an issue's and of a document's asks (`GET /api/v1/issues/{key}/asks`,
-  `GET /api/v1/artifacts/{id}/asks` and their `/api/v2` forms) read what their caller may see in the
-  snapshot that the asks come from. `GET /api/v1/artifacts/{id}/asks` takes one round trip to the
-  database less.
-time: 2027-01-01T08:30:00Z
-custom:
-    Issue: ask-lists-own-snapshot

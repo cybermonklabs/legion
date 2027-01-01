@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  A non-transactional migration, a concurrent index build or drop, gives its connection back to
-  the pool once it frees the migration key and resets the session (DISCARD ALL), in place of
-  closing it, so the next migration does not open and sign in to a new connection. Where the
-  unlock or the reset fails, the connection is closed.
-time: 2026-12-31T23:51:07Z
-custom:
-  Issue: INFRA-7964

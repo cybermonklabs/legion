@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The layer that shapes the agents' origins in an answer of the API asks by each reader that the
-  request keeps.
-time: 2026-12-31T23:30:00Z
-custom:
-  Issue: INFRA-10465

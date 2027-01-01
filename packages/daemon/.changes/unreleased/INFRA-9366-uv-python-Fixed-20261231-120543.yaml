@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  `TestUvCacheSharesNoInodeWithAVenv` in `//packages/daemon/internal/runtime/sandbox:sandbox_test`
-  makes its venv with the Python the target declares: the new `python` tool, rules_python's
-  default CPython 3.11, which the test passes to `uv venv --python`. Before, uv looked for a Python
-  on the machine that ran the test, so the shard failed on an executor image without one.
-time: 2026-12-31T12:05:43Z
-custom:
-  Issue: INFRA-9366

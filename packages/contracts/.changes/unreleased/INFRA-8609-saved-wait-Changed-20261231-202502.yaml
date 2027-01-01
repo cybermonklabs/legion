@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  `@legion/contracts/launcher`: a saved wait holds its whole request to Dispatch (`method`, `path`, `body`) and `own_job`, as the `dispatch` command sends it and the launcher repeats it, so `LauncherWaitBody` goes away. The answer to `agent` can have `task_key` and `team_run`, `may-start` can have `earlier_wait`, and `declare-wait` can answer `refused` with `not-readable`. `saved_at` has milliseconds.
-time: 2026-12-31T20:25:02Z
-custom:
-    Issue: INFRA-8609

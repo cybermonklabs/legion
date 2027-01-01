@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A write to the document of an issue that a person has just reopened is taken at once. Until now,
-  Dispatch could refuse it with `409 ISSUE_CLOSED` although the reopen had answered 200: the open
-  document went on refusing until the process that held it heard of the reopen.
-time: 2027-01-01T05:00:00Z
-custom:
-  Issue: INFRA-7307

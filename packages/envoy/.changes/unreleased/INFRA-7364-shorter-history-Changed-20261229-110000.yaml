@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  Rewriting part of a document stores its text together with its formatting.
-  Compaction merges deleted history items only when the text, marks, comment records and stored clocks read back unchanged.
-time: 2026-12-29T11:00:00Z
-custom:
-  Issue: INFRA-7364

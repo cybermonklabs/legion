@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  A document's settlement that gets nowhere no longer holds up the writes of its issue. It stops 5 s
-  after it got the issue's lock, or after a minute before that, and runs again a minute later with
-  more time. The document stays open. After three stops in a row the server's log names the document
-  in an error.
-time: 2027-01-01T16:00:00Z
-custom:
-  Issue: INFRA-7423

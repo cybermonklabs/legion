@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A session that takes over from another one, as after a `/clear`, no longer waits 5 to 30 seconds for its
-  first message from Envoy's read service.
-  Right after the handover its first page now asks it to read again after 1 to 2 seconds.
-time: 2027-01-01T19:30:00Z
-custom:
-  Issue: INFRA-8632

@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The live view of an agent shows new output sooner when the agent is slow to answer. When a view opens or connects again, Dispatch first asks the agent for its newest turns, and holds new output until they come. Before, Dispatch waited 2 seconds for the answer, threw away an answer that came later, and asked again only after 10 seconds, so new output could stay hidden for 12 seconds or more. Now an answer counts for 30 seconds after its request, and Dispatch asks again after 2, 4, 8, 16 and 26 seconds and then every 10 seconds. So the view shows what it held as soon as the first answer comes.
-  Two new metrics show how long views wait: `envoy_dispatch_agent_replay_seconds` is the time from a view's first request to the answer, and `envoy_dispatch_agent_replays_unanswered_total` counts the requests that had no answer when the next one was due.
-time: 2026-12-31T22:30:00Z
-custom:
-  Issue: INFRA-7177

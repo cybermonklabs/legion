@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  `GET /api/v2/agents` reads open asks and last activity for the sessions of its page alone. It read them for every listed session before, so a page cost more with each session that was running. Its answers do not change.
-time: 2026-12-31T11:30:00Z
-custom:
-  Issue: INFRA-7293

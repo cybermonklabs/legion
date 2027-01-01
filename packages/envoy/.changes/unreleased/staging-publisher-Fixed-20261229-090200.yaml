@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  `GET /api/v2/merge-bot/staging` declares the 403 `READ_ONLY_TOKEN` its handler answers the Legion
-  full-suite publisher's credential for another repository or for `by=ended`.
-time: 2026-12-29T09:02:00Z
-custom:
-  Issue: staging-publisher

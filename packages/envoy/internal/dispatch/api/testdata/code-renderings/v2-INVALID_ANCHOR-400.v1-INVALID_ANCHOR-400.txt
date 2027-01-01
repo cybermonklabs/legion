@@ -1,3 +1,0 @@
-v1 v2 INVALID_ANCHOR 400, v1 INVALID_ANCHOR 400	400	application/json	{}	{"code":"INVALID_ANCHOR","error":"m"}
-v2 problem v2 INVALID_ANCHOR 400, v1 INVALID_ANCHOR 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_anchor","title":"Bad Request","status":400,"detail":"m","code":"INVALID_ANCHOR","error":"m"}
-v2 v2 INVALID_ANCHOR 400, v1 INVALID_ANCHOR 400	400	application/json	{}	{"code":"INVALID_ANCHOR","error":"m"}

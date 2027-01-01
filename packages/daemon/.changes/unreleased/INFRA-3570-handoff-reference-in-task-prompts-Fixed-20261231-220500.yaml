@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A task prompt that carries an earlier step's report now also names that report's handoff:
-  its id, the session that wrote it, and the `dispatch handoff-read` command that reads
-  exactly that version. A report with no stored handoff version names none.
-time: 2026-12-31T22:05:00Z
-custom:
-  Issue: INFRA-3570

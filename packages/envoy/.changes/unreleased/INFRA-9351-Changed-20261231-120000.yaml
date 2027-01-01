@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  A connection to the NATS hub now ends within ten seconds when the right behind it is revoked: its token, its machine login, its person's sign-in or its agent's binding.
-  Before, it stayed until its own login ended, ten minutes at most.
-  This needs the cut of connections, which `BROKER_NATS_SERVER_NAMES` turns on, and every broker process of the stack on this release.
-  A session of a machine login that a new login replaces loses its connection at once and comes back with a new token.
-time: 2026-12-31T12:00:00Z
-custom:
-  Issue: INFRA-9351

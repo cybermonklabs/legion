@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A Codex worker that Legion runs goes on when its phase database, `phase-inputs.sqlite`, is locked for longer than SQLite waits (500 ms). The role program, the Legion tool and the plugin's server run the step that met the lock again until the lock is gone, the worker stops, or Codex cancels the call. Before, the role program exited 1 and the worker ended with it, `declare_wait` could fail after the daemon had taken the wait, and the plugin's server could give up on a message after three tries. The tool hook still does not wait longer: it leaves the message for a later tool call or the end of the turn.
-  A step no longer drops the lock of another step in the same program. Before, a second program could then write inside an open transaction, its commit failed with `disk I/O error`, and an accepted message could stay unsent.
-  When the role program ends for another reason, its last line names the cause: SQLite's error, the daemon's refusal of a turn outcome, the wrong field of an event, or a line, a receipt or a state file that is not JSON. A failed write of its state names the write's error. Secrets that the program holds are withheld, and so is the text of a line or a file that is not JSON.
-time: 2026-12-27T22:00:00Z
-custom:
-  Issue: INFRA-9373

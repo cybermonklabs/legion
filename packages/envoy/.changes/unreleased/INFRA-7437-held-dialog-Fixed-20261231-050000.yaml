@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A picture opened large, or the comments sheet on a narrow screen, closes with Escape in Dispatch
-  also after its document turned read-only while the person was typing in it.
-time: 2026-12-31T05:00:00Z
-custom:
-  Issue: INFRA-7437

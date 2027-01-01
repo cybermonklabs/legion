@@ -1,5 +1,0 @@
-kind: Changed
-body: The documentation of `DELIVERY_DUPLICATE_WINDOW_MS` says that each attempt of a comment's mention after the first has an idempotency key of its own, so a Retry of a mention reaches the session again.
-time: 2026-12-28T22:00:00Z
-custom:
-  Issue: INFRA-9372

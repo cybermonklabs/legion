@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  In a table, a column's text filter such as Title takes what you type at once, also while the page still loads the code for its panels; before, the first letters could be lost.
-time: 2026-12-31T14:44:45Z
-custom:
-  Issue: INFRA-8370

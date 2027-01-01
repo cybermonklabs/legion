@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-    The retirement of the daemon's relaunch sentence now reports the claim idle, once, after the
-    claim's view shows the sentence retired. That report is what makes the daemon look again at a
-    claim that holds a reserved task launch. Before this, the turn that answered the sentence ended
-    with no report, and the claim stayed idle with a live process until some other event came.
-time: 2026-12-29T19:18:42Z
-custom:
-    Issue: INFRA-10338

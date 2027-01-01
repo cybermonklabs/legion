@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  In a Claude Code terminal, a person's message that was on its way to the session as a card while a Stop
-  began is no longer shown after the Stop, where the agent acted on it. The person is told that the
-  outcome of the message is not known.
-time: 2026-12-31T09:20:00Z
-custom:
-  Issue: INFRA-8612

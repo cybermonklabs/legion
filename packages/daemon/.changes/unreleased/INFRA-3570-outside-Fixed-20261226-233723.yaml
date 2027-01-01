@@ -1,6 +1,0 @@
-kind: Fixed
-body: >-
-  The executing team can recover a release after a lost response without letting the previous worker start again. A replacement waits until the original worker's task scope has ended, even if it runs under a different claim. A worker exit or checkout result alone does not prove that its child processes ended. The daemon waits for a scope-aware Close response before asking Dispatch to release an outside task. Upgrades retain the completed planner report when its handoff proves the exact run.
-time: 2026-12-26T23:37:23Z
-custom:
-  Issue: INFRA-3570

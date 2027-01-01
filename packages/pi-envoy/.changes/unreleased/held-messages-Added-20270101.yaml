@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  When the session's message records cannot save a person's message for 10 seconds, the plugin
-  tells Dispatch how many messages wait for them, so the live agent view can show it. It tells
-  Dispatch again when that number changes, when no message waits, at a clean end, and once at each
-  start. Deliveries do not wait for these reports. An older Dispatch without the report gets none.
-time: 2027-01-01T03:41:08Z
-custom:
-  Issue: LINUX-2471

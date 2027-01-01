@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  `GET /api/v2/issues/{key}/tree` with `Dispatch-Trees` answers 409 `DOC_NEWER_CONTENT` or 409
-  `DOC_SCHEMA`, as the other reads of a stored version do, when a display tree needs a document
-  version that this Dispatch build cannot read. It answered 500.
-time: 2027-01-01T05:10:00Z
-custom:
-  Issue: INFRA-7366

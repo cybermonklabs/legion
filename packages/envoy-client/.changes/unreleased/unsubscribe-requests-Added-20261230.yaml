@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  `@legion/envoy-client/host/removals` carries out a person's unsubscribe requests for a host and
-  reports them, and `DispatchClient` reads and reports them.
-time: 2026-12-30T20:00:00Z
-custom:
-  Issue: INFRA-8612

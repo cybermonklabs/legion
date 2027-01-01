@@ -1,8 +1,0 @@
-kind: Removed
-body: |-
-  Dispatch no longer serves `GET /api/v2/merge-bot/tree-checks`. The merge bot creates no tree check,
-  so the read answered an empty list for each day, and no program called it. The address answers
-  `410 API_ROUTE_ENDED`, and no route takes its place.
-time: 2027-01-01T04:30:00Z
-custom:
-    Issue: INFRA-10463

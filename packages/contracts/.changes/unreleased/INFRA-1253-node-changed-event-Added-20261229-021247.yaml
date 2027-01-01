@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  `DispatchEvent` has the `node.changed` member, with `NodeChangedEventPayloadSchema` for the payload Dispatch writes and `InboundNodeChangedEventPayloadSchema` for a reader that tolerates a payload with fields missing.
-time: 2026-12-29T02:12:47Z
-custom:
-  Issue: INFRA-1253

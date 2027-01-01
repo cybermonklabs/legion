@@ -1,3 +1,0 @@
-v1 v2 AUTHOR_SESSION_OR_PROJECT_CONFLICT 400, v1 AUTHOR_SESSION_OR_PROJECT_CONFLICT 400	400	application/json	{}	{"code":"AUTHOR_SESSION_OR_PROJECT_CONFLICT","error":"m"}
-v2 problem v2 AUTHOR_SESSION_OR_PROJECT_CONFLICT 400, v1 AUTHOR_SESSION_OR_PROJECT_CONFLICT 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#author_session_or_project_conflict","title":"Bad Request","status":400,"detail":"m","code":"AUTHOR_SESSION_OR_PROJECT_CONFLICT","error":"m"}
-v2 v2 AUTHOR_SESSION_OR_PROJECT_CONFLICT 400, v1 AUTHOR_SESSION_OR_PROJECT_CONFLICT 400	400	application/json	{}	{"code":"AUTHOR_SESSION_OR_PROJECT_CONFLICT","error":"m"}

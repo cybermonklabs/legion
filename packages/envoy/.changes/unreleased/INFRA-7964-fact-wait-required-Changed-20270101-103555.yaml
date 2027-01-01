@@ -1,5 +1,0 @@
-kind: Changed
-body: Where a ruleset requires the `merge-window` check (or `Legion merge order`), a missing fact now keeps the posted check for 15 minutes before it says Not judged, as where no rule requires the check. The merge bot still takes and merges no pull request on a check kept this way.
-time: 2027-01-01T10:35:55Z
-custom:
-    Issue: INFRA-7964

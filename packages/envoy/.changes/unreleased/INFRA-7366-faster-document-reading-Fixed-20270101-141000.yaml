@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch reads and writes the Markdown of a document faster, so the check that `dispatch artifact`
-  makes before an upload takes about a fifth less time for a text of 1 MB, and the upload itself is
-  faster too. Dispatch looked for a web or mail address at every word. It now looks only at the words
-  of a line that can hold one. What becomes a link, the answers and the refusals are the same.
-time: 2027-01-01T14:10:00Z
-custom:
-    Issue: INFRA-7366

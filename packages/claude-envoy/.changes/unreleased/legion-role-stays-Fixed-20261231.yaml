@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  In a Claude Code or Codex agent to which Legion gave a role, `envoy_role_set` now
-  refuses another role: `Legion gave this agent the role <role>, and it stays`.
-  Until now such an agent could take a second role beside Legion's. The same role
-  again is still allowed.
-time: 2026-12-31T20:03:00Z
-custom:
-    Issue: INFRA-8612

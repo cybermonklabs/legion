@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  In the live view of an Oh My Pi session, each runtime notice (hook text, a reminder, a context
-  note) now says that it is a notice, and a compaction says that it is a compaction, so the page
-  can draw them as a quiet line and a divider. Words that a person, a peer, an advisor or a
-  background job sent keep their card.
-time: 2026-12-30T09:26:35Z
-custom:
-  Issue: LINUX-2501

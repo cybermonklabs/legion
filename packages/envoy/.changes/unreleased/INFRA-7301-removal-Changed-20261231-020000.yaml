@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Once a database has switched to search upkeep, the server removes the older embedding and coverage triggers with their functions, tables, columns and indexes. It does so in the background after it serves, one table at a time, and it waits at most one second for a lock, so writes and reads continue.
-  Before you deploy this release, run `legion-envoy-v90.0.0`, which holds migration `20261230232000_search_upkeep_switch_functions`, until `select activated_at from search_upkeep_state` answers a time. After the removal, do not roll back past that release. This release does not move waiting text out of the older table: on a database that has not switched and where only that table holds the waiting text of a search window or the failure of an item, it logs an error that names the release to run first, gives no new text a vector and removes nothing. An issue that only waits there is no reason to refuse, because the server queues it again from its title and spec. Meanwhile search by keywords answers as before, and coverage answers from the counts that the database holds, which can be too low on an old copy until `legion-envoy-v90.0.0` has run.
-  After the removal, processes of a release before this one write two errors about `embeddings_window_embedded_since`, `embeddings_window_unembedded_since` and `embeddings_dead_model`, both during the deploy and after a rollback: `dispatch: an index build failed`, once for each index in each `worker` process, and `dispatch: an index build is overdue`, at the start of each process of every role and then every hour. For these three indexes nothing is to be done.
-  Servers no longer recount the older coverage counts or record the inputs of an issue's text. Until search upkeep is active on a new database, the coverage report in the worker's log writes an error in place of its lines.
-time: 2026-12-31T02:00:00Z
-custom:
-  Issue: INFRA-7301

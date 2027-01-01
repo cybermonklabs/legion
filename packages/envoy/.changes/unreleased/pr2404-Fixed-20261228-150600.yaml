@@ -1,5 +1,0 @@
-kind: Fixed
-body: |-
-  The session registry reads a cached session's deadline only under its lock. `Get` and `GetRevision` read it after they released the lock, so a read that met a change of the session bucket's maximum age was a data race and could judge the session by a half-written deadline.
-custom:
-  Issue: pr2404

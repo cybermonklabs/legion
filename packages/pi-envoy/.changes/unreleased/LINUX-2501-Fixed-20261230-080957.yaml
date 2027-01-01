@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-    A Send that waits for a busy agent for more than a minute, while Envoy's listener restarts, is
-    taken as the person's own message again. The session told the stopped listener that it had taken
-    the Send, so Dispatch had no proof of it, refused the late accept with 409 `ACCEPT_STALE`, and
-    the agent got the words as an event from Envoy.
-time: 2026-12-30T08:09:57Z
-custom:
-    Issue: LINUX-2501

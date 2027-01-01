@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A document page that waited the full 20 seconds for space among the open documents got a bare 503:
-  it did not say that Dispatch is busy, and neither the log nor the count of refused pages showed
-  the refusal. It now gets `DOC_BUSY` at the end of the wait, and a page that gets its space late
-  has the time to load.
-time: 2027-01-01T10:15:00Z
-custom:
-  Issue: INFRA-7364

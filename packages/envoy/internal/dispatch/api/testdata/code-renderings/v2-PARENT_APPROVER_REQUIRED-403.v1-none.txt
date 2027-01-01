@@ -1,2 +1,0 @@
-v2 problem v2 PARENT_APPROVER_REQUIRED 403, v1 none	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#parent_approver_required","title":"Forbidden","status":403,"detail":"m","code":"PARENT_APPROVER_REQUIRED","error":"m"}
-v2 v2 PARENT_APPROVER_REQUIRED 403, v1 none	403	application/json	{}	{"code":"PARENT_APPROVER_REQUIRED","error":"m"}

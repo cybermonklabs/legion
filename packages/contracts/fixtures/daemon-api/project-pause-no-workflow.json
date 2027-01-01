@@ -1,4 +1,0 @@
-{
-  "code": "PAUSE_UNAVAILABLE",
-  "error": "this daemon cannot pause its project: it runs no workflow (legion.yaml names no dispatch_url), and the workflow's outbox holds task delivery during a pause"
-}

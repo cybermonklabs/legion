@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch no longer reports a caller that hung up as a dependency that is out. When the client of a request leaves while Dispatch waits for the secrets broker, the DPoP proof store, the Envoy listener, the pod view or a token issuer, the request's line in the access log says 499, and no warning names that dependency. A dependency that fails, or that is too slow for Dispatch's own time limit, is still logged as a 503 with its warning. The answer that is sent does not change.
-time: 2027-01-01T12:00:00Z
-custom:
-  Issue: INFRA-8862

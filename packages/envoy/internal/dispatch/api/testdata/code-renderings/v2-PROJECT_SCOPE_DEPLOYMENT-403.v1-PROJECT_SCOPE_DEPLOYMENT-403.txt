@@ -1,3 +1,0 @@
-v1 v2 PROJECT_SCOPE_DEPLOYMENT 403, v1 PROJECT_SCOPE_DEPLOYMENT 403	403	application/json	{}	{"code":"PROJECT_SCOPE_DEPLOYMENT","error":"m"}
-v2 problem v2 PROJECT_SCOPE_DEPLOYMENT 403, v1 PROJECT_SCOPE_DEPLOYMENT 403	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_scope_deployment","title":"Forbidden","status":403,"detail":"m","code":"PROJECT_SCOPE_DEPLOYMENT","error":"m"}
-v2 v2 PROJECT_SCOPE_DEPLOYMENT 403, v1 PROJECT_SCOPE_DEPLOYMENT 403	403	application/json	{}	{"code":"PROJECT_SCOPE_DEPLOYMENT","error":"m"}

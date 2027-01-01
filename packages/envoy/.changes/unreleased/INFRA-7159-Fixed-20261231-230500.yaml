@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch's fill of the stored search word counts reads the counts of its own batch alone.
-  Each batch of 200 items could read the counts of every item before it, so on a large database the fill
-  slowed down with each batch and could take more than a day, with no error.
-  It runs after an upgrade that adds the counts and after a change of the search configuration.
-time: 2026-12-31T23:05:00Z
-custom:
-    Issue: INFRA-7159

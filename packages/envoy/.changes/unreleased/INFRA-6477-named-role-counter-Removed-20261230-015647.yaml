@@ -1,6 +1,0 @@
-kind: Removed
-body: |-
-  The counter envoy_dispatch_result_roles_named_total and the log line `dispatch: a result write named its role` are gone. The refusal log line replaces them.
-time: 2026-12-30T01:56:47Z
-custom:
-  Issue: INFRA-6477

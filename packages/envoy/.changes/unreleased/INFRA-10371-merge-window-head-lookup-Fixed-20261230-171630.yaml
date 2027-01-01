@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The merge window reads stored facts and check results by pull request key, avoiding repeated scans of the repository's rows before PostgreSQL has collected statistics.
-time: 2026-12-30T17:16:30Z
-custom:
-  Issue: INFRA-10371

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  In Claude Code and Codex, an agent that has read "Envoy inbound restored" no longer reads "Envoy
-  inbound unavailable" and "Envoy inbound restored" once more because of a call to its message records
-  that began before they answered again. Records that stay silent after that are told a minute later.
-time: 2026-12-30T22:10:00Z
-custom:
-  Issue: INFRA-8612

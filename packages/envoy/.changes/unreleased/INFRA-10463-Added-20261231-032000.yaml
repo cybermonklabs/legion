@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Dispatch accepts the credential of the secrets broker's model judge on three `/api/v2` reads, beside the `/api/v1` reads that it already has: `GET /api/v2/issues/{key}`, bare or with `exclude=artifacts`; `GET /api/v2/issues/{key}/artifacts?slug=spec&include=text`, which answers the judge only the document whose slug is `spec`, never another one with that file name; and `GET /api/v2/asks/{id}` with no query. Dispatch decides on the query as the route's own decoder reads it, and answers any other query of these routes `401 UNAUTHORIZED`, as it answers the judge on every other route. The `/api/v2` answers show the judge no more than its `/api/v1` reads do: its issue leaves out `eligible` and `unmet_blockers`, and its ask leaves out `document`, with an empty `ref` where the ask is on a project document. The broker still reads `/api/v1`.
-time: 2026-12-31T03:20:00Z
-custom:
-  Issue: INFRA-10463

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A look of the search upkeep that finds no mark no longer deletes old enqueue records and mark texts
-  once the marking has ended, which an older server's registration does in a database that has not
-  switched yet: it now proves that it may still write, as each batch does.
-time: 2027-01-01T01:00:00Z
-custom:
-  Issue: INFRA-7170

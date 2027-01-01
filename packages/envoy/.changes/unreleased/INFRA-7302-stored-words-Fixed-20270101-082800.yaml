@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, a keyword search unpacks the stored words of a long text
-  once when it scores that text, and no longer again for each word of the search. This makes searches
-  for many words faster, most of all while long documents wait for the keyword index to be written
-  out. The scores and the order stay the same. With `kinds`, the default, nothing changes.
-time: 2027-01-01T08:28:00Z
-custom:
-  Issue: INFRA-7302

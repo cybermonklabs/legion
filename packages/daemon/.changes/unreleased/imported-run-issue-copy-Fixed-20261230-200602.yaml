@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  After an upgrade, a step the release before left running in its issue's own copy goes on in its resumed session:
-  the import places that run on the issue's branch, and the daemon reads that place as the issue's copy.
-time: 2026-12-30T20:06:02Z
-custom:
-  Issue: INFRA-9179

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  While two active 1Password items have one title, the broker records the `one-live-token` tag of either item.
-  A tag that is added to the second item and removed again ends each grant of that secret decided before, as it does for a secret with one item.
-  Before, only the tag of the item with the lowest id counted.
-time: 2026-12-30T11:05:00Z
-custom:
-  Issue: INFRA-1421

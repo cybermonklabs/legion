@@ -1,8 +1,0 @@
-kind: Removed
-body: |-
-  The NATS login of an edge listener can no longer write `$KV.envoy_session_consumers.durable.listener-<machine id>`. No listener has written that record since `legion-envoy-v64.5.0`, whose own consumer has one fixed name. The login still writes each session's record in that bucket, and the login of every other listener keeps its rights.
-
-  - **Order of the update:** an edge listener runs `legion-envoy-v64.5.0` or later before the hub or the broker takes this release. An earlier one with `ENVOY_CONSUMER_NAMES=fresh` is refused its record, so it cannot make the consumer that it reads the notification stream with. Before you bring an edge listener back to such a release, bring back the hub and the broker.
-time: 2026-12-31T17:20:00Z
-custom:
-  Issue: INFRA-9626

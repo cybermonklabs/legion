@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  Historical CI-results receipts may contain `RUN_NOT_THE_PAIRS`, `CALL_NOT_MAINS`,
-  `CALLER_SHAPE_REFUSED`, `ARTIFACT_MISSING`, `ARTIFACT_NOT_THE_RUNS`, `ARTIFACT_EXPIRED`,
-  `ARTIFACT_NOT_ITS_DIGEST` and `ARTIFACT_SHAPE_REFUSED`. The project results read still returns
-  these codes with the recorded refusal text.
-time: 2026-12-01T16:53:39Z
-custom:
-    Issue: pr6717

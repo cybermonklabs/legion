@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A document at the limit of 1,048,576 items that ygo decodes in one update still loads after Dispatch settles it. Settlement gives new blocks their ids and repairs decision and check blocks. Such a write could carry the document one item past the limit, and no reader could load it after that, also when a person only closed its issue. Settlement and `backfill-block-ids` now count the items first. Where the write does not fit, they leave the document as it is, or with its new block ids alone. It keeps its text and still owes its settlement, which runs again after ten minutes and at the next edit. It finishes once an edit or upload through the API rebuilds the document's history without its deleted items, or once the document is loaded again after compaction merged enough of them. A new question keeps the author that the unfinished settlement chose for it, also when someone else edits the document before the next one.
-time: 2026-12-30T04:25:00Z
-custom:
-  Issue: INFRA-7352

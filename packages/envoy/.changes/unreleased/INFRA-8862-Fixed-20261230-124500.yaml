@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch and `event-jobs` open a new connection to the event store's ClickHouse for each
-  statement. Before, a statement could go on a connection that ClickHouse had stopped reading,
-  and then wait up to six minutes for an answer that never came.
-time: 2026-12-30T12:45:00Z
-custom:
-    Issue: INFRA-8862

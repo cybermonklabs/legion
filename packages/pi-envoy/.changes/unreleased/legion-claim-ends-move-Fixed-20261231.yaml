@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  When Legion gives a role to an agent that has another one, and the process is
-  killed during that move, the next process of the session now ends the move: it
-  has Legion's role and gives the older one back. Until now the session could keep
-  both roles, and got the messages of both, for as long as it lived.
-time: 2026-12-31T20:06:00Z
-custom:
-    Issue: INFRA-8612

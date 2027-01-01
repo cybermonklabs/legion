@@ -1,9 +1,0 @@
-kind: Added
-body: >-
-  The Dispatch v2 OpenAPI contract includes the optional GitHub `repository_id` and `pull_id`
-  fields on `ResultPullRequest` and `Placement`. The run-report route documents HTTP 503
-  `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`: retry the same submission when Dispatch cannot
-  confirm the original pull request identity.
-time: 2026-12-26T21:47:58Z
-custom:
-  Issue: INFRA-3570

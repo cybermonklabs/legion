@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Two reads of `/api/v2` each answer in one request what several addresses answer, and this change ends none of those. `GET /api/v2/schema` gives a signed-in caller the block schema (`version`, `nodes`, `marks`, `types`), the lens catalogue (`lens_kinds`) and the limits of a write (`limits`). A lens kind added while the server runs is in its next answer. `GET /api/v2/snippets?repo=<owner/name>&blob=<ref/path>&from=<line>&to=<line>` gives the lines that a GitHub link points to, to the same readers and with the same headers as `GET /api/v2/repositories/{owner}/{repo}/snippet`. A `repo` that is missing or is not `owner/name` is refused `400 INVALID_REPOSITORY`.
-time: 2027-01-01T03:00:00.000000000Z
-custom:
-  Issue: INFRA-10462

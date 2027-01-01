@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  A role the runtime launches on Claude Code is told XDG_RUNTIME_DIR=/var/run/legion/state/claude-run,
-  a directory of its own off the issue volume, made 0700 by the start wrapper. The issue volume reports
-  two links for every socket, and Claude Code holds a mod socket to one link, so the live view and btw
-  were lost for a role whose socket went there.
-time: 2026-12-29T12:23:01Z
-custom:
-  Issue: INFRA-8609

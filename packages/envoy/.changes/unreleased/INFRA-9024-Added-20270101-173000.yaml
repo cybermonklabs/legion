@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  A host of package `nativeclient` can return `ErrPathUnknown` from its own `Dial` where the answer to its token's
-  request names no path and says why. The session then asks again after 5, 10, 20 and from then on 30 seconds, each
-  up to a quarter longer.
-time: 2027-01-01T17:30:00Z
-custom:
-  Issue: INFRA-9024

@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  In the conversation tree, the row where the conversation stands is named to screen readers as the
-  current place. While that row is folded away, each row above it on the screen has a thin ring at its
-  bullet.
-time: 2027-01-01T15:04:22Z
-custom:
-  Issue: INFRA-8370

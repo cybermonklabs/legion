@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A force push of a branch that Dispatch received but could not record now invalidates the branch's saved changed-file lists at the start of the merge window's next reconcile pass, repair pass or refresh, for every repository of the window, before that pass or refresh reads GitHub. Before, a pass applied it only at the repository's own turn, so a pass whose time ended on an earlier repository left the push owed until a later pass, and a refresh did not apply it at all. In that time, the pull requests on that branch kept the lists from before the force push, and a code owner review could be judged from them. Each attempt waits at most two seconds for the repository's base lock, so a lock that another session holds keeps no other repository from its reads, and records each owed branch on its own, so a branch whose record fails keeps no other branch of its repository owed.
-time: 2026-12-31T04:27:18Z
-custom:
-  Issue: INFRA-10216

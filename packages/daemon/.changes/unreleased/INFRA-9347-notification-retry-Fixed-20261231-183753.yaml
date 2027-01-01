@@ -1,5 +1,0 @@
-kind: Fixed
-body: When Dispatch does not store a notification’s event and another step of issue reconciliation fails, the daemon retries the notification.
-time: 2026-12-31T18:37:53.36520098Z
-custom:
-    Issue: INFRA-9347-notification-retry

@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Only a census in a hold asks for a hub build with `fix-closed-client-teardown`. `envoy-infra census read` and `CensusGate` take a reading from any build, so a drop can pass on a stock NATS server, where both gave no reading with the reason `server_build` before. `census.Start` with a `HoldID` still gives none on such a build.
-time: 2026-12-28T18:45:00Z
-custom:
-  Issue: INFRA-9626

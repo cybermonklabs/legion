@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The session listener's PodDisruptionBudget in `gcp:ClusteredNatsHub` is now `maxUnavailable: 0`, down from 1, so the cluster no longer evicts the one listener pod to empty a node, which made every session sign in again.
-
-  A GKE node upgrade waits for the pod for one hour and then removes it. `kubectl drain` of the pod's node does not finish until you delete the pod.
-time: 2026-12-28T22:45:00Z
-custom:
-  Issue: INFRA-7052

@@ -1,5 +1,0 @@
-kind: Fixed
-body: An issue's `children` date and count a child's subtree (`active_at`, `subtree_done`, `subtree_total`) by the issues that the reader sees, now and at a past time, with the same numbers as the issue's tree and its map. An issue that the reader does not see moves neither the time nor the counts, and nor does any issue below it.
-time: 2027-01-01T00:15:00Z
-custom:
-  Issue: INFRA-10018

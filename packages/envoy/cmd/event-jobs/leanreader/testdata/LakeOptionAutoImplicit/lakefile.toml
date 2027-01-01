@@ -1,7 +1,0 @@
-name = "fixture"
-
-[leanOptions]
-autoImplicit = false
-
-[[lean_lib]]
-name = "Witness"

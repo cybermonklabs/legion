@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  `dispatch read --issue <KEY>` lists, under Referenced by, each risk and each lens that ends at a part of the issue, such as a check of its Verification document or a requirement of its spec. Each line gives the address of that part after `at`. Before, no read of the issue showed that a risk rests on one of its checks.
-time: 2027-01-01T08:20:00.000000000Z
-custom:
-    Issue: INFRA-7284

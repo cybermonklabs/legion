@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A repeat of a keyed write under its `Idempotency-Key` names no issue of a project that its caller no longer sees where a fresh read leaves it out.
-  A repeated `PUT /api/v2/going-runs/{id}/plan-review` of a run that its caller can still read leaves out the title of such an issue, and says "Dispatch refused this change." for a row whose reason names one, as `GET /api/v2/going-runs/{id}/plan` does.
-  Where a row of such a run shows such an issue as a parent, a priority source or a blocker, the repeat answers the plan with that value left out, as the fresh read does, and no longer 404 `GOING_PLAN_NOT_FOUND`.
-  A repeated `PUT /api/v2/issues/{key}/plans/{id}` leaves out a task's dependency input whose evidence is the merge of such an issue, as `GET /api/v2/issues/{key}/workflow` does.
-time: 2026-12-31T13:32:46Z
-custom:
-  Issue: INFRA-7303

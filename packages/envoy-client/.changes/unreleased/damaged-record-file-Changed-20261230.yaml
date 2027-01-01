@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The notice that a session's message records cannot be used says what to do about a damaged file, and
-  what is lost when it is removed.
-time: 2026-12-30T22:00:00Z
-custom:
-  Issue: INFRA-8612

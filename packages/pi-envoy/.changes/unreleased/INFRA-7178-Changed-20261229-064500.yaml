@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The `using-dispatch` skill says to write each `depends_on` edge of an architecture note on a
-  line of its own, so two changes that add different edges to one note no longer conflict each
-  time. Dispatch still takes all edges on one line.
-time: 2026-12-29T06:45:00Z
-custom:
-  Issue: INFRA-7178

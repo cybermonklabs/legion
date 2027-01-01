@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  When an Oh My Pi session closes before its agent saw a person's message, the person gets the reply
-  that says so also after a long outage of Dispatch. The same holds for a side question. Before, the
-  plugin gave up after one send, and the person heard nothing.
-time: 2026-12-29T06:30:00Z
-custom:
-    Issue: INFRA-8612

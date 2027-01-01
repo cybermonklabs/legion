@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The line of a message that may be a repeat now says that you or another session may have handled it
-  already. Before, it always said that the session had ended, also where that was not the reason.
-time: 2027-01-01T16:20:00Z
-custom:
-  Issue: INFRA-9025

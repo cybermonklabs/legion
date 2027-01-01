@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A CI copy-stream prefix that `ci-purge` already recorded as an operator gap is no
-  longer recorded and counted as a second gap, nor does it extend an open gap row, when
-  the intake reads the stream after the purge. A prefix the purge does not cover, or one
-  in another stream epoch, is still recorded as its own gap.
-time: 2026-12-27T10:00:00Z

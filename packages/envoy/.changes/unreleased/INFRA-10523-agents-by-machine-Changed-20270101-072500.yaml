@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Agents can be grouped by machine: choose View, then Machine. Each machine shows how many sessions
-  it has, how many of them are in a pane and how many need you, and its name opens the machine's page.
-  Machines start closed, and a search or a filter opens each one with a match. The page Machines is
-  gone, and `/machines` opens Agents grouped by machine.
-time: 2027-01-01T07:25:00Z
-custom:
-  Issue: INFRA-10523

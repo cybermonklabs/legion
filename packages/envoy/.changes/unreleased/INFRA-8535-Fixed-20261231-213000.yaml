@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The list of holders that `envoy-role-service` answers states the number of each group's record. Before, the number was always 0, so a reader could not tell two pages apart that it read before and after a change of a record.
-time: 2026-12-31T21:30:00Z
-custom:
-  Issue: INFRA-8535

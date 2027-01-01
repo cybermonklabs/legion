@@ -1,3 +1,0 @@
-go test fuzz v1
-string("ping_max: -1# x \"\ninclude graph.conf\n# \"")
-string("authorization {\n  users: []\n  timeout: 2\n}\n")

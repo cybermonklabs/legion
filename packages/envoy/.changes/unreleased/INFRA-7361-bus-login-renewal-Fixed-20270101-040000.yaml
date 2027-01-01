@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A Dispatch server that renews its NATS login, every few minutes, no longer makes the servers send cursors through Postgres for the next 25 seconds: it holds them until it is connected again, and a renewal that takes longer than 500 ms still counts as an outage.
-  The cursor of a closed page now goes away at once for the readers on another server, also when the close is sent together with cursors that have not moved. Before, it could stay there for up to 30 seconds.
-time: 2027-01-01T04:00:00Z
-custom:
-  Issue: INFRA-7361

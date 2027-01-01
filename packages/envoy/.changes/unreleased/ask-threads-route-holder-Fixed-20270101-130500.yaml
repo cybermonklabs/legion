@@ -1,5 +1,0 @@
-kind: Fixed
-body: With threads, `GET /api/v2/issues/{key}/ask-threads` names the session that holds the role of a question's route by what its caller may see in the snapshot of the page.
-time: 2027-01-01T13:05:00Z
-custom:
-  Issue: INFRA-7284

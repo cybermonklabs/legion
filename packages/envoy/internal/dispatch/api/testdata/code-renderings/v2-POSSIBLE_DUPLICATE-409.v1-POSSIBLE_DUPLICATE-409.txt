@@ -1,3 +1,0 @@
-v1 v2 POSSIBLE_DUPLICATE 409, v1 POSSIBLE_DUPLICATE 409	409	application/json	{}	{"code":"POSSIBLE_DUPLICATE","error":"m"}
-v2 problem v2 POSSIBLE_DUPLICATE 409, v1 POSSIBLE_DUPLICATE 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#possible_duplicate","title":"Conflict","status":409,"detail":"m","code":"POSSIBLE_DUPLICATE","error":"m"}
-v2 v2 POSSIBLE_DUPLICATE 409, v1 POSSIBLE_DUPLICATE 409	409	application/json	{}	{"code":"POSSIBLE_DUPLICATE","error":"m"}
