@@ -335,8 +335,9 @@ test("the bun_test targets are made only by activity_bun_tests, called last in B
 // A call of any other (sh_test, filegroup, genrule, a native rule) fails here until this list takes
 // it; each of these names, and `native`, is used only in such a call, so no other name stands for
 // one of them. A call through a dot (`x.f(...)`) is native.<f> of this list, or takes a name that
-// only Starlark's strings, lists and dicts have as a method, which no function that makes a target
-// has (Bazel's modules such as `testing` do not). No call is of the value of an expression
+// Starlark's strings, lists and dicts have as a method. The test reads that name, not the value
+// before the dot, and no function that these files can reach and that makes a target has such a
+// name (Bazel's modules such as `testing` do not). No call is of the value of an expression
 // (`(f)(...)`, `[f][0](...)`, `d.get("f")(...)`), and no backslash joins lines outside a string, so
 // the reads below see each call as Bazel does.
 const callable: Record<string, string[]> = {
@@ -432,7 +433,7 @@ function tight(text: string): string {
   return out;
 }
 
-test("no other step or setting of the package runs the files bun test runs: each build file calls by their names only reviewed functions, and through a dot only reviewed native rules and the methods of strings, lists and dicts, each other step runs a command or script reviewed for its file, and bunfig.toml gives only the preload", () => {
+test("no other step or setting of the package runs the files bun test runs: each build file calls by their names only reviewed functions, and through a dot only reviewed native rules and the names of the methods of strings, lists and dicts, each other step runs a command or script reviewed for its file, and bunfig.toml gives only the preload", () => {
   const faults: string[] = [];
   for (const [file, names] of Object.entries(callable)) {
     const text = code(source(file));
