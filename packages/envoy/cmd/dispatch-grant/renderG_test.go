@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -201,7 +200,7 @@ func renderGDecide(text string, protected *natsgrant.ProtectedConsumers) (result
 			return identity.Caller{Account: services[0].Account, IssuedAt: now, Expiry: now.Add(time.Hour)}, nil
 		}
 		decision, err := natscallout.Decide(context.Background(), natscallout.Deps{ServiceToken: token, StreamsOperatorMade: made}, services,
-			natscallout.Request{User: natscred.ServiceUser, Password: "token", Received: now})
+			natscallout.Request{User: services[0].User(), Password: "token", Received: now})
 		if err != nil {
 			result.Error = fmt.Sprintf("Decide (StreamsOperatorMade %t): %v", made, err)
 			return result
