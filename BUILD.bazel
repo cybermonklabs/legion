@@ -128,6 +128,7 @@ harness_test(
     data = [
         ".github/scripts/alpine-tools-mirror.py",
         ".github/scripts/alpine_tools_mirror_test.py",
+        ".github/scripts/mirror_digest.py",
     ],
     tags = ["block-network"],
 )
@@ -244,11 +245,10 @@ tool_harness_test(
             ".github/scripts/ci-package-parts.py",
             ".github/scripts/ci-package-results.py",
             ".github/scripts/ci-required.py",
-            ".github/scripts/ci-steps/select-affected-targets.sh",
             ".github/scripts/ci_build_and_test_test.py",
             ".github/scripts/testdata/bazel-cold-test-start.jsonl",
             ".github/workflows/ci.yaml",
-        ],
+        ] + glob([".github/scripts/ci-steps/*.sh"]),
         tags = ["block-network"],
         tools = [
             "git",
@@ -355,6 +355,7 @@ tool_harness_test(
     data = [
         ".github/scripts/ci-merge.py",
         ".github/scripts/ci-merge-checkout.sh",
+        ".github/scripts/inventory-priority.sh",
         ".github/workflows/ci.yaml",
         "REPO.bazel",
         "//bazel/sh:test-lib.sh",
@@ -479,6 +480,7 @@ tool_harness_test(
     data = [
         ".github/ci-tools.yaml",
         ".github/scripts/ci-tools.sh",
+        ".github/scripts/mirror_digest.py",
         ".github/scripts/publish-tool-mirrors.py",
         ".github/scripts/tool_mirrors_test.py",
         "MODULE.bazel",
