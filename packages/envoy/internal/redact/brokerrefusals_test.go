@@ -133,19 +133,23 @@ func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 	printed := func(description string) string {
 		return Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}, ErrorCode: "invalid_request", ErrorDescription: description}, "http://127.0.0.1:1").Error()
 	}
-	corpora := [][]string{brokerRefusalCorpus(t), olderBrokerRefusals(t)}
+	current, older := brokerRefusalCorpus(t), olderBrokerRefusals(t)
 	codePrefix := regexp.MustCompile(`^[A-Za-z_]{1,32}$`)
 	for i, template := range refusalTemplates {
 		form := templateForm(template.text)
-		var row, before, body string
-		for _, corpus := range corpora {
-			if row, before, body = corpusRow(corpus, template.text, form, codePrefix); row != "" {
-				break
-			}
+		corpus, other := current, older
+		if template.olderBroker {
+			corpus, other = older, current
 		}
+		row, before, body := corpusRow(corpus, template.text, form, codePrefix)
 		if row == "" {
-			t.Errorf("refusal template %d, %.80q, matches no row of the broker's generated refusal corpus or of an older broker's", i, template.text)
+			t.Errorf("refusal template %d, %.80q (older broker %t), matches no row of its broker's generated refusal corpus", i, template.text, template.olderBroker)
 			continue
+		}
+		if template.olderBroker {
+			if now, _, _ := corpusRow(other, template.text, form, codePrefix); now != "" {
+				t.Errorf("refusal template %d, %.80q, is marked as an older broker's and matches the current corpus", i, template.text)
+			}
 		}
 		if !template.general {
 			continue
