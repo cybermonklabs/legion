@@ -226,7 +226,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         shards = shards,
     )
 
-_PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky", "local", "visibility"]
+_PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky", "local", "visibility", "exec_properties"]
 _SHARED_ATTRS = ["env", "visibility"]
 
 def _test_service_env(name, tags, services, images, cacheable, env, env_inherit, inherited):

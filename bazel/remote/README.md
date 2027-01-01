@@ -67,8 +67,9 @@ Each capability's executor provides the following environment to tests that decl
 | `docker=1` | `requires-docker` | The test Docker's contract in `bazel/sh/defs.bzl`: the test can start its declared images and reach the daemon only through its declared route. The other routes stay closed. |
 | `userns=1` | `requires-userns` | Unprivileged user namespaces |
 | `network=1` | `requires-network` without `requires-docker` | Egress to the internet. Such a test stays `external`, so its result is never cached |
+| `memory=cpu16` | The six parts of `//packages/envoy/internal/dispatch/api/tests/search:search_test` | One test at a time, with 16 CPUs and 32 GiB of its own |
 
-Each pool must also let a test trace the processes it starts with `ptrace`, as strace does. Such a test needs no tag and no property.
+Each pool but the `memory=cpu16` one also lets a test trace the processes it starts with `ptrace`, as strace does; such a test needs no tag and no property. A test that asks for `memory=cpu16` must not trace; the search parts do not.
 
 A test that must run alone carries `exclusive-if-local` and `cpu:16`.
 On a developer's machine or in a CI leg, Bazel runs it alone, as it ran an `exclusive` test.
