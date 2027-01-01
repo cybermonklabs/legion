@@ -189,7 +189,7 @@ The mention retried over HTTP runs the outbox's own loop: it has the comparison 
 
 **The listener's drain.**
 `packages/envoy/cmd/listener/publish_order_delivery_model_test.go` replays a kept copy, the role's next holder and the drain of the role's lane on the listener and a real NATS server.
-The listener's tests import no package of Dispatch, so the test takes two copies that the outbox's own test recorded (`testdata/dispatch-kept-copies.json`) and stores them as the outbox does.
+The listener's tests import no package of Dispatch, so the test takes two copies that the outbox's own test recorded (`testdata/dispatch-kept-copies/TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote.json`) and stores them as the outbox does.
 The outbox's own sends to a role are in the replay of the delivery paths.
 
 **Two builds.**
