@@ -5255,6 +5255,20 @@ Nothing of that send was stored.
 So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
 An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
 
+At `DISPATCH_SESSION_DELIVERY=envoy`, `dispatchenvoy.Direct` stands where the listener's `Client` stands at `listener`, and no other code of Dispatch asks for the setting but the outbox's question about a private copy.
+`Direct` sends a message to a session in two steps: it asks the endpoint `sends_resolve`, which wakes the session or hands the message to its Legion daemon, and then stores the message itself.
+So a message that the endpoint handed off is not stored, and one whose ask may have acted is tried again under the same key.
+It stores the envelope that the listener's route would build, under the same publication id, so a message that is tried at each value is stored once (`envoybus.SessionSendMsgID`).
+A message that the endpoint refuses as a request goes once more with its payload left out, and the refusal of that copy ends it: the endpoint gives a message that is too large no code of its own.
+A send for a role stays the listener's route's, since that route alone keeps it, or hands it on where the holder has changed.
+
+The stream gives a session whatever lies on its subject, so an item of a private project is judged before it is stored.
+A direct message names its project to `sends_resolve`, which answers `outside_projects` for a session without it.
+The outbox's own copies to a claimant, an author and a follower need no wake, so the outbox asks about them alone, and only where the event's project is private when the batch reads it (`PrivateCopyRefusal`).
+It asks on a goroutine of its own for each copy, so a slow answer holds back that copy's chain and no other.
+A session that may not have the copy, or that Envoy does not know, stands in `refused_destinations`; an ask without an answer fails the copy, and the event is tried again.
+A private message to a session that Envoy does not know is the exception: it is queued on the stream, and the listener judges it when it hands it over.
+
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
 build left once their hour has ended (`postUndeliveredNotes`), through the issue message route's own
