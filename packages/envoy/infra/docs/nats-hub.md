@@ -3025,7 +3025,12 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-6`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+Login level 7 guarantees that only the listener grants and Dispatch's can publish on the controller subjects: the delivery service and its replies, the delivery permits and duplicates on the kept lane, the feed receipts, the marked expiries, and the answers to an edge's claim and to a feed's intake.
+An edge's grant may also publish its own claim and intake.
+Only the cutover operator's grant may publish a request for a projection install to a Dispatch worker.
+To raise the hub to level 7, deploy the `envoy-infra` release that holds its record and each auth service that offers level 7 before applying the new hub setting.
+
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-7`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
@@ -3106,7 +3111,8 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4, 5 or 6 to a level below 4 and for a step from any level to 0.
+On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4, 5, 6 or 7 to a level below 4, for a step from level 7 to 6 and for a step from any level to 0.
+The step from level 7 to 6 fails because the stream captures the kept lane's delivery permits and duplicates, whose denies level 6 does not promise.
 Never take one there.
 From level 6 to 5 it passes: level 5 lacks only the denies of fan-out's 24 readers.
 From level 6 or 5 to 4 it passes too: level 4 also lacks the denies of Dispatch's consumer `delivery-pull-requests`.

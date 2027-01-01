@@ -109,6 +109,107 @@ func TestRunWritesThePathOrStdout(t *testing.T) {
 	require.Empty(t, stdout.String())
 
 	require.Equal(t, 2, run([]string{path, path}, &stdout, &stderr))
-	require.Contains(t, stderr.String(), "usage: dispatch-grant [-listeners] [<path>]")
+	require.Contains(t, stderr.String(), "usage: dispatch-grant [-listeners | -staged] [<path>]")
 	require.Empty(t, stdout.String())
+
+	stderr.Reset()
+	require.Equal(t, 2, run([]string{"-listeners", "-staged"}, &stdout, &stderr))
+	require.Contains(t, stderr.String(), "usage: dispatch-grant [-listeners | -staged] [<path>]")
+	require.Empty(t, stdout.String())
+}
+
+func renderedDocument(t *testing.T, args ...string) grantDocument {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, run(args, &stdout, &stderr), stderr.String())
+	var document grantDocument
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &document), stdout.String())
+	return document
+}
+
+// TestTheStagedDocumentHoldsTheControllerEntriesAndTheReadsTheBrokerServesFirst reads
+// dispatch-grant-staged.json as run -staged writes it: the controller entries, the cutover operator's
+// requests and their answers, and the two reads of other services' consumers, the info of every
+// consumer on the notifications stream and the message read of the session consumers' bucket.
+// dispatch-grant.json holds none of them.
+func TestTheStagedDocumentHoldsTheControllerEntriesAndTheReadsTheBrokerServesFirst(t *testing.T) {
+	t.Parallel()
+	staged := renderedDocument(t, "-staged")
+	require.ElementsMatch(t, []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
+		"envoy.dispatch.controller-delivery.*",
+		"envoy.dispatch.controller-delivery-reply.*",
+		"envoy.dispatch.controller-projection-reply.*",
+		"envoy.dispatch.marked-expiry.v1",
+		"$JS.API.CONSUMER.INFO.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries",
+		"$JS.API.CONSUMER.MSG.NEXT.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries",
+		"$JS.ACK.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries.>",
+	}, staged.Publish.Allow)
+	require.ElementsMatch(t, []string{
+		"envoy.dispatch.controller-delivery.* dispatch-controller-delivery",
+		"envoy.dispatch.controller-delivery-reply.*",
+		"envoy.dispatch.controller-projection.*",
+	}, staged.Subscribe.Allow)
+	require.Equal(t, []string{}, staged.Publish.Deny)
+	require.Equal(t, []string{}, staged.Subscribe.Deny)
+
+	published := renderedDocument(t)
+	for _, entry := range staged.Publish.Allow {
+		require.NotContains(t, published.Publish.Allow, entry, "dispatch-grant.json allows the staged publish of %s", entry)
+	}
+	for _, entry := range staged.Subscribe.Allow {
+		require.NotContains(t, published.Subscribe.Allow, entry, "dispatch-grant.json allows the staged subscribe of %s", entry)
+	}
+}
+
+// TestTheAuthServiceGrantsADispatchEntryTheStagedDocument: the grant with which the auth service
+// answers a client of a dispatch entry holds every allow of dispatch-grant-staged.json.
+func TestTheAuthServiceGrantsADispatchEntryTheStagedDocument(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	services, err := config.ParseNATSServices("dispatch/dispatch/*=system:serviceaccount:example:dispatch", boot.Settings{})
+	require.NoError(t, err)
+	token := func(context.Context, string) (identity.Caller, error) {
+		return identity.Caller{Account: services[0].Account, IssuedAt: now, Expiry: now.Add(time.Hour)}, nil
+	}
+	decision, err := natscallout.Decide(t.Context(), natscallout.Deps{ServiceToken: token}, services,
+		natscallout.Request{User: natscred.ServiceUser, Password: "token", Received: now})
+	require.NoError(t, err, "%s", services[0].Text)
+
+	staged := renderedDocument(t, "-staged")
+	require.NotEmpty(t, staged.Publish.Allow)
+	for _, entry := range staged.Publish.Allow {
+		require.Contains(t, decision.Grant.Publish, entry, "the dispatch entry's grant lacks the staged publish of %s", entry)
+		require.NotContains(t, decision.Grant.PublishDeny, entry)
+	}
+	for _, entry := range staged.Subscribe.Allow {
+		require.Contains(t, decision.Grant.Subscribe, entry, "the dispatch entry's grant lacks the staged subscribe of %s", entry)
+		require.NotContains(t, decision.Grant.SubscribeDeny, entry)
+	}
+}
+
+// TestAStagedDocumentHoldsNoDenyAndAnEmptiedOneHoldsEmptyLists: dispatch-grant-staged.json writes
+// empty deny lists for any grant, and the staged grant that a release leaves once it moves each entry
+// into Dispatch renders as four empty lists.
+func TestAStagedDocumentHoldsNoDenyAndAnEmptiedOneHoldsEmptyLists(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name               string
+		grant              natsgrant.Permissions
+		publish, subscribe []string
+	}{
+		{"emptied", natsgrant.Permissions{}, []string{}, []string{}},
+		{"with denies", natsgrant.Permissions{Publish: []string{"a"}, Subscribe: []string{"b"}, PublishDeny: []string{"c"}, SubscribeDeny: []string{"d"}}, []string{"a"}, []string{"b"}},
+	} {
+		document, err := renderStaged(row.grant)
+		require.NoError(t, err, row.name)
+		var staged grantDocument
+		require.NoError(t, json.Unmarshal(document, &staged), row.name)
+		require.Equal(t, row.publish, staged.Publish.Allow, row.name)
+		require.Equal(t, row.subscribe, staged.Subscribe.Allow, row.name)
+		require.Equal(t, []string{}, staged.Publish.Deny, row.name)
+		require.Equal(t, []string{}, staged.Subscribe.Deny, row.name)
+	}
 }
