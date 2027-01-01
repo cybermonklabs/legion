@@ -653,7 +653,6 @@ func encodeDeviceLogin(login deviceLoginRecord) ([]byte, error) {
 	if login.accessToken != "" {
 		fields.AccessToken = login.accessToken
 		fields.AccessExpiresAt = deviceLoginDateText(login.accessExpiresAt)
-		fields.AccessLifeSeconds = login.accessLifeSeconds
 	}
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)
