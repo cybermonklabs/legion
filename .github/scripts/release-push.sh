@@ -109,9 +109,9 @@ declare -A skill_scripts=(
 declare -A skill_siblings=([executing-plans]='subagent-driven-development')
 
 check_built() {
-  local tar_file=$1 shown_tar names listing i member mode shown need role skill sibling script roles root
+  local tar_file=$1 shown_tar names listing i member mode size shown need role skill sibling script roles root
   local -a members modes
-  local -A regular=() executable=() role_agents=() linked_agents=()
+  local -A regular=() executable=() role_agents=()
   roles=$(IFS='|' && printf '%s' "${built_roles[*]}")
   root="legion/roles/($roles)"
   shown_tar=$(quote_all "$tar_file")
@@ -163,7 +163,10 @@ check_built() {
         executable[$member]=1
       fi
       [[ $member =~ ^legion/roles/([^/]+)/legion/agents/ ]] && role_agents[${BASH_REMATCH[1]}]=1
-      [[ $member =~ ^legion/roles/([^/]+)/agents/ ]] && linked_agents[${BASH_REMATCH[1]}]=1
+      if [[ $member =~ ^$root/agents/ ]]; then
+        read -r _ _ size _ <<<"${modes[i]}"
+        [ "$size" != 0 ] || fail_error "$shown is empty"
+      fi
       regular[$member]=1
     fi
   done
@@ -185,9 +188,12 @@ check_built() {
     if [ -z "${role_agents[$role]:-}" ]; then
       fail_error "$shown_tar holds no file under legion/roles/$role/legion/agents/, which every build of the plugin fills"
     fi
-    if [ -z "${linked_agents[$role]:-}" ]; then
-      fail_error "$shown_tar holds no file under legion/roles/$role/agents/, which every build of the plugin fills"
-    fi
+    for member in "${!regular[@]}"; do
+      [[ $member == "legion/roles/$role/legion/agents/"*.md ]] || continue
+      need="legion/roles/$role/agents/${member##*/}"
+      [ -n "${regular[$need]:-}" ] ||
+        fail_error "$shown_tar holds no $need, the copy of $member for a program that loads no plugin"
+    done
     # The scripts a skill of the row runs by their path: executable wherever that skill is, and
     # beside each sibling skill whose scripts it runs.
     for skill in "${!skill_scripts[@]}"; do

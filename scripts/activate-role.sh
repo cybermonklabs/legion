@@ -74,6 +74,7 @@ if [ "$host" = "claude" ]; then
     [ -f "$entry" ] || continue
     staged_agents+=("$(basename "$entry")")
   done
+  [ "${#staged_agents[@]}" -gt 0 ] || refuse "no task agents found in $agents_dir; was the image built with them for role=$role?"
 fi
 
 # resolved_link prints the path that a symlink names, whether or not something is there.
@@ -86,11 +87,16 @@ resolved_link() {
   esac
 }
 
-# check_links refuses before any change where a name is taken by something that is no link of ours.
+# check_links refuses before any change where the directory or a name in it is taken by something that is not ours.
 check_links() {
   local into=$1 name dest resolved
   shift
-  [ -d "$into" ] || return 0
+  if [ ! -d "$into" ]; then
+    if [ -e "$into" ] || [ -L "$into" ]; then
+      refuse "conflict: $into exists and is not a directory; remove it first"
+    fi
+    return 0
+  fi
   for name in "$@"; do
     dest="$into/$name"
     if [ -L "$dest" ]; then

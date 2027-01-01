@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { exists, lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { exists, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { ROLE_SKILL_ROWS, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
-import { buildLegionPlugin, claudeAgent, shippedSkills } from "../scripts/build"
+import { buildLegionPlugin, claudeAgent, shippedSkills, writeRoleAgents } from "../scripts/build"
 
 let scratch = resolve(import.meta.dir, "..", "legion")
 let builtHere = false
@@ -109,6 +109,28 @@ test("a role's agents for its configuration directory name no plugin of the role
         ),
       )
     }
+  }
+})
+
+test("an agent beside the plugins names the role's own skills without a prefix", async () => {
+  const role = await mkdtemp(join(tmpdir(), "claude-envoy-role-agents-"))
+  try {
+    await mkdir(join(role, "legion"))
+    const source =
+      "---\nname: worker\nautoloadSkills: [legion-retro, systematic-debugging, deep-review]\n---\nThe body.\n"
+    await writeRoleAgents(new Map([["worker.md", source]]), role, {
+      legion: ["legion-retro"],
+      superpowers: ["systematic-debugging"],
+      "compound-engineering": [],
+    })
+    expect(await readFile(join(role, "agents", "worker.md"), "utf8")).toBe(
+      "---\nname: worker\nskills: [legion-retro, systematic-debugging, claude-envoy:deep-review]\n---\nThe body.\n",
+    )
+    expect(await readFile(join(role, "legion", "agents", "worker.md"), "utf8")).toContain(
+      "skills: [legion:legion-retro, ",
+    )
+  } finally {
+    await rm(role, { recursive: true, force: true })
   }
 })
 

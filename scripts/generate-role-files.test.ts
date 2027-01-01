@@ -1402,7 +1402,15 @@ describe("launch-time activation", () => {
         }
       })
     );
+    stageTaskAgents(stagedRoot, role);
     return { stagedRoot };
+  }
+
+  // stageTaskAgents does what the image's build does for Claude Code, which has the agents of every role.
+  function stageTaskAgents(stagedRoot: string, role: string) {
+    const staged = join(stagedRoot, role, "claude", "agents");
+    mkdirSync(staged, { recursive: true });
+    writeFileSync(join(staged, "fresh-reader.md"), "---\nname: fresh-reader\n---\n");
   }
 
   async function stageOneRole(
@@ -1462,6 +1470,7 @@ describe("launch-time activation", () => {
       const stderr = await new Response(proc.stderr).text();
       throw new Error(`stageOneRole failed for ${role}/${host}: ${stderr}`);
     }
+    if (host === "claude") stageTaskAgents(stagedRoot, role);
     return { stagedRoot };
   }
 
@@ -1691,8 +1700,6 @@ describe("launch-time activation", () => {
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageOneRole(base, "tester", "claude");
     const staged = join(stagedRoot, "tester", "claude", "agents");
-    mkdirSync(staged, { recursive: true });
-    writeFileSync(join(staged, "fresh-reader.md"), "---\nname: fresh-reader\n---\n");
 
     const config = join(base, "config");
     const agents = join(config, "agents");
@@ -1724,6 +1731,32 @@ describe("launch-time activation", () => {
     );
     expect(readFileSync(join(agents, "fresh-reader.md"), "utf8")).toBe("the user's own reader");
     expect(existsSync(join(config, "skills"))).toBe(false);
+  });
+
+  test("nothing changes where a role's task agents cannot be linked", async () => {
+    const base = join(work, "act-agents-refused");
+    mkdirSync(base, { recursive: true });
+    const { stagedRoot } = await stageOneRole(base, "tester", "claude");
+    const config = join(base, "config");
+    const agents = join(config, "agents");
+    mkdirSync(config);
+    const args = ["--role", "tester", "--host", "claude", "--staged-root", stagedRoot];
+    args.push("--target", join(config, "skills"));
+
+    writeFileSync(agents, "a file of the user's");
+    let refused = activate(args);
+    expect(await refused.exited).not.toBe(0);
+    expect(await new Response(refused.stderr).text()).toContain(
+      `conflict: ${agents} exists and is not a directory`
+    );
+    expect(readdirSync(config)).toEqual(["agents"]);
+
+    rmSync(agents);
+    rmSync(join(stagedRoot, "tester", "claude", "agents", "fresh-reader.md"));
+    refused = activate(args);
+    expect(await refused.exited).not.toBe(0);
+    expect(await new Response(refused.stderr).text()).toContain("no task agents found in");
+    expect(readdirSync(config)).toEqual([]);
   });
 
   test("the model may load the skill that a role's text tells it to load", async () => {

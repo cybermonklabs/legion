@@ -19,6 +19,7 @@ import {
   modelInvoked,
   ROLE_SKILL_ROWS,
   type RoleSkillRow,
+  type RoleSkills,
   roleSkills,
   SKILL_SOURCES,
   type SkillSource,
@@ -280,6 +281,23 @@ async function writeAgents(
   }
 }
 
+// writeRoleAgents writes a role's agents into its Legion plugin, and once more beside its plugins for a
+// Claude Code that loads none of them: activate-role links those and the role's skills into its
+// configuration directory, where neither has a plugin's prefix.
+export async function writeRoleAgents(
+  agents: ReadonlyMap<string, string>,
+  roleDirectory: string,
+  skills: RoleSkills,
+): Promise<void> {
+  await writeAgents(agents, join(roleDirectory, "legion", "agents"), new Set(skills.legion))
+  await writeAgents(
+    agents,
+    join(roleDirectory, "agents"),
+    new Set(SKILL_SOURCES.flatMap((source) => skills[source])),
+    (name) => name,
+  )
+}
+
 async function writeLegionHooks(root: string): Promise<void> {
   await mkdir(join(root, "hooks"))
   await writeFile(
@@ -341,18 +359,9 @@ export async function buildLegionPlugin(outdir: string): Promise<void> {
       description: `Legion's skills, task agents and phase reminder for the ${row} on Claude Code, generated from the repository's skills/ and packages/pi-legion/agents by packages/claude-envoy/scripts/build.ts.`,
     })
     await copyRowSkills(row, "legion", skills.legion, join(root, "skills"))
-    const staged = new Set(skills.legion)
     rebuiltAgents ??= await shippedAgents()
-    await writeAgents(rebuiltAgents, join(root, "agents"), staged)
+    await writeRoleAgents(rebuiltAgents, join(outdir, "roles", row), skills)
     await writeLegionHooks(root)
-    // The same agents for a Claude Code that loads no plugin of its role: activate-role links them and
-    // the role's skills into its configuration directory, where neither has a plugin's prefix.
-    await writeAgents(
-      rebuiltAgents,
-      join(outdir, "roles", row, "agents"),
-      new Set(SKILL_SOURCES.flatMap((source) => skills[source])),
-      (name) => name,
-    )
   }
 }
 
