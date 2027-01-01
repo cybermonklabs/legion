@@ -83,7 +83,7 @@ function FrameBars(): ReactNode {
           <div className="mx-auto max-w-250">
             {ROWS.map(([title, words], row) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: the frame's rows never change
-              <div className="flex flex-col gap-2 pb-4 pl-7" key={row}>
+              <div className="flex flex-col gap-2 pb-4 pl-6" key={row}>
                 <Skeleton className={title} />
                 <Skeleton className={words} />
               </div>
