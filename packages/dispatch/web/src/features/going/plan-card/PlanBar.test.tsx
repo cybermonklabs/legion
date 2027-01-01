@@ -1771,3 +1771,17 @@ test("a request cut at four lines opens in full with a tap on its words, and clo
     bar.restore();
   }
 });
+
+test("Esc while the run works and the box holds words not sent closes the bar, and the run goes on", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await bar.user.paste("and who owns it?");
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state"), "no stop").toEqual([]);
+    expect(bar.onClose, "the bar closes").toHaveBeenCalled();
+  } finally {
+    bar.restore();
+  }
+});

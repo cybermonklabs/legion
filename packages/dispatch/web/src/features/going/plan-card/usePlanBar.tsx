@@ -1607,7 +1607,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         target.focus();
       }
     }
-    return true;
+    return event.key !== "Escape";
   };
 
   if (shown === undefined) {

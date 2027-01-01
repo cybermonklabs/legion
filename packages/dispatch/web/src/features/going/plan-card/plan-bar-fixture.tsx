@@ -523,7 +523,7 @@ export interface Shell extends StandIn {
 function ShellPage(): ReactNode {
   const location = useLocation();
   return (
-    <main data-testid="page" id="main-content">
+    <main data-testid="page" id="main-content" tabIndex={-1}>
       <h1>{location.pathname}</h1>
       <input aria-label="A field on the page" />
     </main>
