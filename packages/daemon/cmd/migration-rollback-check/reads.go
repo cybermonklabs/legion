@@ -105,8 +105,11 @@ func previousReads(found []daemonString, targets []columnChange) (map[column]str
 // its tests (daemonStrings), gives relations and types in public at run time: each that a statement of
 // one of them creates, or renames or moves a relation or type to, with no schema or in public
 // (publicNames), such as the indexes of claims that store.BuildClaimIndexes builds, which no migration
-// creates. A DROP in the source takes no name away, since the daemon runs such a statement only in some
-// cases, and the check cannot read a string that the daemon puts together at run time.
+// creates. Each string keeps its names and indexes from one statement to the next, so a later statement
+// sees what an earlier one made, and the names it has after each statement join the result, so a DROP
+// in the source takes no name away, since the daemon runs such a statement only in some cases and can
+// stop between two statements. The check cannot read a string that the daemon puts together at run
+// time.
 func runtimeNames(found []daemonString) map[string]bool {
 	names := map[string]bool{}
 	for _, s := range found {
@@ -117,9 +120,9 @@ func runtimeNames(found []daemonString) map[string]bool {
 		if err != nil {
 			continue
 		}
+		given, indexes := map[string]bool{}, map[[2]string]string{}
 		for _, statement := range parsed.GetStmts() {
-			given := map[string]bool{}
-			publicNames(statement.GetStmt(), given, map[[2]string]string{})
+			publicNames(statement.GetStmt(), given, indexes)
 			maps.Copy(names, given)
 		}
 	}
