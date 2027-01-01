@@ -92,6 +92,10 @@ func TestAnAnswerBeingWrittenEndsSoonAfterItsPersonMayNotHaveIt(t *testing.T) {
 		{"the person loses a project it read", "stopped " + core.GoingGrantSourceLostForTest, func(t *testing.T, w testserver.CommandWitness) {
 			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 		}},
+		{"the person's sign-in passes its expiry", "stopped " + core.GoingGrantSignInExpiredForTest, func(t *testing.T, w testserver.CommandWitness) {
+			endNow(t, w, "the run's sign-in passes its expiry", `update going_run_grants set expires_at = clock_timestamp()
+				where login = $1 and kind = $2`, apitest.CommandWitnessBob, core.GoingGrantSignIn)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
