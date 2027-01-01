@@ -17,7 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -261,19 +262,19 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	if page.Code != http.StatusOK {
 		t.Fatalf("read the author's person page as the second person: status=%d body=%s", page.Code, page.Body.String())
 	}
-	seen := apitest.DecodeBody[core.PersonNodesForTest](t, page)
+	seen := apitest.DecodeBody[graph.PersonNodesForTest](t, page)
 	if testserver.PersonNodeOn(seen, held.PrivateComment) {
 		t.Errorf("the person page answers the private comment to the second person: %+v", seen.Rows)
 	}
 	if !testserver.PersonNodeOn(seen, held.PublicComment) {
 		t.Errorf("the person page answers the second person %+v, and not the author's public comment, so the read proves nothing", seen.Rows)
 	}
-	if never := apitest.DecodeBody[core.PersonNodesForTest](t, apitest.DispatchRequest(t, absent.Handler, http.MethodGet, pageTarget, nil, "bob")); seen.Total != never.Total {
+	if never := apitest.DecodeBody[graph.PersonNodesForTest](t, apitest.DispatchRequest(t, absent.Handler, http.MethodGet, pageTarget, nil, "bob")); seen.Total != never.Total {
 		t.Errorf("the second person's person page counts %d, and %d where the private nodes were never written", seen.Total, never.Total)
 	}
 	if own := apitest.DispatchRequest(t, held.Handler, http.MethodGet, pageTarget, nil, "alice"); own.Code != http.StatusOK {
 		t.Fatalf("read the author's own person page: status=%d body=%s", own.Code, own.Body.String())
-	} else if mine := apitest.DecodeBody[core.PersonNodesForTest](t, own); !testserver.PersonNodeOn(mine, held.PrivateComment) || !testserver.PersonNodeOn(mine, held.PublicComment) {
+	} else if mine := apitest.DecodeBody[graph.PersonNodesForTest](t, own); !testserver.PersonNodeOn(mine, held.PrivateComment) || !testserver.PersonNodeOn(mine, held.PublicComment) {
 		t.Errorf("the author's own person page is %+v, want both her comments", mine.Rows)
 	}
 

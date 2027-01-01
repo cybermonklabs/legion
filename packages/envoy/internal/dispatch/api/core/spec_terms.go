@@ -26,8 +26,8 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 	if approved, read := j.approved[root]; read {
 		return approved, nil
 	}
-	if j.lock != nil {
-		if err := lockSpecTerms(ctx, j.lock, root); err != nil {
+	if j.terms.held {
+		if err := lockSpecTerms(ctx, j.terms.tx, root); err != nil {
 			return approvedSpec{}, err
 		}
 	}
@@ -474,7 +474,7 @@ func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[st
 	return requestTerm{}, false
 }
 
-func (f SpecForm) lockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {
+func (f SpecForm) LockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {
 	if len(f.Roots) == 0 {
 		return nil
 	}

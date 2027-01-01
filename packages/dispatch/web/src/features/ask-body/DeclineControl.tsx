@@ -15,10 +15,9 @@ import {
 } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
-  focusBorder,
+  overPageBoxLimit,
   pageFailedText,
   pageHairBorder,
   pagePaperBg,
@@ -45,11 +44,17 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
+import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
 import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  endedWithoutVerdict,
+  stoppedWriteNote,
+  type WriteFailure,
+  writeFailure,
+} from "../writes/keyed-write";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
-import { declineSubject, useDeclineOut, useHeldDecline } from "./decline-write";
+import { declineSubject, type HeldDecline, useDeclineOut, useHeldDecline } from "./decline-write";
 
 const TONES = {
   main: {
@@ -58,7 +63,6 @@ const TONES = {
     dialog: card,
     explained: textMutedOnSurface,
     failed: dangerText,
-    field: undefined,
     heading: textSecondaryOnSurface,
     label: undefined,
   },
@@ -68,7 +72,6 @@ const TONES = {
     dialog: `${pageHairBorder} ${pagePaperBg}`,
     explained: pageMutedText,
     failed: pageFailedText,
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
     heading: pageInkText,
     label: `block text-sm font-medium ${pageMutedText}`,
   },
@@ -81,12 +84,21 @@ const PAGE_ACTS = {
 
 const NOTE_TOO_LONG = `The note is too long. It can hold at most ${DISPATCH_EVENT_BODY_MAX.toLocaleString("en-US")} characters.`;
 
-export function declineRefusal(error: Error): string {
-  return error instanceof SendStoppedError
-    ? stoppedWriteNote(ASK_DECLINE_WORDS.stopped.what, ASK_DECLINE_WORDS.stopped.done, {
-        anew: ASK_DECLINE_WORDS.again,
-      })
-    : apiErrorMessage(error, ASK_DECLINE_WORDS.failed);
+export function declineFailure(refusal: Error, noteChanged = false): WriteFailure {
+  const { done, what } = ASK_DECLINE_WORDS.stopped;
+  if (noteChanged && endedWithoutVerdict(refusal)) {
+    return {
+      message: stoppedWriteNote(what, done, { anew: ASK_DECLINE_WORDS.again, stopped: refusal }),
+      retryable: false,
+    };
+  }
+  const { message, retryable } = writeFailure(
+    { error: refusal, method: "POST" },
+    what,
+    done,
+    apiErrorMessage(refusal, ASK_DECLINE_WORDS.failed)
+  );
+  return { message, retryable: retryable && !noteChanged };
 }
 
 function DeclineAct({
@@ -137,21 +149,23 @@ function DeclineAct({
 }
 
 function DeclineDialog({
-  error,
   initialNote,
   issueKey,
   marks,
   onClose,
+  onRetry,
   onSubmit,
   palette,
   project,
+  refused,
   saving,
 }: {
-  error: Error | null;
+  refused: Pick<HeldDecline, "note" | "refusal"> | undefined;
   initialNote: string;
   issueKey?: string;
   marks: TextMarks | undefined;
   onClose: () => void;
+  onRetry: () => void;
   onSubmit: (note: string) => void;
   palette: AskPalette;
   project?: string;
@@ -174,6 +188,10 @@ function DeclineDialog({
   const send = () => {
     if (!held && left >= 0) onSubmit(note.trim());
   };
+  const failure =
+    refused === undefined
+      ? undefined
+      : declineFailure(refused.refusal, note.trim() !== refused.note);
 
   return (
     <>
@@ -182,7 +200,7 @@ function DeclineDialog({
         <div
           aria-label={ASK_DECLINE_WORDS.decline}
           aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${tones.dialog}`}
+          className={`pointer-events-auto relative flex max-h-full w-full max-w-sm flex-col gap-3 rounded-lg border p-4 shadow-xl short:-top-16 short:max-h-[calc(100%+4rem)] ${tones.dialog}`}
           ref={dialog.containerRef}
           role="dialog"
           {...marks?.authorText}
@@ -190,36 +208,40 @@ function DeclineDialog({
           <h2 className={`text-sm font-semibold ${tones.heading}`} {...marks?.pageChrome}>
             {ASK_DECLINE_WORDS.decline}
           </h2>
-          <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
-            {ASK_DECLINE_WORDS.explained}
-          </p>
-          <MentionField
-            body={note}
-            className="text-sm"
-            describedBy={[countId]}
-            fieldClassName={tones.field}
-            fieldRef={(handle) => {
-              textareaRef.current = handle?.textarea() ?? null;
-            }}
-            held={held}
-            issueKey={issueKey}
-            label={ASK_DECLINE_WORDS.note}
-            labelClassName={tones.label}
-            maxLength={DISPATCH_EVENT_BODY_MAX}
-            onChange={(change) => setNote(change.body)}
-            onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
-            project={project}
-            writing={dispatchWritingBox("ask-decline-note", "ask-decline")}
-          />
-          <p className={`text-xs ${tones.count}`} id={countId} {...marks?.pageChrome}>
-            {authored(marks, left)}{" "}
-            {left === 1 ? ASK_DECLINE_WORDS.character : ASK_DECLINE_WORDS.characters}
-            {` ${ASK_DECLINE_WORDS.left}`}
-          </p>
-          {error === null ? null : (
-            <p className={`text-sm ${tones.failed}`} role="alert">
-              {declineRefusal(error)}
+          <div className="-m-1 min-h-0 scroll-p-1 space-y-3 overflow-y-auto p-1">
+            <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
+              {ASK_DECLINE_WORDS.explained}
             </p>
+            <MentionField
+              body={note}
+              className={overPageBoxLimit}
+              describedBy={[countId]}
+              fieldRef={(handle) => {
+                textareaRef.current = handle?.textarea() ?? null;
+              }}
+              held={held}
+              issueKey={issueKey}
+              label={ASK_DECLINE_WORDS.note}
+              labelClassName={tones.label}
+              maxLength={DISPATCH_EVENT_BODY_MAX}
+              onChange={(change) => setNote(change.body)}
+              onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
+              project={project}
+              writing={dispatchWritingBox("ask-decline-note", "ask-decline")}
+            />
+            <p className={`text-xs ${tones.count}`} id={countId} {...marks?.pageChrome}>
+              {authored(marks, left)}{" "}
+              {left === 1 ? ASK_DECLINE_WORDS.character : ASK_DECLINE_WORDS.characters}
+              {` ${ASK_DECLINE_WORDS.left}`}
+            </p>
+          </div>
+          {failure === undefined ? null : (
+            <QueryError
+              message={failure.message}
+              onRetry={failure.retryable ? onRetry : undefined}
+              retrying={saving}
+              tone={tones.failed}
+            />
           )}
           <div className="flex items-center justify-end gap-2">
             <DeclineAct
@@ -269,25 +291,28 @@ export function DeclineControl({
   palette?: AskPalette;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const submitGuard = useSubmitGuard();
+  const submitGuard = useAskSubmitGuard(ask.id);
   const setOpen = onOpenChange;
+  const landed = (declined: Ask | null, declinedAsk: Ask) => {
+    setOpen(false);
+    if (declined !== null) {
+      replaceQueryData<AskRead>(queryClient, ["ask-thread", declinedAsk.id], (current) =>
+        current === undefined ? undefined : { ...current, ask: declined }
+      );
+    }
+    void queryClient.invalidateQueries({ queryKey: ["ask-thread", declinedAsk.id] });
+    void invalidateOwnerReads(queryClient, declinedAsk);
+    onDeclined?.(declinedAsk.id);
+  };
   const options: OutstandingAnswerWriteOptions<Ask, DeclinePress> = {
+    drawnFor: declineSubject(ask.id),
     label: (press) => `Decline of “${press.questionWords}”`,
     keepsRefusal: true,
+    onKeptSuccess: (declined) => landed(declined, ask),
     request: (press) => declineAskRequest(press.ask.id, press.input),
     subject: (press) => declineSubject(press.ask.id),
     onSettled: () => submitGuard.release(),
-    onSuccess: (declined, press) => {
-      setOpen(false);
-      if (declined !== null) {
-        replaceQueryData<AskRead>(queryClient, ["ask-thread", press.ask.id], (current) =>
-          current === undefined ? undefined : { ...current, ask: declined }
-        );
-      }
-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-      void invalidateOwnerReads(queryClient, press.ask);
-      onDeclined?.(press.ask.id);
-    },
+    onSuccess: (declined, press) => landed(declined, press.ask),
   };
   const inbox = useInboxAnswerWrite(useContext(AskDeclineWritesContext), ask.id, options);
   const drawn = { ask, marks, open, palette, setOpen, submitGuard };
@@ -304,7 +329,7 @@ interface DeclineDrawn {
   readonly open: boolean;
   readonly palette: AskPalette;
   readonly setOpen: (open: boolean) => void;
-  readonly submitGuard: SubmitGuard;
+  readonly submitGuard: AskSubmitGuard;
 }
 
 function OwnDeclineControl({
@@ -326,18 +351,34 @@ function DeclineView({
   const question = useQuestionLabel(ask);
   const held = useHeldDecline(ask.id);
   const out = useDeclineOut(ask.id);
+  const [retried, setRetried] = useState<HeldDecline | undefined>(undefined);
+  if (retried !== undefined && held !== undefined && held.refusal !== retried.refusal) {
+    setRetried(undefined);
+  }
+  const saving = write.isPending || out !== undefined;
+  const refused = held ?? (saving ? retried : undefined);
+  const failure = refused === undefined ? undefined : declineFailure(refused.refusal);
+  const retry = () => {
+    if (held === undefined) return;
+    setRetried(held);
+    if (write.error === null) held.retry();
+    else submitGuard.retryLast("decline", write);
+  };
   return (
     <>
       {question.reads}
       {}
-      {open || held === undefined ? null : (
+      {open || failure === undefined ? null : (
         <div className="mt-2" {...marks?.authorText}>
-          <QueryError message={declineRefusal(held.refusal)} />
+          <QueryError
+            message={failure.message}
+            onRetry={failure.retryable ? retry : undefined}
+            retrying={saving}
+          />
         </div>
       )}
       {open ? (
         <DeclineDialog
-          error={held?.refusal ?? null}
           initialNote={held?.note ?? out?.note ?? ""}
           issueKey={ask.issue_key ?? undefined}
           marks={marks}
@@ -345,9 +386,12 @@ function DeclineView({
             held?.discard();
             write.reset();
             setOpen(false);
+            submitGuard.cancelled();
           }}
+          onRetry={retry}
           onSubmit={(note) =>
-            submitGuard.guard(() => {
+            submitGuard.guard("decline", () => {
+              setRetried(undefined);
               held?.supersede();
               write.mutate({
                 ask,
@@ -358,7 +402,8 @@ function DeclineView({
           }
           palette={palette}
           project={ask.anchor_artifact?.project}
-          saving={write.isPending || out !== undefined}
+          refused={refused}
+          saving={saving}
         />
       ) : null}
     </>

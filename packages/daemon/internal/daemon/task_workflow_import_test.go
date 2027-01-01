@@ -72,6 +72,88 @@ func TestTaskWorkflowImportCarriesCompletionWithoutAnEarlierRun(t *testing.T) {
 	}
 }
 
+func TestTaskWorkflowImportCarriesAnEarlierMergeOnceAndItsDeliveryAsDone(t *testing.T) {
+	t.Parallel()
+	const (
+		issue = "LEGION-209"
+		run   = "5b0f2c4e-8f53-4c39-9a51-2d1c0f6f7d11"
+	)
+	stage := store.TaskWorkflowImportStage{
+		ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 1,
+		Tasks: json.RawMessage(`[{"id":"a","role":"implementer","generation":1,"legacy_task":"a","legacy_place":1}]`),
+	}
+	for _, tc := range []struct {
+		name, task, state, result string
+		delivered                 bool
+	}{
+		{name: "a merge whose merger has not reported", task: "running", state: "open"},
+		{name: "a merge the merger delivered", task: "done", state: "closed", result: "passed", delivered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var source legacyTaskWorkflow
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+				"tasks":[{"task":"a","generation":1,"state":%q}],
+				"runs":[{"task":"a","kind":"merge","place":0,"starts":1,"generation":1,"run":%q,"role":"merger",
+					"pr_repo":"acme/widgets","pr_number":44,"record":{"id":%q,"result":%q,"session":"ses-merger"}}]
+			}`, tc.task, tc.state, run, tc.result)), &source); err != nil {
+				t.Fatal(err)
+			}
+			imported, err := convertTaskWorkflow(issue, stage, stage.ID, source, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := convertTaskWorkflow(issue, stage, stage.ID, source, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, err := json.Marshal(imported)
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := json.Marshal(again)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(first, second) {
+				t.Fatalf("a second conversion of the same stage changed the import:\n%s\n%s", first, second)
+			}
+			var mergers []dispatch.TaskImportPlanTask
+			if imported.Plan != nil {
+				for _, task := range imported.Plan.Tasks {
+					if task.Role == "merger" {
+						mergers = append(mergers, task)
+					}
+				}
+			}
+			if len(mergers) != 1 || !strings.HasPrefix(mergers[0].ID, "converted-") {
+				t.Fatalf("the earlier merge became the merger tasks %+v, want one converted merger task", mergers)
+			}
+			merger := mergers[0]
+			var onMerger []dispatch.TaskImportAttempt
+			for _, attempt := range imported.Attempts {
+				if attempt.Task == merger.ID {
+					onMerger = append(onMerger, attempt)
+				}
+			}
+			if len(onMerger) != 1 || onMerger[0].ID != run || !onMerger[0].Current {
+				t.Fatalf("the merger task %s holds the attempts %+v, want the earlier run %s alone as its current attempt", merger.ID, onMerger, run)
+			}
+			attempt := onMerger[0]
+			if !tc.delivered {
+				if attempt.Report != nil || attempt.Decision != "" || merger.Repository != "acme/widgets" || merger.PullRequest != 44 {
+					t.Fatalf("the pending merge converted to task %+v with attempt %+v, want it still owed on acme/widgets#44 with no result", merger, attempt)
+				}
+				return
+			}
+			if attempt.Report == nil || attempt.Decision != "pass" || attempt.Report.PullRequest == nil ||
+				attempt.Report.PullRequest.Repository != "acme/widgets" || attempt.Report.PullRequest.Number != 44 {
+				t.Fatalf("the delivered merge converted to attempt %+v, want its passed delivery of acme/widgets#44 carried as the result", attempt)
+			}
+		})
+	}
+}
+
 func TestTaskWorkflowImportKeepsEarlierWorkAsHistory(t *testing.T) {
 	t.Parallel()
 	const (
@@ -425,6 +507,78 @@ func TestTaskWorkflowImportDistinguishesServedAndQueuedEarlierRuns(t *testing.T)
 	source.Claims[0].ServedEntry = 0
 	if _, err := convertTaskWorkflow(issue, stage, team, source, nil); !errors.Is(err, store.ErrRetainedTaskInput) {
 		t.Fatalf("an earlier live run without saved authority must fail closed: %v", err)
+	}
+}
+
+// INFRA-3570 R20: one in-place upgrade preserves the wait deadlines of live sessions. The import of a wait that the
+// serving session declared and that has not ended keeps its deadline, its session and what it waits on under the run's
+// original attempt. INFRA-3570 R54: a wait that already ended cannot wake work, and R20 does not let migration readmit
+// it, so the import carries none. A run whose start is only queued has no serving session, so the import does not
+// carry even its open wait.
+func TestTaskWorkflowImportKeepsTheDeadlineOfTheServingSessionsWait(t *testing.T) {
+	t.Parallel()
+	const (
+		issue  = "LEGION-209"
+		team   = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+		live   = "1816ef6e-6fec-404e-a875-0676e003dfb2"
+		worker = "legion-legion-legion-209-implementer"
+		waitID = "waiting-for-builder"
+	)
+	stage := store.TaskWorkflowImportStage{ID: team, Generation: 2, Tasks: json.RawMessage(`[
+		{"id":"work","block_id":"work-id","role":"implementer","generation":2,"legacy_task":"work","legacy_place":1}
+	]`)}
+	var source legacyTaskWorkflow
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+		"tasks":[{"task":"work","generation":1,"block_id":"work-id","state":"running"}],
+		"claims":[{"token":%q,"role":"implementer","session":"original-session","generation":3,"serving_generation":1,"served_entry":7}],
+		"runs":[{"task":"work","block_id":"work-id","kind":"step","place":1,"starts":1,"generation":1,
+			"entry":7,"claim":%q,"role":"implementer","run":"open","record":{"id":%q},
+			"declared_wait":{"id":%q,"waitingOn":"the builder","wakeAt":"2026-12-31T09:30:00Z",
+				"declaredAt":"2026-12-30T09:30:00Z","session":"original-session","takenEntry":7}}]
+	}`, worker, worker, live, waitID)), &source); err != nil {
+		t.Fatal(err)
+	}
+	input, err := convertTaskWorkflow(issue, stage, team, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serving := findImportAttempt(input.Attempts, live); serving == nil || !serving.Current {
+		t.Fatalf("the serving session lost its original attempt: %+v", input.Attempts)
+	}
+	wakeAt := time.Date(2026, time.December, 31, 9, 30, 0, 0, time.UTC)
+	if len(input.Waits) != 1 || input.Waits[0].ID != waitID || input.Waits[0].Attempt != live ||
+		input.Waits[0].Session != "original-session" || input.Waits[0].WaitingOn != "the builder" || !input.Waits[0].WakeAt.Equal(wakeAt) {
+		t.Fatalf("the import's waits = %+v, want the open wait %s of attempt %s, session original-session, on the builder, waking at %s",
+			input.Waits, waitID, live, wakeAt.Format(time.RFC3339))
+	}
+
+	ended := time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC)
+	source.Runs[0].Wait.EndedAt = &ended
+	input, err = convertTaskWorkflow(issue, stage, team, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serving := findImportAttempt(input.Attempts, live); serving == nil || !serving.Current {
+		t.Fatalf("the serving session lost its original attempt when its wait had ended: %+v", input.Attempts)
+	}
+	if len(input.Waits) != 0 {
+		t.Fatalf("the import carried the waits %+v of a wait that ended at %s, want none", input.Waits, ended.Format(time.RFC3339))
+	}
+
+	source.Runs[0].Wait.EndedAt = nil
+	source.Claims[0].ServingGeneration, source.Claims[0].ServedEntry = 0, 0
+	queuedAt := time.Date(2026, time.December, 30, 10, 0, 0, 0, time.UTC)
+	source.Deliveries = []store.LegacyTaskDelivery{{Claim: worker, ID: "work-message", Generation: 1, Entry: 7, Role: "implementer",
+		PlanTask: "work", QueuedAt: &queuedAt}}
+	input, err = convertTaskWorkflow(issue, stage, team, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued := findImportAttempt(input.Attempts, live); queued == nil || !queued.Current || len(queued.Launches) != 0 {
+		t.Fatalf("the run whose start is only queued lost its original attempt or gained a launch: %+v", input.Attempts)
+	}
+	if len(input.Waits) != 0 {
+		t.Fatalf("the import carried the waits %+v of a run whose start is only queued, want none", input.Waits)
 	}
 }
 

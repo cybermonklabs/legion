@@ -1,0 +1,16 @@
+# nats-store-identity-from-an-unsettled-leader: the step sends back the older configuration of a member that has just become the leader.
+# package: ./internal/topology/
+# must fail: TestAStoresIdentity/IsNoneThatAnOlderConfigurationHolds/a_leader_of_59_seconds_holds_none
+# must fail: TestAStoresIdentity/IsNoneThatAnOlderConfigurationHolds/a_leader_of_59_seconds_holds_the_one_before_the_recovery
+# must fail: TestAStoresIdentity/IsNoneThatAnOlderConfigurationHolds/a_leader_of_59_seconds_answers_after_the_refused_create
+--- a/packages/envoy/internal/topology/apply.go
++++ b/packages/envoy/internal/topology/apply.go
+@@ -164,7 +164,7 @@
+ 		return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), err)
+ 	}
+ 	if len(changes) > 0 {
+-		if store.CarriesStreamID() && !held.fromSettledLeader() {
++		if false {
+ 			return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), errUnsettledLeader)
+ 		}
+ 		body, err := json.Marshal(update.held)

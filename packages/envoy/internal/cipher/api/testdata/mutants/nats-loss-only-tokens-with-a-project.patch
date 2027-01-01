@@ -1,0 +1,14 @@
+# nats-loss-only-tokens-with-a-project: a person who is limited keeps the tokens and the grants that name no project.
+# package: ./internal/cipher/api/
+# must fail: TestANoteEndsWhatItNamesOnce
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -194,7 +194,7 @@
+ 	cross join unnest(array[coalesce(live.person, ''), '']) as who (person)
+ 	cross join unnest(array_append(coalesce(string_to_array(live.projects, ' '), '{}'), '')) as what (project)
+ 	join unnest($1::uuid[], $2::text[], $3::text[]) as loss (id, person, project)
+-		on loss.person = who.person collate "C" and loss.project = what.project`
++		on loss.person = who.person collate "C" and loss.project = what.project and live.projects <> ''`
+ 
+ var endLost = []string{
+ 	deleteLostGrants("result_grants"), deleteLostGrants("approve_grants"),

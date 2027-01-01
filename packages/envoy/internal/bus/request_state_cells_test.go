@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -151,6 +153,7 @@ func (c *stateCell) forceReconnect(t *testing.T) {
 	c.rig.hold.Release()
 	c.rig.proxy.Restore()
 	testwait.Receive(t, "nats.go's report of the connection back after the ForceReconnect", reports.back)
+	c.replyArrives(t)
 }
 
 func (c *stateCell) replacement(t *testing.T) {
@@ -231,6 +234,21 @@ func (c *stateCell) flushFailedByADrop(t *testing.T) {
 	_, _ = c.requireLost(t, answers, reports, "the drop that failed the flush")
 }
 
+func (c *stateCell) forceReconnectUnderTheFlush(t *testing.T) {
+	conn := c.rig.at.conn
+	reports := watchStatus(t, conn)
+	answers := c.waitingForItsFlush(t, c.own)
+	c.heldAttempts(t)
+	defer c.rig.proxy.Restore()
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("force the connection to reconnect: %v", err)
+	}
+	_, _ = c.requireLost(t, answers, reports, "the ForceReconnect under its flush")
+	c.rig.hold.Release()
+	c.rig.proxy.Restore()
+	testwait.Receive(t, "nats.go's report of the connection back after the ForceReconnect", reports.back)
+}
+
 func (c *stateCell) madeWhileDown(t *testing.T) {
 	reports := watchStatus(t, c.rig.at.conn)
 	c.rig.hold.Cut()
@@ -260,7 +278,16 @@ func (c *stateCell) madeWhileDown(t *testing.T) {
 func (c *stateCell) contextEndsFirst(t *testing.T) {
 	ctx, cancel := context.WithCancel(c.own)
 	defer cancel()
+	confirmed := make(chan struct{})
+	SetReplyWaitBegins(t, c.rig.client, sync.OnceFunc(func() { close(confirmed) }))
 	answers := c.waitingForItsReply(t, ctx)
+	switch {
+	case c.form.rooms || !bool(c.form.flush):
+	case c.form.unowned:
+		c.awaitReplyWait(t, answers)
+	default:
+		awaitBefore(t, answers, confirmed, "the client to confirm the request's send")
+	}
 	cancel()
 	got := testwait.Receive(t, "the answer of the request whose caller's context ended", answers)
 	if !errors.Is(got.err, context.Canceled) || errors.Is(got.err, ErrRequestLostWithConnection) {

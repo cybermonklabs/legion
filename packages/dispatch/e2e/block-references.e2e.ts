@@ -32,7 +32,7 @@ async function openCard(page: Page, link: Locator): Promise<Locator> {
   return card;
 }
 
-test("the Plan tab names a current block and a pinned version in one read", async ({ page }) => {
+test("the Plan view names a current block and a pinned version in one read", async ({ page }) => {
   const issue = await createIssue({
     project: "CORE",
     spec: ":::requirement{#r1}\nThe first release ships on Friday.\n:::\n",

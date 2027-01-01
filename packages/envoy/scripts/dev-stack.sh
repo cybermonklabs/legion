@@ -32,6 +32,7 @@ usage() {
 Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callout]
                     [--project-access] [--approve [--approve-allow-all]]
                     [--no-private-projects-bucket] [--broker-bin <file>] [--dispatch-bin <file>] [--help]
+       dev-stack.sh --build-only <dir>
 
 Boot dev-oidc-issuer, the secrets broker, a throwaway NATS, the Envoy listener and the Dispatch
 server on one machine, each on a port the kernel chooses, and print the exports a second shell
@@ -47,6 +48,8 @@ dev-airlock-stands too under --project-access; a directory short of any of them,
 that is not an executable file, is refused, naming each, before anything is created or started.
 Build them from this revision: a natsd built before -claim-for existed refuses it, and this run
 passes it at the first start, then -a and -p at each restart.
+
+With --build-only, build those binaries into <dir> and stop. It needs no Postgres URL.
 
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
 Dispatch with NATS service tokens rather than no credential. The hub then takes WebSocket clients
@@ -94,6 +97,7 @@ CALLOUT=false
 PRIVATE_PROJECTS_BUCKET=true
 DATABASE_URL_OPTION=""
 BINARIES_OPTION=""
+BUILD_ONLY=""
 PROJECT_ACCESS=false
 APPROVE=false
 APPROVE_ALLOW_ALL=false
@@ -136,6 +140,14 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       shift
+      ;;
+    --build-only)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "dev-stack: --build-only needs the directory to build the stack's binaries in" >&2
+        exit 2
+      fi
+      BUILD_ONLY="$2"
+      shift 2
       ;;
     --project-access)
       PROJECT_ACCESS=true
@@ -190,6 +202,44 @@ for bound in DEV_STACK_STOP_GRACE_SECONDS DEV_STACK_READINESS_REQUEST_SECONDS; d
 done
 READINESS_REQUEST_SECONDS="${DEV_STACK_READINESS_REQUEST_SECONDS:-$DEFAULT_READINESS_REQUEST_SECONDS}"
 
+STACK_ENTRIES=(broker=./cmd/cipherd dev-oidc-issuer=./cmd/dev-oidc-issuer dispatch=./cmd/dispatch
+  listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper
+  natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe
+  fixturebuckets=./internal/testnats/cmd/fixturebuckets)
+if [ "$PROJECT_ACCESS" = true ]; then
+  STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)
+fi
+STACK_PACKAGES=()
+STACK_SERVER_PACKAGES=()
+STACK_BINARIES=()
+for stack_entry in "${STACK_ENTRIES[@]}"; do
+  STACK_BINARIES+=("${stack_entry%%=*}")
+  case "${stack_entry%%=*}" in
+    natsd | fixturebuckets) STACK_SERVER_PACKAGES+=("${stack_entry#*=}") ;;
+    *) STACK_PACKAGES+=("${stack_entry#*=}") ;;
+  esac
+done
+
+build_binaries() {
+  local out="$1" stack_entry built
+  echo "dev-stack: building ${STACK_BINARIES[*]}..." >&2
+  (
+    cd "$ENVOY_DIR"
+    GOTOOLCHAIN=auto go build -o "$out/" "${STACK_PACKAGES[@]}"
+    GOTOOLCHAIN=auto go build $(scripts/nats-server-stamp.sh) -o "$out/" "${STACK_SERVER_PACKAGES[@]}"
+  )
+  for stack_entry in "${STACK_ENTRIES[@]}"; do
+    built="${stack_entry#*=}"
+    built="${built##*/}"
+    [ "$built" = "${stack_entry%%=*}" ] || mv "$out/$built" "$out/${stack_entry%%=*}"
+  done
+}
+if [ -n "$BUILD_ONLY" ]; then
+  mkdir -p "$BUILD_ONLY"
+  build_binaries "$(cd "$BUILD_ONLY" && pwd)"
+  exit 0
+fi
+
 ADMIN_URL="${DATABASE_URL_OPTION:-${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}}"
 if [ -z "$ADMIN_URL" ]; then
   cat >&2 <<'EOF'
@@ -212,20 +262,6 @@ if ! [[ "$ADMIN_URL" =~ ^(postgres(ql)?://[^/?]+)/[^/?]*(\?.*)?$ ]]; then
 fi
 POSTGRES_SERVER="${BASH_REMATCH[1]}"
 POSTGRES_QUERY="${BASH_REMATCH[3]:-}"
-
-STACK_ENTRIES=(broker=./cmd/cipherd dev-oidc-issuer=./cmd/dev-oidc-issuer dispatch=./cmd/dispatch
-  listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper
-  natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe
-  fixturebuckets=./internal/testnats/cmd/fixturebuckets)
-if [ "$PROJECT_ACCESS" = true ]; then
-  STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)
-fi
-STACK_PACKAGES=()
-STACK_BINARIES=()
-for stack_entry in "${STACK_ENTRIES[@]}"; do
-  STACK_BINARIES+=("${stack_entry%%=*}")
-  STACK_PACKAGES+=("${stack_entry#*=}")
-done
 
 if [ -n "$BINARIES_OPTION" ]; then
   unusable=()
@@ -464,16 +500,7 @@ if [ -n "$BINARIES_OPTION" ]; then
     cp "$BINARIES_OPTION/$binary" "$BIN_DIR/$binary"
   done
 else
-  echo "dev-stack: building ${STACK_BINARIES[*]}..." >&2
-  (
-    cd "$ENVOY_DIR"
-    GOTOOLCHAIN=auto go build -o "$BIN_DIR/" "${STACK_PACKAGES[@]}"
-  )
-  for stack_entry in "${STACK_ENTRIES[@]}"; do
-    built="${stack_entry#*=}"
-    built="${built##*/}"
-    [ "$built" = "${stack_entry%%=*}" ] || mv "$BIN_DIR/$built" "$BIN_DIR/${stack_entry%%=*}"
-  done
+  build_binaries "$BIN_DIR"
 fi
 if [ -n "$BROKER_BIN_OPTION" ]; then
   echo "dev-stack: running $BROKER_BIN_OPTION as the broker" >&2
@@ -574,7 +601,7 @@ start_natsd() {
 provision_buckets() {
   local -a private_args=()
   [ "$PRIVATE_PROJECTS_BUCKET" != true ] || private_args=(-private-projects)
-  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
+  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" -ci-evidence "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
     echo "dev-stack: fixturebuckets could not provision $1; see $FIXTUREBUCKETS_LOG" >&2
     exit 1
   fi
@@ -748,7 +775,7 @@ start_with_only "$DISPATCH_LOG" "${dispatch_settings[@]}" -- \
 DISPATCH_PID=$started_pid
 await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it serves on' dispatch_addr_in
 DISPATCH_URL="http://$awaited"
-await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_URL/api/v1" 'its route index answering' answered_at
+await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_URL/healthz" 'a healthy /healthz' answered_at
 echo "dev-stack: dispatch $DISPATCH_URL" >&2
 
 cat >"$METADATA_SCRIPT" <<PY

@@ -58,7 +58,7 @@ func (v *sessionView) Request(_ string, item contracts.Envelope, _ envoybustest.
 	return v.PublishAsync(item)
 }
 
-func (v *sessionView) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
+func (v *sessionView) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return v.PublishAsync(item)
 }
 
@@ -105,17 +105,6 @@ func (v *sessionView) Order(ids []int64, mentioned map[string]int64, commentEven
 		}
 	}
 	return taken, own
-}
-
-func commentEventID(t *testing.T, database *store.Store, commentID string) int64 {
-	t.Helper()
-	var id int64
-	if err := database.Pool.QueryRow(context.Background(), `
-		select id from events where type = 'comment.created' and payload ->> 'id' = $1
-	`, commentID).Scan(&id); err != nil {
-		t.Fatalf("read the comment.created event of %s: %v", commentID, err)
-	}
-	return id
 }
 
 func eventAttempts(t *testing.T, database *store.Store, id int64) (attempts int, published bool) {

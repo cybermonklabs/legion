@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -114,6 +115,45 @@ func TestTheQueueDrainsOnASchemaWithoutFileText(t *testing.T) {
 	}
 	if text, _, ok := readSearchItemOf(t, store, document); !ok || !strings.Contains(text, "quokka") {
 		t.Errorf("the document's search item is %q (there: %v), want its text", text, ok)
+	}
+}
+
+// TestAWorkerThatSearchesNoFileFinishesTheirQueueRows: at off one drain takes the queue rows of a
+// file, of a document and of a comment, writes the items of the last two, and deletes the item that
+// the file had, so that no row stays queued and no old text of a file stays found.
+func TestAWorkerThatSearchesNoFileFinishesTheirQueueRows(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	file := seedQueuedTextFiles(t, store, "audit.log")[0]
+	drainSearchItems(t, store)
+	if _, _, ok := readSearchItemOf(t, store, file); !ok {
+		t.Fatal("the file has no search item while every file is searched")
+	}
+
+	store.FileSearch = FileSearchOff
+	storeFileVersion(t, store, nil, file, 2, []byte("the numbat of audit.log\n"), true)
+	extractFileTexts(t, store, nil)
+	document := seedFileTextArtifact(t, store, "doc", "notes.md")
+	seedSearchItemsExec(t, store, "the document's version", `
+		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'Notes on the quokka.', '[]')`, document)
+	seedSearchItemsExec(t, store, "the comment", quokkaComment)
+	drainSearchItems(t, store)
+	requireFileText(t, store, "the file's second version", file, 2, "text", "the numbat of audit.log\n")
+	if text, _, ok := readSearchItemOf(t, store, file); ok {
+		t.Errorf("the file keeps the search item %q, want none", text)
+	}
+	if text, _, ok := readSearchItemOf(t, store, document); !ok || !strings.Contains(text, "quokka") {
+		t.Errorf("the document's search item is %q (there: %v), want its text", text, ok)
+	}
+	var comments, queued int
+	if err := store.Pool.QueryRow(context.Background(), `select
+		(select count(*) from search_items where kind = 'comment' and text like '%quokka%'),
+		(select count(*) from search_items_queue)`).Scan(&comments, &queued); err != nil {
+		t.Fatal(err)
+	}
+	if comments != 1 || queued != 0 {
+		t.Errorf("the drain wrote %d comments and left %d queue rows, want 1 and none", comments, queued)
 	}
 }
 
@@ -389,6 +429,78 @@ func TestAFailedBatchEndsItsTurn(t *testing.T) {
 	}
 }
 
+// TestABatchLeavesAListedTextFileWhereItIs: two text files and a comment wait, and the caller lists the
+// first file. The batches beside it take the other file and then the comment, and the second one
+// answers that nothing more waits. The retry of the listed file writes it by itself, with all its queue
+// rows, and gives the other rows the next turn, so the next batch takes a new comment before a third
+// file. A retry that a limit ends moves the file behind the others, names it in its error, and deletes
+// the item of the version before.
+//
+// Negative controls: a batch that takes the oldest file, listed or not, writes the listed one first. One
+// that counts a listed file among the files that wait answers that more rows wait. A retry that leaves
+// the turn with the files writes the third file before the comment.
+func TestABatchLeavesAListedTextFileWhereItIs(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := searchItemsTheLimitEnds(t, 0)
+	seedFileTextIssue(t, store)
+	drainSearchItems(t, store)
+	store.searchItemsQueueRows.Store(SearchItemsQueueBatch)
+	listed := SearchItemKey{Kind: "document", ID: seedQueuedTextFiles(t, store, "listed.log")[0]}
+	seedQueuedTextFiles(t, store, "free.log")
+	seedSearchItemsExec(t, store, "a comment", quokkaComment)
+	requireWaiting := func(when string, want ...string) {
+		t.Helper()
+		var waiting []string
+		if err := store.Pool.QueryRow(ctx, `select coalesce(array_agg(coalesce(f.name, 'comment') order by q.last), '{}')
+			from (select item_id, max(id) as last from search_items_queue group by item_id) q
+			left join artifacts f on f.id::text = q.item_id`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(waiting, want) {
+			t.Fatalf("%s the queue holds %v, want %v", when, waiting, want)
+		}
+	}
+	requireWaiting("before the first batch", "listed.log", "free.log", "comment")
+
+	store.searchItemsQueueFilesFirst.Store(true)
+	if _, _, _, err := store.TryDrainSearchItemsQueue(ctx, versions.HeadForm, listed); err != nil {
+		t.Fatal(err)
+	}
+	requireWaiting("after a batch of files beside the listed one", "listed.log", "comment")
+	if _, more, _, err := store.TryDrainSearchItemsQueue(ctx, versions.HeadForm, listed); err != nil || more {
+		t.Fatalf("the batch that left the listed file alone says that more rows wait: %v (%v), want false", more, err)
+	}
+	requireWaiting("after a batch of other rows beside the listed file", "listed.log")
+
+	seedQueuedTextFiles(t, store, "third.log")
+	seedSearchItemsExec(t, store, "a comment", quokkaComment)
+	store.searchItemsQueueFilesFirst.Store(true)
+	if held, err := store.RetrySearchItem(ctx, versions.HeadForm, listed); err != nil || !held {
+		t.Fatalf("the retry of the listed file answered %v, held %v", err, held)
+	}
+	requireWaiting("after the retry of the listed file", "third.log", "comment")
+	if _, _, _, err := store.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
+		t.Fatal(err)
+	}
+	requireWaiting("after the batch behind the retry", "third.log")
+
+	storeFileVersion(t, store, nil, listed.ID, 2, []byte("the numbat\n"), true)
+	extractFileTexts(t, store, nil)
+	seedSearchItemsExec(t, store, "the file's new name", `update artifacts set name = 'slow.log' where id = $1`, listed.ID)
+	seedQueuedTextFiles(t, store, "fourth.log")
+	seedSearchItemsExec(t, store, "the limit on an update", `create trigger limit_ends_an_update after update on search_items
+		referencing new table as written for each statement execute function limit_ends_a_batch()`)
+	var alone *SearchItemEndedAloneError
+	if _, err := store.RetrySearchItem(ctx, versions.HeadForm, listed); !errors.As(err, &alone) || alone.Item != listed {
+		t.Fatalf("the retry of a file that cannot be written answered %v, want the limit and the file", err)
+	}
+	requireWaiting("after the retry that the limit ended", "third.log", "fourth.log", "slow.log")
+	if text, _, ok := readSearchItemOf(t, store, listed.ID); ok {
+		t.Errorf("the file that cannot be written keeps the item of its first version, %q", text)
+	}
+}
+
 // TestTextFilesHaveATurnWhileOtherRowsKeepComing: a comment comes in before each batch, so a row that
 // names no file always waits. The batches still take the comments and the files in turns. A comment
 // that can never be written ends the drain each time, and the next drain writes a file before it meets
@@ -495,7 +607,7 @@ func TestACommentPassesALongQueueOfTextFiles(t *testing.T) {
 			}
 			read := rowsRead() - before
 			t.Logf("%s: a batch over %d waiting rows took %v and read %d rows", want.what, waiting, took.Round(time.Microsecond), read)
-			if batch.Taken != want.taken || batch.files != want.inFile || batch.first.kind != want.kind || want.id != "" && batch.first.id != want.id || !batch.More {
+			if batch.Taken != want.taken || batch.files != want.inFile || batch.first.Kind != want.kind || want.id != "" && batch.first.ID != want.id || !batch.More {
 				t.Errorf("%s: the batch took %+v, want %d rows of %s %s and more behind them", want.what, batch, want.taken, want.kind, want.id)
 			}
 			if read < batch.Taken || read > readsOfEachRow*waiting {

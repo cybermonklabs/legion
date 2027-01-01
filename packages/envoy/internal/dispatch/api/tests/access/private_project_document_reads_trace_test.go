@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -20,11 +22,11 @@ func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testin
 	s := &api.ServerForTest{Server: &core.Server{}}
 	answered := map[string]string{}
 	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
-		return api.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route))
+		return requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route))
 	})
 	for _, route := range apptest.Table(false) {
 		of := testserver.DocumentPathOf(route)
-		if !api.ReadsDocumentByIDForTest(route, of) {
+		if !requestkit.ReadsDocumentByIDForTest(route, of) {
 			continue
 		}
 		ran := 0
@@ -44,7 +46,7 @@ func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testin
 		}
 	}
 	for route, want := range map[string]string{
-		"GET /api/v1/artifacts/{id}/text": `{"code":"ARTIFACT_TEXT_NOT_FOUND","error":"` + api.TextNotFoundMessageForTest + `"}`,
+		"GET /api/v1/artifacts/{id}/text": `{"code":"ARTIFACT_TEXT_NOT_FOUND","error":"` + documents.TextNotFoundMessageForTest + `"}`,
 		"GET /api/v1/artifacts/{id}":      `{"code":"ARTIFACT_NOT_FOUND","error":"artifact not found"}`,
 	} {
 		if got := answered[route]; got != want {

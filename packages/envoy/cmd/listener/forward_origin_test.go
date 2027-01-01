@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -78,10 +79,14 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 		t.Parallel()
 		harness := newListenerDeliveryHarness(t)
 		const role, holder = "origin-stale-forward", "ses_origin_stale_holder"
-		const arrival = "notifications.role.ORIGIN.arrival"
+		const arrival = "notifications.role._." + role
 		claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "origin-stale-forward")
-		forward, ok := resolveRoleForward(harness.config, item, arrival)
+		frame, refusal := copyrules.ReadStoredFrame(arrival, marshalListenerEnvelope(t, item))
+		if refusal != "" {
+			t.Fatal(refusal)
+		}
+		forward, ok := resolveRoleForward(harness.config, item, frame, 0)
 		if !ok {
 			t.Fatal("the role's live holder was not resolved")
 		}
@@ -135,19 +140,20 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 		requireOrigin(t, "the role lane's kept copy", originsOf(t, rig.harness.client, bus.KeptRoleSubject(role), item.EventID), subject)
 	})
 
-	t.Run("the role lane's forward and keep of a message whose topic names another role", func(t *testing.T) {
+	t.Run("the role lane's forward and keep preserve their subject with an equivalent old role topic", func(t *testing.T) {
 		t.Parallel()
 		rig := newCrashRig(t)
-		arrival := contracts.RoleTopicPrefix + originProject + ".lane-arrival"
-		held, unheld, holder := originProject+".lane-named-held", originProject+".lane-named-unheld", "ses_origin_named_holder"
+		held, unheld, holder := "legion-origin-lane-held", "legion-origin-lane-unheld", "ses_origin_named_holder"
 		rig.gone(holder)
 		rig.claim(rig.away, holder, held)
-		toHeld := publishOnLane(t, rig.lane, arrival, contracts.RoleTopicPrefix+held, originForged, "a message naming a held role")
-		requireOrigin(t, "the forward to "+holder+", the holder of the role the topic names",
-			originsOf(t, rig.harness.client, contracts.LegacyAgentSubject(holder), toHeld.EventID), arrival)
-		toUnheld := publishOnLane(t, rig.lane, arrival, contracts.RoleTopicPrefix+unheld, originForged, "a message naming an unheld role")
-		requireOrigin(t, "the kept copy on the lane of the role the topic names",
-			originsOf(t, rig.harness.client, bus.KeptRoleSubject(unheld), toUnheld.EventID), arrival)
+		heldSubject := contracts.RoleTopicPrefix + originProject + "." + held
+		toHeld := publishOnLane(t, rig.lane, heldSubject, contracts.RoleTopicPrefix+held, originForged, "a message naming the same held claim")
+		requireOrigin(t, "the forward to "+holder,
+			originsOf(t, rig.harness.client, contracts.LegacyAgentSubject(holder), toHeld.EventID), heldSubject)
+		unheldSubject := contracts.RoleTopicPrefix + originProject + "." + unheld
+		toUnheld := publishOnLane(t, rig.lane, unheldSubject, contracts.RoleTopicPrefix+unheld, originForged, "a message naming the same unheld claim")
+		requireOrigin(t, "the kept copy on the claim's lane",
+			originsOf(t, rig.harness.client, bus.KeptRoleSubject(unheld), toUnheld.EventID), unheldSubject)
 	})
 
 	t.Run("the publish route's forward", func(t *testing.T) {

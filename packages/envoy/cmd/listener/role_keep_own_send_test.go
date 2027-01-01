@@ -44,7 +44,7 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+"own-send", "own-send-00")
 			ended := make(chan error, 1)
 			go func() {
-				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, publish, bus.Keep{})
+				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, keptRoleIdentity("own-send", item), publish, bus.Keep{})
 				ended <- err
 			}()
 			type keepStep struct {

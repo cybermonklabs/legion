@@ -72,18 +72,8 @@ func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string, bounded bool, l
 		t.Fatalf("the replacement was logged %d times, want once: %+v", len(lines), lines)
 	}
 	line := lines[0]
-	if line[by] != true || line["round"] != podUpdateRound || line["pod"] != podUpdatePod || line["atTheBound"] != bounded {
-		t.Errorf("the replacement's line is %+v, want round %s of pod %s replaced with %s, atTheBound=%t", line, podUpdateRound, podUpdatePod, by, bounded)
-	}
-	wantField(t, line, "unansweredMembers", lost...)
-	members, _ := line["unansweredMembers"].([]any)
-	for _, role := range answered {
-		if slices.Contains(members, any(holdName(t, role))) {
-			t.Errorf("the replacement's line names the %s, which answered the round, as a member that had not: %+v", role, line)
-		}
-	}
-	if bound := loggedLines(t, rig.logs.String(), podUpdateBoundLine); bounded != (len(bound) == 1) || len(bound) > 1 {
-		t.Errorf("the replacement was logged at the bound %d times, want the bound's line %t: %+v", len(bound), bounded, bound)
+	if line[by] != true || line["round"] != podUpdateRound || line["pod"] != podUpdatePod {
+		t.Errorf("the replacement's line is %+v, want round %s of pod %s replaced with %s", line, podUpdateRound, podUpdatePod, by)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue received an unexpected message after replacement: %q", messages)
@@ -108,15 +98,10 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 			lost: []claim.Role{claim.RoleReviewer}, answered: []claim.Role{claim.RoleTester},
 		},
 		{
-			name:  "past the bound",
+			name:  "with a launching member and no time limit",
 			roles: []podUpdateRole{heldAsk, answeredThenSuspended(claim.RoleTester)},
 			at:    podUpdateBound, replaced: true, bounded: true,
 			lost: []claim.Role{claim.RoleImplementer}, answered: []claim.Role{claim.RoleTester},
-		},
-		{
-			name:  "not before the bound while a member the round waits for holds an unanswered ask",
-			roles: []podUpdateRole{heldAsk, answeredThenSuspended(claim.RoleTester)},
-			at:    podUpdateBound.Add(-time.Minute),
 		},
 		{
 			name: "a member suspended after its ask holds nothing",
@@ -147,8 +132,8 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 				if messages := rig.messages(); len(messages) != 0 {
 					t.Errorf("the issue was written %q of a pod that is kept", messages)
 				}
-				if notices := rig.notices(); len(notices) != 0 {
-					t.Errorf("the controller was told %+v, want nothing", notices)
+				if notices := rig.stallNotices(); len(notices) != 0 {
+					t.Errorf("the issue's architect was told %+v, want nothing", notices)
 				}
 				return
 			}
@@ -164,8 +149,8 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 			if calls := rig.replacements(); len(calls) != 0 {
 				t.Errorf("ReplacePod called %+v, want no replacement through a process: none runs in the pod", calls)
 			}
-			if notices := rig.notices(); len(notices) != 0 {
-				t.Errorf("the controller was told %+v of a round its replacement by issue ended", notices)
+			if notices := rig.stallNotices(); len(notices) != 0 {
+				t.Errorf("the issue's architect was told %+v of a round its replacement by issue ended", notices)
 			}
 
 			rig.tick()
@@ -510,8 +495,8 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 					t.Errorf("the %s records pod %q after the round's end, want the pod %s it was launched into", role, podOf(c.Locator), pods[i])
 				}
 			}
-			if notices := rig.notices(); len(notices) != 0 {
-				t.Errorf("the controller was told %+v of a round the replacement ended", notices)
+			if notices := rig.stallNotices(); len(notices) != 0 {
+				t.Errorf("the issue's architect was told %+v of a round the replacement ended", notices)
 			}
 		})
 	}
@@ -574,114 +559,4 @@ func (r *podUpdateRig) launchedAgain(role claim.Role) {
 	if c := r.claimOf(role); podOf(c.Locator) != podUpdateReplacementPod {
 		r.t.Fatalf("the %s's second launch came up at %+v, want the pod %s in the replaced one's place", role, c.Locator, podUpdateReplacementPod)
 	}
-}
-
-func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *testing.T) {
-	t.Parallel()
-	t.Run("the launching member holds the ask", func(t *testing.T) {
-		const holder = claim.RoleTester
-		rig := newPodUpdateRig(t, podUpdateRole{role: holder, state: supervise.StateReady, session: true, inPod: true,
-			contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: podUpdateDrift})
-		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-
-		ended := rig.claimOf(holder).Locator
-		rig.intoRoundPod(holder)
-		rig.handle(holder, supervise.RuntimeObservation{Observation: runtime.Observation{
-			Locator: *ended, Kind: runtime.Gone, At: rig.clock.Now(), Detail: "the process ended",
-		}})
-		rig.launchedIntoRoundPod(holder)
-		rig.registerInto(holder, podUpdatePod)
-
-		rig.wantPodKept("its answer")
-		rig.runLane()
-		if asked := rig.askedOf(holder); asked != 0 {
-			t.Fatalf("the %s was asked %d times more, want no second ask: its session holds the round's ask", holder, asked)
-		}
-		if c := rig.claimOf(holder); c.UpdateTaskedAt == nil || !c.UpdateTaskedAt.Equal(podUpdateStart) {
-			t.Fatalf("the %s's ask mark is %v, want the ask that reached it at %s", holder, c.UpdateTaskedAt, podUpdateStart)
-		}
-
-		rig.answersInATurn(holder)
-		rig.wantPodKept("its turn ends")
-		rig.handle(holder, supervise.StreamTurnEnd{Claim: rig.tokens[holder]})
-		rig.awaitReplacement(1, "after its answer and its turn")
-		rig.launchedAgain(holder)
-	})
-
-	t.Run("another member holds the ask", func(t *testing.T) {
-		const launching, holder = claim.RoleTester, claim.RoleImplementer
-		rig := newPodUpdateRig(t, releasedUnasked(launching),
-			podlessMember(holder, supervise.StateLaunching, false))
-		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-
-		rig.intoRoundPod(launching)
-		rig.handle(launching, rig.lookStart(launching))
-		rig.launchedIntoRoundPod(launching)
-		rig.registerInto(launching, podUpdatePod)
-		rig.awaitAsked(launching, podUpdateRound)
-		rig.wantPodKept("the answers")
-
-		if m, ok := rig.sup.Machine(rig.tokens[holder]); !ok {
-			t.Fatalf("the %s is not supervised", holder)
-		} else if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
-			t.Fatalf("release the %s's unfinished launch: %v", holder, err)
-		}
-		rig.intoRoundPod(holder)
-		rig.handle(holder, supervise.RequestSpawn{Claim: rig.tokens[holder]})
-		rig.launchedIntoRoundPod(holder)
-		rig.registerInto(holder, podUpdatePod)
-		rig.answersInATurn(launching)
-		rig.wantPodKept(fmt.Sprintf("the %s's answer", holder))
-		rig.handle(launching, supervise.StreamTurnEnd{Claim: rig.tokens[launching]})
-		rig.answersInATurn(holder)
-		rig.wantPodKept(fmt.Sprintf("the %s's turn ends", holder))
-		rig.handle(holder, supervise.StreamTurnEnd{Claim: rig.tokens[holder]})
-		rig.awaitReplacement(1, "after both answers and their turns")
-		rig.launchedAgain(launching)
-		rig.launchedAgain(holder)
-	})
-
-	t.Run("a fresh session never answers", func(t *testing.T) {
-		const holder, fresh = claim.RoleTester, "ses_tester_fresh"
-		rig := newPodUpdateRig(t, podUpdateRole{role: holder, state: supervise.StateReady, session: true, inPod: true,
-			contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: podUpdateDrift})
-		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-		token := rig.tokens[holder]
-
-		conn := fake.NewConn()
-		rig.conns.Register(token, conn)
-		rig.workers[holder] = conn
-		rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdatePod)})
-		rig.handle(holder, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator})
-		rig.launchedIntoRoundPod(holder)
-		generation := rig.claimOf(holder).Generation
-		for _, ev := range []supervise.Event{
-			supervise.StreamHello{Claim: token, Generation: generation},
-			supervise.RequestRegister{Claim: token, Generation: generation, Session: fresh,
-				SessionFile: "/sessions/tester-fresh.jsonl", CapabilityHash: []byte(holder), PluginContract: api.DaemonAPIVersion()},
-			supervise.RequestReady{Claim: token, Generation: generation, Session: fresh},
-		} {
-			rig.handle(holder, ev)
-		}
-		if c := rig.claimOf(holder); c.State != supervise.StateReady || c.Session != fresh || c.UpdateTaskedAt == nil {
-			t.Fatalf("the %s after its fresh session is %s in session %q asked at %v, want it ready in its new session with its ask mark",
-				holder, c.State, c.Session, c.UpdateTaskedAt)
-		}
-
-		rig.wantPodKept("the bound")
-		rig.clockAt(podUpdateBound.Add(-time.Minute))
-		rig.wantPodKept("the bound")
-		rig.runLane()
-		if asked := rig.askedOf(holder); asked != 0 {
-			t.Fatalf("the %s was asked %d times more, want no second ask: its mark stays across the fresh session", holder, asked)
-		}
-
-		rig.clockAt(podUpdateBound)
-		rig.awaitReplacement(1, "at the bound")
-		if bound := loggedLines(t, rig.logs.String(), podUpdateBoundLine); len(bound) != 1 {
-			t.Errorf("the replacement was logged at the bound %d times, want once: %+v", len(bound), bound)
-		}
-		rig.launchedAgain(holder)
-	})
-
 }

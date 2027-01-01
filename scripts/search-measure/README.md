@@ -15,8 +15,179 @@ python3 scripts/search-measure/score_set.py outcome --later-full full.jsonl.gz \
 python3 scripts/search-measure/score_set.py production --model-under-test none
 python3 scripts/search-measure/score_set.py gate --issue ACME-2 --commit "$BUILD_COMMIT" --aim short \
   --main-full main-full.jsonl.gz --main-keywords main-keywords.jsonl.gz \
-  --change-full change-full.jsonl.gz --change-keywords change-keywords.jsonl.gz --model-under-test none
+  --change-full change-full.jsonl.gz --change-keywords change-keywords.jsonl.gz \
+  --no-mark "the change leaves no sign in the search records" --model-under-test none
 ```
+
+A gate run compares a change with today's search on the recorded searches before people get the change: by a request header in production, or by two Dispatch servers over one copy of production's database.
+`run --commit` takes the commit that the server's `/healthz` names.
+It saves the server's address and reads `/healthz` directly before its first search and directly after its last.
+Before that first `/healthz` read it reads the search coverage, which Dispatch answers only to a credential that sees every project, and it refuses the run if Dispatch refuses that read.
+Once any project is private, Dispatch lists the record of a search that names no project only to such a credential or to the session that made the search, so with another credential the run would be refused only after its last search.
+A restricted member's credential can read the coverage, but Dispatch lists that member no record of a search that names no project, so such a run is refused after its last search because an answered search has no search record.
+Dispatch stores each search's record after its answer and gives up after 30 s, so the run reads the records once, 30 s after its last search.
+Then it reads the search coverage again, and saves the two `/healthz` reads and this last coverage read with each answer's `search_id`.
+It refuses a run when either `/healthz` read names another commit, when an answered search has no search record (it names the query's row), when its searches carry more than one `pipeline_version`, when the coverage names no `total`, or when an item may have lacked a current vector since before its first search.
+Dispatch gives that age in whole seconds rounded down, so the run counts it from the moment it asked for the coverage, one second longer.
+
+`--mark MODE:KIND=VALUE` names what a search record of one mode shows when the change is at work: a shape that ends in a value (`full:shape-ends=+vectors`) or a step of that name (`full:step=rerank`).
+`--mark` is repeatable.
+The gate refuses when no query of the change's side shows a mark at work, or when a query of the main side does.
+A mode without a mark needs `--no-mark REASON`, which the gate prints and its record keeps.
+Where no header turns the change on, build two servers, one without and one with the change, each stamped with its own commit (`-ldflags "-X main.buildCommit=<commit>"`; without it `/healthz` names no commit).
+Run them one at a time over one fresh copy of production's database, the one without the change first: a server migrates the database when it starts, and the change may hold a migration that the other side must not read.
+Start each with production's embedder settings, with `DISPATCH_NATS_DISABLED=1`, and without production's GitHub App key (`DISPATCH_APP_PEM_B64`) and push key (`DISPATCH_PUSH_VAPID_KEY`), so that it writes nothing to GitHub and pushes nothing to people's devices.
+Make one run of each mode on each server with `--commit` and a `--bearer-file` that holds a token of the copy that sees every project; without it the searches go through `dispatch proxy` to `DISPATCH_URL`, and the session's credential must see every project and must not be a restricted member's.
+`DISPATCH_URL` stays production, because the gate reads the set, the grades and the item texts there, so the copy keeps production's item ids.
+Give the gate `--commit` with the commit of the change's build, and a `--mark` for what the change shows in the records, or `--no-mark`; a mode without a mark needs two sides with different `pipeline_version` values, which builds of different commits give.
+
+The gate prints the records found on each side in each mode, and the time between the runs.
+The gate removes from both sides each item created after the first run began and each deleted item (`deleted_at`, or a read that answers 410 `ARTIFACT_DELETED`); a read that answers 410 with any other code stops the gate.
+A dry run prints each finding and is not refused for them.
+
+### Run sheet for a gate run
+
+Run each step from the checkout root in one shell of an agent session.
+Each command that reads Dispatch runs under `dispatch proxy`, which uses the session's broker token, so set `DISPATCH_TOKEN_BROKER=1` and define the function below.
+The broker token must see every project and must not be a restricted member's; otherwise step 4 refuses each mode.
+
+```bash
+export DISPATCH_TOKEN_BROKER=1
+proxied() { dispatch proxy --socket "$(mktemp -d)/socket" -- "$@"; }
+```
+
+For the reranker, set:
+
+```bash
+HEADER=Dispatch-Reranker=on MARK=full:step=rerank REASON="keyword-only searches do not rerank"
+MODELS=(--model-under-test embed-v-4-0 --model-under-test cohere/rerank-v4.0-pro)
+```
+
+For the vector arms of cybermonklabs/legion#10524, set:
+
+```bash
+HEADER=Dispatch-Meaning-Vector-Arms=on MARK=full:shape-ends=+vectors REASON="keyword-only searches run no vector arm"
+MODELS=(--model-under-test embed-v-4-0)
+```
+
+`MODELS` names each model that the searches under test use, one `--model-under-test` for each, and the gate refuses a judge or a second judge of the same family as one of them.
+Production's full search uses its embedder, which step 4 prints as `Embedder: azure:…/embed-v-4-0`; if step 4 prints another model after the last `/`, set `MODELS` again with that model before step 5.
+The reranker's model is `cohere/rerank-v4.0-pro`, or `cohere/rerank-v4.0-fast` if production reranks with Fast.
+
+Then set `CHANGE_ISSUE` to the change's issue, `RECORD_ISSUE` to the issue that keeps the dry run's record, `AIMS` to one `--aim` for each class of queries that the change aims at (`key`, `exact`, `question`, `long` or `short`), and `GATEWAY_URL` to the model gateway: in an agent pod, the `baseUrl` of the `anthropic` provider in the `models.yml` of the session's omp profile.
+For example:
+
+```bash
+CHANGE_ISSUE=ACME-2 RECORD_ISSUE=ACME-3 AIMS=(--aim short --aim question)
+```
+
+1. Read the aimed classes that the gate keeps for the change, and its number of gate runs. The command writes nothing.
+
+   ```bash
+   proxied python3 scripts/search-measure/score_set.py gate-check --issue "$CHANGE_ISSUE" "${AIMS[@]}"
+   ```
+
+   Before the change's first gate run, it prints the classes of `AIMS` and no gate run:
+
+   ```text
+   First aimed classes: short, question
+   Gate runs: 0
+   ```
+
+   After a gate run, it prints the classes of the change's first gate run and the number of gate runs so far.
+   The gate scores the classes of the first gate run, whatever `--aim` names, so if they differ from `AIMS`, set `AIMS` to the classes printed; else the dry run of step 5 scores other classes than the gate.
+   A dry run counts no gate run.
+
+2. Read production's commit. `/healthz` needs no credential. The second command prints 40 hex digits.
+
+   ```bash
+   PRODUCTION_COMMIT=$(curl -fsS "$DISPATCH_URL/healthz" | python3 -c 'import json, sys; print(json.load(sys.stdin)["commit"])')
+   echo "$PRODUCTION_COMMIT"
+   ```
+
+3. Save the frozen set, version 3. The command prints nothing.
+   The gate scores the newest frozen version, so if a newer version is frozen, write its number in place of the `3`.
+
+   ```bash
+   proxied python3 -c 'import sys; sys.path.insert(0, "scripts/search-measure"); from quality_dispatch import SetArtifacts; sys.stdout.buffer.write(SetArtifacts("INFRA-4896").read_input(3, blind_gate=True)[0])' > set.jsonl.gz
+   ```
+
+4. Make the paired run of each mode, one directly after the other.
+   A mode asks each of the 472 queries twice at one search a second, about 25 minutes, then reads the search records 30 s after its last search.
+
+   ```bash
+   for mode in full keywords_only; do
+     proxied python3 scripts/search-measure/score_set.py run --set set.jsonl.gz --url "$DISPATCH_URL" --mode "$mode" \
+       --pace 1 --commit "$PRODUCTION_COMMIT" --label main --out "main-$mode.jsonl.gz" \
+       --paired-header "$HEADER" --paired-label change --paired-out "change-$mode.jsonl.gz" --mark "$MARK" || break
+   done
+   ```
+
+   When all is well, each mode prints `Search without the header: 25 of 472 queries, 0 with no 200 answer` and the same line with the header every 25 queries, then:
+
+   ```text
+   Embedder: azure:…
+   Failed items: 0
+   Searches with a search record, without the header: 472 of 472
+   Mark full:step=rerank, without the header: worked 0, fell back 0, no sign 472
+   Searches with a search record, with the header: 472 of 472
+   Mark full:step=rerank, with the header: worked …, fell back 0, no sign …
+   Queries answered on both sides: 472 of 472; with the same ranked items: …
+   ```
+
+   The mark lines name `$MARK`, and the keyword-only mode prints none.
+   A search that answered 5xx and was asked again has no search record, so `472 of 473` is also well.
+   On the change's side the mark must work in most full searches; if it works in none, production ignores the header and the gate will refuse the runs.
+   If a mode is refused because a record is missing, or because a read of the records or of the coverage failed, run that mode again; if it is refused because the credential does not see every project, run it again with one that does; if `/healthz` names another commit than step 2, start again at step 2.
+
+5. Dry-run the gate, then run it.
+   The gate grades with the judge, through the model gateway that `--gateway-url` names, each item in a run's first ten that the set has no grade for.
+   `ANTHROPIC_BASE_URL` is not set in agent pods, so name the gateway.
+   To keep the text of some items from every model, give `--left-out-items FILE` to every step that may grade: the gate, `outcome` and `score`.
+   FILE holds one item key per line, such as `issue:INFRA-1` or `doc:<uuid>`: the items whose text may not go out, or whose issue's title or primary document may not, from a read-only check of the database that takes the ids of every hit of the runs and every item of the set.
+   Give also `--asked-items ASKED`, the keys of every item that the check was asked about: an item that is not in ASKED counts as listed, since nothing says that its text may go out.
+   The document of a listed ask is found from the ask's record, so the list also names the document of a listed ask that Dispatch no longer answers.
+   Since the list names the hits of the runs, make it after the runs: `production` reads it before its searches, so save its runs with `run` and grade them with `outcome` or `score` instead.
+   The judge then reads and sends no text of a listed item, nor of an item whose text would carry a listed one: a document, comment, ask or message on a listed issue, a comment, ask or message on a listed document, a document that holds a listed ask, and an issue whose primary document is listed or holds a listed ask.
+   With a list, the judge reads each text again instead of taking the text that an earlier run kept in `--cache`, and an item that Dispatch no longer answers gets no text.
+   An item that is not listed goes out whole, with the title of its issue, so the list names every item whose text may not go out; it does not cover a query's own text and saved context, which every prompt carries.
+   Each pair of a withheld item that has no grade yet stays ungraded, `left out by rule`, and scores as a miss at its rank, as an item that Dispatch no longer holds does; a pair that the set or an earlier run already graded keeps its grade, since that sends no text.
+   The judge's report then has a line `left out by rule: N pairs, M items listed`, where N counts as its unjudged pairs do, once for each judge.
+   Such an item is not one of the deleted items or the items that answer 404.
+   A later step without the list grades these pairs, so give the list to each step.
+   The dry run and the gate each write to Dispatch with `dispatch artifact`: the new grades and the four runs go to the set's issue, INFRA-4896, and the record goes to `$RECORD_ISSUE` for the dry run and to `$CHANGE_ISSUE` for the gate.
+   To keep the reads of production low, give the gate and `outcome` `--read-pace SECONDS`: they then read Dispatch one request at a time, and start each request (and each try again after a 5xx, or after an error answer whose body was cut short) at least SECONDS after they started the one before, the reads of the items the judge grades included.
+   In one gate or `outcome` process, each item path is read once for both sides and both modes, also when Dispatch answers it with 403, 404 or 410 `ARTIFACT_DELETED`: the item's record, the issue or document it belongs to, and the text of a document or of an issue's primary document, with `include=text`, or `include=text,blocks` for a hit that names a block.
+   After any other failure nothing is kept, so a later step that needs the item reads it again.
+   The gate also reads the change issue and the record issue to check that they exist, so one that is also read as an item, or as the issue an item belongs to, is read once more.
+   Every read of an issue asks `exclude=artifacts`, since no step uses the `artifacts` member of an issue answer: an item's issue read and the existence check then cost Dispatch the issue's row and its links, and the walk of the reference set's issues also reads their children.
+   Each new gate process reads the items' records again to see whether an item is gone; `outcome` takes the metadata from `--cache` where an earlier process left it, and `--cache` also keeps the judge text.
+
+   ```bash
+   GATE=(--commit "$PRODUCTION_COMMIT" "${AIMS[@]}" --main-full main-full.jsonl.gz --main-keywords main-keywords_only.jsonl.gz
+     --change-full change-full.jsonl.gz --change-keywords change-keywords_only.jsonl.gz
+     --mark "$MARK" --no-mark "$REASON" "${MODELS[@]}" --gateway-url "$GATEWAY_URL" --left-out-items left-out-items.txt)
+   proxied python3 scripts/search-measure/score_set.py gate --dry-run --record-issue "$RECORD_ISSUE" --issue "$CHANGE_ISSUE" "${GATE[@]}"
+   ```
+
+   When all is well, the dry run prints these lines among others:
+
+   ```text
+   Judge claude-opus-5-5@…: … judge calls; 0 unjudged pairs; 0 refused pairs
+   Answered searches with a search record, full: main 472 of 472, change 472 of 472
+   Mark full:step=rerank, main: worked 0, fell back 0, no sign 472
+   Mark full:step=rerank, change: worked …, fell back 0, no sign …
+   Time between the runs, full: 0 s
+   Answered searches with a search record, keywords_only: main 472 of 472, change 472 of 472
+   Time between the runs, keywords_only: 0 s
+   No mark: keyword-only searches do not rerank
+   Pipeline versions: main 1, change 1, shared …
+   Items removed: 0 created after the first run began, 0 deleted
+   ```
+
+   then the comparison of each mode, with no line that starts with `Dry run finding:`, and last `Dry run verdict: pass` or `Dry run verdict: fail`.
+   Then run the gate: `proxied python3 scripts/search-measure/score_set.py gate --issue "$CHANGE_ISSUE" "${GATE[@]}"`.
+   It reuses the dry run's grades and prints last `Gate verdict: pass` or `Gate verdict: fail`.
 
 ## A run, end to end
 
@@ -57,8 +228,10 @@ python3 scripts/search-measure/analyze.py "$TMPDIR/out-all.jsonl" --serial "$TMP
 
 Set `DISPATCH_URL` to the deployment's URL and `DISPATCH_TOKEN_FILE` to the path of a file that contains its bearer token.
 Where the session's Dispatch credential is the broker's (`DISPATCH_TOKEN_BROKER=1`), there is no token file: run each command whose client names no token under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, and its reads of `DISPATCH_URL` go through the proxy with the session's broker token.
-Those commands are `run_search.py --url "$DISPATCH_URL"` with no `--token`, as here, `harvest.py` and `quality_candidates.py`, and `score_set.py`'s `read-set`, `score`, `outcome`, `gate` and `gate-check`.
-`score_set.py run` still needs `--bearer-file`, and `score_set.py production` still needs `DISPATCH_TOKEN_FILE`; `analyze.py` reads no Dispatch and needs none.
+Those commands are `run_search.py --url "$DISPATCH_URL"` with no `--token`, as here, `harvest.py` and `quality_candidates.py`, and `score_set.py`'s `read-set`, `score`, `outcome`, `gate` and `gate-check`, `run --url "$DISPATCH_URL"` with no `--bearer-file`, and `production` with no `DISPATCH_TOKEN_FILE`.
+The proxy sends no `/healthz`, which Dispatch answers without a credential, so `run` reads it straight from `DISPATCH_URL`.
+`analyze.py` reads no Dispatch and needs none.
+Once any project is private, `quality_candidates.py` gets from `GET /api/v2/search-records` only the records of searches that name projects its credential sees, and the credential's own searches, unless that credential sees every project: a session's own are those that session made, and a personal token has none.
 
 ```bash
 export DISPATCH_TOKEN_FILE=/path/to/dispatch-token

@@ -17,6 +17,6 @@ body: >-
   `key_fills.unsourced` counts the rows of each table whose source is not there. Each row of `doc_room_state` names the
   project or the owner of its document too, and keeps them once the document is removed.
   The meaning vector fill keeps a pace of its own, so pause it first where the database has little room for both. The
-  job holds a connection of its own in the lease pool, so that pool holds 53 connections and a server process opens at
-  most 145. Nothing reads the keys yet, so no answer changes.
+  job holds a connection of its own in the lease pool, so that pool holds 52 connections and a server process opens at
+  most 144. Nothing reads the keys yet, so no answer changes.
 time: 2026-12-29T00:10:00Z

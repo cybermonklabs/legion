@@ -1,0 +1,10 @@
+# nats-login-length-reader-counts-maximum: the audit reader renews from the maximum, losing its five-minute margin under a short draw.
+# package: ./internal/auditreader/
+# must fail: TestATokenThatEndsFirstIsReplacedByALaterOneAlone/user_life_does_not_require_a_later_token
+--- a/packages/envoy/internal/auditreader/reader.go
++++ b/packages/envoy/internal/auditreader/reader.go
+@@ -295,3 +295,3 @@
+-	earliest := l.started.Add(natscred.ShortestCalloutLife(left)).Truncate(time.Second)
++	earliest := l.started.Add(left).Truncate(time.Second)
+ 	if now.Before(earliest.Add(-timing.RenewBefore)) {
+ 		return false, false

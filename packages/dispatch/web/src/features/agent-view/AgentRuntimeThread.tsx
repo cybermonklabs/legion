@@ -54,11 +54,12 @@ import {
 } from "./dispatch-marks";
 import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
-import { queuedLineEnd, sendStatusMarks } from "./send-status";
+import { sendStatusMarks, sendStatusTimes } from "./send-status";
 import { type SendTake, sendTakes } from "./send-takes";
 import { acceptWindowEnd } from "./send-window";
 import { shellCommandContent } from "./shell-output-part";
 import { storedMessages } from "./stored-messages";
+import { RememberedSubagents } from "./subagent-memory";
 import type { LineHold } from "./use-live-follow";
 import {
   placeSendRows,
@@ -275,9 +276,9 @@ function mergeTranscript(
           watched: slot !== undefined,
         })
       : {};
-    const queuedEnd = shown ? queuedLineEnd(source, sessionId) : undefined;
-    if (queuedEnd !== undefined && queuedEnd > now)
-      staleAt = Math.min(staleAt ?? queuedEnd, queuedEnd);
+    for (const at of shown ? sendStatusTimes(source, sessionId) : []) {
+      if (at > now) staleAt = Math.min(staleAt ?? at, at);
+    }
     const sourceMarks = withdrawn
       ? { ...marks, withdrawnBody: source.body }
       : { ...marks, ...status };
@@ -560,7 +561,7 @@ export function AgentRuntimeThread({
   streamStatus: AgentStreamStatus;
   viewer: string | undefined;
 }): ReactNode {
-  const { messages: streamedMessages, results } = conversation;
+  const { messages: streamedMessages, rememberedSubagents, results } = conversation;
   const storedRows = useMemo(() => (stored === undefined ? [] : storedMessages(stored)), [stored]);
   const stream = useMemo(
     () => toThreadMessages({ messages: streamedMessages, results }),
@@ -731,39 +732,41 @@ export function AgentRuntimeThread({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <AgentThread
-        activity={conversation}
-        activityShown={activityShown}
-        commands={commands}
-        composer={runtime.thread.composer}
-        contentIds={contentIds}
-        earlierIds={earlierIds}
-        earlierTurns={history.control}
-        empty={empty}
-        firstScreenReady={firstScreenReady}
-        front={front}
-        gapControls={gapControls}
-        held={sendDisabled}
-        historyPages={history.pages + (revealed === undefined ? 0 : 1)}
-        initialPlace={initialPlace}
-        lineHold={lineHold}
-        modes={modes}
-        notice={notice}
-        onPickMode={onPickMode}
-        onPlace={onPlace}
-        ownSendCount={ownSendCount}
-        placeholder={placeholder}
-        replayCount={replayCount}
-        resetKey={resetKey}
-        sendAgain={sendAgain}
-        sends={sends}
-        pictureReports={pictureReports}
-        sessionId={sessionId}
-        showRest={showRest}
-        stop={stop}
-        storedPending={storedPending}
-        submittedAt={submittedAt}
-      />
+      <RememberedSubagents.Provider value={rememberedSubagents}>
+        <AgentThread
+          activity={conversation}
+          activityShown={activityShown}
+          commands={commands}
+          composer={runtime.thread.composer}
+          contentIds={contentIds}
+          earlierIds={earlierIds}
+          earlierTurns={history.control}
+          empty={empty}
+          firstScreenReady={firstScreenReady}
+          front={front}
+          gapControls={gapControls}
+          held={sendDisabled}
+          historyPages={history.pages + (revealed === undefined ? 0 : 1)}
+          initialPlace={initialPlace}
+          lineHold={lineHold}
+          modes={modes}
+          notice={notice}
+          onPickMode={onPickMode}
+          onPlace={onPlace}
+          ownSendCount={ownSendCount}
+          placeholder={placeholder}
+          replayCount={replayCount}
+          resetKey={resetKey}
+          sendAgain={sendAgain}
+          sends={sends}
+          pictureReports={pictureReports}
+          sessionId={sessionId}
+          showRest={showRest}
+          stop={stop}
+          storedPending={storedPending}
+          submittedAt={submittedAt}
+        />
+      </RememberedSubagents.Provider>
     </AssistantRuntimeProvider>
   );
 }
