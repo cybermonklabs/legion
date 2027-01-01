@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_test_binary")  # keep
 load("@rules_oci//oci:defs.bzl", "oci_image")  # keep
 load("@tar.bzl", "tar")  # keep
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
@@ -75,10 +76,9 @@ go_tagged_test(
 )
 
 # keep
-go_test(
+go_test_binary(
     name = "pace_live_control_test",
-    size = "small",
-    timeout = "short",
+    testonly = True,
     srcs = [
         "limits_test.go",
         "play_live_test.go",
@@ -87,11 +87,9 @@ go_test(
         "stop_live_test.go",
     ],
     data = ["//bazel/tools:nats_server_2_15_4"],
-    deadline = 60,
     embed = [":pace"],
     env = _NATS_SERVER_ENV,
     gotags = ["natslive"],
-    tags = ["manual"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/bus",
