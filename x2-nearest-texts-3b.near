@@ -1,5 +1,0 @@
-file near.py befb4993342c31c057e26ebf7471f98be96bb885fc753f0433cc6f9744db2127
-step server min_dynamic_shared_memory=4096
-step run five db=z_fill_b skip=check,inner,alone,cold
-step server debug_io_direct=data shared_buffers=262144 min_dynamic_shared_memory=4096
-step run fivesmall db=z_fill_b skip=check,inner,alone,cold
