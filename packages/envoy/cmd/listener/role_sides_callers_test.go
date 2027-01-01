@@ -562,7 +562,7 @@ func TestASendThatNamesNoSessionAndIsNotKeptHearsWhoHoldsTheRole(t *testing.T) {
 	t.Parallel()
 	rig := onlyService(t)
 	later := rig.serviceOnAClock(t)
-	token := rig.register(t, sidesHolder, "epoch-1", "INFRA", "PRIV")
+	token := rig.registerAs(t, sidesHolder, "outside@example.com", "", "INFRA", "PRIV")
 	sendsTo := func(role, key, session string, keep bool) *httptest.ResponseRecorder {
 		t.Helper()
 		return rig.callShared(t, http.MethodPost, publishRoute, jsonOf(t, map[string]any{
