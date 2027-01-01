@@ -105,7 +105,7 @@ select '', '', %[4]s + case when %[3]s is null or (select count(*) from readable
 
 func (p SearchParameters) conditionRows(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, authored *int64, deadline time.Time) (searchConditionRows, error) {
 	found, asked := searchConditionRows{kinds: []string{}, items: []string{}}, p.Kinds.candidateKinds()
-	if path == searchBM25Author && authored != nil && *authored <= core.SearchKeywordListMatches {
+	if path == searchBM25Author && authored != nil && *authored <= SearchKeywordListMatches {
 		found.scanEach(asked)
 		return found, nil
 	}

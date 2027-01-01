@@ -159,11 +159,34 @@ const (
 	SearchOneKeywordListForTest     = SearchOneKeywordList
 )
 
-func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths core.SearchKeywordListDepthsForTest) (string, bool) {
+type SearchKeywordListDepthsForTest struct {
+	Rows, Scan, KindRows, KindScan int
+	Again                          bool
+}
+
+func (d SearchKeywordListDepthsForTest) Depths() SearchKeywordListDepths {
+	return SearchKeywordListDepths{Rows: d.Rows, Scan: d.Scan, KindRows: d.KindRows, KindScan: d.KindScan, Again: d.Again}
+}
+
+var SearchKeywordListCountedForTest = SearchKeywordListCounted(SearchKeywordListItemText)
+
+var SearchKeywordListLengthStepsForTest = SearchKeywordListLengthSteps
+
+const SearchKeywordListLengthsForTest = searchKeywordListLengths
+
+var SearchKeywordListLengthOfForTest = searchKeywordListLengthOf
+
+const SearchKeywordListRowsKeptForTest = SearchKeywordListRowsKept
+
+const SearchKeywordListRowsReachedForTest = SearchKeywordListRowsReached
+
+const SearchKeywordListReadOrderForTest = SearchKeywordListReadOrder
+
+func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
 	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), core.SearchQueryParts{Words: true})
 }
 
-func keywordListDepthsForTest(depths core.SearchKeywordListDepthsForTest) core.SearchKeywordListDepths {
+func keywordListDepthsForTest(depths SearchKeywordListDepthsForTest) SearchKeywordListDepths {
 	read := depths.Depths()
 	read.Looked = searchConditionListed
 	return read
@@ -177,7 +200,7 @@ var SearchKeywordListOwnProbesForTest = searchKeywordListOwnProbes
 
 var SearchKeywordListExactForTest = searchKeywordListExact
 
-var SearchKeywordListUnseenForTest = core.SearchKeywordListUnseen(searchBM25ProbeName)
+var SearchKeywordListUnseenForTest = SearchKeywordListUnseen(searchBM25ProbeName)
 
 const (
 	SearchKeywordListScanForTest = searchKeywordListScan
