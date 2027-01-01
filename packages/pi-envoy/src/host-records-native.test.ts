@@ -236,51 +236,52 @@ describe("mail on the native path", () => {
   test.each([
     { what: "a message", body: "Where is the dashboard?" },
     { what: "a command", body: "/cost" },
-  ])("$what that Oh My Pi prepares as it changes the conversation is neither begun nor typed into the next one", async ({
-    body,
-  }) => {
-    let isHere = true;
-    const begun: string[] = [];
-    const typed: string[] = [];
-    const host: Partial<MailHarnessHost> = {
-      sessionId: RECORDED_SESSION,
-      received: () => undefined,
-      commandKind: (text) => (text.startsWith("/") ? "slash" : undefined),
-      async prepareTurn() {
-        isHere = false;
-        return { content: body, pictures: [] };
-      },
-      requireHere() {
-        if (!isHere) throw new Error("the conversation has changed");
-      },
-      async typeInput(turn) {
-        typed.push(turn.body);
-        return { isSubmitted: true, handled: "prompt", reply: undefined };
-      },
-      records: { took: () => undefined } as unknown as MailHarnessHost["records"],
-      unwritten: { awaitTurn: () => undefined } as unknown as MailHarnessHost["unwritten"],
-    };
-    const subject = `notifications.agent.${RECORDED_SESSION}`;
-    const rendered = renderInbound(personMail({ body }), RECORDED_SESSION, subject);
-    const { delivery } = rendered;
-    if (delivery === undefined) throw new Error("the message names its delivery");
-    const placed = createMailHarness(host as MailHarnessHost).carryOut(
-      {
-        delivery,
-        identity: frameIdentity(RECORDED_SESSION, rendered),
-        isDaemonInstruction: false,
-        lines: [],
-        rendered,
-        startsTurn: true,
-        subject,
-      },
-      async (text) => {
-        begun.push(text);
-      }
-    );
-    await expect(placed.admitted).rejects.toThrow("the conversation has changed");
-    expect([begun, typed]).toEqual([[], []]);
-  });
+  ])(
+    "$what that Oh My Pi prepares as it changes the conversation is neither begun nor typed into the next one",
+    async ({ body }) => {
+      let isHere = true;
+      const begun: string[] = [];
+      const typed: string[] = [];
+      const host: Partial<MailHarnessHost> = {
+        sessionId: RECORDED_SESSION,
+        received: () => undefined,
+        commandKind: (text) => (text.startsWith("/") ? "slash" : undefined),
+        async prepareTurn() {
+          isHere = false;
+          return { content: body, pictures: [] };
+        },
+        requireHere() {
+          if (!isHere) throw new Error("the conversation has changed");
+        },
+        async typeInput(turn) {
+          typed.push(turn.body);
+          return { isSubmitted: true, handled: "prompt", reply: undefined };
+        },
+        records: { took: () => undefined } as unknown as MailHarnessHost["records"],
+        unwritten: { awaitTurn: () => undefined } as unknown as MailHarnessHost["unwritten"],
+      };
+      const subject = `notifications.agent.${RECORDED_SESSION}`;
+      const rendered = renderInbound(personMail({ body }), RECORDED_SESSION, subject);
+      const { delivery } = rendered;
+      if (delivery === undefined) throw new Error("the message names its delivery");
+      const placed = createMailHarness(host as MailHarnessHost).carryOut(
+        {
+          delivery,
+          identity: frameIdentity(RECORDED_SESSION, rendered),
+          isDaemonInstruction: false,
+          lines: [],
+          rendered,
+          startsTurn: true,
+          subject,
+        },
+        async (text) => {
+          begun.push(text);
+        }
+      );
+      await expect(placed.admitted).rejects.toThrow("the conversation has changed");
+      expect([begun, typed]).toEqual([[], []]);
+    }
+  );
 });
 
 describe("an outage of the session's mail", () => {

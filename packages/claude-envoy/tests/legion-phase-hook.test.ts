@@ -1243,8 +1243,9 @@ test("a Stop finishes inside its bound when the daemon answers no route", async 
     expect(
       lines.filter(
         (line) =>
-          line.startsWith("warn: legion: this session's activity report did not reach the daemon") &&
-          line.includes(`"error":"no answer within ${ACTIVITY_REPORT_BOUND_MS}ms"`),
+          line.startsWith(
+            "warn: legion: this session's activity report did not reach the daemon",
+          ) && line.includes(`"error":"no answer within ${ACTIVITY_REPORT_BOUND_MS}ms"`),
       ),
     ).toHaveLength(1)
   } finally {

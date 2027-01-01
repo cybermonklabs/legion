@@ -2061,21 +2061,21 @@ describe("the order before the agent", () => {
   test.each([
     { knows: "does not know the end of", knowsHandOver: false, lines: [MAY_BE_A_REPEAT] },
     { knows: "knows not to have shown", knowsHandOver: true, lines: [] },
-  ])("a session's message with a saved hand-over that the harness $knows says so", async ({
-    knowsHandOver,
-    lines,
-  }) => {
-    const world = new World();
-    world.knowsHandOver = knowsHandOver;
-    world.isBusy = true;
-    (await world.start()).give(message("m-1", "hello"));
-    await world.settle();
-    const [{ identity } = expect.unreachable()] = world.shown;
-    world.seed({ kind: "hand-over", payload: { identity } });
-    world.isBusy = false;
-    await (await world.start()).handle(message("m-1", "hello"));
-    expect(world.read).toEqual([[...lines, "hello"].join("\n")]);
-  });
+  ])(
+    "a session's message with a saved hand-over that the harness $knows says so",
+    async ({ knowsHandOver, lines }) => {
+      const world = new World();
+      world.knowsHandOver = knowsHandOver;
+      world.isBusy = true;
+      (await world.start()).give(message("m-1", "hello"));
+      await world.settle();
+      const [{ identity } = expect.unreachable()] = world.shown;
+      world.seed({ kind: "hand-over", payload: { identity } });
+      world.isBusy = false;
+      await (await world.start()).handle(message("m-1", "hello"));
+      expect(world.read).toEqual([[...lines, "hello"].join("\n")]);
+    }
+  );
 
   test("a message that another session handled is a card, and one that it may have handled says so", async () => {
     const world = new World();
@@ -5738,22 +5738,22 @@ describe("what a start gives back", () => {
     test.each([
       { knows: "does not know the end of", knowsHandOver: false, lines: [MAY_BE_A_REPEAT] },
       { knows: "knows not to have shown", knowsHandOver: true, lines: [] },
-    ])("a message that the old session had begun and that the harness $knows says so", async ({
-      knowsHandOver,
-      lines,
-    }) => {
-      const before = new World();
-      before.isBusy = true;
-      (await before.start()).giveRole(ROLE, copy);
-      await before.settle();
-      const [{ identity } = expect.unreachable()] = before.shown;
-      before.seed({ kind: "hand-over", payload: { identity } });
-      const { world, process } = await moveFrom(before);
-      world.knowsHandOver = knowsHandOver;
-      process.giveRole(ROLE, copy);
-      await world.settle();
-      expect(world.read).toEqual([[...lines, "for the role"].join("\n")]);
-    });
+    ])(
+      "a message that the old session had begun and that the harness $knows says so",
+      async ({ knowsHandOver, lines }) => {
+        const before = new World();
+        before.isBusy = true;
+        (await before.start()).giveRole(ROLE, copy);
+        await before.settle();
+        const [{ identity } = expect.unreachable()] = before.shown;
+        before.seed({ kind: "hand-over", payload: { identity } });
+        const { world, process } = await moveFrom(before);
+        world.knowsHandOver = knowsHandOver;
+        process.giveRole(ROLE, copy);
+        await world.settle();
+        expect(world.read).toEqual([[...lines, "for the role"].join("\n")]);
+      }
+    );
 
     test.each(["read", "findRow"] as const)(
       "where the old record does not answer a %s, a message from before the move says that it may be a repeat",

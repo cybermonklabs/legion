@@ -244,45 +244,51 @@ test("a person's message runs as their turn, is accepted once, and does not run 
   expect(await machine.shown()).toBe(1)
 })
 
-test.each(CARD_PATHS)("on $path, a card that a killed process handed over and lost shows once more, and says that it may be a repeat", async (on) => {
-  const machine = await new Machine().create()
-  const raw = agentMail("card-1")
-  const killed = await on.start(machine)
-  killed.process.harness("took it and lost its row")
-  on.give(killed, raw)
-  await until("Claude Code to get it", () => killed.process.writtenFor.length > 0)
-  await killed.process.kill()
-  expect(await machine.texts()).toEqual([])
+test.each(CARD_PATHS)(
+  "on $path, a card that a killed process handed over and lost shows once more, and says that it may be a repeat",
+  async (on) => {
+    const machine = await new Machine().create()
+    const raw = agentMail("card-1")
+    const killed = await on.start(machine)
+    killed.process.harness("took it and lost its row")
+    on.give(killed, raw)
+    await until("Claude Code to get it", () => killed.process.writtenFor.length > 0)
+    await killed.process.kill()
+    expect(await machine.texts()).toEqual([])
 
-  const next = await on.start(machine)
-  expect(await on.give(next, raw)()).toBe(on.shown)
-  const [text, ...others] = await machine.texts()
-  expect(text).toContain(wordsOf("card-1"))
-  expect(text).toContain(MAY_BE_A_REPEAT)
-  expect(others).toEqual([])
-})
+    const next = await on.start(machine)
+    expect(await on.give(next, raw)()).toBe(on.shown)
+    const [text, ...others] = await machine.texts()
+    expect(text).toContain(wordsOf("card-1"))
+    expect(text).toContain(MAY_BE_A_REPEAT)
+    expect(others).toEqual([])
+  },
+)
 
-test.each(CARD_PATHS)("on $path, a card whose mod went away before a request carried it shows once more, and says that it may be a repeat", async (on) => {
-  const machine = await new Machine().create()
-  const raw = agentMail("card-1")
-  const run = await on.start(machine)
-  const { process } = run
-  process.harness("took it and lost its row")
-  const first = on.give(run, raw)
-  await until("Claude Code to get it", () => process.writtenFor.length > 0)
-  expect(await process.entered()).toBe("written")
-  process.changeMod()
-  expect(await first()).toBe(on.givenBack)
-  expect(await machine.texts()).toEqual([])
+test.each(CARD_PATHS)(
+  "on $path, a card whose mod went away before a request carried it shows once more, and says that it may be a repeat",
+  async (on) => {
+    const machine = await new Machine().create()
+    const raw = agentMail("card-1")
+    const run = await on.start(machine)
+    const { process } = run
+    process.harness("took it and lost its row")
+    const first = on.give(run, raw)
+    await until("Claude Code to get it", () => process.writtenFor.length > 0)
+    expect(await process.entered()).toBe("written")
+    process.changeMod()
+    expect(await first()).toBe(on.givenBack)
+    expect(await machine.texts()).toEqual([])
 
-  process.harness("writes its row")
-  process.startTurn()
-  expect(await on.give(run, raw, 2)()).toBe(on.shown)
-  const [text, ...others] = await machine.texts()
-  expect(text).toContain(wordsOf("card-1"))
-  expect(text).toContain(MAY_BE_A_REPEAT)
-  expect(others).toEqual([])
-})
+    process.harness("writes its row")
+    process.startTurn()
+    expect(await on.give(run, raw, 2)()).toBe(on.shown)
+    const [text, ...others] = await machine.texts()
+    expect(text).toContain(wordsOf("card-1"))
+    expect(text).toContain(MAY_BE_A_REPEAT)
+    expect(others).toEqual([])
+  },
+)
 
 test("a card that Claude Code gave back before a /clear shows in the new session with no word of a repeat", async () => {
   const { envoy, machine, process } = await startNative()
