@@ -95,6 +95,9 @@ func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, p
 	if err == nil && !sees && route.IDs != nil && route.IDs.OrDefinition {
 		found, sees, err = ReadSightDefinition(asof.WithoutCut(ctx), q, path.PathValue("id"), viewer)
 	}
+	if _, atCut := asof.CutFrom(ctx); err == nil && found && sees && atCut {
+		found, _, err = core.ReadSightRow(ctx, q, route.ProjectOf, path, viewer)
+	}
 	if err != nil || found && sees {
 		return nil, err
 	}
