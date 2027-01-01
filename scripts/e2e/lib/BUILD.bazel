@@ -152,6 +152,20 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "sign_in_waves_judge_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "sign_in_waves_judge_test",
+    ],
+    data = [
+        "sign-in-waves-judge.py",
+        "sign_in_waves_judge_test.py",
+    ],
+)
+
 exports_files(
     ["driver-junit.py"],
     visibility = ["//scripts:__pkg__"],
@@ -243,6 +257,20 @@ bun_test(
     ],
     directory = "",
     install = False,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_dispatch_thread_pages",
+    size = "small",
+    srcs = ["dispatch-thread-pages.test.ts"],
+    bun_args = ["scripts/e2e/lib/dispatch-thread-pages.test.ts"],
+    data = [
+        "dispatch-thread-pages.ts",
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
     script = None,
 )
 

@@ -275,6 +275,11 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
   )
   started.push(() => dialled.connection.close())
   const notifier = new FakeNotifier()
+  const stderr: string[] = []
+  const stderrSpy = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
       connection: dialled.connection,
@@ -291,11 +296,11 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
     server.refuseOwnSubject = true
     server.close(1012, "listener_stopping")
     await waitFor(
-      async () => notices(notifier, "Envoy inbound unavailable").length === 1,
-      "the refusal told",
-      () => JSON.stringify(notifier.notifications),
+      async () => stderr.some((line) => line.includes("this session receives nothing")),
+      "the outage told on stderr",
+      () => JSON.stringify(stderr),
     )
-    expect(notices(notifier, "Envoy inbound unavailable")[0]).toContain(
+    expect(stderr.find((line) => line.includes("this session receives nothing"))).toContain(
       `the listener's relay socket refused the subject ${relaySubject} (subject_not_granted)`,
     )
     const refusedOnce = server.refusedSubs.length
@@ -305,13 +310,15 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
     )
     server.refuseOwnSubject = false
     await waitFor(
-      async () => notices(notifier, "Envoy inbound restored").length === 1,
-      "the session told it receives again once the subject is granted",
-      () => JSON.stringify(notifier.notifications),
+      async () => stderr.some((line) => line.includes("this session receives again")),
+      "the restored outage told on stderr",
+      () => JSON.stringify(stderr),
     )
     expect(server.subs.at(-1)).toEqual({ session: SESSION, subject: relaySubject })
-    expect(notices(notifier, "Envoy inbound unavailable")).toHaveLength(1)
+    expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
+    expect(notices(notifier, "Envoy inbound restored")).toEqual([])
   } finally {
+    stderrSpy.mockRestore()
     await session.shutdown()
   }
 }, 30_000)

@@ -674,6 +674,42 @@
       "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-7.>",
       "answers": "one"
     },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.ENVOY_MAILBOXES",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.ENVOY_MAILBOXES",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail.>",
+      "answers": "one"
+    },
     { "from": "STORE", "to": "STEPDOWN", "subject": "$JS.API.INFO", "answers": "read" },
     {
       "from": "STORE",

@@ -64,6 +64,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/memoryguard/memoryguard_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":memoryguard"],
+    shards = 1,  # keep
     shared_inner = True,
     tags = ["x86_64"],
     deps = [

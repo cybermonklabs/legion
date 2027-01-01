@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -16,7 +18,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
 			Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
 		{Name: "DISPATCH_POOL_SIZE_SHARED", Default: fmt.Sprintf("`%d`", defaultSharedPoolSize), Required: "no", Integer: poolConnections,
-			Description: fmt.Sprintf("Shared pool size, default %d and minimum 3: a meaning graph build holds one shared connection, for hours where a project is large, and leaves two for every other caller. Where the process's roles include `worker`, the size also counts the pool of %d connections that its background index builds take their sessions and lock watches from, so its shared pool is the size less %d and its minimum is %d. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize, store.IndexBuildConnections, store.IndexBuildConnections, 3+store.IndexBuildConnections)},
+			Description: fmt.Sprintf("Shared pool size, default %d and minimum 5. The server divides it. The request pool runs callers' statements, in the database role of requests once row security is on or a person is limited, and has 4 connections, or 2 in a process that runs `worker` alone, and fewer than 4 in a shared pool of less than 7. The system pool runs every other statement and has the rest, at least 3: a meaning graph build holds one of them, for hours where a project is large, and leaves two. Where the process's roles include `worker`, the size also counts the pool of %d connections that its background index builds take their sessions and lock watches from, so its shared pool is the size less %d and its minimum is %d. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize, store.IndexBuildConnections, store.IndexBuildConnections, 5+store.IndexBuildConnections)},
 		{Name: "DISPATCH_POOL_SIZE_ROOMS", Default: "`4`", Required: "no", Integer: poolConnections,
 			Description: "Document rooms pool size, default 4 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
 		{Name: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: "`8`", Required: "no", Integer: poolConnections,
@@ -42,6 +44,12 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_PPROF_PORT", Required: "no",
 			Integer:     &integerRule{Min: 0, Max: 65535, Expected: "a port number 1-65535, or 0 for a port the kernel chooses"},
 			Description: "Port on `127.0.0.1` the Go profiler (`net/http/pprof`, under `/debug/pprof/`) and the process's `expvar` variables (`/debug/vars`, the document rooms' figures as `dispatch_rooms`) listen on, reachable only from inside the pod or through `kubectl port-forward`; unset or empty, nothing listens. `0` listens on a port the kernel chooses, which the `dispatch: pprof listening` line names; for test harnesses. Any other value that is not a port 1-65535 refuses startup."},
+		{Name: "GOMEMLIMIT", Default: fmt.Sprintf("%d%% of the container's memory limit, or none where no such limit is known", memorybudget.GoLimitPercent), Required: "no",
+			Description: "The memory at which the Go runtime starts to collect harder, in the runtime's own form, such as " +
+				"`18GiB`; `off` sets none. A value here is also the process's memory limit, which the caches and the open " +
+				"documents take their shares of. Without it, they take them of the container's memory limit, except " +
+				fmt.Sprintf("the budget for reads of stored documents, which then is %g MiB. ", docs.ColdReadBudgetDefault/float64(1<<20)) +
+				"At startup, `dispatch: memory limits` logs both as `go_memory_limit_bytes` and `memory_bytes`."},
 	},
 })
 
