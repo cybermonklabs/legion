@@ -977,25 +977,35 @@ func TestATopicStoredAgainIsOneThatTheSessionMayRead(t *testing.T) {
 		return func(t *testing.T, c *accessCase) *httptest.ResponseRecorder { return c.claim(t, c.token(projects...)) }
 	}
 	for _, row := range []struct {
-		name  string
-		newer []request
+		name   string
+		newer  []request
+		judged bool
 	}{
-		{"the session has left the project before the topic is stored again", []request{register}},
-		{"the session leaves the project once the topic is stored again", []request{claim(both), claim(own)}},
+		{name: "the session has left the project before the topic is stored again", newer: []request{register}},
+		{name: "the session leaves the project once the topic is judged and before it is stored again", newer: []request{claim(both), register}, judged: true},
+		{name: "the session leaves the project once the topic is stored again", newer: []request{claim(both), claim(own)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := newPrivateAccessCase(t, 20*time.Millisecond)
-			var armed atomic.Bool
+			var armed, judges atomic.Bool
 			made := 0
-			rows := &bucketWriteProbe{after: func(write observedBucketWrite) {
+			next := func() {
+				made++
+				c.rig.harness.sessionClock.Advance(time.Millisecond)
+				requireStatus(t, row.newer[made-1](t, c), http.StatusOK, "the newer registration or claim")
+			}
+			rows := &bucketWriteProbe{beforeUpdate: func(key string) {
+				if key == accessSession && judges.CompareAndSwap(true, false) {
+					next()
+				}
+			}, after: func(write observedBucketWrite) {
 				if !armed.Load() || write.key != accessSession || made == len(row.newer) ||
 					strings.Contains(string(write.value), private) != (made == 1) {
 					return
 				}
-				made++
-				c.rig.harness.sessionClock.Advance(time.Millisecond)
-				requireStatus(t, row.newer[made-1](t, c), http.StatusOK, "the newer registration or claim")
+				next()
+				judges.Store(row.judged && made == 1)
 			}}
 			registry, err := store.Open(t.Context(), c.rig.harness.client.Conn, store.WithReplicas(1), store.WithBucketWrap(rows.wrap))
 			if err != nil {

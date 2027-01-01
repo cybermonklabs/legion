@@ -148,12 +148,15 @@ func TestACleanStopOfAnotherRegistrationOfTheSameProjectsWritesThatRegistrations
 func TestAnUnsubscribeThatTookATopicOffTheRowFencesARegistrationHeldBehindIt(t *testing.T) {
 	t.Parallel()
 	const kept, added = "notifications.team.two-removals-kept", "notifications.team.two-removals-added"
-	for _, second := range []bool{true, false} {
-		name := "a_second_unsubscribe_takes_the_held_registrations_topic_off_the_row_the_record_already_lacks_it_from"
-		if !second {
-			name = "control_no_second_unsubscribe"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		first, second []string
+	}{
+		{"a_second_unsubscribe_takes_the_held_registrations_topic_off_the_row_the_record_already_lacks_it_from", []string{kept}, []string{added}},
+		{"a_second_unsubscribe_from_everything_empties_the_row_of_a_record_without_topics", []string{}, []string{}},
+		{"control_no_second_unsubscribe", []string{kept}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const target = "ses_two_partial_removals"
 			rig, _ := newSnapshotRig(t, false)
@@ -167,22 +170,22 @@ func TestAnUnsubscribeThatTookATopicOffTheRowFencesARegistrationHeldBehindIt(t *
 				testwait.Receive(t, "the record write of "+step+" to be held", reached)
 				return answers, release
 			}
-			unsubscribe := func(topic string) {
+			unsubscribe := func(topics []string) {
 				t.Helper()
-				body := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, topic)
-				requireStatus(t, rig.call(t, http.MethodPost, pub.token(rig, target), "/v1/interests/unsubscribe", body), http.StatusOK, "the unsubscribe of "+topic)
+				body := unsubscribeBody(t, target, topics...)
+				requireStatus(t, rig.call(t, http.MethodPost, pub.token(rig, target), "/v1/interests/unsubscribe", body), http.StatusOK, fmt.Sprintf("the unsubscribe %s", body))
 			}
 
 			answers, release := heldRegistration("the registration adding "+added, kept, added)
-			unsubscribe(kept)
+			unsubscribe(row.first)
 			release()
 			if got := testwait.Receive(t, "the answer of the registration adding "+added, answers); got.Code != http.StatusServiceUnavailable {
 				t.Fatalf("the registration held behind the first unsubscribe answered %d %s; the row needs it fenced", got.Code, got.Body.String())
 			}
 
 			answers, release = heldRegistration("its retry", added)
-			if second {
-				unsubscribe(added)
+			if row.second != nil {
+				unsubscribe(row.second)
 			}
 			release()
 			got := testwait.Receive(t, "the answer of the retry", answers)
@@ -190,7 +193,7 @@ func TestAnUnsubscribeThatTookATopicOffTheRowFencesARegistrationHeldBehindIt(t *
 			if err != nil || !found {
 				t.Fatalf("read the record of %s: %+v, %t, %v", target, record, found, err)
 			}
-			if !second {
+			if row.second == nil {
 				if got.Code != http.StatusOK || !slices.Contains(record.Topics, added) {
 					t.Errorf("control: the retry with no unsubscribe behind it answered %d and the record holds %v; want 200 and %s", got.Code, record.Topics, added)
 				}
