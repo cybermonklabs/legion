@@ -390,7 +390,7 @@ type orKeptPublicKey struct{}
 // from the keeper within ctx itself, so a context derived from it that ends the question to Dispatch
 // sooner (ReadContext) leaves those reads the rest of ctx.
 func OrKeptPublic(ctx context.Context) context.Context {
-	return context.WithValue(ctx, orKeptPublicKey{}, ctx)
+	return context.WithValue(ctx, orKeptPublicKey{}, context.Background())
 }
 
 func orKeptPublic(ctx context.Context) (context.Context, bool) {
