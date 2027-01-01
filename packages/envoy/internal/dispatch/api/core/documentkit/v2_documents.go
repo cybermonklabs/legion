@@ -62,6 +62,10 @@ type ArtifactV2 struct {
 	Blocks            *[]model.ArtifactBlock                 `json:"blocks,omitempty"`
 }
 
+// CarriesContents reports whether the row holds some of what its document says, and not only facts
+// about the document.
+func (row ArtifactV2) CarriesContents() bool { return row.Markdown != nil || row.Blocks != nil }
+
 type ArtifactV2Include struct {
 	Text, Blocks bool `json:"-" dispatch:"private"`
 }

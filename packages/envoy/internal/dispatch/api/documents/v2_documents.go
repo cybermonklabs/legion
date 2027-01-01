@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -103,11 +104,6 @@ const artifactChangesText = "both versions read " +
 	"its document order, a moved unit where the later version holds it, then what only the earlier holds, in its " +
 	"order."
 
-type artifactReadV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"text,blocks"`
-}
-
 type artifactListV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
@@ -136,37 +132,65 @@ var agentArtifactListAuthority = routing.AuthorityRule{
 	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "slug"}, Absent: true, Scopes: routing.Scopes{model.ScopePerson},
 }
 
+type artifactFilters struct {
+	page           core.PageQuery
+	include        []string
+	includeDeleted bool
+	slug           string
+	reference      *string
+	issue          QueryFilter[string]
+	noIssueSpecs   bool
+}
+
+func (filters artifactFilters) note(ctx context.Context) {
+	var shape core.ReadShape
+	shape.List("include", filters.include)
+	shape.Flag("include_deleted", filters.includeDeleted)
+	shape.Given("issue", filters.issue.Set)
+	shape.Given("reference", filters.reference != nil)
+	shape.Given("slug", filters.slug != "")
+	shape.Page(filters.page)
+	core.NoteReadShape(ctx, shape)
+}
+
 func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[agentArtifactsV2Query](r)
-	var shape core.ReadShape
-	shape.Given("slug", query.Slug != "")
-	shape.Page(query.PageQuery)
-	core.NoteReadShape(r.Context(), shape)
-	if query.Slug == "" {
+	filters := artifactFilters{page: query.PageQuery, slug: query.Slug}
+	if list, ok := s.agentArtifacts(w, r, filters, core.RequestSessionID); ok {
+		list.Sort(query.Sort)
+		s.AnswerArtifactList(w, r, list, filters.page, nil)
+	}
+}
+
+func (s *Server) agentArtifacts(w http.ResponseWriter, r *http.Request, filters artifactFilters, sessionOf func(*http.Request) (string, error)) (ArtifactList, bool) {
+	filters.note(r.Context())
+	if core.RefuseAtCut(w, r, refuseListWithoutSlugAtCut(r.Context(), filters.slug)) {
+		return ArtifactList{}, false
+	}
+	if filters.slug == "" {
 		if _, ok := s.ActingPersonWithCredential(w, r); !ok {
-			return
+			return ArtifactList{}, false
 		}
 	}
-	session, err := core.RequestSessionID(r)
+	session, err := sessionOf(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return ArtifactList{}, false
 	}
-	reads, err := s.ReadsRow(r.Context(), routing.ProjectPathSession, r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	var list ArtifactList
+	list := ArtifactList{owner: routing.ProjectPathSession}
 	list.Where("session_id = " + list.Argument(session))
-	if !reads {
-		list.Where("false")
+	if filters.slug != "" {
+		list.Where("slug = " + list.Argument(filters.slug))
 	}
-	if query.Slug != "" {
-		list.Where("slug = " + list.Argument(query.Slug))
+	return list, true
+}
+
+func refuseListWithoutSlugAtCut(ctx context.Context, slug string) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut || slug != "" {
+		return nil
 	}
-	list.Sort(query.Sort)
-	s.AnswerArtifactList(w, r, list, query.PageQuery, nil)
+	return apicode.Refuse(apicode.AsOfNotServed,
+		"a list with no slug: a conversation's files are read one at a time at a past time; send the request with slug=<slug>")
 }
 
 func refuseListTextAtCut(ctx context.Context, include []string) error {
@@ -176,105 +200,84 @@ func refuseListTextAtCut(ctx context.Context, include []string) error {
 
 func (s *Server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[artifactListV2Query](r)
-	var shape core.ReadShape
-	shape.List("include", query.Include)
-	shape.Flag("include_deleted", query.IncludeDeleted)
-	shape.Given("slug", query.Slug != "")
-	shape.Page(query.PageQuery)
-	core.NoteReadShape(r.Context(), shape)
-	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include)) {
-		return
+	filters := artifactFilters{page: query.PageQuery, include: query.Include, includeDeleted: query.IncludeDeleted, slug: query.Slug}
+	if list, ok := s.issueArtifacts(w, r, filters); ok {
+		s.AnswerArtifactList(w, r, list, filters.page, filters.include)
+	}
+}
+
+func (s *Server) issueArtifacts(w http.ResponseWriter, r *http.Request, filters artifactFilters) (ArtifactList, bool) {
+	filters.note(r.Context())
+	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), filters.include)) {
+		return ArtifactList{}, false
 	}
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
-		return
+		return ArtifactList{}, false
 	}
-	var list ArtifactList
+	list := ArtifactList{owner: routing.ProjectPathIssue}
 	list.Where("issue_key = " + list.Argument(key))
-	list.BySlugOrStanding(query.Slug)
+	list.BySlugOrStanding(filters.slug)
 	if core.JudgeCalls(r.Context()) {
-		list.Where("slug = " + list.Argument(query.Slug))
+		list.Where("slug = " + list.Argument(filters.slug))
 	}
-	if !query.IncludeDeleted {
+	if !filters.includeDeleted {
 		list.Live()
 	}
-	s.AnswerArtifactList(w, r, list, query.PageQuery, query.Include)
+	return list, true
 }
 
 func (s *Server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[projectArtifactsV2Query](r)
-	var shape core.ReadShape
-	shape.List("include", query.Include)
-	shape.Flag("include_deleted", query.IncludeDeleted)
-	shape.Given("issue", query.Issue.Set)
-	shape.Given("reference", query.Reference != nil)
-	shape.Given("slug", query.Slug != "")
-	shape.Page(query.PageQuery)
-	core.NoteReadShape(r.Context(), shape)
-	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include),
-		apiform.RefuseFormAtCut(r.Context(), query.Issue.Set && !query.Issue.None, "issue=<key>",
+	filters := artifactFilters{
+		page: query.PageQuery, include: query.Include, includeDeleted: query.IncludeDeleted, slug: query.Slug,
+		reference: query.Reference, issue: query.Issue, noIssueSpecs: true,
+	}
+	if list, ok := s.projectArtifacts(w, r, filters); ok {
+		s.AnswerArtifactList(w, r, list, filters.page, filters.include)
+	}
+}
+
+func (s *Server) projectArtifacts(w http.ResponseWriter, r *http.Request, filters artifactFilters) (ArtifactList, bool) {
+	filters.note(r.Context())
+	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), filters.include),
+		apiform.RefuseFormAtCut(r.Context(), filters.issue.Set && !filters.issue.None, "issue=<key>",
 			"a project's list at a past time keeps no one issue's documents, and GET /api/v2/issues/{key}/artifacts lists them"),
-		apiform.RefuseFormAtCut(r.Context(), query.Reference != nil, "reference",
+		apiform.RefuseFormAtCut(r.Context(), filters.reference != nil, "reference",
 			"a project's list at a past time looks no reference up, and slug finds a document by its slug or its file name")) {
-		return
+		return ArtifactList{}, false
 	}
 	key := r.PathValue("key")
 	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return ArtifactList{}, false
 	}
-	var list ArtifactList
+	list := ArtifactList{owner: routing.ProjectPathProject}
 	list.Where("project_key = " + list.Argument(key))
-	list.Where("not is_primary")
+	if filters.noIssueSpecs {
+		list.Where("not is_primary")
+	}
 	switch {
-	case query.Issue.None:
+	case filters.issue.None:
 		list.Where("issue_key is null")
 		list.Where("session_id is null")
-	case query.Issue.Set:
-		list.Where("issue_key = " + list.Argument(query.Issue.Value))
+	case filters.issue.Set:
+		list.Where("issue_key = " + list.Argument(filters.issue.Value))
 	}
-	if query.Reference == nil {
-		list.BySlugOrStanding(query.Slug)
+	if filters.reference == nil {
+		list.BySlugOrStanding(filters.slug)
 	} else {
 		list.Standing()
-		placeholder := list.Argument(*query.Reference)
+		placeholder := list.Argument(*filters.reference)
 		list.Where("(id::text = " + placeholder + " or slug = " + placeholder + " or name = " + placeholder + ")")
-		if query.Slug != "" {
-			list.BySlugOrStanding(query.Slug)
+		if filters.slug != "" {
+			list.BySlugOrStanding(filters.slug)
 		}
 	}
-	if !query.IncludeDeleted {
+	if !filters.includeDeleted {
 		list.Live()
 	}
-	s.AnswerArtifactList(w, r, list, query.PageQuery, query.Include)
-}
-
-func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
-	core.DeclareReadBoundAtCut(w, r, artifactTextAtCutReadBound)
-	include := core.V2Query[artifactReadV2Query](r).Include
-	var shape core.ReadShape
-	shape.List("include", include)
-	core.NoteReadShape(r.Context(), shape)
-	ctx, pool := r.Context(), s.Deps.Store.Pool
-	artifact, err := documentkit.LoadLiveArtifactRowByID(ctx, pool, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	heads, err := LoadArtifactHeads(ctx, pool, []*model.Artifact{&artifact})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	row, err := s.ArtifactRowV2(ctx, r, artifact, heads, ArtifactIncludeOf(include))
-	if err != nil {
-		s.WriteArtifactRowsError(w, r, err)
-		return
-	}
-	if artifact.Retired {
-		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
-	}
-	routing.WriteJSON(w, http.StatusOK, row)
+	return list, true
 }
 
 func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
@@ -561,48 +564,50 @@ func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 }
 
 type artifactVersionsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Sort           routing.QuerySort `query:"sort" enum:"number" default:"number"`
 }
 
 func (s *Server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
-	ctx, pool := r.Context(), s.Deps.Store.Pool
+	query := core.V2Query[artifactVersionsV2Query](r)
+	var ctx context.Context
+	var artifact model.Artifact
 	var total int
-	artifact, err := core.LiveArtifact(core.LoadArtifactRowByIDWith(ctx, pool, r.PathValue("id"), model.KeptVersionCount, &total))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	versions := []model.Version{}
+	if err := s.readSeenArtifact(r, &ctx, func(b *pgx.Batch, id string) {
+		queueArtifactRow(b, artifactVersionsStatement, id, &artifact, &total)
+	}, func(_ core.Queryer, last *pgx.Batch) error {
+		queueArtifactVersionPage(ctx, last, artifact, query, &versions)
+		return nil
+	}); err != nil {
+		s.writeArtifactReadError(w, r, err)
 		return
 	}
-	query := core.V2Query[artifactVersionsV2Query](r)
-	rows, err := pool.Query(ctx, `
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
+}
+
+func queueArtifactVersionPage(ctx context.Context, b *pgx.Batch, artifact model.Artifact, query artifactVersionsV2Query, versions *[]model.Version) {
+	b.Queue(`
 		select `+core.VersionColumns+`
 		from artifact_versions v where v.artifact_id = $1
 		order by v.number `+core.SqlDirection(query.Sort)+` limit $2 offset $3`,
-		artifact.ID, query.Limit, query.Offset)
-	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the artifact's versions: %w", err))
-		return
-	}
-	defer rows.Close()
-	versions := []model.Version{}
-	authors := core.VersionAuthors{}
-	for rows.Next() {
-		version, err := core.ScanVersion(rows, authors)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		artifact.ID, query.Limit, query.Offset).Query(func(rows pgx.Rows) error {
+		authors := core.VersionAuthors{}
+		for rows.Next() {
+			version, err := core.ScanVersion(rows, authors)
+			if err != nil {
+				return err
+			}
+			version.Authors = core.VisibleVersionAuthors(ctx, artifact.Project, version.Authors)
+			*versions = append(*versions, version)
 		}
-		versions = append(versions, version)
-	}
-	if err := rows.Err(); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the artifact's versions: %w", err))
-		return
-	}
-	for i := range versions {
-		versions[i].Authors = core.VisibleVersionAuthors(ctx, artifact.Project, versions[i].Authors)
-	}
-	model.StateFileTokens(artifact.Kind, versions)
-	routing.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the artifact's versions: %w", err)
+		}
+		model.StateFileTokens(artifact.Kind, *versions)
+		return nil
+	})
 }
 
 func (s *Server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
@@ -786,13 +791,14 @@ func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact mo
 // schema is answered with its count of deletes, which the upload that repairs it names.
 func (s *Server) WriteArtifactRowsError(w http.ResponseWriter, r *http.Request, err error) {
 	if unread, ok := errors.AsType[*core.OutsideSchemaDocument](err); ok {
-		s.writeOutsideSchemaText(w, r, unread.ArtifactID, unread.Cause, func(err error) error { return err })
+		s.writeOutsideSchemaText(w, r, unread, func(err error) error { return err })
 		return
 	}
 	s.WriteHandlerError(w, r, err)
 }
 
 type ArtifactList struct {
+	owner      routing.ProjectPath
 	conditions []string
 	arguments  []any
 	sort       routing.QuerySort
@@ -828,40 +834,88 @@ func (list *ArtifactList) Live() {
 	list.Where("not exists (select 1 from artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)")
 }
 
+func (list *ArtifactList) keepSeen(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) error {
+	if access.SeesEveryRow(viewer) {
+		return nil
+	}
+	if list.owner == routing.ProjectPathNone {
+		list.Where(access.DocumentClause("artifacts", list.Argument(access.VisibilityArgument(viewer))))
+		return nil
+	}
+	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), q, list.owner, path, viewer)
+	if err != nil || found && sees {
+		return err
+	}
+	if list.owner == routing.ProjectPathSession {
+		list.Where("false")
+		return nil
+	}
+	missing := core.SightRows[list.owner]
+	return core.Errorf(missing.Code, "%s not found", missing.Noun)
+}
+
 func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list ArtifactList, query core.PageQuery, include []string) {
-	ctx, pool := r.Context(), s.Deps.Store.Pool
+	if items, total, ok := s.listedArtifacts(w, r, list, query, include); ok {
+		routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
+	}
+}
+
+func (s *Server) listedArtifacts(w http.ResponseWriter, r *http.Request, list ArtifactList, query core.PageQuery, include []string) (items []documentkit.ArtifactV2, total int, ok bool) {
+	ctx := r.Context()
+	var read artifactListRead
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) (err error) {
+		var viewer model.Viewer
+		if ctx, viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
+			return err
+		}
+		if err = list.keepSeen(ctx, tx, r, viewer); err != nil {
+			return err
+		}
+		read, err = list.read(ctx, tx, query)
+		return err
+	})
+	if err == nil {
+		items, err = documentkit.Of(s.Server).ArtifactRowsV2(ctx, r, read.artifacts, read.heads, ArtifactIncludeOf(include), asof.ElementsOf("/items"))
+	}
+	if err == nil {
+		items, err = s.withSeenContents(ctx, items)
+	}
+	if err != nil {
+		s.WriteArtifactRowsError(w, r, err)
+		return nil, 0, false
+	}
+	return items, read.total - len(read.artifacts) + len(items), true
+}
+
+type artifactListRead struct {
+	artifacts []model.Artifact
+	heads     map[string]documentkit.ArtifactHead
+	total     int
+}
+
+func (list ArtifactList) read(ctx context.Context, q core.Queryer, query core.PageQuery) (artifactListRead, error) {
 	clause := strings.Join(list.conditions, " and ")
-	var total int
-	if err := pool.QueryRow(ctx, `select count(*) from artifacts where `+clause, list.arguments...).Scan(&total); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("count the artifacts: %w", err))
-		return
+	var read artifactListRead
+	if err := q.QueryRow(ctx, `select count(*) from artifacts where `+clause, list.arguments...).Scan(&read.total); err != nil {
+		return artifactListRead{}, fmt.Errorf("count the artifacts: %w", err)
+	}
+	if query.Limit == 0 {
+		return read, nil
 	}
 	direction := core.SqlDirection(list.sort)
 	limit, offset := list.Argument(query.Limit), list.Argument(query.Offset)
-	rows, err := pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+`
 		order by created_at `+direction+`, id `+direction+` limit `+limit+` offset `+offset, list.arguments...)
 	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the artifacts: %w", err))
-		return
+		return artifactListRead{}, fmt.Errorf("read the artifacts: %w", err)
 	}
-	artifacts, err := documentkit.CollectArtifacts(rows)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if read.artifacts, err = documentkit.CollectArtifacts(rows); err != nil {
+		return artifactListRead{}, err
 	}
-	heads, err := LoadArtifactHeads(ctx, pool, documentkit.ArtifactPointers(artifacts))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	items, err := documentkit.Of(s.Server).ArtifactRowsV2(ctx, r, artifacts, heads, ArtifactIncludeOf(include), asof.ElementsOf("/items"))
-	if err != nil {
-		s.WriteArtifactRowsError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
+	read.heads, err = LoadArtifactHeads(ctx, q, documentkit.ArtifactPointers(read.artifacts))
+	return read, err
 }
 
 func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget, recovery core.RecoveryHandle[core.UploadRecovery]) {
@@ -903,11 +957,8 @@ func (s *Server) ReplayedUploadV2(ctx context.Context, r *http.Request, point co
 		return nil, err
 	}
 	version, err := loadVersionRow(ctx, pool, artifact, point.Version)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, core.Errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, point.Version)
-	}
 	if err != nil {
-		return nil, err
+		return nil, missingVersion(err, artifact, point.Version)
 	}
 	return s.uploadRowV2(ctx, pool, r, artifact, version)
 }

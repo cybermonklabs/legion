@@ -410,6 +410,7 @@
     "/items/*/ask/question",
     "/items/*/ask/question_tree"
   ],
+  "GET /api/v2/agents/{session_id}/listed-artifacts": [],
   "GET /api/v2/artifacts/{id}": [
     "/approval/content_sha256",
     "/approval/content_sha256_source",
@@ -422,6 +423,7 @@
     "/blocks/*/token",
     "/token"
   ],
+  "GET /api/v2/artifacts/{id}/versions": [],
   "GET /api/v2/issues": [
     "/items/*/claim_liveness",
     "/items/*/components/ids",
@@ -467,6 +469,17 @@
     "/items/*/blocks/*/table/rows/*/id",
     "/items/*/blocks/*/token"
   ],
+  "GET /api/v2/issues/{key}/listed-artifacts": [
+    "/items/*/approval/content_sha256",
+    "/items/*/approval/content_sha256_source",
+    "/items/*/approval/documents",
+    "/items/*/blocks/*/embedding",
+    "/items/*/blocks/*/id",
+    "/items/*/blocks/*/references",
+    "/items/*/blocks/*/table/rows/*/cells/*/id",
+    "/items/*/blocks/*/table/rows/*/id",
+    "/items/*/blocks/*/token"
+  ],
   "GET /api/v2/issues/{key}/runs": [
     "/holders",
     "/holders_revision",
@@ -483,6 +496,17 @@
     "/runs/*/session",
     "/runs/*/start_commit",
     "/runs/*/type"
+  ],
+  "GET /api/v2/listed-artifacts": [
+    "/items/*/approval/content_sha256",
+    "/items/*/approval/content_sha256_source",
+    "/items/*/approval/documents",
+    "/items/*/blocks/*/embedding",
+    "/items/*/blocks/*/id",
+    "/items/*/blocks/*/references",
+    "/items/*/blocks/*/table/rows/*/cells/*/id",
+    "/items/*/blocks/*/table/rows/*/id",
+    "/items/*/blocks/*/token"
   ],
   "GET /api/v2/me/inbox": [
     "/counts/asks_waiting",
@@ -545,5 +569,16 @@
     "/items/*/route_holder",
     "/items/*/route_status",
     "/items/*/route_status_reason"
+  ],
+  "GET /api/v2/projects/{key}/listed-artifacts": [
+    "/items/*/approval/content_sha256",
+    "/items/*/approval/content_sha256_source",
+    "/items/*/approval/documents",
+    "/items/*/blocks/*/embedding",
+    "/items/*/blocks/*/id",
+    "/items/*/blocks/*/references",
+    "/items/*/blocks/*/table/rows/*/cells/*/id",
+    "/items/*/blocks/*/table/rows/*/id",
+    "/items/*/blocks/*/token"
   ]
 }
