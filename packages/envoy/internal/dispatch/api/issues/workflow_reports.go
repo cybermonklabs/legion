@@ -547,7 +547,7 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 		}
 	}
 	if !launch.Retired {
-		if _, err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, number, query.Result); err != nil {
+		if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, number, query.Result); err != nil {
 			return nil, err
 		}
 		released := false
@@ -1144,7 +1144,7 @@ func (s *Server) retainAssignedSideReview(write *runReportWrite, launch workflow
 	if err != nil {
 		return true, nil, err
 	}
-	if _, err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, launch.Number, ""); err != nil {
+	if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, launch.Number, ""); err != nil {
 		return true, nil, err
 	}
 	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowReportAccepted.New(core.IssueOwner(write.Issue).Event(author), author, report.Wake{Run: write.Run, Receipt: receipt.ID}))

@@ -110,13 +110,21 @@ func (run ReportRun) BindLaunch(ctx context.Context, tx pgx.Tx, launch RunLaunch
 	return err
 }
 
-// RetireRunLaunch retires a start and answers whether this call did it.
-func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64, result string) (bool, error) {
-	retired, err := tx.Exec(ctx, `
+func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64, result string) error {
+	_, err := tx.Exec(ctx, `
 		update workflow_run_launches set retired = true, end_result = nullif($4::text, '')
 		where issue_key = $1 and run_id = $2 and launch = $3 and not retired
 	`, issue, run, launch, result)
-	return retired.RowsAffected() > 0, err
+	return err
+}
+
+// AttemptStarted is the SQL condition that the attempt id of issue is a run: a session took up one
+// of its starts.
+func AttemptStarted(issue, id string) string {
+	return `exists (
+		select from workflow_run_launches started
+		where started.issue_key = ` + issue + ` and started.run_id = ` + id + ` and started.session <> ''
+	)`
 }
 
 // RunTask answers the task of the run that an attempt of the issue is. It answers "" for an attempt
@@ -125,10 +133,7 @@ func RunTask(ctx context.Context, q store.Queryer, issue, run string) (string, e
 	var task string
 	err := q.QueryRow(ctx, `
 		select a.task_id from workflow_task_attempts a
-		where a.issue_key = $1 and a.id = $2::uuid and exists (
-			select from workflow_run_launches l where l.issue_key = a.issue_key and l.run_id = a.id and l.session <> ''
-		)
-	`, issue, run).Scan(&task)
+		where a.issue_key = $1 and a.id = $2::uuid and `+AttemptStarted("a.issue_key", "a.id"), issue, run).Scan(&task)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

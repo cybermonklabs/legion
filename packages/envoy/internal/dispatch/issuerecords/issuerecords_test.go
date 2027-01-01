@@ -601,8 +601,8 @@ func TestAHandOffNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 		('OPEN-2', 'implementer', 2, 'Done.', '{"kind":"session","id":"legion-daemon:MORE"}', '2026-12-17T12:31:00Z', 'shut-session'),
 		('OPEN-2', 'implementer', 3, 'Done.', '{"kind":"session","id":"shut-session"}', '2026-12-17T12:32:00Z', 'unplaced-session'),
 		('OPEN-2', 'implementer', 4, 'Done.', '{"kind":"session","id":"more-session"}', '2026-12-17T12:33:00Z', 'legion-daemon:SHUT')`)
-	hidden := []string{"system dispatch for more-session", "session legion-daemon:MORE for dispatch",
-		"system dispatch for unplaced-session", "session more-session for dispatch"}
+	hidden := []string{"system dispatch for ", "session legion-daemon:MORE for dispatch",
+		"system dispatch for ", "session more-session for dispatch"}
 	whole := []string{"session legion-daemon:SHUT for more-session", "session legion-daemon:MORE for shut-session",
 		"session shut-session for unplaced-session", "session more-session for legion-daemon:SHUT"}
 	for _, read := range []struct {
@@ -732,6 +732,11 @@ func TestARunOfAPrivateTeamNamesNoAgent(t *testing.T) {
 	hidden, shown := uuid.NewString(), uuid.NewString()
 	seedAttempt(t, database, hidden, "SHUT", day, "unrecorded-session")
 	seedAttempt(t, database, shown, "OPEN", day.Add(time.Hour), "another-session")
+	seed(t, database,
+		`insert into handoffs (issue_key, phase, version, body, author, created_at, step_session) values
+			('OPEN-2', 'test', 1, 'Done.', '{"kind":"session","id":"legion-daemon:OPEN"}', '2026-12-17T12:05:00Z', 'unrecorded-session')`,
+		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
+			('OPEN-2', 3, 'handoff.recorded', '{"kind":"session","id":"unrecorded-session"}', '{}', false, '2026-12-17T12:05:00Z')`)
 	open := shown + " prober prober-of-the-team in another-session"
 	for _, read := range []struct {
 		projects []string
@@ -742,6 +747,15 @@ func TestARunOfAPrivateTeamNamesNoAgent(t *testing.T) {
 	} {
 		if got, want := stepLines(t, database, read.projects...), []string{read.want, open}; !slices.Equal(got, want) {
 			t.Errorf("the read of %q writes the steps %q, want %q", read.projects, got, want)
+		}
+		out, _, _ := write(t, database, Options{Projects: read.projects})
+		for text := range strings.Lines(out) {
+			if read.projects == nil && strings.Contains(text, "unrecorded-session") {
+				t.Errorf("the read without the project SHUT names the session of its run: %s", text)
+			}
+		}
+		if named := strings.Count(out, "unrecorded-session"); read.projects != nil && named != 3 {
+			t.Errorf("the read of %q names the session %d times, want it in the event, the hand-off and the step", read.projects, named)
 		}
 	}
 }

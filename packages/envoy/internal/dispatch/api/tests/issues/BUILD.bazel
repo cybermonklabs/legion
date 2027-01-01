@@ -87,8 +87,6 @@ go_test(
         "//packages/envoy/internal/dispatch/issuerecords",
         "//packages/envoy/internal/dispatch/issuetree",
         "//packages/envoy/internal/dispatch/legion",
-        "//packages/envoy/internal/dispatch/legion/legiontest",
-        "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",

@@ -22,9 +22,7 @@ func NewListedNativeStepRead(plans map[string]IssuePlans, visibleProjects []stri
 
 const listedNativeStepVisible = `(k.team_project in ('', i.project_key) or $2::text[] is null or k.team_project = any($2))`
 
-const listedNativeStepRan = `exists (
-	select from workflow_run_launches l where l.issue_key = k.issue_key and l.run_id = k.id and l.session <> ''
-)`
+var listedNativeStepRan = AttemptStarted("k.issue_key", "k.id")
 
 func listedStepWriterVisible(projects string) string {
 	return `coalesce(o.writer_projects, public.unfilled_step_writer_projects(o.id))
@@ -107,9 +105,6 @@ type listedNativeTwin struct {
 	started time.Time
 }
 
-// The page numbers the attempts before it drops those that a historical record shows already.
-// Read the keys of these twins before each selected task's last attempt. No attempt or launch
-// payload is needed for a twin.
 func (read ListedNativeStepRead) twins(ctx context.Context, q store.Queryer, cursors map[listedNativeTask]listedNativeCursor) (map[string][]listedNativeTwin, error) {
 	if len(cursors) == 0 {
 		return nil, nil

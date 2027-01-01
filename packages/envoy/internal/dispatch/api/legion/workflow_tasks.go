@@ -70,7 +70,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	visibleTeam := func(teamProject string) bool {
 		return teamProject == answer.TaskWorkflow.Project || reader.ProvesProjectDaemon(teamProject) || seen(teamProject)
 	}
-	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.Deps.Store.Pool, nil, visibleTeam); err != nil {
+	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.Deps.Store.Pool, visibleTeam, core.RunSeen(r.Context())); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

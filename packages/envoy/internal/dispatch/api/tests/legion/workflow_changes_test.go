@@ -112,6 +112,11 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	seed(apitest.TaskRun{Started: day.Add(17 * time.Hour), Starts: []apitest.TaskRunStart{{Ended: new(day.Add(17*time.Hour + 10*time.Minute))}}})
 	seed(apitest.TaskRun{Role: "tester", Started: day.Add(18 * time.Hour), Starts: session, Report: reportAt(day.Add(18*time.Hour + 10*time.Minute))})
 
+	elsewhere := testserver.CreateTestIssue(t, handler, "ELSE", "An issue with a step under the id of an acceptance of another")
+	apitest.PutStepOK(t, handler, elsewhere, silent, map[string]any{
+		"actor": apitest.DaemonSessionOf("ELSE"), "task": "a", "step": 1, "kind": "step", "role": "implementer", "generation": 1, "started_at": apitest.At(50),
+	})
+
 	read := func(login, query string) ([]workflowChangeRead, []byte) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?"+query, nil, login)

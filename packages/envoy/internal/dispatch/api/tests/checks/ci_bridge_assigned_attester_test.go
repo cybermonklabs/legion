@@ -3,6 +3,7 @@
 package checks_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -339,6 +340,13 @@ func TestTheCIRuleFindsARunOfTheNewForm(t *testing.T) {
 		}
 		return launches
 	}
+	startedAgain := func(first, second apitest.TaskRunStart) []apitest.TaskRunStart {
+		launches := starts("worker", "next-worker")
+		launches[0].Type, launches[1].Type = first.Type, second.Type
+		launches[0].Place.PullRequest, launches[1].Place.PullRequest = first.Place.PullRequest, second.Place.PullRequest
+		launches[1].Place.Repository = cmp.Or(second.Place.Repository, taskRunRepo)
+		return launches
+	}
 	for _, row := range []struct {
 		name, role, roleType string
 		starts               []apitest.TaskRunStart
@@ -352,6 +360,17 @@ func TestTheCIRuleFindsARunOfTheNewForm(t *testing.T) {
 		{name: "a review beside a tester", role: "reviewer", roleType: "review", starts: starts("worker"), tester: true, want: model.PassStandsNo,
 			notCounted: "The task's assigned tester records this check when its CI job does not run."},
 		{name: "a review without a tester", role: "reviewer", roleType: "review", starts: starts("worker"), want: model.PassStandsYes},
+		{name: "a run of the type reviewing without a tester", role: "reviewer", roleType: "reviewing", starts: starts("worker"), want: model.PassStandsYes},
+		{name: "a run of the type reviewing beside a tester", role: "reviewer", roleType: "reviewing", starts: starts("worker"), tester: true, want: model.PassStandsNo,
+			notCounted: "The task's assigned tester records this check when its CI job does not run."},
+		{name: "an implementation start before a testing one", role: "checker", roleType: "implementation",
+			starts: startedAgain(apitest.TaskRunStart{Type: "implementation"}, apitest.TaskRunStart{Type: "testing"}), want: model.PassStandsNo,
+			notCounted: "Only the testing step or its fallback attesting review step can decide this check when its CI job does not run."},
+		{name: "a testing start before an implementation one", role: "checker", roleType: "testing",
+			starts: startedAgain(apitest.TaskRunStart{Type: "testing"}, apitest.TaskRunStart{Type: "implementation"}), want: model.PassStandsYes},
+		{name: "a testing start before one in another repository", role: "checker", roleType: "testing",
+			starts: startedAgain(apitest.TaskRunStart{Place: report.Placement{PullRequest: 5}},
+				apitest.TaskRunStart{Place: report.Placement{PullRequest: 6, Repository: "acme/other"}}), want: model.PassStandsYes},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

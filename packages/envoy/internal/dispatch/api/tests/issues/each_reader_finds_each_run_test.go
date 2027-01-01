@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/issuerecords"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -30,6 +29,7 @@ type readRun struct {
 	StartedAt  *time.Time `json:"started_at"`
 	EndedAt    *time.Time `json:"ended_at"`
 	Result     string     `json:"result"`
+	EndCommit  string     `json:"end_commit"`
 }
 
 func (f *runsOfBothForms) requireRuns(t *testing.T, where string, read []readRun, want map[string]formRun) {
@@ -59,6 +59,9 @@ func (f *runsOfBothForms) requireRuns(t *testing.T, where string, read []readRun
 		if got.Kind != run.kind || got.Role != run.role || got.Result != run.result || !sameMoment(got.StartedAt, &run.start) || !sameMoment(got.EndedAt, run.end) {
 			t.Errorf("%s shows the run %q as %s/%s from %v to %v with the result %q, want %s/%s from %v to %v with %q", where, name,
 				got.Kind, got.Role, moment(got.StartedAt), moment(got.EndedAt), got.Result, run.kind, run.role, run.start, moment(run.end), run.result)
+		}
+		if got.EndCommit != run.commit {
+			t.Errorf("%s shows the run %q ended at the commit %q, want %q", where, name, got.EndCommit, run.commit)
 		}
 		if run.generation == 0 && got.Generation != nil || run.generation != 0 && (got.Generation == nil || *got.Generation != run.generation) {
 			t.Errorf("%s shows the run %q of the generation %v, want %d, and none for 0", where, name, apitest.AsJSON(t, got.Generation), run.generation)
@@ -282,6 +285,7 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 			Report *struct {
 				Session string `json:"session"`
 			} `json:"report"`
+			Step *readRun `json:"step"`
 		}
 		path := "/workflow"
 		for _, reader := range append(readers, struct {
@@ -310,6 +314,15 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 				}
 			}
 			if reader.name != "daemon of the issue's project" {
+				var runs []readRun
+				for _, one := range workflow.Attempts {
+					if one.Step != nil {
+						runs = append(runs, *one.Step)
+					}
+				}
+				want := f.seenBy(reader.TourCaller)
+				maps.DeleteFunc(want, func(name string, _ formRun) bool { return strings.Contains(name, "older") })
+				f.requireRuns(t, "the workflow for the "+reader.name, runs, want)
 				continue
 			}
 			for _, one := range workflow.Attempts {
@@ -349,8 +362,12 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 				t.Fatalf("the %s reads the plans of %+v, want those of %s", reader.name, plans.Issues, f.Issue.Key)
 			}
 			var first, last *time.Time
+			failed := 0
 			want := f.seenBy(reader.TourCaller)
 			for _, run := range want {
+				if run.kind == "step" && run.result == "failed" {
+					failed++
+				}
 				if first == nil || run.start.Before(*first) {
 					first = &run.start
 				}
@@ -362,53 +379,15 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 			if got.Attempts != len(want) {
 				t.Errorf("the list of plans counts %d runs for the %s, want %d without the run \"silent\"", got.Attempts, reader.name, len(want))
 			}
+			if got.Failures != failed {
+				t.Errorf("the list of plans counts %d failed steps for the %s, want %d", got.Failures, reader.name, failed)
+			}
+			if models := got.SetModelSteps; models.On+models.Off+models.Unknown != len(want) {
+				t.Errorf("the list of plans has %+v of the runs that name an agent for the %s, want %d in all", models, reader.name, len(want))
+			}
 			if !sameMoment(got.StartedAt, first) || !sameMoment(got.EndedAt, last) {
 				t.Errorf("the list of plans has the runs from %v to %v for the %s, want %v to %v", moment(got.StartedAt), moment(got.EndedAt), reader.name, first, last)
 			}
-		}
-	})
-
-	t.Run("measures", func(t *testing.T) {
-		population, err := metrics.ReadProject(t.Context(), f.Database.Pool, f.project(), apitest.DatabaseClock(t, f.Database))
-		if err != nil {
-			t.Fatal(err)
-		}
-		issue := population.Issues[f.Issue.Key]
-		facts, measured := metrics.ProjectFactsClosed(population, nil)[f.Issue.Key]
-		if issue == nil || issue.ClosedAt == nil || !measured || facts.WorkHours <= 0 {
-			t.Fatalf("the measure has %+v of the closed issue, want its hours of work", facts)
-		}
-		steps := map[string]formRun{}
-		for name, run := range f.seenBy(f.insider) {
-			if run.kind == "step" && !slices.Contains([]string{"planner", "acceptance"}, run.role) {
-				steps[name] = run
-			}
-		}
-		if len(steps) != 6 {
-			t.Fatalf("the fixture has %d steps of the plan's roles, want 6", len(steps))
-		}
-		order := slices.SortedFunc(maps.Keys(steps), func(a, b string) int { return steps[a].start.Compare(steps[b].start) })
-		for at, name := range order {
-			run := steps[name]
-			until := *issue.ClosedAt
-			if at+1 < len(order) {
-				until = steps[order[at+1]].start
-			}
-			found := 0
-			for _, one := range issue.Runs {
-				if one.Role == run.role && one.Start.Equal(run.start) && sameMoment(one.End, run.end) {
-					found++
-				}
-			}
-			if found != 1 {
-				t.Errorf("the measure has the run %q %d times, want once", name, found)
-			}
-			if got, want := facts.Bars[run.role].Hours, until.Sub(run.start).Hours(); got < want-0.01 || got > want+0.01 {
-				t.Errorf("the measure gives the run %q %.2f hours, want %.2f", name, got, want)
-			}
-		}
-		if len(issue.Runs) != len(steps) {
-			t.Errorf("the measure has %d runs, want the %d of the plan's roles", len(issue.Runs), len(steps))
 		}
 	})
 

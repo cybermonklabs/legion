@@ -28,11 +28,12 @@ type TaskRun struct {
 }
 
 // TaskRunStart is one start of a run. A start without a session is one that no agent has taken up.
+// Type is the type of its role where that is not the type of the run's.
 type TaskRunStart struct {
-	Session, Agent string
-	Place          report.Placement
-	Ended          *time.Time
-	Retired        bool
+	Session, Agent, Type string
+	Place                report.Placement
+	Ended                *time.Time
+	Retired              bool
 }
 
 // TaskRunReport is the report that a run ended with, by its start Launch, and the time at which
@@ -53,6 +54,15 @@ func SeedTaskRun(t *testing.T, database *store.Store, run TaskRun) string {
 	definition := map[string]any{"id": task, "role": run.Role, "type": run.Type, "needs": []string{}}
 	if run.TeamIssue != "" {
 		definition["team_issue"] = run.TeamIssue
+	}
+	types := map[int]string{}
+	for i, start := range run.Starts {
+		if start.Type != "" {
+			types[i+1] = start.Type
+		}
+	}
+	if len(types) > 0 {
+		definition["launch_role_types"] = types
 	}
 	SeedExec(t, database, "the attempt of "+run.TaskKey, `
 		with slot as (

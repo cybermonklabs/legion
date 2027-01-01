@@ -610,13 +610,11 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 		appended = append(appended, written)
 	}
-	for _, task := range runs {
-		event, err := s.appendLaunchChanged(ctx, tx, write.issue, task)
-		if err != nil {
-			return nil, nil, err
-		}
-		appended = append(appended, event)
+	changed, err := s.appendRunsChanged(ctx, tx, write.issue, runs...)
+	if err != nil {
+		return nil, nil, err
 	}
+	appended = append(appended, changed...)
 	if write.previous.TaskForm() {
 		if err := endChangedPlanApprovals(ctx, tx, write.issue, write.previous, selected, write.carried); err != nil {
 			return nil, nil, err

@@ -404,34 +404,36 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 }
 
 // ProjectNativeSteps adds Step records for views of native attempts. It uses
-// each attempt's own plan and the event that accepted its exact report.
-func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, plans []MadePlan, visible func(string) bool) error {
+// each attempt's own plan and the event that accepted its exact report, and lays an imported
+// attempt over its step node (OverNode). visible answers whether the reader sees the project whose
+// agents run an attempt, and writer whether the reader sees the node that an actor wrote.
+func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, visible func(string) bool, writer func(model.Actor) bool) error {
 	var stored []storedTaskRun
-	receipts := map[string]runReceipt{}
 	for _, attempt := range w.Attempts {
 		run := storedTaskRun{issue: w.Issue, project: w.Project, attempt: attempt, decision: w.byAttempt[attempt.ID].decision}
 		if attempt.Step != nil || len(attempt.Launches) == 0 || !run.seen(visible) {
 			continue
 		}
 		stored = append(stored, run)
-		if attempt.Report != nil {
-			receipts[attempt.Report.ID] = runReceipt{w.Issue, attempt.ID}
-		}
 	}
 	if len(stored) == 0 {
 		return nil
 	}
-	if plans == nil {
-		held, err := IssuesPlans(ctx, q, []string{w.Issue})
-		if err != nil {
-			return err
-		}
-		plans = held[w.Issue].Versions
-	}
-	if err := acceptRunReports(ctx, q, stored, receipts); err != nil {
+	nodes, err := IssueStepsByWriter(ctx, q, w.Issue, writer)
+	if err != nil {
 		return err
 	}
-	for _, run := range nativeRuns(stored, plans) {
+	plans, err := IssuesPlans(ctx, q, []string{w.Issue})
+	if err != nil {
+		return err
+	}
+	if err := acceptRunReports(ctx, q, stored); err != nil {
+		return err
+	}
+	for _, run := range nativeRuns(stored, plans[w.Issue].Versions) {
+		if at := slices.IndexFunc(nodes, func(node StepRead) bool { return node.ID == run.ID }); at >= 0 {
+			run = OverNode(nodes[at], run)
+		}
 		record := run.Record()
 		w.Attempt(run.ID).Step = &record
 	}

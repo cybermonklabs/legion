@@ -99,9 +99,13 @@ func runText(run StepRead) string {
 	for _, pull := range run.PullRequests {
 		pulls = append(pulls, fmt.Sprint(pull.Number))
 	}
+	sessions := []string{}
+	for _, start := range run.Starts {
+		sessions = append(sessions, start.Session)
+	}
 	text := fmt.Sprintf("%s %s #%d of %d, %s to %s", run.Kind, run.Role, run.Attempt, run.Generation, at(run.StartedAt), at(run.EndedAt))
 	for _, fact := range []struct{ name, value string }{
-		{"result", run.Result}, {"session", run.Session}, {"agent", run.Agent}, {"sessions", strings.Join(run.Sessions, ",")},
+		{"result", run.Result}, {"session", run.Session}, {"agent", run.Agent}, {"sessions", strings.Join(sessions, ",")},
 		{"team", run.TeamProject}, {"pulls", strings.Join(pulls, ",")}, {"report", run.Report},
 	} {
 		if fact.value != "" {

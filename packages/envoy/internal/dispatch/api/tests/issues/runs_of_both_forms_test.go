@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -47,7 +46,7 @@ type formRun struct {
 	sessions                    []string
 	start                       time.Time
 	end                         *time.Time
-	result                      string
+	result, commit              string
 	pull                        int
 	generation                  int64
 }
@@ -78,6 +77,7 @@ type formCase struct {
 	run      formRun
 	roleType string
 	running  bool
+	failed   bool
 }
 
 func newRunsOfBothForms(t *testing.T) *runsOfBothForms {
@@ -102,12 +102,6 @@ func newRunsOfBothForms(t *testing.T) *runsOfBothForms {
 	rig.ServeRepositoryRead(formRepo)
 	testserver.SetDefaultRepository(t, rig.Handler, f.project(), formRepo)
 	apitest.SeedExec(t, rig.Database, "the restricted project", `update projects set visibility = 'private' where key = $1`, f.teamProject())
-	apitest.SetIssueStatus(t, rig.Handler, rig.Issue.Key, "todo")
-	apitest.SeedExec(t, rig.Database, "the issue's opening before its first run", `
-		with moved as (
-			update events set created_at = $2::timestamptz + seq * interval '1 second' where issue_key = $1
-		)
-		update issues set created_at = $2 where key = $1`, rig.Issue.Key, formDay)
 
 	f.takeSilent(t)
 	for hour, one := range f.cases() {
@@ -138,7 +132,7 @@ func (f *runsOfBothForms) cases() []formCase {
 		{name: "imported merge", form: bothForms, key: "generated/merger/1/default/imported", run: merge("imported", 12)},
 		{name: "ended step", form: newForm, key: "default/ended", run: probe, roleType: "testing"},
 		{name: "ended merge", form: newForm, key: "generated/merger/1/default/ended", run: merge("ended", 13)},
-		{name: "step", form: newForm, private: true, key: "default/lent", run: step("lent", "mason"), roleType: "implementation"},
+		{name: "step", form: newForm, private: true, key: "default/lent", run: step("lent", "mason"), roleType: "implementation", failed: true},
 		{name: "merge", form: newForm, private: true, key: "generated/merger/1/default/lent", run: merge("lent", 14)},
 		{name: "older step", form: olderForm, private: true, run: step("lent-older", "scribe"), roleType: "implementation"},
 		{name: "acceptance", form: newForm, key: "default/accept", run: step("accept", "acceptance")},
@@ -162,10 +156,11 @@ func (f *runsOfBothForms) takeSilent(t *testing.T) {
 	apitest.SeedExec(t, f.Database, "the branch a person opened the pull request on", `
 		with named as (
 			update pull_request_heads set head_ref = $3 where repo = $1 and number = $2
-			returning repo, number, head_sha, event_at
+			returning repo, number, head_sha, event_at, pull_repository_id, pull_request_id
 		)
-		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-		select repo, number, head_sha, event_at, $4, true from named`, formRepo, personPull, personBranch, f.Issue.Key)
+		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
+			verified_pull_repository_id, verified_pull_request_id)
+		select repo, number, head_sha, event_at, $4, true, pull_repository_id, pull_request_id from named`, formRepo, personPull, personBranch, f.Issue.Key)
 	f.SetPlan(t, authored("older", "drafter", "implementation"), authored("imported", "porter", "implementation"),
 		authored("ended", "prober", "testing"), authored("lent", "mason", "implementation"),
 		authored("lent-older", "scribe", "implementation"), authored("running", "builder", "implementation"), audit)
@@ -204,9 +199,12 @@ func (f *runsOfBothForms) seed(t *testing.T, one formCase, hour time.Time) {
 	if !one.running {
 		ended := hour.Add(40 * time.Minute)
 		run.end, run.result = &ended, "passed"
+		if one.failed {
+			run.result = "failed"
+		}
 	}
-	if hour.Equal(formDay.Add(time.Hour)) {
-		f.seedEvent(t, "issue.updated", legiontest.SessionActor("implementer", f.Issue.Key), map[string]any{}, hour)
+	if one.form != olderForm && !one.running {
+		run.commit = run.revision()
 	}
 	apitest.SeedSession(t, f.Database, run.session(), project)
 	if one.form != newForm {
@@ -214,6 +212,11 @@ func (f *runsOfBothForms) seed(t *testing.T, one formCase, hour time.Time) {
 	}
 	if one.form != olderForm {
 		f.seedAttempt(t, one, run, project)
+	}
+	if one.name == "imported merge" {
+		ended := run.end.Add(-15 * time.Minute)
+		f.endNode(t, run.id, ended)
+		run.end, run.commit = &ended, ""
 	}
 	runs[one.name] = run
 }
@@ -229,7 +232,7 @@ func (f *runsOfBothForms) seedNode(t *testing.T, one formCase, run formRun) {
 	if one.roleType != "" {
 		body["type"] = one.roleType
 	}
-	if one.name != "imported step" {
+	if one.form == olderForm {
 		body["ended_at"], body["result"] = run.end, run.result
 	}
 	if run.pull != 0 {
@@ -241,6 +244,12 @@ func (f *runsOfBothForms) seedNode(t *testing.T, one formCase, run formRun) {
 			`update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'legion-daemon:' || $2::text) where kind = 'step' and id = $1`,
 			run.id, f.teamProject())
 	}
+}
+
+func (f *runsOfBothForms) endNode(t *testing.T, id string, ended time.Time) {
+	t.Helper()
+	apitest.WantStatus(t, "end the node of an imported run", f.Call(t, http.MethodPut, "/steps/"+id, f.Daemon,
+		map[string]any{"ended_at": ended, "result": "passed"}), http.StatusOK)
 }
 
 func (f *runsOfBothForms) seedAttempt(t *testing.T, one formCase, run formRun, project string) {
@@ -290,10 +299,13 @@ func (f *runsOfBothForms) seedAttempt(t *testing.T, one formCase, run formRun, p
 	if run.end == nil {
 		return
 	}
-	receipt := uuid.NewString()
+	receipt, decision := uuid.NewString(), report.TaskPass
+	if one.failed {
+		decision = report.TaskFail
+	}
 	apitest.SeedExec(t, f.Database, "the report of the "+one.name, `
 		insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
-		values ($1::uuid, $2, $3::uuid, 1, 'The work.', 'pass', $4, '{}', 'pass')`, receipt, f.Issue.Key, run.id, run.revision())
+		values ($1::uuid, $2, $3::uuid, 1, 'The work.', $5, $4, '{}', $5)`, receipt, f.Issue.Key, run.id, run.revision(), string(decision))
 	f.seedEvent(t, report.Event, fmt.Sprintf(`{"kind":"session","id":"legion-daemon:%s"}`, f.project()),
 		map[string]any{"receipt": receipt, "run": run.id}, *run.end)
 }

@@ -474,8 +474,8 @@ func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int6
 // the runs of kind step that failed, and Fixes the runs that name a fix_check. StartedAt and
 // EndedAt hold the earliest start and latest end. FailedSteps counts failed step nodes of kind
 // step, and the experiment and variant are those the step nodes of
-// its newest generation name (nil where none of them names one); SetModelSteps counts its step
-// nodes that name an agent against their set model. A finished issue Legion never ran is listed
+// its newest generation name (nil where none of them names one); SetModelSteps counts its runs
+// that name an agent against their set model. A finished issue Legion never ran is listed
 // with none of these. Beside the issues it counts every one the window and PlannedOrRated keep, and
 // every finished issue of the window.
 //
@@ -502,7 +502,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	partOf := `t.to_kind = '` + KindIssue + `' and t.kind = '` + RelationPartOf + `' and t.asserted`
 	standing := `r.issue_key = a.issue_key and r.run_id = a.id and r.state in ('accepted', 'applied')`
 	nativeVisible := `($7::text[] is null or a.team_project in ('', $1) or a.team_project = any($7))`
-	nativeRan := `exists (select from workflow_run_launches s where s.issue_key = a.issue_key and s.run_id = a.id and s.session <> '')`
+	nativeRan := AttemptStarted("a.issue_key", "a.id")
 	// Positional records name the writer, not a team_project column. Use the same
 	// provenance as DispatchWorkflowActor.HiddenFrom.
 	daemonProject := func(session string) string {
@@ -550,7 +550,8 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 							'`+attributePlanTextEditReceipt+`', '`+AttributeTasks+`')
 				) end as history,
 				null::text as task_key, null::timestamptz as ended_at, null::bigint as generation,
-				null::text as decision, null::bigint as rating, null::text as rating_reason, null::text as fix_check
+				null::text as decision, null::bigint as rating, null::text as rating_reason, null::text as fix_check,
+				false as names_agent
 			from listed l
 			join workflow_tuples t on `+partOf+` and t.to_id = l.key and t.from_kind in ('`+KindStep+`', '`+KindPlan+`')
 			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
@@ -558,7 +559,8 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			union all
 			select l.key, '`+projectPlansAttempt+`', a.id::text, null, null, a.started_at, null,
 				a.task_key, case when r.id is null then latest.ended_at else coalesce(accepted.at, reported.ended_at) end,
-				(p.attributes->>'`+AttributeGeneration+`')::bigint, r.task_decision, r.rating, r.rating_reason, a.fix_check
+				(p.attributes->>'`+AttributeGeneration+`')::bigint, r.task_decision, r.rating, r.rating_reason, a.fix_check,
+				exists (select from workflow_run_launches s where s.issue_key = a.issue_key and s.run_id = a.id and s.session <> '' and s.agent_key <> '')
 			from listed l
 			join workflow_task_attempts a on a.issue_key = l.key and `+nativeVisible+` and `+nativeRan+`
 			left join workflow_run_reports r on `+standing+`
@@ -581,7 +583,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		)
 		select (select count(*) from kept), (select count(*) from finished),
 			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at, n.history,
-			n.task_key, n.ended_at, n.generation, n.decision, n.rating, n.rating_reason, n.fix_check
+			n.task_key, n.ended_at, n.generation, n.decision, n.rating, n.rating_reason, n.fix_check, n.names_agent
 		from (values (1)) as answer (one)
 		left join (listed l left join records n on n.issue = l.key) on true
 		order by l.closed_at desc, l.key
@@ -609,8 +611,9 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		var closed, made, ended *time.Time
 		var attributes, madeBy, selectionTuples []byte
 		var generation, rating *int64
+		var namesAgent *bool
 		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id, &attributes, &madeBy, &made,
-			&selectionTuples, &taskKey, &ended, &generation, &decision, &rating, &ratingReason, &fixCheck); err != nil {
+			&selectionTuples, &taskKey, &ended, &generation, &decision, &rating, &ratingReason, &fixCheck, &namesAgent); err != nil {
 			return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 		}
 		if key == nil {
@@ -640,7 +643,9 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			}
 			last.plans = append(last.plans, planHistory{node: current, selections: selections})
 		case *kind == projectPlansAttempt:
-			last.attempts = append(last.attempts, attemptFrom(*id, *taskKey, made, ended, generation, decision, rating, ratingReason, fixCheck))
+			attempt := attemptFrom(*id, *taskKey, made, ended, generation, decision, rating, ratingReason, fixCheck)
+			attempt.namesAgent = *namesAgent
+			last.attempts = append(last.attempts, attempt)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -658,6 +663,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			issue.Plans = append(issue.Plans, history.selections...)
 		}
 		attempts := make(map[string]projectRun, len(gathered.attempts))
+		imported := map[string]bool{}
 		for _, attempt := range gathered.attempts {
 			attempts[attempt.run.id] = attempt.run
 		}
@@ -683,7 +689,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			}
 			run := projectRun{id: step.ID, start: step.StartedAt, end: step.EndedAt, failed: failed, fix: step.FixCheck != ""}
 			if attempt, both := attempts[step.ID]; both {
-				attempts[step.ID] = run.over(attempt)
+				attempts[step.ID], imported[step.ID] = run.over(attempt), true
 			} else {
 				issue.addRun(run)
 			}
@@ -706,6 +712,9 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		for _, attempt := range gathered.attempts {
 			run := attempts[attempt.run.id]
 			issue.addRun(run)
+			if attempt.namesAgent && !imported[run.id] {
+				issue.SetModelSteps.Unknown++
+			}
 			if attempt.rating != nil && !slices.ContainsFunc(ratings, func(rated ratedRun) bool { return rated.run.ID == run.id }) {
 				rating := *attempt.rating
 				rating.EndedAt = run.end
@@ -763,16 +772,18 @@ func (issue *IssuePlan) addRun(run projectRun) {
 }
 
 // projectAttempt is one attempt of the task path as ProjectPlans reads it: its run, its generation
-// (its plan node's, else the one its generated task names, else 0), and the rating of its standing
-// report where it is a retro (nil otherwise), without its end, which comes from the run.
+// (its plan node's, else the one its generated task names, else 0), the rating of its standing
+// report where it is a retro (nil otherwise), without its end, which comes from the run, and whether
+// a start of it that had a session names an agent.
 type projectAttempt struct {
 	run        projectRun
 	generation int64
 	rating     *Rating
+	namesAgent bool
 }
 
-// attemptFrom reads one attempt row of ProjectPlans' statement, as the Steps read reads the attempt
-// (projectNativeSteps): a generated merger or retro task is no step, so its failure is no failure.
+// attemptFrom reads one attempt row of ProjectPlans' statement, as storedTaskRun.run reads the
+// attempt: a generated merger or retro task is no step, so its failure is no failure.
 func attemptFrom(id, taskKey string, started, ended *time.Time, generation *int64, decision *string, rating *int64,
 	reason *string, fixCheck *string) projectAttempt {
 	duty, generated := generatedTaskOf(taskKey)

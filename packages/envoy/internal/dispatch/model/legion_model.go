@@ -257,7 +257,7 @@ type PlanRating struct {
 // record whose result is failed, or a task attempt whose report Dispatch decided as fail), the
 // experiment a draw put it in and the variant it drew there, as the step records of its newest run
 // name them (each null where they name none), and its count of fixes, the runs that name a
-// fix_check. SetModelSteps counts its step records that name an agent against their set model.
+// fix_check. SetModelSteps counts its runs that name an agent against their set model.
 type FinishedIssue struct {
 	Issue           string        `json:"issue"`
 	Title           string        `json:"title"`
@@ -277,10 +277,10 @@ type FinishedIssue struct {
 	Fixes           int           `json:"fixes"`
 }
 
-// SetModelSteps counts the step records of one finished issue that name an agent, each record in
-// one count. On counts a record that names its set model, knows its answers and names no other
-// model, [] included. Off counts a record that names its set model, knows its answers and names
-// another model. Unknown counts every other record.
+// SetModelSteps counts the runs of one finished issue that name an agent, each run in one count. On
+// counts a run whose step record names its set model, knows its answers and names no other model, []
+// included. Off counts a run whose step record names its set model, knows its answers and names
+// another model. Unknown counts every other run, one that a task attempt alone records among them.
 type SetModelSteps struct {
 	On      int `json:"on"`
 	Off     int `json:"off"`

@@ -1202,6 +1202,7 @@ func TestProjectPlansFilterAndLimitEachNarrowTheRead(t *testing.T) {
 type nativeRun struct {
 	task                 string
 	started, launchEnded time.Time
+	agent                string
 	decision             report.TaskDecision
 	rating               int
 	reason               string
@@ -1226,8 +1227,8 @@ func seedNativeRun(t *testing.T, pool *store.Pool, issue, plan string, run nativ
 		(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
 		values ($1, $2::uuid, $3, $3, gen_random_uuid(), split_part($1, '-', 1), $4, 1, '{}'::jsonb, $5)`,
 		issue, id, run.task, plan, run.started)
-	exec("the launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at)
-		values ($1, $2::uuid, 1, $2, 'task', 0, 1, 'session-' || $2, gen_random_uuid(), $3)`, issue, id, run.launchEnded)
+	exec("the launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at, agent_key)
+		values ($1, $2::uuid, 1, $2, 'task', 0, 1, 'session-' || $2, gen_random_uuid(), $3, $4)`, issue, id, run.launchEnded, run.agent)
 	if run.decision == "" {
 		return id
 	}
@@ -1265,9 +1266,9 @@ func TestProjectPlansCountsTheAttemptsOfTheTaskPath(t *testing.T) {
 	plan := uuid.NewString()
 	putPlan(t, pool, defaultPlan(plan, "LEG-1", 1), minute(0))
 	seedNativeRun(t, pool, "LEG-1", plan, nativeRun{task: "default/work", started: minute(1), launchEnded: minute(5),
-		decision: report.TaskFail, accepted: new(minute(6))})
+		agent: "legion-leg-1-implementer", decision: report.TaskFail, accepted: new(minute(6))})
 	seedNativeRun(t, pool, "LEG-1", plan, nativeRun{task: "default/check", started: minute(10), launchEnded: minute(15),
-		decision: report.TaskPass})
+		agent: "legion-leg-1-tester", decision: report.TaskPass})
 	seedNativeRun(t, pool, "LEG-1", plan, nativeRun{task: "generated/merger/1/default/work", started: minute(16),
 		launchEnded: minute(18), decision: report.TaskFail, accepted: new(minute(19))})
 	retro := seedNativeRun(t, pool, "LEG-1", plan, nativeRun{task: "generated/retro/1/default/work", started: minute(20),
@@ -1301,6 +1302,9 @@ func TestProjectPlansCountsTheAttemptsOfTheTaskPath(t *testing.T) {
 	if first.Attempts != 4 || first.Failures != 1 || first.FailedSteps != 0 || first.Fixes != 0 {
 		t.Errorf("LEG-1 counts %d attempts, %d failures, %d failed steps and %d fixes; want 4, 1, 0 and 0",
 			first.Attempts, first.Failures, first.FailedSteps, first.Fixes)
+	}
+	if first.SetModelSteps != (SetModelSteps{Unknown: 2}) {
+		t.Errorf("LEG-1 counts %+v of the runs that name an agent, want its two as unknown", first.SetModelSteps)
 	}
 	second := read.Issues[1]
 	if second.Attempts != 1 || second.Failures != 0 || len(second.Ratings) != 1 || second.Ratings[0].StepID != otherRetro ||

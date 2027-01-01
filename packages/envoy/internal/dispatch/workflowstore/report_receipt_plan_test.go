@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -20,7 +21,7 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const migration = 20261231232218
-	db := storetest.OpenThroughMigration(t, storetest.MigrationBefore(t, migration))
+	db := storetest.OpenWithout(t, migration)
 	pool := db.Pool
 	const issue = "LEG-1"
 	const task = "default/default"
@@ -72,7 +73,7 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 	}{
 		{"task snapshot", "events", func(t *testing.T, q store.Queryer) {
 			w := workflow(t)
-			if err := w.ProjectNativeSteps(ctx, q, []MadePlan{{Plan: plan}}, nil); err != nil {
+			if err := w.ProjectNativeSteps(ctx, q, func(string) bool { return true }, func(model.Actor) bool { return true }); err != nil {
 				t.Fatal(err)
 			}
 			if len(w.Attempts) != 1 || w.Attempts[0].Step == nil || w.Attempts[0].Step.EndedAt == nil || !w.Attempts[0].Step.EndedAt.Equal(accepted) {
@@ -132,11 +133,9 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 				defer tx.Rollback(ctx)
 				q := &explaintest.RecordedTx{Tx: tx}
 				c.read(t, q)
-				if len(q.Sent) != 1 {
-					t.Fatalf("captured %d production statements, want one", len(q.Sent))
-				}
+				read := q.Holding(t, "'receipt'")
 				for _, mode := range explaintest.PlanCacheModes {
-					plan := explaintest.ExplainBuffered(t, ctx, pool, q.Sent[0], mode, "json")
+					plan := explaintest.ExplainBuffered(t, ctx, pool, read, mode, "json")
 					requireReportReceiptScan(t, mode, plan, c.alias, indexed)
 				}
 			})

@@ -81,11 +81,8 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 		if !changed {
 			return receipt, nil
 		}
-		event, err := s.appendLaunchChanged(ctx, write.tx, write.Issue, task)
-		if err != nil {
-			return nil, err
-		}
-		write.events = append(write.events, event)
-		return receipt, nil
+		told, err := s.appendRunsChanged(ctx, write.tx, write.Issue, task)
+		write.events = append(write.events, told...)
+		return receipt, err
 	})
 }

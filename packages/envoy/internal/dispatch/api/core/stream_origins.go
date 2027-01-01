@@ -91,7 +91,7 @@ func placedAgent(actor *model.Actor) (contracts.DispatchWorkflowActor, bool) {
 	if actor == nil || actor.Origin == nil && actor.Project == nil {
 		return contracts.DispatchWorkflowActor{}, false
 	}
-	return workflowActorOf(actor).NamedAgent()
+	return actor.WorkflowActor().NamedAgent()
 }
 
 func (origins *StreamOrigins) ask(ctx context.Context, tx pgx.Tx, agents []contracts.DispatchWorkflowActor) error {

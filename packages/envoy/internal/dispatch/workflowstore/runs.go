@@ -9,14 +9,37 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// StartedBy answers whether session started the run, by the start that the run shows or by another.
-func (run StepRead) StartedBy(session string) bool {
-	return session != "" && (run.Session == session || slices.Contains(run.Sessions, session))
+// RunStart is a start of a run that a session took up, with the type that its role had then and the
+// pull request that it names. The type and the pull request of two starts of one run can differ.
+type RunStart struct {
+	Session, Type string
+	PullRequest   *StepPullRequest
+}
+
+// StartOf answers the start of the run that session took up: the one that the run shows, else the
+// newest of its others.
+func (run StepRead) StartOf(session string) (RunStart, bool) {
+	if session == "" {
+		return RunStart{}, false
+	}
+	if run.Session == session {
+		return RunStart{Session: session, Type: run.Type, PullRequest: run.PullRequest}, true
+	}
+	for _, start := range slices.Backward(run.Starts) {
+		if start.Session == session {
+			return start, true
+		}
+	}
+	return RunStart{}, false
+}
+
+// HiddenFrom answers whether the agents of a project that the reader does not see made the run.
+func (run StepRead) HiddenFrom(sees func(project string) bool) bool {
+	return run.TeamProject != "" && !sees(run.TeamProject) || run.MadeBy.WorkflowActor().HiddenFrom("", sees)
 }
 
 // IssuesRuns answers, for each issue of keys, each run that Dispatch holds of it, once, in the
@@ -53,9 +76,9 @@ func IssuesRuns(ctx context.Context, q store.Queryer, keys []string, sees func(p
 		native := attempts[issue]
 		runs := make([]StepRead, 0, len(nodes[issue])+len(native))
 		for _, node := range nodes[issue] {
-			hidden := sees != nil && stepMaker(node).HiddenFrom("", sees)
-			at := slices.IndexFunc(native, func(run StepRead) bool { return run.ID == node.ID })
 			run := nodeRun(node)
+			hidden := sees != nil && run.HiddenFrom(sees)
+			at := slices.IndexFunc(native, func(run StepRead) bool { return run.ID == node.ID })
 			if at >= 0 {
 				run = OverNode(run, native[at])
 				native = slices.Delete(native, at, at+1)
@@ -71,17 +94,6 @@ func IssuesRuns(ctx context.Context, q store.Queryer, keys []string, sees func(p
 	return reads, nil
 }
 
-func stepMaker(step Step) contracts.DispatchWorkflowActor {
-	maker := contracts.DispatchWorkflowActor{Kind: step.MadeBy.Kind, ID: step.MadeBy.ID}
-	if step.MadeBy.Project != nil {
-		maker.Project = *step.MadeBy.Project
-	}
-	if step.MadeBy.Act != nil {
-		maker.ActingSession = step.MadeBy.Act.Session
-	}
-	return maker
-}
-
 func nodeRun(step Step) StepRead {
 	return StepRead{Step: step, Returned: step.Result == ResultFailed && step.ReturnedTo != nil, recorded: step.PullRequest}
 }
@@ -90,7 +102,7 @@ func nodeRun(step Step) StepRead {
 // attempt fills what the import left open: the end with its result, and the pull request. Where the
 // attempt gives the end, it also gives the commit, the report and the rating that the node lacks.
 func OverNode(node, attempt StepRead) StepRead {
-	node.Sessions, node.TeamProject, node.PullRequests = attempt.Sessions, attempt.TeamProject, attempt.PullRequests
+	node.Starts, node.TeamProject, node.PullRequests = attempt.Starts, attempt.TeamProject, attempt.PullRequests
 	node.PullRequest = cmp.Or(node.PullRequest, attempt.PullRequest)
 	if node.EndedAt != nil {
 		return node
@@ -131,10 +143,9 @@ func (stored *storedTaskRun) run() (StepRead, bool) {
 			continue
 		}
 		shown = launch
-		if !slices.Contains(run.Sessions, launch.Session) {
-			run.Sessions = append(run.Sessions, launch.Session)
-		}
-		if pull := placedPull(launch); pull != nil {
+		pull := placedPull(launch)
+		run.Starts = append(run.Starts, RunStart{Session: launch.Session, Type: stored.startType(launch), PullRequest: pull})
+		if pull != nil {
 			names(*pull)
 		}
 	}
@@ -153,7 +164,7 @@ func (stored *storedTaskRun) run() (StepRead, bool) {
 	kind, place := nativeStepPlacement(a.TaskKey)
 	run.Step = Step{
 		ID: a.ID, Issue: stored.issue, Project: stored.project, Task: a.Task, Place: place, Kind: kind,
-		Role: a.Definition.Role, Type: cmp.Or(shown.RoleType, a.Definition.Type), SetModel: a.Definition.Model,
+		Role: a.Definition.Role, Type: stored.startType(shown), SetModel: a.Definition.Model,
 		Agent: shown.Agent, Session: shown.Session, PullRequest: placedPull(shown),
 		StartedAt: a.StartedAt, EndedAt: last.EndedAt, Generation: runGeneration(stored.generation, a.TaskKey), FixCheck: a.FixCheck,
 	}
@@ -187,6 +198,10 @@ func (stored *storedTaskRun) run() (StepRead, bool) {
 		run.Result, run.Returned = ResultFailed, true
 	}
 	return run, true
+}
+
+func (stored *storedTaskRun) startType(launch *AttemptLaunch) string {
+	return cmp.Or(launch.RoleType, stored.attempt.Definition.Type)
 }
 
 func placedPull(launch *AttemptLaunch) *StepPullRequest {
@@ -232,7 +247,6 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 	}
 	defer rows.Close()
 	var runs []storedTaskRun
-	receipts := map[string]runReceipt{}
 	for rows.Next() {
 		var stored storedTaskRun
 		var definition storedTaskDefinition
@@ -256,14 +270,13 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 		if receipt.ID != "" {
 			receipt.Launch = uint64(receiptLaunch)
 			attempt.Report = &receipt
-			receipts[receipt.ID] = runReceipt{stored.issue, attempt.ID}
 		}
 		runs = append(runs, stored)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the attempts of tasks: %w", err)
 	}
-	return runs, acceptRunReports(ctx, q, runs, receipts)
+	return runs, acceptRunReports(ctx, q, runs)
 }
 
 func readRunPlans(ctx context.Context, q store.Queryer, runs []storedTaskRun) error {
@@ -310,7 +323,13 @@ func readRunPlans(ctx context.Context, q store.Queryer, runs []storedTaskRun) er
 	return nil
 }
 
-func acceptRunReports(ctx context.Context, q store.Queryer, runs []storedTaskRun, receipts map[string]runReceipt) error {
+func acceptRunReports(ctx context.Context, q store.Queryer, runs []storedTaskRun) error {
+	receipts := map[string]runReceipt{}
+	for _, run := range runs {
+		if receipt := run.attempt.Report; receipt != nil {
+			receipts[receipt.ID] = runReceipt{run.issue, run.attempt.ID}
+		}
+	}
 	accepted, err := readRunReportTimes(ctx, q, receipts)
 	if err != nil {
 		return err

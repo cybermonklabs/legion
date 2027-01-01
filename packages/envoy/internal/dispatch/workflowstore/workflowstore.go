@@ -305,14 +305,14 @@ type StepWrite struct {
 
 // StepRead is a run as the read of its issue answers it: its facts, and its attempt, the place of
 // the run among the issue's runs of the same task, step and kind, from 1. Returned says that its
-// work went back. Sessions, TeamProject, PullRequests and Document are empty for a run that a step
-// node alone holds: each session that started the run, first to last; the project whose agents made
+// work went back. Starts, TeamProject, PullRequests and Document are empty for a run that a step
+// node alone holds: each start that a session took up, first to last; the project whose agents made
 // it; each pull request that one of its starts with a session, or its report, names; and the plan
 // document and version it ran on.
 type StepRead struct {
 	Step
 	Attempt      int
-	Sessions     []string
+	Starts       []RunStart
 	TeamProject  string
 	Returned     bool
 	PullRequests []StepPullRequest
@@ -378,7 +378,7 @@ type PlanWrite struct {
 // (Failures: a step node whose result is failed, or a task attempt whose standing report Dispatch
 // decided as fail), the experiment and the variant the step nodes of its newest run name (nil where
 // they name none), and its count of fixes, the runs that name a fix_check. SetModelSteps counts its
-// step nodes that name an agent against their set model.
+// runs that name an agent against their set model.
 type IssuePlan struct {
 	Issue, Title       string
 	ClosedAt           time.Time

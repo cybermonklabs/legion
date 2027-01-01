@@ -11,11 +11,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func (s *Server) appendLaunchChanged(ctx context.Context, tx pgx.Tx, issue, task string) (model.Event, error) {
-	if err := checkkit.OweCIAttesters(ctx, tx, issue); err != nil {
-		return model.Event{}, err
+func (s *Server) appendRunsChanged(ctx context.Context, tx pgx.Tx, issue string, tasks ...string) ([]model.Event, error) {
+	if len(tasks) == 0 {
+		return nil, nil
 	}
-	return s.AppendEvent(ctx, tx, issuekit.RunChanged(issue, task))
+	if err := checkkit.OweCIAttesters(ctx, tx, issue); err != nil {
+		return nil, err
+	}
+	changed := make([]model.Event, len(tasks))
+	for i, task := range tasks {
+		event, err := s.AppendEvent(ctx, tx, issuekit.RunChanged(issue, task))
+		if err != nil {
+			return nil, err
+		}
+		changed[i] = event
+	}
+	return changed, nil
 }
 
 func (s *Server) tellRunChanged(write *runReportWrite) error {
@@ -24,10 +35,7 @@ func (s *Server) tellRunChanged(write *runReportWrite) error {
 	if err != nil || task == "" {
 		return err
 	}
-	event, err := s.appendLaunchChanged(ctx, write.tx, write.Issue, task)
-	if err != nil {
-		return err
-	}
-	write.events = append(write.events, event)
-	return nil
+	changed, err := s.appendRunsChanged(ctx, write.tx, write.Issue, task)
+	write.events = append(write.events, changed...)
+	return err
 }

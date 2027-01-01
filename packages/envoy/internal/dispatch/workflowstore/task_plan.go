@@ -623,7 +623,7 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 			returning a.id, a.task_id
 		)
 		select distinct r.task_id from retired r
-		where exists (select from workflow_run_launches l where l.issue_key = $1 and l.run_id = r.id and l.session <> '')`,
+		where `+AttemptStarted("$1", "r.id"),
 		issue, cancelled)
 	if err != nil {
 		return nil, nil, err

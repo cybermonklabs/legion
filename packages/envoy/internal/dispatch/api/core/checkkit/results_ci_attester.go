@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -90,11 +91,7 @@ func annotateCIAttesters(ctx context.Context, q core.Queryer, results map[string
 				}
 				plans[result.IssueKey] = basis
 			}
-			step := basis.recordingStep(*result)
-			var stepType string
-			if step != nil {
-				stepType = step.Type
-			}
+			step, stepType := basis.recordingStep(*result)
 			if stepType == "" {
 				switch result.Role {
 				case "tester":
@@ -103,7 +100,7 @@ func annotateCIAttesters(ctx context.Context, q core.Queryer, results map[string
 					stepType = "review"
 				}
 			}
-			if stepType != "testing" && stepType != "review" {
+			if stepType != "testing" && !report.IsReviewTaskRole("", stepType) {
 				result.NotCounted = notCIResultRole
 				continue
 			}
@@ -191,9 +188,9 @@ func (b ciAttesterPlan) taskOf(step *workflowstore.StepRead) *workflowstore.Plan
 	return nil
 }
 
-func (b ciAttesterPlan) recordingStep(result displaymodel.CheckResult) *workflowstore.StepRead {
+func (b ciAttesterPlan) recordingStep(result displaymodel.CheckResult) (step *workflowstore.StepRead, roleType string) {
 	if result.Session == "" {
-		return nil
+		return nil, ""
 	}
 	var claim string
 	for i := range b.holders {
@@ -204,22 +201,23 @@ func (b ciAttesterPlan) recordingStep(result displaymodel.CheckResult) *workflow
 			break
 		}
 	}
-	var active *workflowstore.StepRead
+	ofResult := func(pull *workflowstore.StepPullRequest) bool {
+		return pull == nil || result.CommitRepo == nil || strings.EqualFold(pull.Repo, *result.CommitRepo)
+	}
 	for i := len(b.runs) - 1; i >= 0; i-- {
 		run := &b.runs[i]
 		if run.Kind != workflowstore.StepKindStep || run.Role != result.Role ||
-			run.StartedAt == nil || run.StartedAt.After(result.CreatedAt) ||
-			(run.PullRequest != nil && result.CommitRepo != nil && !strings.EqualFold(run.PullRequest.Repo, *result.CommitRepo)) {
+			run.StartedAt == nil || run.StartedAt.After(result.CreatedAt) {
 			continue
 		}
-		if run.StartedBy(result.Session) {
-			return run
+		if start, started := run.StartOf(result.Session); started && ofResult(start.PullRequest) {
+			return run, start.Type
 		}
-		if active == nil && claim != "" && run.Agent == claim && run.Session == "" && run.EndedAt == nil {
-			active = run
+		if step == nil && claim != "" && run.Agent == claim && run.Session == "" && run.EndedAt == nil && ofResult(run.PullRequest) {
+			step, roleType = run, run.Type
 		}
 	}
-	return active
+	return step, roleType
 }
 
 func (b ciAttesterPlan) task(id string) *workflowstore.PlanTask {

@@ -192,7 +192,7 @@ func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected 
 			continue
 		}
 		if launch != nil && !launch.Retired {
-			if _, err := RetireRunLaunch(ctx, tx, issue, a.ID, launch.Number, report.RepositoryCorrected); err != nil {
+			if err := RetireRunLaunch(ctx, tx, issue, a.ID, launch.Number, report.RepositoryCorrected); err != nil {
 				return nil, err
 			}
 			if slices.ContainsFunc(a.Launches, func(launch AttemptLaunch) bool { return launch.Session != "" }) {
