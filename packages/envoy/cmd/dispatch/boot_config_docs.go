@@ -8,6 +8,7 @@ type docsBootConfig struct {
 }
 
 func collectBootDocsCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	boot.HoldDecisionsStep = true
 	maxLiveRooms, _, err := integerSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
 	boot.MaxLiveRooms = int(maxLiveRooms)
 	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)

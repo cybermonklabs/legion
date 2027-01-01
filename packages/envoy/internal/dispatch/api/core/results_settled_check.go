@@ -168,7 +168,7 @@ func preparedCheckBlocks(
 	trees *texttrees.Reader, projection *IssueStateVerification,
 ) ([]displaymodel.CheckBlock, error) {
 	if projection == nil || projection.Artifact != artifact.ID {
-		return CheckBlocksOf(ctx, q, documents, artifact, trees)
+		return readVerificationChecks(ctx, q, documents, artifact, trees, false)
 	}
 	approved, err := approvedVerificationVersion(ctx, q, artifact.ID)
 	if err != nil {
@@ -356,10 +356,6 @@ func seedPreparedCheckWords(reader *ComparisonReader, projection *IssueStateVeri
 		}
 	}
 	return nil
-}
-
-func CheckBlocksOf(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
-	return readVerificationChecks(ctx, q, documents, artifact, trees, false)
 }
 
 func readVerificationChecks(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact, trees *texttrees.Reader, requireApproval bool) ([]displaymodel.CheckBlock, error) {

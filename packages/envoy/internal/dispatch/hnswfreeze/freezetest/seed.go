@@ -165,7 +165,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			ready = ready && len(items) == 0
 		}
 		probes["at"] = time.Now().UTC()
-		ready = ready && response.StatusCode == http.StatusOK && health.Decisions != nil && *health.Decisions == 0
+		ready = ready && response.StatusCode == http.StatusOK && (health.Decisions == nil || *health.Decisions == 0)
 		if err := h.record(label+"-completion-probes", probes); err != nil {
 			return identity, err
 		}

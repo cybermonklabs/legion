@@ -1034,6 +1034,32 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 	}
 }
 
+func TestAConnectionTheAbortKeepsLosesTheAbortsDeadline(t *testing.T) {
+	t.Parallel()
+	database := openEmptyTestStore(t)
+	pool := abortPool(t, database, func(config *pgxpool.Config) { config.MaxConns = 1 })
+	warmConnections(t, pool.pool, 1)
+	const marker = "abort before a statement longer than its bound"
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		_, err := pool.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
+		return err
+	})
+	backend := awaitRunning(t, database.Pool, marker, false, 1, request)[0]
+	request.End()
+	if err := request.Answer(t, "the aborted sleep"); !cancelRequested(err) {
+		t.Fatalf("the aborted sleep answered %v, want the 57014 of a cancel request", err)
+	}
+	var next uint32
+	longer := AbortedStatementBound + 500*time.Millisecond
+	if err := pool.pool.QueryRow(context.Background(), `select pg_backend_pid() from pg_sleep($1)`, longer.Seconds()).Scan(&next); err != nil {
+		t.Fatalf("the next statement on the kept connection, %s long, answered %v, want its result", longer, err)
+	}
+	if next != backend {
+		t.Fatalf("the next statement ran on backend %d, want %d, the one the abort kept", next, backend)
+	}
+	requireDropped(t, pool, "requests", droppedKept)
+}
+
 func keepsItsOnlyConnection(t *testing.T, database *Store, serverTLS *tls.Config, route func(*aborttest.CancelProxy) func(*pgxpool.Config), marker string) {
 	t.Helper()
 	watch := database.Pool

@@ -65,48 +65,48 @@ var markVersionedDocuments = `
 	)
 	select count(*) from marked`
 
-func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTick) (full bool, debt objectPassDebt, err error) {
+func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTick) (full bool, err error) {
 	if err := s.startAgainIfTheEventLogWasReset(ctx); err != nil {
-		return false, objectPassDebt{}, err
+		return false, err
 	}
 	horizon := s.blockIndexHorizon()
 	if _, err := horizon.Safe(ctx); err != nil {
-		return false, objectPassDebt{}, fmt.Errorf("read the event log's safe horizon: %w", err)
+		return false, fmt.Errorf("read the event log's safe horizon: %w", err)
 	}
 	safe, safeAt := horizon.ProvenEvent()
 	live, err := processes.Live(ctx, s.store.Pool)
 	if err != nil {
-		return false, objectPassDebt{}, err
+		return false, err
 	}
 	tick.AnotherBuild = slices.ContainsFunc(live, func(process processes.Process) bool {
 		return process.Commit != s.buildCommit
 	})
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
-		return false, objectPassDebt{}, err
+		return false, err
 	}
 	defer tx.Rollback(ctx)
 	queued, ledger := queueWrites(ctx, tx)
 	evidence, err := s.checkTheEventLogUnderTheCursor(queued, tx)
 	if err != nil {
-		return false, objectPassDebt{}, fmt.Errorf("recheck the event log inside the block-index tick: %w", err)
+		return false, fmt.Errorf("recheck the event log inside the block-index tick: %w", err)
 	}
 	if evidence.reset {
 		if err := tx.Rollback(ctx); err != nil {
-			return false, objectPassDebt{}, err
+			return false, err
 		}
-		return false, objectPassDebt{}, s.startAgainFromTheFirstEvent(ctx, evidence)
+		return false, s.startAgainFromTheFirstEvent(ctx, evidence)
 	}
 	newest, atSafe, err := events.EventCursorCheck(queued, tx, safe)
 	if err != nil {
-		return false, objectPassDebt{}, fmt.Errorf("check the block-index horizon against the event log: %w", err)
+		return false, fmt.Errorf("check the block-index horizon against the event log: %w", err)
 	}
 	if events.EventLogWasReset(safe, safeAt, newest, atSafe) {
 		horizon.Reset()
 		if err := tx.Rollback(ctx); err != nil {
-			return false, objectPassDebt{}, err
+			return false, err
 		}
-		return false, objectPassDebt{}, nil
+		return false, nil
 	}
 	var cursor *int64
 	var seen bool
@@ -119,14 +119,13 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 				$2::bigint) end),
 			coalesce((select another_build_seen from block_index_event_cursors where build_commit = $1), false)
 	`, s.buildCommit, safe, s.markingRule).Scan(&cursor, &seen); err != nil {
-		return false, objectPassDebt{}, fmt.Errorf("read this build's block-index event cursor: %w", err)
+		return false, fmt.Errorf("read this build's block-index event cursor: %w", err)
 	}
 	if cursor == nil {
-		return false, objectPassDebt{owed: tick.AnotherBuild}, nil
+		return false, nil
 	}
 	next := max(*cursor, safe)
-	finished := s.objectPassFinished.Load()
-	owes := tick.AnotherBuild || seen || finished == 0 || s.now().Sub(time.Unix(0, finished)) >= objectPassInterval
+	owes := tick.AnotherBuild || seen
 	var read, written int
 	var marked int64
 	var named []string
@@ -138,30 +137,29 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 		if err := tx.QueryRow(queued, readEventPage, *cursor, safe, blockIndexEventPage).Scan(
 			&read, &last, &named, &comments, &causes,
 		); err != nil {
-			return false, objectPassDebt{}, fmt.Errorf("read the events after the cursor: %w", err)
+			return false, fmt.Errorf("read the events after the cursor: %w", err)
 		}
 		if full = read == blockIndexEventPage; full {
 			next = *last
 		}
 		if !owes {
 			if owes, err = graphcensus.EventsOweObjectPass(queued, tx, *cursor, next); err != nil {
-				return false, objectPassDebt{}, err
+				return false, err
 			}
 		}
 		if len(comments) > 0 {
 			if err := refs.LockCommentOwners(queued, tx, comments); err != nil {
-				return false, objectPassDebt{}, err
+				return false, err
 			}
 			if commented, err = refs.CommentsNamingNoNode(queued, tx, comments, causes); err != nil {
-				return false, objectPassDebt{}, err
+				return false, err
 			}
 		}
 	}
 	var nextAt *time.Time
 	if err := tx.QueryRow(queued, `select (select created_at from events where id = $1)`, next).Scan(&nextAt); err != nil {
-		return false, objectPassDebt{}, fmt.Errorf("read the event at the cursor's next position: %w", err)
+		return false, fmt.Errorf("read the event at the cursor's next position: %w", err)
 	}
-	var recorded *time.Time
 	if err := write(queued, tx, func(b *store.WriteBatch) error {
 		b.Queue("move this build's block-index event cursor", `
 			insert into block_index_event_cursors (build_commit, event_id, event_at, marking_rule, another_build_seen, object_nodes_owed_at)
@@ -173,13 +171,10 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 			    marking_rule = excluded.marking_rule,
 			    another_build_seen = excluded.another_build_seen,
 			    object_nodes_owed_at = coalesce(excluded.object_nodes_owed_at, block_index_event_cursors.object_nodes_owed_at)
-			returning object_nodes_owed_at
-		`, s.buildCommit, next, owes, tick.AnotherBuild, s.markingRule, nextAt).QueryRow(func(row pgx.Row) error {
-			return row.Scan(&recorded)
-		})
+		`, s.buildCommit, next, owes, tick.AnotherBuild, s.markingRule, nextAt)
 		return nil
 	}); err != nil {
-		return false, objectPassDebt{}, err
+		return false, err
 	}
 	if len(named) > 0 {
 		if err := write(queued, tx, func(b *store.WriteBatch) error {
@@ -188,7 +183,7 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 			})
 			return nil
 		}); err != nil {
-			return false, objectPassDebt{}, err
+			return false, err
 		}
 	}
 	if commented.Comments() > 0 {
@@ -196,18 +191,18 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 			commented.Queue(b)
 			return nil
 		}); err != nil {
-			return false, objectPassDebt{}, fmt.Errorf("write the nodes of the comments the events after the cursor name: %w", err)
+			return false, fmt.Errorf("write the nodes of the comments the events after the cursor name: %w", err)
 		}
 		written = commented.Comments()
 	}
 	if err := ledger.writes.Send(ctx); err != nil {
-		return false, objectPassDebt{}, fmt.Errorf("write what the events after the cursor name: %w", err)
+		return false, fmt.Errorf("write what the events after the cursor name: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, objectPassDebt{}, fmt.Errorf("commit what the events after the cursor name: %w", err)
+		return false, fmt.Errorf("commit what the events after the cursor name: %w", err)
 	}
 	tick.Events, tick.Marked, tick.Comments = read, int(marked), written
-	return full, objectPassDebt{owed: recorded != nil, recorded: recorded}, nil
+	return full, nil
 }
 
 const blockIndexResetMessage = "dispatch: the event log was reset under the block index's event cursor; the tick forgot its horizon and reads the log again from its first event"
@@ -261,65 +256,6 @@ func (s *Service) startAgainFromTheFirstEvent(ctx context.Context, evidence bloc
 	s.blockIndexHorizon().Reset()
 	s.log().Warn(blockIndexResetMessage, "cursor", evidence.cursor, "newest", evidence.newest)
 	return nil
-}
-
-const objectPassBatches = 4
-
-const orphanedNodesSwept = 20
-
-const objectPassInterval = 10 * time.Minute
-
-type objectPassDebt struct {
-	owed     bool
-	recorded *time.Time
-}
-
-func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *BlockIndexTick, debt objectPassDebt) (more bool, err error) {
-	if !debt.owed {
-		return false, nil
-	}
-	pass, passErr := graphcensus.WriteOwedObjectNodes(ctx, s.store, objectPassBatches)
-	tick.ObjectNodes = int(pass.Rows)
-	more = pass.More
-	if pass.Moved != nil {
-		s.log().Error("dispatch: block index left rows whose node the store holds in another project", "error", pass.Moved)
-	}
-	failed := []error{passErr}
-	orphaned, err := graphcensus.OrphanedDocumentNodes(ctx, s.store.Pool, orphanedNodesSwept+1)
-	failed = append(failed, err)
-	more = more || len(orphaned) > orphanedNodesSwept
-	for _, ref := range orphaned[:min(len(orphaned), orphanedNodesSwept)] {
-		switch err := graphcensus.StateOrphanedGone(ctx, s.store, ref); {
-		case errors.Is(err, graphcensus.ErrNotOrphaned):
-			s.log().Info("dispatch: block index left a document node it read as orphaned", "node", ref, "reason", err)
-		case err != nil:
-			failed = append(failed, fmt.Errorf("state the orphaned node of %s gone: %w", ref, err))
-		default:
-			tick.OrphansGone++
-		}
-	}
-	if staleLensesGone, err := graphcensus.StateStaleLensesGone(ctx, s.store); err != nil {
-		failed = append(failed, fmt.Errorf("state the stale lenses gone: %w", err))
-	} else {
-		tick.StaleLensesGone = staleLensesGone
-	}
-	switch err := errors.Join(failed...); {
-	case err != nil:
-		return more, fmt.Errorf("write the nodes of the rows another build wrote: %w", err)
-	case more:
-		return more, nil
-	}
-	if debt.recorded == nil {
-		return false, nil
-	}
-	s.objectPassFinished.Store(s.now().UnixNano())
-	if _, err := s.store.Pool.Exec(ctx, `
-		update block_index_event_cursors set object_nodes_owed_at = null
-		where build_commit = $1 and object_nodes_owed_at = $2
-	`, s.buildCommit, *debt.recorded); err != nil {
-		return false, fmt.Errorf("clear this build's debt of the object pass: %w", err)
-	}
-	return false, nil
 }
 
 func (s *Service) blockIndexHorizon() *events.Horizon {

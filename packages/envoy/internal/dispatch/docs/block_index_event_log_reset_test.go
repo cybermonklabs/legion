@@ -178,7 +178,7 @@ func TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor(t *testing.T) {
 		}
 	})
 	var tick BlockIndexTick
-	if _, _, err := service.readEventsAfterCursor(context.Background(), &tick); err != nil {
+	if _, err := service.readEventsAfterCursor(context.Background(), &tick); err != nil {
 		t.Fatalf("tick across the reset: %v", err)
 	}
 	if cursor := blockIndexEventCursor(t, database, ""); !between.Fired() || tick.Events != 0 || cursor != 0 {
@@ -215,7 +215,7 @@ func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 		t.Fatal("the new log must hold an open event below A's old horizon and refill past it")
 	}
 	var tick BlockIndexTick
-	if _, _, err := first.readEventsAfterCursor(ctx, &tick); err != nil {
+	if _, err := first.readEventsAfterCursor(ctx, &tick); err != nil {
 		t.Fatalf("A's tick after B repaired the row: %v", err)
 	}
 	if cursor := blockIndexEventCursor(t, database, ""); tick.Events != 0 || cursor != recovered {
@@ -258,7 +258,7 @@ func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *
 	answered := make(chan error, 1)
 	go func() {
 		var tick BlockIndexTick
-		_, _, err := service.readEventsAfterCursor(poolguard.WithTransactionTracking(ctx), &tick)
+		_, err := service.readEventsAfterCursor(poolguard.WithTransactionTracking(ctx), &tick)
 		answered <- err
 	}()
 	if answer, early, xids := storetest.AwaitOwnerLockWaiter(t, database, "the tick", answered); early {
@@ -311,7 +311,7 @@ func TestTheBlockIndexTickCommitsWhileAnEventLogResetWaits(t *testing.T) {
 	gate.armed.Store(true)
 	go func() {
 		defer close(tickDone)
-		_, _, err := service.readEventsAfterCursor(tickCtx, &tick)
+		_, err := service.readEventsAfterCursor(tickCtx, &tick)
 		answered <- err
 	}()
 	defer func() {

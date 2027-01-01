@@ -161,6 +161,9 @@ func TestTheLoadSignalCountsOtherTransactions(t *testing.T) {
 		{"a step of the search index compaction", store.SearchIndexStepApplicationName, func(tx pgx.Tx) (bool, error) {
 			return duty.TryTransactionLease(ctx, tx, "search-index-compaction")
 		}},
+		{"a write-out of the search indexes", store.SearchIndexWriteOutApplicationName, func(tx pgx.Tx) (bool, error) {
+			return duty.TryTransactionLease(ctx, tx, "search-index-write-out")
+		}},
 	} {
 		tx := holdSignalTransaction(t, idle)
 		name := func(application string) {

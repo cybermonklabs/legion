@@ -213,7 +213,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm:
+			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm, jobDecisionStep, jobSearchPagesWarm:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -1134,6 +1134,7 @@ const (
 	takeoverExcerptDoc    = `(select id from artifacts where issue_key = 'TAKE-5' and is_primary)`
 	takeoverBlockDoc      = `(select id from artifacts where issue_key = 'TAKE-6' and is_primary)`
 	takeoverFormsDoc      = `(select id from artifacts where issue_key = 'TAKE-7' and is_primary)`
+	takeoverNodelessDoc   = `'TAKE-1/nodeless'`
 	takeoverArchitecture  = "2222222222222222222222222222222222222222"
 	takeoverOutboxTitle   = "Worker takeover marker"
 	takeoverWorkerC       = "takeover-c"
@@ -1167,6 +1168,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "edit-notices", wake: docs.EditNoticesChannel,
 		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where issue_key = 'TAKE-4' and type = 'artifact.human_edited' and payload->>'artifact_id' = (` + takeoverNoticeDoc + `)::text)`},
 	{name: docs.BlockIndexLease, doneSQL: `select exists (select from document_block_versions where artifact_id = ` + takeoverBlockDoc + ` and version is not null and store_owed_at is null)`},
+	{name: docs.ObjectNodesLease, doneSQL: `select exists (select from graph_nodes where kind = 'artifact' and id = ` + takeoverNodelessDoc + `)`},
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
 	{name: "webhook-redelivery"},
@@ -1198,6 +1200,8 @@ var workerTakeovers = []workerTakeover{
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
+	{name: "search-index-write-out", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
+	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
@@ -1810,6 +1814,15 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	appendUpdates(takeoverSettlementDoc, "The version that the surviving worker settles.")
 	r.exec(tx, `update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = `+takeoverSettlementDoc)
 	r.appendEvent(tx, "TAKE-1", "issue.updated", model.IssueEventPayload{Issue: model.Issue{Key: "TAKE-1", Title: takeoverOutboxTitle}})
+	var nodeless string
+	if err := tx.QueryRow(testwait.Context(r.t), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('TAKE-1', 'TAKE', 'nodeless', 'Nodeless.md', 'doc', '{"kind":"user","id":"alice"}')
+		returning id::text
+	`).Scan(&nodeless); err != nil {
+		r.t.Fatalf("write a document with no node, as an older build does: %v", err)
+	}
+	r.appendEvent(tx, "TAKE-1", "artifact.created", model.ArtifactCreatedEventPayload{Artifact: model.Artifact{ID: nodeless}})
 	seedDuePush(func(query string, args ...any) { r.exec(tx, query, args...) }, "TPUSH", r.pushDevice)
 	return tx
 }
@@ -1900,7 +1913,7 @@ func appendDocUpdates(t *testing.T, ctx context.Context, database *store.Store, 
 	return head
 }
 
-func (r *workerTakeoverRig) appendEvent(tx pgx.Tx, issue, kind string, payload model.IssueEventPayload) {
+func (r *workerTakeoverRig) appendEvent(tx pgx.Tx, issue, kind string, payload any) {
 	r.t.Helper()
 	if _, err := events.NewBroker().Append(poolguard.WithTransactionTracking(testwait.Context(r.t)), tx, model.Event{
 		IssueKey: &issue, Type: kind, Actor: model.Actor{Kind: "user", ID: "alice"}, Notify: true, Payload: payload,
@@ -2086,6 +2099,12 @@ var workerAloneWork = []workerAloneRow{
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
 		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
+	{job: jobSearchIndexWriteOut, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchNotes, check: workerAloneSQL(
+		`select not exists (select from search_items_unwritten where id like 'noted-%')`)},
+	{job: jobSearchPagesWarm, unitTests: []string{
+		"TestAProcessWithTheOneKeywordListReadsTheSearchPages",
+		"TestTheSearchPagesAreReadOnceForEachStartOfTheDatabase",
+	}},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
@@ -2114,6 +2133,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobBlockIndexReconciliation, seed: (*workerAloneRig).seedBlockIndex, check: (*workerAloneRig).checkBlockIndex},
 	{job: jobDecisionStep, wait: 2 * docs.BlockIndexReconcileInterval, seed: (*workerAloneRig).seedDecisionStep,
 		check: (*workerAloneRig).checkDecisionStep, unitTests: []string{"TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"}},
+	{job: jobObjectNodes, check: workerAloneSQL(`select exists (select from block_index_event_cursors where object_nodes_finished_at is not null)`)},
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
 	{job: jobKeptCounts, seed: (*workerAloneRig).seedKeptCount, check: (*workerAloneRig).checkKeptCount},
 	{job: jobTableSizes, check: (*workerAloneRig).checkTableSizes},
@@ -2249,6 +2269,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 		env[name] = "2s"
 	}
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "0"
 	env["DISPATCH_MEANING_FILL_DUTY"] = "1"
 	env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
@@ -2583,6 +2604,15 @@ func (r *workerAloneRig) seedSearchSegments() {
 	}
 	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_message'))[1] = 9`) {
 		r.t.Fatal("nine spills left another number of segments than nine")
+	}
+}
+
+func (r *workerAloneRig) seedSearchNotes() {
+	r.exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		select 'message', 'noted-' || n, now(), 'message', 'noted-' || n, 'a note', to_tsvector('english', 'a note') from generate_series(1, $1::int) n`,
+		store.SearchItemsUnwrittenKept)
+	if !r.sqlBool(fmt.Sprintf(`select count(*) = %d from search_items_unwritten where id like 'noted-%%'`, store.SearchItemsUnwrittenKept)) {
+		r.t.Fatal("the saves left another number of notes than rows")
 	}
 }
 

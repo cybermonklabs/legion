@@ -5,9 +5,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -41,6 +43,26 @@ func openWokenWorker(t *testing.T) *wokenWorker {
 func (w *wokenWorker) look(t *testing.T) {
 	t.Helper()
 	testwait.Returns(t, "the worker to rest and take a wake", func() { w.wake <- struct{}{} })
+}
+
+type silentDatabase struct{}
+
+func (silentDatabase) BeginTx(ctx context.Context, _ pgx.TxOptions) (pgx.Tx, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestTheReadOfTheGateEndsWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		asking, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		started := time.Now()
+		_, err := upkeep.ReadGate(asking, silentDatabase{})
+		if waited := time.Since(started); !errors.Is(err, context.DeadlineExceeded) || waited != 5*time.Second {
+			t.Errorf("the read of a gate that never answers ended after %s with %v, want %v after 5 s", waited, err, context.DeadlineExceeded)
+		}
+	})
 }
 
 func TestTheUpkeepAsksOnceASecondWhetherItMayRun(t *testing.T) {
