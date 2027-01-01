@@ -128,10 +128,7 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 	}
 	delivery := socketEventDelivery{
 		server: s.Server, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, viewer: viewer, epoch: epoch, ended: subscription.Ended,
-		toldHidings: losses.Hidings,
-	}
-	for i := range replay.events {
-		replay.events[i].Subscribed = subscribedAt
+		toldHidings: losses.Hidings, subscribed: subscribedAt,
 	}
 	if !delivery.sendPage(ctx, replay.start, replay.events) {
 		return
@@ -152,7 +149,6 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 				if event.Event.ID <= after {
 					continue
 				}
-				event.Subscribed = subscribedAt
 				if !delivery.sendPage(ctx, after, []events.RelayedEvent{event}) {
 					return
 				}
@@ -177,9 +173,6 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		}
 		subscription.Cancel()
 		subscription = next
-		for i := range caughtUp.events {
-			caughtUp.events[i].Subscribed = subscribedAt
-		}
 		if !delivery.sendPage(ctx, after, caughtUp.events) {
 			slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 			return
@@ -199,6 +192,7 @@ type socketEventDelivery struct {
 	epoch       <-chan struct{}
 	ended       <-chan struct{}
 	toldHidings []int64
+	subscribed  time.Time
 }
 
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []events.RelayedEvent) bool {
@@ -238,7 +232,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
 			return false
 		}
-		if d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) != nil {
+		if d.stream.SendWait(ctx, d.frameOf(event)) != nil {
 			return false
 		}
 		after = event.Event.ID
@@ -823,12 +817,12 @@ func liveEventFrame(sub string, event events.RelayedEvent) core.LiveEventFrame {
 	}
 }
 
-func liveEventFrameAt(sub string, event events.RelayedEvent, epoch <-chan struct{}) core.QueuedLiveEvent {
+func (d *socketEventDelivery) frameOf(event events.RelayedEvent) core.QueuedLiveEvent {
 	return core.QueuedLiveEvent{
-		Wire:       liveEventFrame(sub, event),
-		Epoch:      epoch,
+		Wire:       liveEventFrame(d.sub, event),
+		Epoch:      d.epoch,
 		Position:   event.Event.ID,
 		CreatedAt:  event.Event.CreatedAt,
-		Subscribed: event.Subscribed,
+		Subscribed: d.subscribed,
 	}
 }

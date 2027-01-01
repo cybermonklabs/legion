@@ -170,6 +170,7 @@ func (p *Pool) adopt(request *Pool) error {
 		return ErrPoolClosed
 	}
 	p.requests = append(p.requests, request)
+	p.tracing.openedRequests()
 	return nil
 }
 

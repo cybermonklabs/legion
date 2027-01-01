@@ -2072,38 +2072,37 @@ type PoolStats struct {
 func (p *Pool) Stats() []PoolStats {
 	p.mu.Lock()
 	type entry struct {
-		name       string
 		configured string
 		pool       *pgxpool.Pool
 	}
-	entries, own := make([]entry, 0, 17), "requests"
+	entries, besideRequests := make([]entry, 0, 17), len(p.requests) > 0
 	for _, request := range p.requests {
-		entries, own = append(entries, entry{"requests", requestPoolName, request.pool}), "system"
+		entries = append(entries, entry{requestPoolName, request.pool})
 	}
 	entries = append(entries, []entry{
-		{own, poolTable[sharedPool].Name, p.pool},
-		{"rooms", poolTable[roomsPool].Name, p.rooms},
-		{"document-checks", poolTable[documentChecksPool].Name, p.documentChecks},
-		{"room-appends", poolTable[roomAppendsPool].Name, p.roomAppends},
-		{HealthPoolName, poolTable[healthPool].Name, p.health},
-		{"listen", "", p.listen},
-		{"leases", poolTable[leasesPool].Name, p.leases},
-		{"outbox", poolTable[outboxPool].Name, p.outbox},
-		{"relay", poolTable[relayPool].Name, p.relay.Load()},
-		{"compaction", poolTable[compactionPool].Name, p.compaction},
-		{"horizon", poolTable[horizonPool].Name, p.horizon},
-		{"event-wakes", poolTable[eventWakesPool].Name, p.eventWakes},
-		{"text-trees", poolTable[textTreesPool].Name, p.textTrees},
-		{"index-builds", poolTable[indexBuildsPool].Name, p.indexBuilds},
-		{"github-graphql-bulk", poolTable[githubGraphQLBulkPool].Name, p.githubGraphQLBulk},
-		{"github-graphql-targeted", poolTable[githubGraphQLTargetedPool].Name, p.githubGraphQLTargeted},
+		{poolTable[sharedPool].Name, p.pool},
+		{poolTable[roomsPool].Name, p.rooms},
+		{poolTable[documentChecksPool].Name, p.documentChecks},
+		{poolTable[roomAppendsPool].Name, p.roomAppends},
+		{poolTable[healthPool].Name, p.health},
+		{listenerPoolName, p.listen},
+		{poolTable[leasesPool].Name, p.leases},
+		{poolTable[outboxPool].Name, p.outbox},
+		{poolTable[relayPool].Name, p.relay.Load()},
+		{poolTable[compactionPool].Name, p.compaction},
+		{poolTable[horizonPool].Name, p.horizon},
+		{poolTable[eventWakesPool].Name, p.eventWakes},
+		{poolTable[textTreesPool].Name, p.textTrees},
+		{poolTable[indexBuildsPool].Name, p.indexBuilds},
+		{poolTable[githubGraphQLBulkPool].Name, p.githubGraphQLBulk},
+		{poolTable[githubGraphQLTargetedPool].Name, p.githubGraphQLTargeted},
 	}...)
 	p.mu.Unlock()
 
 	stats := make([]PoolStats, 0, len(entries))
 	for _, entry := range entries {
 		if entry.pool != nil {
-			stats = append(stats, PoolStats{Name: entry.name, Stat: entry.pool.Stat(), Cancels: p.cancels.read(entry.configured)})
+			stats = append(stats, PoolStats{Name: poolLabel(entry.configured, besideRequests), Stat: entry.pool.Stat(), Cancels: p.cancels.read(entry.configured)})
 		}
 	}
 	return stats

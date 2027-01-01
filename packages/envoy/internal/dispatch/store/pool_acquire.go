@@ -1,6 +1,9 @@
 package store
 
 import (
+	"cmp"
+	"sync/atomic"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
@@ -22,6 +25,7 @@ func WithAcquireWaits(registry *metrics.Registry) OpenOption {
 
 var poolLabels = map[string]string{
 	poolTable[sharedPool].Name:                "requests",
+	requestPoolName:                           "requests",
 	poolTable[documentChecksPool].Name:        "document-checks",
 	poolTable[roomAppendsPool].Name:           "room-appends",
 	listenerPoolName:                          "listen",
@@ -35,19 +39,37 @@ var poolLabels = map[string]string{
 	poolTable[githubGraphQLTargetedPool].Name: "github-graphql-targeted",
 }
 
-type poolTracing struct {
-	base  pgx.QueryTracer
-	waits *metrics.Histogram
+func poolLabel(pool string, besideRequests bool) string {
+	if besideRequests && pool == poolTable[sharedPool].Name {
+		return "system"
+	}
+	return cmp.Or(poolLabels[pool], pool)
 }
 
-func (t poolTracing) named(pool string) pgx.QueryTracer {
+type poolTracing struct {
+	base   pgx.QueryTracer
+	waits  *metrics.Histogram
+	shared *atomic.Pointer[metrics.HistogramSeries]
+}
+
+func (t *poolTracing) series(pool string, besideRequests bool) *metrics.HistogramSeries {
+	return t.waits.Series([2]string{"pool", poolLabel(pool, besideRequests)})
+}
+
+func (t *poolTracing) named(pool string) pgx.QueryTracer {
 	timer := requestTimer{}
 	if t.waits != nil {
-		label, renamed := poolLabels[pool]
-		if !renamed {
-			label = pool
+		timer.waits = &atomic.Pointer[metrics.HistogramSeries]{}
+		timer.waits.Store(t.series(pool, false))
+		if pool == poolTable[sharedPool].Name {
+			t.shared = timer.waits
 		}
-		timer.waits = t.waits.Series([2]string{"pool", label})
 	}
 	return multitracer.New(withFailedPreparationCleanup(withArgumentRelease(withRequestTime(t.base, timer))), searchWriteStamps{})
+}
+
+func (t *poolTracing) openedRequests() {
+	if t.shared != nil {
+		t.shared.Store(t.series(poolTable[sharedPool].Name, true))
+	}
 }
