@@ -1005,8 +1005,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect.poll(async () => (await getIssue(two)).blocked_by).toEqual([three]);
     await reopen(two);
     const blocker = detailsRow(page, PROPERTY_LABELS.blocked_by).getByRole("link", {
-      exact: true,
-      name: three,
+      name: new RegExp(`^${literally(three)} .+ ${literally(seeded.titles.three)}$`, "u"),
     });
     await expect(blocker).toBeVisible();
     expect(
