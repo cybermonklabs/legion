@@ -72,7 +72,7 @@ func (s *Service) SetAskBlockText(
 	var stored *AskBlockText
 	var options liveWriteOptions
 	if !edit.RewriteStarted.IsZero() {
-		options.readSaved = func(doc *crdt.Doc, saved pmdoc.ValidDocument, changed bool) error {
+		options.readSaved = func(snapshot *crdt.Snapshot, saved pmdoc.ValidDocument, changed bool) error {
 			block, err := askBlockOf(saved.Node(), blockID)
 			if err != nil {
 				return err
@@ -83,7 +83,7 @@ func (s *Service) SetAskBlockText(
 			}
 			stored.Rewrite.Receipt = model.BlockRewriteReceipt{
 				BlockID: blockID, RunAt: edit.RewriteStarted.UTC(), Saved: markdown, Unchanged: !changed,
-				Snapshot: base64.StdEncoding.EncodeToString(crdt.EncodeSnapshot(crdt.CaptureSnapshot(doc))),
+				Snapshot: base64.StdEncoding.EncodeToString(crdt.EncodeSnapshot(snapshot)),
 			}
 			return nil
 		}
