@@ -53,6 +53,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	candidates := make([]intake.DispatchIssue, 0, len(listed))
 	summaries := make([]dispatch.IssueSummary, 0, len(listed))
 	var retained, standing, unseen []intake.DispatchIssue
+	below := make(map[string]string)
 	keys := make(map[string]struct{})
 	for key, issue := range records {
 		_, slotted := holders[key]
@@ -118,6 +119,21 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 		if waits {
 			continue
+		}
+		if w.taskIssues != nil && (recorded == nil || !claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
+			unread, stopped, err := w.stopAboveTodo(ctx, records, ancestry, recorded, fact)
+			if err != nil {
+				w.log.Warn("could not read whether a stop above a listed todo holds it; the issue reconcile reads it again", "issue", fact.Key, "error", err)
+				w.taskIssues.deferAdmissionRead(fact.Key)
+				continue
+			}
+			if unread != "" {
+				below[fact.Key] = unread
+				continue
+			}
+			if stopped {
+				continue
+			}
 		}
 		if w.taskIssues != nil && recorded != nil && recorded.Parent != nil && *recorded.Parent == fact.Parent &&
 			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
@@ -265,6 +281,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			w.oweListed(*records[fact.Key], fact, err)
 		}
 	}
+	if err := w.oweTodosBelow(ctx, below, ancestry, boot); err != nil {
+		return err
+	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
 	ctx, err = w.readTaskGrantChecks(ctx)
 	if err != nil {
@@ -319,6 +338,78 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		w.admission.QueueRetainedListings(ctx, retained)
 		return nil
 	})
+}
+
+// stopAboveTodo decides a listed todo that is no root's against the stops above it. It names the nearest
+// issue above it whose stop or close Dispatch shows and the daemon has not taken: admission decides the
+// todo after that, since the daemon's record still shows a live tree there. Below stops that the daemon
+// has taken, it reports whether the log of an issue with no record holds one newer than the todo.
+func (w *workflowRuntime) stopAboveTodo(ctx context.Context, records map[string]*record.Issue, shown ancestry, recorded *record.Issue, todo intake.DispatchIssue) (unread string, stopped bool, err error) {
+	chain, err := w.chainOf(ctx, shown, todo.Key, todo.Parent)
+	if err != nil {
+		return "", false, err
+	}
+	ended := false
+	for _, key := range chain {
+		above := records[key]
+		if leftUnread(above, shown[key]) {
+			return key, false, nil
+		}
+		ended = ended || above == nil || above.StoppedBy != "" || record.OutOfWorkflow(above.Status)
+	}
+	if recorded != nil || !ended {
+		return "", false, nil
+	}
+	stopped, err = w.firstTodoStopped(ctx, todo)
+	return "", stopped, err
+}
+
+func (w *workflowRuntime) firstTodoStopped(ctx context.Context, todo intake.DispatchIssue) (bool, error) {
+	w.issueReconcileMu.Lock()
+	known := w.stoppedFirstTodos[todo.Key] == todo.Seq
+	w.issueReconcileMu.Unlock()
+	if known {
+		return true, nil
+	}
+	by, err := intake.FirstTodoHeldBy(ctx, w.dispatch.EventsPage, todo.Key, todo.Seq)
+	if err != nil {
+		return false, err
+	}
+	w.issueReconcileMu.Lock()
+	defer w.issueReconcileMu.Unlock()
+	if by == "" {
+		delete(w.stoppedFirstTodos, todo.Key)
+		return false, nil
+	}
+	if w.stoppedFirstTodos == nil {
+		w.stoppedFirstTodos = map[string]int64{}
+	}
+	w.stoppedFirstTodos[todo.Key] = todo.Seq
+	w.log.Info("workflow: a listed todo starts nothing, since a stop is newer than it; the next todo starts the issue",
+		"issue", todo.Key, "sequence", todo.Seq, "stop", by)
+	return true, nil
+}
+
+func (w *workflowRuntime) oweTodosBelow(ctx context.Context, below map[string]string, shown ancestry, boot bool) error {
+	for _, key := range slices.Sorted(maps.Keys(below)) {
+		above := below[key]
+		recorded, err := w.recordOf(ctx, above)
+		if err != nil {
+			return err
+		}
+		if !leftUnread(recorded, shown[above]) {
+			w.wakeIssueReconcile(key)
+			continue
+		}
+		w.log.Info("workflow: a listed todo waits for a stop above it that the daemon has not taken", "issue", key, "above", above)
+		owe := w.taskIssues.deferAdmissionRead
+		if boot {
+			owe = w.wakeIssueReconcile
+		}
+		owe(above)
+		owe(key)
+	}
+	return nil
 }
 
 func rootLostItsLabel(recorded *record.Issue, listed intake.DispatchIssue) bool {
