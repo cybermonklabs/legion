@@ -196,6 +196,20 @@ func documentsTourSteps() []TourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Name: "a name of the version", Status: http.StatusOK,
+			Setup: onSpec(nil, func(*testing.T, *RouteTour, apitest.TourIssue) any {
+				return map[string]any{"summary": "The version the tour names."}
+			}),
+			Missing: documentMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Name: "a rebuild", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.UnloadableDocument(t)}, Body: map[string]any{"rebuild": map[string]any{}}, As: alice}
+			},
+			Missing: documentMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/plan-reviews", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				plan := tour.IssueDocument(t, tour.Issue(t).Key, "plan.md", "# Plan\n\nThe tour's plan.\n")

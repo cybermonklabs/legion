@@ -1243,8 +1243,9 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 	}
 	var written *docs.VersionResult
 	var published []*model.Event
-	if edit.Changed {
-		summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
+	summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
+	namesOnly := removal == model.RemovalNeedsToken && len(input.Ops) == 0 && summary != ""
+	if edit.Changed || namesOnly {
 		if summary != "" {
 			namedVersion, err := s.Deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 			if err != nil {

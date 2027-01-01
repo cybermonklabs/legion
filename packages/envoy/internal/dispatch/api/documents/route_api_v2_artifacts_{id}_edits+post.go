@@ -32,18 +32,28 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, " +
 			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
-			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
+			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing. " +
+			"A summary with no ops names the document's current version, which the answer holds in version. " +
+			"rebuild {markdown?, delete_count?} rebuilds a document history that Dispatch cannot load, as POST " +
+			"/api/v2/artifacts/{id}/rebuilds does, and answers 200 that route's report. It needs the person scope (403 " +
+			"OAUTH_SCOPE_REQUIRED otherwise) and ignores actor. It is 400 INVALID_INPUT when it is null, or when ops, " +
+			"summary, precondition or delete_count stands beside it, 400 INVALID_MARKDOWN when its markdown is no Dispatch " +
+			"document, and 409 DOCUMENT_LOADS when the history loads.",
 		Handler:  (&Server{Server: s}).editArtifactV2,
 		Resource: "edits", Kind: routing.KindCollection,
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: documentkit.EditArtifactInput{}},
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: editArtifactV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.EditArtifactResponseV2{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{DocumentWriteAdvice{}},
+			Also:        []routing.StatusBody{{Status: http.StatusOK, Body: docs.RebuildReport{}}},
 			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
 				{Status: http.StatusConflict, Body: core.EditLostError{}},
 				{Status: http.StatusConflict, Body: core.AmbiguousTargetError{}},
 			},
+		},
+		Authorities: []routing.AuthorityRule{
+			{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "rebuild"}, Scopes: core.V2PersonScope},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		WritesContent: true,
@@ -63,6 +73,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.InsertParentCannotHold, Code: apicode.InsertDoesNotFit},
 			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
 			documentkit.RevisionMissingRefusal,
+			apicode.Refusal{Condition: apicode.DocumentHistoryLoads, Code: apicode.DocumentLoads},
+			apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
+			apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown},
 		)...),
 		RefusalForm: routing.RefusalProblem,
 	}

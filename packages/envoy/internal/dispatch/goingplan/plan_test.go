@@ -145,6 +145,28 @@ func TestBuildPlanRejectsInvalidDependencyOrArgument(t *testing.T) {
 	}
 }
 
+func TestAPlanMayNotRebuildADocument(t *testing.T) {
+	t.Parallel()
+	build := func(member string) (Plan, *planFixture, error) {
+		fixture := &planFixture{}
+		plan, err := Build(t.Context(), goingrun.Run{ID: "run", Mode: "ask"}, agentwire.PlanProposal{Changes: []agentwire.PlanChange{
+			change("dispatch_doc_edit", `{"issue":"DSP-2","ops":[{"op":"insert","after":"end","markdown":"A line."}],"precondition":{"document":"sha256:1"}`+member+`}`),
+		}}, fixture)
+		return plan, fixture, err
+	}
+	for member, reason := range map[string]string{
+		`,"rebuild":{}`: `unknown argument "rebuild"`, `,"rebuild":null`: `unknown argument "rebuild"`, `,"Rebuild":{"markdown":"# Notes"}`: `unknown argument "Rebuild"`,
+	} {
+		plan, fixture, err := build(member)
+		if err == nil || !strings.Contains(err.Error(), reason) || len(plan.Rows) != 0 || len(fixture.targets) != 0 {
+			t.Errorf("the edit with %s: plan %+v, observed %v, error %v; want %q before any document is read and no row to show", member, plan, fixture.targets, err, reason)
+		}
+	}
+	if _, fixture, err := build(""); !slices.Equal(fixture.targets, []string{"DSP-2"}) {
+		t.Fatalf("the edit alone observed %v, error %v; want it to reach its document, so that only the rebuild was refused", fixture.targets, err)
+	}
+}
+
 func TestRefusalText(t *testing.T) {
 	t.Parallel()
 	refused := Refusal{Reason: "not a registered write"}

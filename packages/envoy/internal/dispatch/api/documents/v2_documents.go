@@ -388,7 +388,12 @@ func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
-	s.ApplyEdits(w, r, core.V2Body[documentkit.EditArtifactInput](r), core.V2BodyBytes(r), model.RemovalNeedsToken)
+	input := core.V2Body[editArtifactV2Input](r)
+	if input.Rebuild != nil {
+		s.rebuildForPerson(w, r, *input.Rebuild)
+		return
+	}
+	s.ApplyEdits(w, r, input.EditArtifactInput, core.V2BodyBytes(r), model.RemovalNeedsToken)
 }
 
 func (s *Server) createArtifactPlanReviewV2(w http.ResponseWriter, r *http.Request) {
@@ -396,11 +401,7 @@ func (s *Server) createArtifactPlanReviewV2(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) rebuildArtifactV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	s.rebuildDocument(w, r, actor, core.V2Body[rebuildArtifactInput](r))
+	s.rebuildForPerson(w, r, core.V2Body[rebuildArtifactInput](r))
 }
 
 type artifactReferencesV2Query struct {

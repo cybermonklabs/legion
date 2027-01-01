@@ -28,6 +28,7 @@ go_library(
         "agents.go",
         "agents_list_golden.go",
         "alike.go",
+        "alike_answers.go",
         "all_visible.go",
         "anchor_blocks.go",
         "anchor_events.go",
