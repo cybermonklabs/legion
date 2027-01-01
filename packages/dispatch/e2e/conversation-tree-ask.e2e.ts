@@ -191,6 +191,8 @@ async function movedOnlyByNewRow(
   const [, top, height] = after[added] ?? ["", 0, 0];
   const next = after[added + 1];
   const room = next === undefined ? height : next[1] - top;
+  const drawn = new Set(after.map(([id]) => id));
+  const gone = before.filter(([id]) => !drawn.has(id)).map(([id]) => `${id} is no longer drawn`);
   const wrong = after.flatMap(([id, now, tall], index) => {
     const was = before.find(([each]) => each === id);
     if (was === undefined) return [];
@@ -203,7 +205,7 @@ async function movedOnlyByNewRow(
     ];
   });
   expect(
-    wrong,
+    [...gone, ...wrong],
     `${shape}: no row moved or grew but by the room of the new row, ${room} px`
   ).toEqual([]);
   expect(room - height, `${shape}: the new row takes no more room than its own row`).toBeLessThan(

@@ -112,7 +112,7 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 }
 
 // ListAsOf is a full read that hands out a cursor: the position at horizon, an event id at or below
-// which every event is final that api proved after the request began (sinceHorizon), and the list
+// which every event is final that api proved after the request began (SinceHorizon), and the list
 // as of that position with the window's start since, both read in one repeatable-read snapshot, so
 // the list is the one the position describes: a write that commits after the horizon is in no
 // source the position bounds (itemSources), whether or not the snapshot sees it, and the next after

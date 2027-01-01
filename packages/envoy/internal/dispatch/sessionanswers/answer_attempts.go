@@ -57,7 +57,7 @@ var (
 // cannot be read (api's endUnreadableIntent). It has no receipt, so a read as of a bound and a read
 // at a cut go on listing its post, and a read of the attempts' states now does not. The test is of
 // the attempts, never of the intent, which can settle with no event after another writer's receipt
-// (api's settleRelayIntent).
+// (api's SettleRelayIntent).
 //
 // As of the event id bound, where it is not empty, the receipts at or below it say which attempts
 // had settled, whatever the attempts' states are now, each attempt's newest receipt its own. With

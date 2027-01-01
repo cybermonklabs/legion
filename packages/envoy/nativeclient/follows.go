@@ -537,6 +537,7 @@ func (f *follows) request(now time.Time) *native.SessionListRequest {
 	}
 	f.call.goes(f.calls, now, f.limits.repeat, f.limits.repeatMost, f.limits.spread)
 	r := &native.SessionListRequest{RequestID: callID(f.calls)}
+	hadNames := f.sent.request.Replaces != nil && !f.sent.start
 	f.sent = followSent{saves: f.saves, base: f.base(), context: f.context, at: now, passive: f.isPassive()}
 	if f.foreignRights() {
 		f.sent.other = f.rights.context
@@ -562,7 +563,7 @@ func (f *follows) request(now time.Time) *native.SessionListRequest {
 				f.sent.changes = append(f.sent.changes, c.countsTry(c.follows(), 1)...)
 			}
 		}
-	case state == listRests && !f.restate.is && f.names.isDue:
+	case state == listRests && !f.restate.is && f.names.isDue && !(hadNames && f.hasDueChange(now)):
 		r.Replaces = f.names.due(now)
 	case state == listRests && !f.restate.is:
 		f.carries(r, now)
@@ -1259,10 +1260,8 @@ func (f *follows) wake(now time.Time) (at time.Time) {
 	if f.online && len(f.savedTopics()) > 0 {
 		soon(f.savedPause.until)
 	}
-	for _, at := range f.names.waits {
-		if f.online {
-			soon(at)
-		}
+	if f.online && f.names.lacksOne() {
+		soon(f.names.until)
 	}
 	if f.online && !f.call.beat && f.goes(now) {
 		if at := f.pausedUntil(); at.After(f.call.at) {

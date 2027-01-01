@@ -37,7 +37,7 @@ func pendingIntents(columns, postKind string, attempt attemptKind, atCut bool, f
 // bound is not empty, whose event is at or below the event id bound: a comment's create, or the
 // edit that adds a mention, and a message's or a broadcast copy's create, each of which inserts the
 // intent beside the event it appends, in one transaction, naming that event (api's
-// queueLatestEventDeliveryIntent), so the intent shares the event's created_at, that transaction's
+// QueueLatestEventDeliveryIntent), so the intent shares the event's created_at, that transaction's
 // now(). A Retry's intent names the post's first event, which an earlier transaction wrote, and the
 // outbox adopts an older build's attempt in a transaction of its own, so neither passes: their item
 // is listed once their attempt is taken, as every taken attempt is. At a cut, events is the events
@@ -238,7 +238,7 @@ func movedAttempts(posts, bound string) string {
 
 // movedPostsQuery reads the posts that receipts after the event id $1 name, as they carry them
 // (receiptPost), along events_pkey from $1 to the newest event the snapshot sees: at a full read's
-// position, the horizon api proved after the request began (sinceHorizon), they are the few events
+// position, the horizon api proved after the request began (SinceHorizon), they are the few events
 // committed while the read ran. ListAsOf runs it under its generic plan (listAsOfPlan), and both
 // ends bound the range so that plan prices it as a small share of the log and reads events_pkey:
 // bounded below alone, it would price a third of the log. The receipt tests sit outside the scan,

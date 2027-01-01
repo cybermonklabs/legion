@@ -147,7 +147,7 @@ func answerBound(event, bound string) string {
 // which S2 lists: a person's direct message, a message on an issue sent to the session, a message
 // sent to a role the session holds (role:<name>), which the attempt resolved to the role's holder,
 // a person's reply that continues any of those threads, which takes its root's target (api's
-// createStoredMessage), and a broadcast copy, whose target is its recipient (api's
+// CreateStoredMessage), and a broadcast copy, whose target is its recipient (api's
 // broadcasts.go). A failed command that a receipt lists (failed_receipt_ids) is a direct Send to
 // the session, so it holds there too. The test reads a column of the row the arm already reads
 // rather than one more probe of message_deliveries. It is false on every other row: a message
