@@ -994,6 +994,17 @@ func (s *Server) PrepareIssueWrite(
 		if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
 			return IssueWriteResult{}, err
 		}
+		if repoProvided && !closing && before.ClosedAt == nil {
+			corrected, err := refs.IssueRepositoryAfter(ctx, tx, key, true, repo, read.ParentNamed, afterParent)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			if corrected != nil && (before.ResolvedRepo == nil || !strings.EqualFold(*before.ResolvedRepo, *corrected)) {
+				if err := workflowstore.RestartTasksForRepository(ctx, tx, key, *corrected); err != nil {
+					return IssueWriteResult{}, err
+				}
+			}
+		}
 		if changed {
 			sets = append(sets, "updated_at = "+issueUpdatedNow)
 			if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {

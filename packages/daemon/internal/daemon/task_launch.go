@@ -2599,7 +2599,7 @@ func (w *workflowRuntime) formerAgentStays(ctx context.Context, former store.Sav
 func taskLaunchEndSaid(snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) bool {
 	a, _ := taskAttemptOf(snapshot, launch.Attempt)
 	return slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-		return l.Number == launch.Launch && l.Retired && l.EndedAt == nil
+		return l.Number == launch.Launch && l.Retired && l.EndedAt == nil && l.EndResult != report.RepositoryCorrected
 	})
 }
 
