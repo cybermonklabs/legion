@@ -232,8 +232,6 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	case strings.HasSuffix(pattern, "/projects/{key}/results"),
 		strings.HasSuffix(pattern, "/spec-check-results") && route.Method == http.MethodGet:
 		return []string{"commit=" + apitest.HeadCommit}
-	case strings.HasSuffix(pattern, "/projects/{key}/related"):
-		return []string{url.Values{"title": {sightProjectNames[of.Key] + " work"}, "text": {"A passage."}}.Encode()}
 	case strings.HasSuffix(pattern, "/legion/observations"), strings.HasSuffix(pattern, "/search-records"):
 		return []string{window}
 	case strings.HasSuffix(pattern, "/search"), strings.HasSuffix(pattern, "/search/results"):

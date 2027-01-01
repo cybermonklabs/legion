@@ -169,7 +169,7 @@ var sweepRoutes = map[string]sweepRoute{
 		body: map[string]any{"body": "Status?", "target": "session:s1", "delivery": "steer"},
 	},
 	"a broadcast's recipient": {
-		path:     func(string, string) string { return "/api/v1/broadcasts" },
+		path:     func(string, string) string { return "/api/v2/broadcasts" },
 		body:     map[string]any{"body": "Status?", "delivery": "steer", "session_ids": []string{"s1"}},
 		atCommit: true,
 	},

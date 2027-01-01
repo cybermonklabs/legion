@@ -8,11 +8,11 @@ import (
 	"testing"
 )
 
-func GetRelated(t *testing.T, handler http.Handler, project string, params url.Values) TestSuggestions {
+func RelatedSearch(t *testing.T, handler http.Handler, project string, check map[string]any) TestSuggestions {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/related?"+params.Encode(), nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/"+project+"/related-searches", check, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET related %v: status=%d body=%s", params, response.Code, response.Body.String())
+		t.Fatalf("POST related-searches %v: status=%d body=%s", check, response.Code, response.Body.String())
 	}
 	return DecodeBody[TestSuggestions](t, response)
 }

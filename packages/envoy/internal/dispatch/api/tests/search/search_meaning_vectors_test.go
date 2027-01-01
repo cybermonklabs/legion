@@ -701,17 +701,18 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 // and the dispatch_search tool, each say comments and documents are found by meaning where their
 // project's meaning vector graph is read, and none says they are found by their words alone until
 // those kinds have vector indexes of their own (c-coverage-restored). The control is the
-// related-item routes' description, which still says the related-item check finds them by their
+// related-item route's description, which still says the related-item check finds them by their
 // words, as its statement walks no graph.
 func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlone(t *testing.T) {
 	t.Parallel()
 	const stale, arms = "vector indexes of their own", "meaning vector arms"
 	described := map[string]string{}
+	related := ""
 	for _, document := range []struct {
 		version core.ApiVersion
 		paths   []string
 	}{
-		{core.ApiV1, []string{"/api/v1/search", "/api/v1/search/results", "/api/v1/projects/{key}/related"}},
+		{core.ApiV1, []string{"/api/v1/search", "/api/v1/search/results"}},
 		{core.ApiV2, []string{"/api/v2/search-results"}},
 	} {
 		var read struct {
@@ -725,16 +726,18 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 		for _, path := range document.paths {
 			described["GET "+path] = read.Paths[path]["get"].Description
 		}
+		if document.version == core.ApiV2 {
+			related = read.Paths["/api/v2/projects/{key}/related-searches"]["post"].Description
+		}
 	}
 	for _, tool := range toolspec.DispatchTools {
 		if tool.Name == "dispatch_search" {
 			described["tool dispatch_search"] = tool.Description
 		}
 	}
-	if related := described["GET /api/v1/projects/{key}/related"]; !strings.Contains(related, core.RelatedVectorArmsLead) {
+	if !strings.Contains(related, core.RelatedVectorArmsLead) {
 		t.Fatalf("control: the related-item route's description does not say its check finds comments and documents by their words: %q", related)
 	}
-	delete(described, "GET /api/v1/projects/{key}/related")
 	if len(described) != 4 {
 		t.Fatalf("read the descriptions of %v, want four", slices.Sorted(maps.Keys(described)))
 	}

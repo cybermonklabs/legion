@@ -83,9 +83,6 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 			}
 
 			excluded := map[string]*httptest.ResponseRecorder{
-				"GET exclude_issue": apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/related?"+url.Values{
-					"title": {"Zymurgy ledger"}, "exclude_issue": {c.Input},
-				}.Encode(), nil, "alice"),
 				"POST exclude_issue": apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/related", map[string]any{
 					"title": "Zymurgy ledger", "exclude_issue": c.Input,
 				}, "alice"),
