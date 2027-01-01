@@ -1292,7 +1292,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Each table, each kind of node or link and each command states the one thing that it holds or the one job that it does.
   No two state the same, a new one names the one that it replaces or the nearest one and why that one cannot do it, and one that is to go names its end and the issue that deletes it.
   The statement of a table stands in `internal/dispatch/store/table_statements.txt` (`internal/dispatch/store/README.md`, "Rolling releases"), and the statement of a node kind, a node type or a link kind in `internal/dispatch/statements/kinds.txt`.
-  The statement of a command is the first sentence of its `description` in `packages/contracts/src/dispatch-tools` or `packages/contracts/src/dispatch-route-tools`, which `dispatch --help` prints.
+  The statement of a command is the first sentence of its `description` in `packages/contracts/src/dispatch-tools` or `packages/contracts/src/dispatch-route-tools`, and that of `proxy`, `login` and `envoy-credential` is its `sentence` in `COMMANDS_OUTSIDE_THE_SPECS` (`packages/envoy-client/src/dispatch-command.ts`).
+  `dispatch --help` prints both.
   The rules are `internal/dispatch/statements`, which only tests use, so the running server refuses no kind: a kind that one server does not know can come from another one during a release, and a refusal could cost a person a save.
   The tests see a kind of link in the block schema, in `GraphEdgeKinds` and in the view `graph_edges`, a kind of node in that view and among the types of a migrated database, and every kind that a test leaves in its database.
   Each database that `storetest`, or `isolatedDatabase` of `store`'s tests, makes for a test is read before it is dropped, and one that a test makes by itself is not.
