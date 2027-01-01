@@ -13,6 +13,9 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -137,6 +140,54 @@ func TestAnArchitectActsWithTheKeyOfItsProcessAndHoldsNoGrant(t *testing.T) {
 	refused(t, h.request(http.MethodPost, taskTakePath, takeBuild, agent.sign(http.MethodGet, taskTakePath)), http.StatusForbidden, "AGENT_PROOF_REFUSED")
 	refused(t, h.request(http.MethodPost, taskTakePath, takeBuild, nil), http.StatusBadRequest, "MISSING_FIELD")
 	wantTakes(t, taken, 2)
+}
+
+func provenArchitect(t *testing.T, h *harness) (agent *provingAgent, token claim.Token) {
+	t.Helper()
+	h.supervisor.deps.Secrets, h.supervisor.deps.Registrar = quietBroker{}, quietBroker{}
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	agent = newProvingAgent(t, h)
+	agent.hello(architect.token)
+	return agent, architect.token
+}
+
+func TestAnArchitectRegistersItsPlanWithTheKeyOfItsProcess(t *testing.T) {
+	t.Parallel()
+	h, _, client := taskRegistrationHarness(t, func(o *Options) { o.DaemonURL = testDaemonURL })
+	client.givePlan(planDoc, 1, dispatch.DocumentBlock{ID: "build", BlockID: "LEGION-208/plan-md#build@1", Type: plan.TaskBlockType,
+		Attributes: map[string]string{"role": "implementer"}, Text: "Build the widget."})
+	agent, _ := provenArchitect(t, h)
+	register := map[string]any{"issue": "LEGION-208", "artifactId": planDoc, "version": 1}
+	refused(t, newProvingAgent(t, h).ask(http.MethodPost, "/legion/v1/plans/register", register), http.StatusForbidden, "AGENT_KEY_UNKNOWN")
+	if client.writes != 0 {
+		t.Fatalf("the refused registration wrote %d plans, want none", client.writes)
+	}
+	if answer := agent.ask(http.MethodPost, "/legion/v1/plans/register", register); answer.Code != http.StatusOK {
+		t.Fatalf("register = %d %s, want 200", answer.Code, answer.Body)
+	}
+	if selected := client.snapshot.Plan; client.writes != 1 || selected == nil || selected.Version == nil || *selected.Version != 1 ||
+		len(selected.Tasks) != 1 || selected.Tasks[0].ID != "build" {
+		t.Errorf("Dispatch selected %+v in %d writes, want version 1 with the task build once", selected, client.writes)
+	}
+}
+
+func TestAnArchitectClosesItsRootWithTheKeyOfItsProcess(t *testing.T) {
+	t.Parallel()
+	h, facts, _ := newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) { o.DaemonURL = testDaemonURL })
+	seedTree(t, h, "LEGION-208")
+	agent, token := provenArchitect(t, h)
+	closing := map[string]any{"issue": "LEGION-208", "reason": "The human decided no change is needed."}
+	refused(t, newProvingAgent(t, h).ask(http.MethodPost, "/legion/v1/roots/close", closing), http.StatusForbidden, "AGENT_KEY_UNKNOWN")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the refused close left the facts %#v, want none", got)
+	}
+	if answer := agent.ask(http.MethodPost, "/legion/v1/roots/close", closing); answer.Code != http.StatusOK {
+		t.Fatalf("close = %d %s, want 200", answer.Code, answer.Body)
+	}
+	want := intake.CloseRoot{Issue: "LEGION-208", Reason: "The human decided no change is needed.", By: token, Generation: treeGeneration}
+	if got := facts.recorded(); len(got) != 1 || got[0] != want {
+		t.Errorf("the close left the facts %#v, want %#v", got, want)
+	}
 }
 
 func TestAnArchitectReadsTheStateAndTheRecordWithTheKeyOfItsProcess(t *testing.T) {
