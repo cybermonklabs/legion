@@ -903,7 +903,6 @@ func definiteSettings(refused chan<- error, refusals *askRefusals) nats.Option {
 				}
 				return
 			}
-			refusals.refuse(err)
 		}
 		o.PermissionErrOnSubscribe = true
 		return nil
