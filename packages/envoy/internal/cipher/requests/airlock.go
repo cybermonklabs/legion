@@ -1285,6 +1285,38 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 	return got.values, got.version, err
 }
 
+// AirlockCheck runs AirlockValues' release checks of grantID and reads no value: the record chain,
+// the policy re-check, the max-grant, the profile fingerprint, the kind and the one-live-token tag
+// (checkRelease), fenced as AirlockValues is (preflight), with the same grant ends and the same
+// refusals. It reads and mints nothing and writes no grant.used row, since it releases nothing, and
+// answers the policy version the checks ran under. checkRelease passes or refuses the whole grant,
+// so that version and the error are the whole of its answer. The airlock proxy's watch of the calls
+// it carries runs it where the values it holds for the grant are spent by their time alone (proxy's
+// carriedValues): the watch sees each end of the grant those checks see, and GitHub is sent no
+// request for a token no request has asked for.
+//
+// A minted kind's grant is checked as mintedValues checks it before it mints: a kind this broker
+// serves, on a pod that can mint its token, a grant that is live and of the kind's entry. No token
+// is minted, and the version answered is the one mintedValues answers.
+func (m *Machine) AirlockCheck(ctx context.Context, grantID string) (string, error) {
+	if kind, id, minted := m.mintedKindOfGrant(grantID); minted {
+		if kind == nil || kind.Grants == nil || m.MintedTokens == nil || m.MintedKey == "" {
+			return "", ErrGrantNotLive
+		}
+		if _, err := kind.liveMinted(kind.Grants.MintedByID(ctx, id)); err != nil {
+			return "", err
+		}
+		return m.PolicyVersion(), nil
+	}
+	return fenced(ctx, m, func(ctx context.Context) (string, error) {
+		checked, err := m.preflight(ctx, m.Policy.Get(), grantID, "", "airlock")
+		if err != nil {
+			return "", err
+		}
+		return checked.set.Version, nil
+	})
+}
+
 // airlockValuesUnder is one run of AirlockValues under set, the set it captured.
 func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grantID string) (map[string]AirlockSecret, string, error) {
 	checked, err := m.preflight(ctx, set, grantID, "", "airlock")
