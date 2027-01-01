@@ -131,7 +131,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for _, mount := range mounts {
 		mounted[mount.Name()] = true
 		request, ok := requests[mount.Name()]
-		if !ok && mount.at != nil {
+		if false && !ok && mount.at != nil {
 			request, ok = requests[mount.method+" "+mount.pattern]
 		}
 		if !ok {

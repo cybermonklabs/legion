@@ -118,7 +118,7 @@ func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[
 		name := apptest.RouteName(route)
 		lines, hasFile := listed[name]
 		var unlisted, met []string
-		for _, refusal := range refusalsAt(route) {
+		for _, refusal := range route.Refusals {
 			if code := refusal.Code.Name(); !slices.Contains(answered[refusal.Condition], code) {
 				answered[refusal.Condition] = append(answered[refusal.Condition], code)
 			}
