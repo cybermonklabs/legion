@@ -267,13 +267,16 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A move of a session to the native path (`envoy-admin session move`) runs in steps, and each step stands in the session's record of moves before the command acts on it.
   A run that is cut, or whose write or request comes through late, leaves the session on one side or in an open move that the next run ends: a write names the revision that it read, and a request for a path names the move and the link of the path that it leaves.
+  The record is the one order for who serves the session: the command alone writes it, and a listener asks it before each act (`internal/sessionpath`).
   While a move is open nobody serves the session, and its mail is kept.
   The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
   The command never takes silence for an answer: where the sign-in service has not said which path it stores, the output says so, and the move stays open.
   A run that ends without a result speaks from the stored record, which it reads once more: a later run can have ended the move, and a write without an answer can still go through.
   `internal/sessionmove` holds the steps and every word of the output, and imports no network package, so its tests cut a run at each call; `internal/sessionmove/live` reads the hub and asks the sign-in service.
-  The command writes the record alone: it reads the old side's place and topics from the listener's stores by the tool's own login (`natsgrant.SessionMove`), and a listener deletes the consumer.
+  The command reads the old side's place and topics from the listener's stores by the tool's own login (`natsgrant.SessionMove`), and a listener deletes the consumer.
   The place is the last message that the server has confirmed for the session.
+  With three copies of the log, a server also counts messages that it passed over without a delivery, so a message on the session's topics that is newer than the last delivery and not after that place puts the place right before itself.
+  The session's topics are here those of the consumer and the filters that a listener would make from the stored ones that the new path takes: a listener stores a topic also while the create of the consumer still runs without it.
   A place past the end of the log is none: a log with one copy that is lost starts again at 1, under the same consumer.
   Where the consumer owes nothing, it is the log's last number, since the confirmed one can lie below the log's first message.
   That holds only while the listener saw the session within 69 hours: the log drops a message after 72, a dropped one no longer counts as owed, and the stored time can be 2 hours late.
@@ -516,7 +519,8 @@ The four share one module, which pins their dependency versions, and one image; 
   So an install fails no request by itself, and no install waits for one.
   A repeat that finds the room past the write's read point rebuilds its copy of the document from the stored history, the room's updates that the write stored ahead of its own, and its own updates, so a browser's edit between two operations of a write refuses nothing.
   A version that an install overtakes reads its document again, because a tree that was read under one schema holds that schema's defaults as values of its own, and a text made from it under another would hold the defaults of two.
-  So each version's text, its token and the schema version it declares come from one read under one schema.
+  So each version's text, its token and the schema version it declares are of one tree, read or edited under one schema.
+  A token goes with the tree it was made of: a version stores its edit's token only where the document reads back as the edit's tree, and whatever replaces that tree drops the token.
   The version names that schema by its digest, which is the same in every process that serves it, and a text read serves a stored version that names the served schema without a build of the room's document.
   A version that leaves out something of the room's document, such as what an old ask holds of its answer, names its schema too, and no text read serves it.
   A version that names another schema, or none because an earlier release or a copy stored it, can spell the room's document otherwise, so the read compares the two and serves the version only where they agree, or where the served schema cannot read the room's document.
@@ -716,6 +720,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A direct document map without pending copies uses one statement and no explicit map transaction.
   Current caller grants are checked separately from revision equality, and the parsed-block cache holds no authorization result.
   That cache keeps the question blocks of the versions a process read last, 32 MiB of them at most (`questionBlocksCacheBytes`), and a version it dropped is read and parsed again.
+  A block that was copied from a question that the reader does not see reads as a copy of no question, and a write of a state on it says so too (`refs.QuestionMapCopies`).
+  The tag of a map that holds copies is honoured only for a reader of every row, since it does not say whether the project of a copied question turned private after it.
 
 - Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
   A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable to the caller by project or conversation access before any saved frame is returned.
@@ -923,7 +929,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Where a line is stored like that already, the writer changes the words and leaves the empty text, since a page that types there can move the whole line into it at that moment.
   The writer puts words into an empty text only where the line holds nothing else, and otherwise into a text of their own in front of it.
   A page can delete an empty text that stands beside other parts of a line at its next key there, and the words that it holds with it.
-  The server makes no empty text itself while a server that takes one for a difference can run beside it or be its way back.
+  Neither the server nor a page writes an empty text into a new empty line, so the words of two who begin to type there at once can stand twice.
+  With one text for both, an edit of the line, such as deleting a picture beside that text, takes away the words that are still on their way into it.
 
 - The stored history decides what a document room holds, and a message between processes is only a hint to read it.
   Each process stores the updates of its own browsers and offers the stored rows to the other processes on the room bus once the commit has returned.
@@ -1916,10 +1923,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Go code that uses a member of a payload reads it from that type, both for an event it has just written and for one it reads back from the database.
   Only the code that adds, replaces or withholds members of what a reader gets works on the stored JSON, which stays the form that is published: a member that this build does not know still reaches its readers.
   One rule works the other way: a reader who may not see the issue that recorded a check's result gets only the members of its event that the rule names (`contracts.HideDispatchResult`).
+  `envoy-dispatch issue-records` names no such reader, so it applies the rule to each `result.superseded` as long as it leaves any private project out.
   A payload that does not decode into its type is logged with the event's id and type and is published to those who follow its owner, with the same members withheld as from any other.
   From a payload that does not decode, code may read a member of the stored JSON by its name only to add, replace or withhold what it adds, replaces or withholds of one that decodes.
   A notifying event of a type that this build does not declare, as a newer build writes during a deploy, also goes to its owner's route.
-  It is never read as an event with empty members, because a missing recipient or author would then look like an event that names none.
+  An event whose payload does not decode is never read as an event with empty members, because a missing recipient or author would then look like an event that names none.
   It is quiet only where each event of its type is, since a session that should have woken would otherwise hear nothing of it.
   An event whose recipients were recorded at its commit goes to those who follow its owner and to those recipients, and not to the present route, whether or not this build decodes its payload.
 
@@ -1946,6 +1954,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A batch's events are read only while the row records the turn's take and is live, so a process that was paused and wakes on a stopped clock reads no new event beside its successor; a read that finds another take ends the turn as a lost hold.
   Events it had read before the pause can still go out, which is why the record compares the take too.
   An event of which a fast batch's answer covered any subject is marked published, and that subject recorded as reached and as a delivery in the graph, only while the row still records the turn's take, since a later take may have sent the event again meanwhile; a single publish's answer is recorded whoever holds the hold.
+  The record's transaction ends on the server at the record's own deadline (`transaction_timeout`), since a process that freezes with a part of the request sent would otherwise keep the batch's events locked while its connection stands, and its successor could record none of them.
+  Neither `idle_in_transaction_session_timeout` nor `statement_timeout` ends it: a session that waits for the rest of a request is active and runs no statement.
   A send has one logical message id alone and in a batch: the bus makes it (`bus.StoredMsgID`) from the old form of its destination's name, which `storedCopy` (`internal/dispatch/outbox/batch.go`) alone decides, and not from the subject that the message is stored on.
   One function of the bus builds the message of both, so the storage id that it derives from that logical id is the same too, with a message-id key and without.
   So a resend is a repeat while the stream's 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`) holds that id, also where the copies of a batch whose answer was lost go again alone.
@@ -3460,7 +3470,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A proof of a hub's accounts stands only where the last comparison of every server with the hub's file passed.
   A server can lag behind the file, and nats-server drops an error that it meets while it takes accounts in at a reload, so neither the file nor a server's word for it is enough.
   `natsproof` removes the proof before it reads anything, because an old file can come back after one that a server never took, and its hash with it.
-  A deploy removes it before it changes what a server starts with, and with it the proof that no client is left in the global account.
+  A deploy removes it before it changes what a server starts with.
   The same write puts a random value of the run beside the proof: Kubernetes keeps an object's version where a write changes nothing, and an older run could else write its proof after a newer one had failed.
   Equal answers prove equal accounts only for a file that nats-server reads in one way and shows whole.
   So `natsproof` takes only the forms that the hub component renders, and mappings, and refuses every other file by the name of what it does not take.
@@ -3573,7 +3583,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A role's kept lane stays in the old form too.
   It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
   A session's answers bind no recorded name: they read the rows of `event_recipients`, which hold the session's id.
-  The recipients' catch-up pass reads that id off a recorded name in any of its forms (`store.SessionOfSubject`).
+  The recipients' catch-up pass reads that id off a recorded name in any of its forms (`subjectnames.SessionOfSubject`).
 
 - A read of a session's own mail from the middle of the log names one subject in full, never a wildcard: the reader first lists the subjects that hold a message (`bus.Client.StoredSubjects`).
   nats-server stores a message that a client published on a literal `*` or `>`, so a listed name can be a wildcard: a reader leaves out each name that `bus.ConcreteSubject` refuses.
@@ -4118,6 +4128,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Catch-up may read them: the declaration refuses every other storage call of its input on them.
   NATS checks no client's right to the reply address of its request, so in one account an answer can be aimed at a record's key; from the first hold on it comes back into the client's own account, which holds no records.
 
+- A listener serves a session only while the record of its moves permits it (`internal/sessionpath`), and it asks the bucket's leader before each act that makes or starts something: a registration, a repair, a relay's restart and a new socket.
+  A heartbeat that changes nothing, an open socket and the relays' loop go by what the listener last read, which a look at all records every 20 seconds keeps up to date: a read for each would hold up every session.
+  Two paths that serve one session deliver each message twice, so the record comes before what the session's token says of its path, and no answer about a token that permits the old side is kept for a later act.
+  What is kept, until the record changes and for at most 24 hours, is that a token named another path, since a repair and a relay have no token to ask by.
+  Without an answer the listener keeps what stands for the session, makes nothing new, and tells the program to try again: an outage of the records stops no delivery that runs.
+  A side that is not the old one stays so until another answer is known, since the outage would else start what the listener has stopped.
+  At the start of a term one look at all records answers for every session, since a read for each session at once would fill the server's queue of API calls; the look begins after the term does, because a record that is older than the term counts.
+  The old consumer is deleted only where the open record permits it, after another read of the leader, and also while the registration stands.
+  A listener that alone holds a session's start, since the server has no consumer from which to read it, writes it down before it lets the session go.
+  A host's listener reads no record of moves: its user has no right to them, since the host's sessions share that user, and it gives no session a consumer.
+
 - The role service's stores sit in `JETSTREAM` at the first hold and in `ROLELEASES`, `ROLESUCCESSION`, `MAILBOXES` and `STORE` at the containment cut, where `CLIENTS` imports of their requests only those that a listener's entry allows (`natsgrant.RoleListener`): the info of each, and the stored-message get of the two copies of the records that say who serves a role.
   The declaration makes these imports from that grant and keeps no list of its own, because a right without an import gets no answer, and a listener that cannot read who serves a role answers each call for one with "try again".
   The grant names the four streams that role mail is to lie in (`topology.RoleMailStreams`), and the table still has the one before them, `ENVOY_ROLE_MAILBOXES`.
@@ -4246,6 +4267,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch's agent stream history route passes a session's page to the browser as the session wrote it, once `agentstream.ValidHistoryPage` holds.
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.
   `TestAnImagePieceIsAHistoryPageTheRelayPasses` fails if the check starts to refuse such a piece.
+
+- Each writer of Dispatch's `deploys` table keeps the pair's `current` row of `deploys` in the same transaction, under the deploy writer lock of that repository and program (`lockDeployProgram` in `internal/dispatch/delivery`), and clears the old row before it marks the new one, since `deploys_current_pair` allows one current row to a pair: the deploys routes with an Apply receipt (`RecordReceiptDeploy`) and without one (`RecordDeploy`), the delivery reconciler (`RecordProductionDeploys`), and `KeepDeployPointer` for any other writer.
+  A receipt is stored in the receipt columns of its own `deploys` row, and `deploys_receipt_key` holds one row to each durable key.
+  Until an operator runs `envoy-dispatch deploy-pointer switch`, every read of current takes the greatest `(deployed_at, id)` of a pair and receipts are refused; the switch, the row of `release_pass_receipts` under the pass `deploy-pointer-switch` that names the build that threw it, turns on reads of `deploys.current` and receipts together, for every server at once.
+  Each read of current tests the switch as a one-time condition of its statement, so PostgreSQL runs only the branch it selects: the list of a repository (`currentDeploysOfRepository`) reads `deploys_current_pair` after the switch and the `distinct on` of today's read before it, where a test of the switch inside a per-row `case` would cost one lookup for each stored row.
+  A writer that finds a pair with rows and no current row marks the pair's greatest `(deployed_at, id)` current before it compares its own row; only a server of the release before this one, writing after the switch, leaves a pair so.
+  The read from before the switch (`latestDeployOfPair` in `currentDeployOfPair`, and the `distinct on` branch of `currentDeploysOfRepository`) goes in the first release after every deployment of Dispatch has run the switch, since only that read is right on a database whose switch has not run.
 
 ## Session access
 
@@ -4426,6 +4454,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Without any it tries again after 3 seconds at most, so that an ended connection is gone within 10 seconds of the hub's return.
   A connection's age comes from its own server and is held against the time since the end was found, so no two clocks have to agree.
   An end is finished only when each named server has given its whole list, asked for at least 5 seconds after the find, and none of them holds a connection of the record; the 5 seconds have to stay longer than the hub's `auth_timeout`, within which a login judged before the end gets its labels.
+
+## Group members
+
+- The secrets broker reads each group's members from Google Workspace (`groups.Reader`), and every admission check reads that reader.
+  Beside it, the caller `group-sync`, whose one power is `setsGroups`, may tell the broker every group's members at once, at `PUT /v1/groups`, and the broker keeps that set in its database (`groups.Directory`, tables `group_members_head` and `group_member_lists`).
+  Each process loads the set at start, follows every process's write on the `broker_group_members` channel (`Directory.Listen`) and exports its age (`broker_group_members_age_seconds`).
+  No admission check reads the stored set yet, so a write changes nobody's access.
+  A set read no later than the one the broker holds is refused, so no write takes the store back to an older read.
 
 ## Token facts
 
