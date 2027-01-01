@@ -254,7 +254,7 @@ func (held *switchCase) reads(field string) bool {
 func columnsOfEntries(row core.RouteRow) []string {
 	core.ClearColumns(&row.Method, &row.Pattern, &row.Description, &row.Versions, &row.Internal, &row.Resource, &row.Kind, &row.Key, &row.TimeFields, &row.Position, &row.CrossProject,
 		&row.Query, &row.Body, &row.Shape, &row.Refusals, &row.RefusalForm, &row.List, &row.CLI, &row.NoCommand, &row.DataChecks, &row.BodyLimit, &row.NoSession,
-		&row.By, &row.Cases, &row.DryRun)
+		&row.Undecoded, &row.By, &row.Cases, &row.DryRun)
 	var stated []string
 	value := reflect.ValueOf(row)
 	for index := range value.NumField() {

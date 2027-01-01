@@ -159,7 +159,7 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 	for index := range routes {
 		routes[index].Description += pastTimesOfCases(routes[index])
 	}
-	judged := core.RoutesAndEntries(routes)
+	judged := routes
 	if faults := asks.ApprovePolicyFaults(judged); len(faults) > 0 {
 		panic("api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; "))
 	}

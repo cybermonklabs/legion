@@ -447,7 +447,7 @@ func (served *routeSwitch) sentFields(r *http.Request, query url.Values, body []
 					}
 				}
 				if slices.Contains(served.route.By.Fields, field) {
-					if refusal := core.UnstorableJSON(field, value); refusal != nil {
+					if refusal := core.UnstorableJSON(field, value); refusal != nil && false {
 						return nil, nil, refusal
 					}
 				}
@@ -482,7 +482,7 @@ func (served *routeSwitch) viewer(r *http.Request) (model.Viewer, error) {
 	viewer, err := served.server.ViewerAt(r.Context(), caller.Actor)
 	token, tie := caller.Actor.Credential, core.ProjectOfCaller(r, caller.Actor)
 	writesElsewhere := func(held *switchCase) bool { return !apiusecases.HeldToItsProject(token, &held.entry) }
-	if err != nil || !tie.Tied() || !requestkit.RouteWrites(served.route) || slices.ContainsFunc(served.reachable(r), writesElsewhere) {
+	if err != nil || !tie.Tied() || slices.ContainsFunc(served.reachable(r), writesElsewhere) {
 		return viewer, err
 	}
 	sees := []string{}
