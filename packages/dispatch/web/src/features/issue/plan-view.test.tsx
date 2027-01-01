@@ -545,6 +545,41 @@ test("where the plan's blocks, the steps' names or the tree cannot be read, the 
   }
 });
 
+test("a later read of the plan's blocks that fails takes the steps away with the plan's task list, and the next read that answers brings the new steps once", async () => {
+  blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
+  const page = openPlan();
+  const written = await planWords(page);
+  await waitFor(() => expect(part()?.textContent).toContain(STEP_WORDS.t1));
+  const readAgain = () =>
+    act(() => page.client.invalidateQueries({ queryKey: artifactBlocksQuery(PLAN.id).queryKey }));
+  const { seen, stop } = watchTheScreen();
+
+  readBlocks = async () => new Response(null, REFUSED);
+  await readAgain();
+  await waitFor(() => expect(within(written).queryByTestId("plan-error")).not.toBeNull());
+  await afterFrameAndTasks();
+  expect(onScreen(), "the steps of the read before stayed").toEqual(["plan"]);
+  expect(written.textContent).toContain(PLAN_WORDS);
+  expect(within(written).queryAllByTestId("plan-task").length).toBe(0);
+
+  blocks = [planStep("t2", [requirement(VIEW_IDS.r3)])];
+  readBlocks = async () => Response.json(blocks);
+  await readAgain();
+  await waitFor(() => expect(part()?.textContent).toContain(STEP_WORDS.t2));
+  await afterFrameAndTasks();
+  stop();
+  expect(seen).toEqual(["plan and requirements", "plan", "plan and requirements"]);
+  expect(stepsUnder(VIEW_ROWS.r1)).toEqual([]);
+  expect(stepsUnder(VIEW_ROWS.r3)).toEqual(["t2"]);
+  expect(part()?.textContent).not.toContain(STEP_WORDS.t1);
+  expect(within(written).queryByTestId("plan-error")).toBeNull();
+  expect(
+    within(written)
+      .getAllByTestId("plan-task")
+      .map((task) => task.dataset.planTask)
+  ).toEqual(["t2"]);
+});
+
 test("a page that goes offline before the tree is read shows the written plan alone", async () => {
   readBlocks = async () => {
     onlineManager.setOnline(false);

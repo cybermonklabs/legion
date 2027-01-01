@@ -29,7 +29,8 @@ export function ServingSteps({
 }): ReactNode {
   const blocks = useQuery({ ...artifactBlocksQuery(artifact.id), enabled: false });
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false }).data;
-  const tasks = useMemo(() => planTasks(artifact, blocks.data), [artifact, blocks.data]);
+  const read = blocks.isError ? undefined : blocks.data;
+  const tasks = useMemo(() => planTasks(artifact, read), [artifact, read]);
   const serving = inTree && tasks.some((task) => task.serves.some(isRequirementNodeAddress));
   const tree = useQuery({
     ...conversationTreeQuery(issueKey),
