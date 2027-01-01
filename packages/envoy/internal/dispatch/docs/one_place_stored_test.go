@@ -653,6 +653,57 @@ func TestACommentOnADecidedOptionThatComesBackKeepsItsRow(t *testing.T) {
 	}
 }
 
+func TestAnUploadKeepsEachCommentOfOneMarkOnItsOwnWords(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	for _, row := range []struct {
+		name, find, with, drawn string
+		blue, green             int
+	}{
+		{"another paragraph changes", "Tail.", "Tail, changed.", "Intro. | A [blue] sky. | A [green] sea. | Tail, changed.", 1, 2},
+		{"the first comment's paragraph changes", "A blue sky.", "One blue sky.", "Intro. | One [blue] sky. | A [green] sea. | Tail.", 1, 2},
+		{"the second comment's paragraph changes", "A green sea.", "One green sea.", "Intro. | A [blue] sky. | One [green] sea. | Tail.", 1, 2},
+		{"a paragraph above both is new", "Intro.", "Intro.\n\nNew.", "Intro. | New. | A [blue] sky. | A [green] sea. | Tail.", 2, 3},
+		{"the first comment's words go", "A blue sky.", "A red sky.", "Intro. | A red sky. | A [green] sea. | Tail.", -1, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := newOnePlaceDocument(t, service, "Intro.\n\nA blue sky.\n\nA green sea.\n\nTail.\n", "blue", onePlaceOpenComment)
+			mark, block := d.anchors[0].id, ""
+			d.peerEdits(t, func(t *testing.T, tree *pmdoc.Node) {
+				green := onePlaceTextblocks(tree)[2]
+				block = green.ID()
+				for _, run := range takeRuns(t, green, "green") {
+					run.Marks = append(run.Marks, pmdoc.Mark{Type: string(MarkComment), Attrs: testRecordMarkAttrs(mark, "user:alice")})
+				}
+			})
+			second := uuid.NewString()
+			d.record(t, onePlaceOpenComment, second, Anchored{Quote: "green", BlockID: block})
+			if _, err := service.store.Pool.Exec(context.Background(),
+				`update comments set anchor = jsonb_set(anchor, '{mark_id}', to_jsonb($2::text)) where id = $1`, second, mark); err != nil {
+				t.Fatalf("put the second comment on the mark of the first: %v", err)
+			}
+			d.settle(t)
+
+			d.upload(t, row.find, row.with)
+			d.settle(t)
+
+			tree := persistedProofTree(t, service.store, d.artifactID)
+			if drawn := drawPlaces(tree, MarkComment, mark); drawn != row.drawn {
+				t.Errorf("the mark stands on\n\t%s\nwant\n\t%s", drawn, row.drawn)
+			}
+			for index, want := range []int{row.blue, row.green} {
+				stored := d.row(t, d.anchors[index])
+				if stored.orphaned != (want < 0) || stored.quote != d.anchors[index].quote {
+					t.Errorf("the comment on %q has the row %s, want an orphan = %t", d.anchors[index].quote, stored.raw, want < 0)
+				}
+				if block := namedBlock(tree, stored.block); want >= 0 && block != fmt.Sprintf("block %d", want) {
+					t.Errorf("the comment on %q names %s, want block %d", d.anchors[index].quote, block, want)
+				}
+			}
+		})
+	}
+}
+
 func TestACommentOnAnOptionsLineThatAnOldPagePastesTwiceStaysOnBothCopies(t *testing.T) {
 	t.Parallel()
 	const words = "Leaves at eight"

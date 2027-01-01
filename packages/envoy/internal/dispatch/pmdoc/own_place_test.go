@@ -110,6 +110,34 @@ func TestAPlaceTakesNothingOutOfTheFrontMatter(t *testing.T) {
 	}
 }
 
+func TestARowTakesNoPlaceOfAnotherRowOfItsMark(t *testing.T) {
+	t.Parallel()
+	mark := MarkRef{Type: "proofComment", ID: "c1"}
+	for _, row := range []struct {
+		name, text, quote string
+		others            []PlaceRow
+		want              string
+	}{
+		{"its words gone, the other row's words left", "own:the|red:a [green]", "blue", []PlaceRow{{mark, "green", "red"}}, ""},
+		{"its words gone, the other row's words changed", "own:the|red:a [azure]", "blue", []PlaceRow{{mark, "green", "red"}}, ""},
+		{"no other row names that block", "own:the|red:a [green]", "blue", []PlaceRow{{mark, "green", "x"}}, "green"},
+		{"other words in a block that no row names", "own:the|red:a [green]|x:[azure]", "blue", []PlaceRow{{mark, "green", "red"}}, "green azure"},
+		{"its words in the other row's block", "own:the|red:a [blue]", "blue", []PlaceRow{{mark, "green", "red"}}, "blue"},
+		{"a part of its words in the other row's block", "own:the|red:a [blue]", "deep blue", []PlaceRow{{mark, "blue", "red"}}, "blue"},
+		{"other words in its own block", "own:the [green]|red:a [green]", "blue", []PlaceRow{{mark, "green", "red"}}, "green"},
+		{"the other row names its block too", "own:the|red:a [green]", "blue", []PlaceRow{{mark, "green", "own"}}, "green"},
+	} {
+		own := PlaceRow{Mark: mark, Quote: row.quote, BlockID: "own"}
+		place, found, err := NewPlaceFinder(NewQuoteFinder(placeLayout(row.text)), append([]PlaceRow{own}, row.others...)).Find(own)
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if found != (row.want != "") || place.Quote != row.want {
+			t.Errorf("%s: %q in %q takes %q (%t), want %q", row.name, row.quote, row.text, place.Quote, found, row.want)
+		}
+	}
+}
+
 func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

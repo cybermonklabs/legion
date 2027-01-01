@@ -1015,7 +1015,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			for _, mark := range anchors {
 				ref := mark.markRef()
 				for _, place := range places[ref] {
-					reanchors = append(reanchors, reanchor{mark: mark, place: place, attrs: chosen[ref].attrs})
+					reanchors = append(reanchors, reanchor{mark: mark, place: place, attrs: chosen[placeRowOf(mark, mark.anchor.BlockID)].attrs})
 				}
 				delete(places, ref)
 			}

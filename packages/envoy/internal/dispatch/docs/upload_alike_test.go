@@ -385,11 +385,11 @@ func TestTheSearchForAnAlikeBlockEndsAtItsBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, chosen := make([]anchoredMark, 80), map[pmdoc.MarkRef]uploadPlace{}
+	rows, chosen := make([]anchoredMark, 80), map[pmdoc.PlaceRow]uploadPlace{}
 	for index := range rows {
 		id := uploadCommentID(index)
 		rows[index] = anchoredMark{id: id, markType: string(MarkComment), anchor: model.Anchor{MarkID: id, Quote: "blue phrase"}}
-		chosen[rows[index].markRef()] = uploadPlace{parts: []uploadPart{{PlacePart: pmdoc.PlacePart{Range: at, Quote: "blue phrase"}, kind: placePart}}}
+		chosen[placeRowOf(rows[index], nil)] = uploadPlace{parts: []uploadPart{{PlacePart: pmdoc.PlacePart{Range: at, Quote: "blue phrase"}, kind: placePart}}}
 	}
 	places, _, orphans, err := placing.decide(rows, chosen)
 	if err != nil {

@@ -80,6 +80,7 @@ type PlacePart struct {
 // and 10% are one word each. No hard line break stands between such an end and the marked text.
 type PlaceFinder struct {
 	text   *QuoteFinder
+	rows   map[MarkRef][]PlaceRow
 	marks  map[MarkRef][]MarkFound
 	named  map[string]struct{}
 	spans  map[string][]BlockSpan
@@ -94,13 +95,15 @@ type PlaceFinder struct {
 func NewPlaceFinder(text *QuoteFinder, rows []PlaceRow) *PlaceFinder {
 	refs := make([]MarkRef, len(rows))
 	named := make(map[string]struct{}, len(rows))
+	byMark := make(map[MarkRef][]PlaceRow, len(rows))
 	for index, row := range rows {
 		refs[index] = row.Mark
+		byMark[row.Mark] = append(byMark[row.Mark], row)
 		if row.BlockID != "" {
 			named[row.BlockID] = struct{}{}
 		}
 	}
-	f := &PlaceFinder{text: text, named: named, spans: make(map[string][]BlockSpan, len(named))}
+	f := &PlaceFinder{text: text, rows: byMark, named: named, spans: make(map[string][]BlockSpan, len(named))}
 	f.marks = findMarkPlaces(text.doc, refs, false, f.note)
 	return f
 }
@@ -202,7 +205,9 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.spans[row.B
 // the first of all.
 // Where no marked text contains the quote, the runs of marked text that the named block holds or shares are the place
 // together, or all marked text of the document where that block holds none. The row has no place then where the named block
-// holds the quote without the mark, or the words of a place in several textblocks, which the row keeps its block for.
+// holds the quote without the mark, or the words of a place in several textblocks, which the row keeps its block for. It has
+// none either where the named block holds no marked text, and all of it stands in blocks that other rows of the mark name and
+// shares no word with the quote.
 // A replace or a delete whose row names no textblock, as one over several does not, has all its marked text as its place where
 // that is one run, the quote is a part of it and no word of the quote stands in the rest.
 // Marked text outside a place that is not Undecided is a copy where it is the quote, letter by letter. All the other is Beside
@@ -388,6 +393,9 @@ func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart,
 			return OwnPlace{}, false, err
 		}
 		if len(marked) == 0 {
+			if f.standForOtherRows(row, parts) {
+				return OwnPlace{}, false, nil
+			}
 			reads := []string{row.Quote}
 			if parts[0].block != parts[len(parts)-1].block {
 				reads = append(reads, place.Quote)
@@ -412,6 +420,25 @@ func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart,
 	}
 	place.Undecided = len(quoted) > 1
 	return place, true, nil
+}
+
+func (f *PlaceFinder) standForOtherRows(row PlaceRow, parts []markedPart) bool {
+	var theirs []Range
+	for _, other := range f.rows[row.Mark] {
+		if blocks := f.spans[other.BlockID]; other.BlockID != row.BlockID && len(blocks) == 1 {
+			theirs = append(theirs, blocks[0].Content)
+		}
+	}
+	if theirs == nil {
+		return false
+	}
+	theirs = JoinRanges(theirs)
+	known := map[string]int32{}
+	words := WordsOf(row.Quote, known)
+	return !slices.ContainsFunc(parts, func(part markedPart) bool {
+		shared, _ := SharedWords(WordsOf(part.text, known), words, 1)
+		return shared > 0 || !withinOne(part.Range, theirs)
+	})
 }
 
 func (f *PlaceFinder) inSeveralCells(parts []markedPart) bool {
