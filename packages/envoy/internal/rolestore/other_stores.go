@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -22,7 +23,14 @@ func HasOtherStores(ctx context.Context, conn *nats.Conn) (bool, error) {
 	var asked sync.WaitGroup
 	said := make([]error, len(others))
 	for i, stream := range others {
-		asked.Go(func() { _, said[i] = streamInfo(ctx, conn, stream, "") })
+		asked.Go(func() {
+			_, err := askStreamInfo(ctx, conn, stream, "")
+			// A hub without a role service has none of these streams, and each listener asks it every few seconds.
+			if !bus.BucketMissing(err) {
+				eventline.APIError("HasOtherStores", "STREAM.INFO", err)
+			}
+			said[i] = err
+		})
 	}
 	asked.Wait()
 	if slices.Contains(said, nil) {
