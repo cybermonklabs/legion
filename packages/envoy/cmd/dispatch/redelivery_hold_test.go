@@ -719,6 +719,13 @@ func TestTheCarryContinuesARunOfStrikesWhoseHoldEndedLessThanAnHourAgo(t *testin
 // for Dispatch, and the App's ledger in the database holds nothing.
 func (h *handoff) listenerHoldAwaitingForwarding() {
 	h.t.Helper()
+	h.listenerLimitAwaitingForwarding("600")
+}
+
+// listenerLimitAwaitingForwarding is listenerHoldAwaitingForwarding for a secondary App limit whose
+// Retry-After is retryAfter, in seconds.
+func (h *handoff) listenerLimitAwaitingForwarding(retryAfter string) {
+	h.t.Helper()
 	stop, err := bus.ServeDispatchRedelivery(h.t.Context(), connectSettingsBus(h.t, h.natsURL), func(_ context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
 		if request.Operation == bus.RedeliveryHold {
 			return bus.DispatchRedeliveryAnswer{}, errors.New("Dispatch's hold service is down")
@@ -730,7 +737,7 @@ func (h *handoff) listenerHoldAwaitingForwarding() {
 	}
 	h.t.Cleanup(stop)
 	h.listener.Dispatch = connectSettingsBus(h.t, h.natsURL)
-	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
+	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {retryAfter}})
 	report, listings, _ := h.sweep()
 	h.webhook.Limit(http.MethodGet, 0, nil)
 	if report.RateLimitedUntil.IsZero() || listings != 1 {

@@ -56,10 +56,10 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 		if request.Until.IsZero() {
 			return answer, errors.New("the App hold has no deadline")
 		}
-		// The later of the sweep's wait and GitHub's reset on Dispatch's clock, which main's
-		// Dispatch held the App for (redeliver.AppHoldWait).
-		wait := redeliver.AppHoldWait(request.Wait, request.Reset, time.Now())
-		return answer, recordAppHold(ctx, a.limits, request.Primary, wait, a.report)
+		// The later of the sweep's wait and the end GitHub named (a Retry-After date, or its reset)
+		// on Dispatch's clock, which main's Dispatch held the App for (redeliver.AppHoldWait).
+		wait := redeliver.AppHoldWait(request.Wait, request.End, time.Now())
+		return answer, recordAppHold(ctx, a.limits, request.Primary, wait, request.Wait, a.report)
 	case bus.RedeliveryAttempt:
 		return answer, a.recordAttempt(ctx, request)
 	case bus.RedeliveryCalls:
@@ -94,16 +94,24 @@ func (a redeliveryAuthority) recordAttempt(ctx context.Context, request bus.Disp
 // recordAppHold holds the App's calls in Dispatch's ledger (githubapp.AppScope) for wait on
 // Dispatch's clock, under GitHub's primary REST limit or its secondary limit, as Dispatch's App
 // client records a limited answer: the whole wait GitHub gave, as main's Dispatch recorded it when
-// it ran the sweep (githubapp's recordRESTLimit). A wait that has run out holds nothing. It hands
-// report the limit it recorded, for the App's github_rate message (githubapp.AppLimitReport), as
-// main's sweep's client reported the limit it recorded; a nil report reports nothing.
-func recordAppHold(ctx context.Context, limits *ratelimit.Store, primary bool, wait time.Duration, report func(limitstate.Limit)) error {
-	if wait <= 0 {
-		return nil
-	}
+// it ran the sweep (githubapp's recordRESTLimit). It hands report the limit it recorded, for the
+// App's github_rate message (githubapp.AppLimitReport), as main's sweep's client reported the limit
+// it recorded at the refusal; a nil report reports nothing. A wait that has run out holds nothing,
+// and report still gets the limit, ended wait ago and begun whole (GitHub's whole wait) before
+// that, so that a limit Dispatch learns of late is reported as main reported each.
+func recordAppHold(ctx context.Context, limits *ratelimit.Store, primary bool, wait, whole time.Duration, report func(limitstate.Limit)) error {
 	write, cause := limits.Record, githubrate.CauseSecondaryLimit
 	if primary {
 		write, cause = limits.RecordRESTPrimary, githubrate.CausePrimaryLimit
+	}
+	if wait <= 0 {
+		if report != nil {
+			end := time.Now().Add(wait)
+			report(limitstate.Limit{
+				Scope: githubapp.AppScope, Until: end, StartedAt: end.Add(-max(whole, 0)), Cause: cause, RESTOnly: primary,
+			})
+		}
+		return nil
 	}
 	recorded, err := write(ctx, githubapp.AppScope, wait, cause)
 	if err != nil {

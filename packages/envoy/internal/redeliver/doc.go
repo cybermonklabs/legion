@@ -204,8 +204,9 @@
 //   - hold (holdKey): the sweep's rate-limit hold (hold): until, the time before which no sweep
 //     sends GitHub a request; strikes, the limits met in the current run of them; struck_at,
 //     the last of those; and dispatch, any App limit deadlines Dispatch has yet to acknowledge,
-//     with dispatch_at, when the sweep met each, and dispatch_reset, GitHub's X-RateLimit-Reset of
-//     each that GitHub gave one for. A sweep that finishes clear of the hold deletes it.
+//     with dispatch_at, when the sweep met each, and dispatch_end, the end GitHub named for each
+//     that GitHub named one for (a Retry-After date, or X-RateLimit-Reset). A sweep that finishes
+//     clear of the hold deletes it.
 //   - since (sinceProgressKey): the listing progress of an operator's sweep over a fixed window.
 //   - gate (gateKey): the gate (GateState) that Dispatch, not a sweep, writes while it holds the earlier Dispatch sweep's lease (cmd/dispatch, redelivery_gate.go): until, zero once closed, and holder; a sweep with Sweeper.Gate sends GitHub a request only while until is more than gateSendBound ahead.
 //   - lease (leaseKey): the hook's lease among its sweepers (lease): holder, the Sweeper.Holder of

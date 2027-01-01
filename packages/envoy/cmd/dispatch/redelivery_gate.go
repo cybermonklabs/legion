@@ -162,8 +162,9 @@ type redeliveryGate struct {
 	start      <-chan struct{}
 	stopped    chan struct{}
 	afterCheck func()
-	// handBackErr is the failure of the last hand-back of the earlier sweep's lease (handBack);
-	// read it only once stopped is closed.
+	// handBackErr is why the gate last left the earlier sweep's lease with its fence in place: a
+	// failed hand-back (handBack), or a lease lost or given up (release); nil once a hand-back
+	// succeeds. Read it only once stopped is closed.
 	handBackErr error
 }
 
@@ -328,6 +329,9 @@ func (g *redeliveryGate) lost(session *pooledSession, epoch int64, cause error) 
 
 func (g *redeliveryGate) release(session *pooledSession, epoch int64, cause error, why string) {
 	g.logger.Warn(why, "error", cause, "epoch", epoch)
+	// The fence stays, so the earlier sweep's passes stay fenced until a hand-back: a retake that
+	// hands the lease back clears this, and a run that stops first fails naming the command.
+	g.handBackErr = fmt.Errorf("the earlier sweep's lease was left with its fence in place, so its passes stay fenced; run `envoy-dispatch redelivery-handoff` with this process's settings: %w", cause)
 	if epoch != 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), gateStatementTimeout)
 		if kv, err := g.carry.open(ctx); err == nil {

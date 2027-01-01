@@ -51,23 +51,31 @@ var errRedeliveryNATSClosed = errors.New("the NATS connection that holds the swe
 // (redeliveryAuthority.handle), so a sweep runs while no Dispatch server does, as main's
 // envoy-dispatch redeliver-webhooks ran. Before each admission it carries an App limit the
 // listener's sweep still owes Dispatch into the database (appHolds), so the admission holds the
-// sweep under it as under a limit the server recorded.
+// sweep under it as under a limit the server recorded; a hold the App holds answer (one this
+// process met or carried, whose record may not have landed) holds the admission too.
 type localRedelivery struct {
 	authority redeliveryAuthority
 	appHolds  githubapp.AppHolds
 }
 
 func (l localRedelivery) RequestDispatchRedelivery(ctx context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
+	var processHeld *githubapp.RateLimitError
 	if request.Operation == bus.RedeliveryAdmit && l.appHolds != nil {
 		release, err := l.appHolds(ctx)
 		if release != nil {
-			release()
+			release(githubapp.AppCallEnd{})
 		}
-		if err != nil {
-			return bus.DispatchRedeliveryAnswer{}, fmt.Errorf("read the App limit the listener's sweep owes Dispatch: %w", err)
+		if !errors.As(err, &processHeld) || !processHeld.Held {
+			processHeld = nil
+			if err != nil {
+				return bus.DispatchRedeliveryAnswer{}, fmt.Errorf("read the App limit the listener's sweep owes Dispatch: %w", err)
+			}
 		}
 	}
 	answer, err := l.authority.handle(ctx, request)
+	if err == nil && processHeld != nil && processHeld.Wait > answer.Wait {
+		answer.Held, answer.Wait, answer.Until = true, processHeld.Wait, time.Now().Add(processHeld.Wait)
+	}
 	answer.OK = err == nil
 	return answer, err
 }
@@ -288,7 +296,8 @@ func localSweeper(natsClient *bus.Client, pool *store.Pool, limits *ratelimit.St
 // out while no Dispatch server runs, and hands the lease back as the run ends. Main's command took
 // the sweep's database lease itself in the same way. The first pass waits until the gate is open
 // (awaitGate). The run ends on SIGINT or SIGTERM, and once NATS closes conn for good
-// (errRedeliveryNATSClosed), as main's did. A hand-back that fails fails the run, naming the
+// (errRedeliveryNATSClosed), as main's did. A hand-back that fails, or a lease the gate lost or gave
+// up with its fence in place and did not hand back before the run ended, fails the run, naming the
 // command that hands the lease back (envoy-dispatch redelivery-handoff), so the operator sees that
 // the listener's passes stay fenced.
 func redeliverUntilComplete(ctx context.Context, sweeper *redeliver.Sweeper, gate *redeliveryGate, conn *natsgo.Conn) (err error) {

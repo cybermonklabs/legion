@@ -138,20 +138,20 @@ func hasRefusalPrefix(message, prefix string) bool {
 }
 
 // LimitWait is how long GitHub asks a client to wait from now: Retry-After, relative or a date, or
-// else, with no requests remaining, until X-RateLimit-Reset (LimitReset), or else a minute. A wait
-// until the reset is the later of the reset from now and the reset from GitHub's Date header
-// (ResetByDate), so a reader whose clock is ahead of GitHub's holds as long as GitHub's own clock
-// asks, and one whose clock is behind holds as long as its own clock asks: never shorter than
-// either.
+// else, with no requests remaining, until X-RateLimit-Reset, or else a minute. A wait until an end
+// GitHub names (LimitEnd: a Retry-After date, or the reset) is the later of the end from now and
+// the end from GitHub's Date header (EndByDate), so a reader whose clock is ahead of GitHub's holds
+// as long as GitHub's own clock asks, and one whose clock is behind holds as long as its own clock
+// asks: never shorter than either.
 func LimitWait(header http.Header, now time.Time) time.Duration {
-	if wait, ok := retryAfterWait(header, now); ok {
-		return wait
-	}
-	if reset, ok := LimitReset(header); ok {
-		wait := UntilReset(reset, now)
-		if byDate, dated := ResetByDate(header); dated {
+	if end, ok := LimitEnd(header); ok {
+		wait := UntilEnd(end, now)
+		if byDate, dated := EndByDate(header); dated {
 			wait = max(wait, byDate)
 		}
+		return wait
+	}
+	if wait, ok := retryAfterWait(header, now); ok {
 		return wait
 	}
 	return time.Minute
@@ -179,20 +179,28 @@ func retryAfterWait(header http.Header, now time.Time) (time.Duration, bool) {
 	return 0, false
 }
 
-// LimitReset answers GitHub's X-RateLimit-Reset, in seconds since the epoch, where LimitWait waits
-// until it: no Retry-After LimitWait reads, and no requests remaining.
-func LimitReset(header http.Header) (int64, bool) {
-	if _, ok := retryAfterWait(header, time.Time{}); ok || header.Get("X-RateLimit-Remaining") != "0" {
+// LimitEnd answers the end GitHub names for its wait, in seconds since the epoch, where LimitWait
+// waits until one: a Retry-After HTTP date, or else, with no Retry-After LimitWait reads and no
+// requests remaining, X-RateLimit-Reset. A Retry-After in seconds names no end.
+func LimitEnd(header http.Header) (int64, bool) {
+	retryAfter := strings.TrimSpace(header.Get("Retry-After"))
+	if _, ok := parseLimitSeconds(retryAfter); ok {
+		return 0, false
+	}
+	if date, err := http.ParseTime(retryAfter); err == nil {
+		return date.Unix(), true
+	}
+	if header.Get("X-RateLimit-Remaining") != "0" {
 		return 0, false
 	}
 	return parseLimitSeconds(header.Get("X-RateLimit-Reset"))
 }
 
-// ResetByDate is the wait until GitHub's X-RateLimit-Reset (LimitReset) from GitHub's Date header,
-// which no offset of the reader's clock changes; false where LimitWait does not wait until the
-// reset or GitHub sent no Date it can read.
-func ResetByDate(header http.Header) (time.Duration, bool) {
-	reset, ok := LimitReset(header)
+// EndByDate is the wait until the end GitHub names (LimitEnd) from GitHub's Date header, which no
+// offset of the reader's clock changes; false where LimitWait waits until no end GitHub names or
+// GitHub sent no Date it can read.
+func EndByDate(header http.Header) (time.Duration, bool) {
+	end, ok := LimitEnd(header)
 	if !ok {
 		return 0, false
 	}
@@ -200,16 +208,16 @@ func ResetByDate(header http.Header) (time.Duration, bool) {
 	if err != nil {
 		return 0, false
 	}
-	return UntilReset(reset, date), true
+	return UntilEnd(end, date), true
 }
 
-// UntilReset is the wait from now until reset, in seconds since the epoch; zero once it passed.
-func UntilReset(reset int64, now time.Time) time.Duration {
+// UntilEnd is the wait from now until end, in seconds since the epoch; zero once it passed.
+func UntilEnd(end int64, now time.Time) time.Duration {
 	nowSeconds := now.Unix()
-	if reset <= nowSeconds {
+	if end <= nowSeconds {
 		return 0
 	}
-	seconds := uint64(reset) - uint64(nowSeconds)
+	seconds := uint64(end) - uint64(nowSeconds)
 	if seconds > largestWaitSeconds+1 {
 		return largestWait
 	}

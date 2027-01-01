@@ -178,11 +178,12 @@ type RateLimitError struct {
 	Held       bool
 	Incomplete bool
 	Recorded   time.Time
-	// Reset is GitHub's X-RateLimit-Reset, in seconds since the epoch, where Wait runs until it
-	// (githubrate.LimitReset), and zero otherwise. ResetByDate is the wait until it from GitHub's
-	// Date header, which no offset of this client's clock changes, where Dated: GitHub sent one.
-	Reset        int64
-	ResetByDate  time.Duration
+	// End is the end GitHub named for Wait, in seconds since the epoch, where Wait runs until one
+	// (githubrate.LimitEnd: a Retry-After date, or X-RateLimit-Reset), and zero otherwise.
+	// EndByDate is the wait until it from GitHub's Date header, which no offset of this client's
+	// clock changes, where Dated: GitHub sent one.
+	End          int64
+	EndByDate    time.Duration
 	Dated        bool
 	appRESTLimit bool
 	restPrimary  bool
@@ -262,9 +263,9 @@ func classifyLimitAt(status int, header http.Header, body []byte, now time.Time)
 		return nil, kind
 	}
 	limited := &RateLimitError{Status: status, Wait: wait, Until: now.Add(wait), Body: string(body)}
-	if reset, ok := githubrate.LimitReset(header); ok {
-		limited.Reset = reset
-		limited.ResetByDate, limited.Dated = githubrate.ResetByDate(header)
+	if end, ok := githubrate.LimitEnd(header); ok {
+		limited.End = end
+		limited.EndByDate, limited.Dated = githubrate.EndByDate(header)
 	}
 	return limited, kind
 }

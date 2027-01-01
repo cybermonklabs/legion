@@ -210,7 +210,7 @@ const (
 // as it exits 1 (redeliverWebhooks). The listener's bucket cannot be opened once GitHub has the
 // redelivery request, so the hand-back cannot close the gate. Fails at fc878f95, whose run logged
 // the failure and answered nil, so the command exited 0, and with the control that drops the
-// failure again (controls/round3/3-handback.patch).
+// failure again (controls/round4/3-handback.patch).
 func TestAContinuousRunWhoseHandBackFailsFailsNamingTheHandoff(t *testing.T) {
 	t.Parallel()
 	h := newHandoff(t, "")
@@ -257,5 +257,62 @@ func TestAContinuousRunWhoseHandBackFailsFailsNamingTheHandoff(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "envoy-dispatch redelivery-handoff") {
 		t.Fatalf("the run answered %v, want the failed hand-back naming envoy-dispatch redelivery-handoff", err)
+	}
+}
+
+// A gate that gives up the earlier sweep's lease, since it cannot write the gate, keeps the fence
+// (redeliveryGate.release), as one that loses the lease does: the earlier sweep's passes stay
+// fenced until a hand-back. A continuous run that ends before the gate takes the lease again and
+// hands it back must fail naming `envoy-dispatch redelivery-handoff`, as after a failed hand-back,
+// since redeliverUntilComplete joins the gate's handBackErr into its answer and the command exits
+// 1. Here the listener's bucket cannot be opened once the gate is open, so gateGiveUpAfter renewals
+// in a row write no gate and the gate gives up; the run's context ends during gateGiveUpWait, before
+// a retake. Fails at 565d02db, whose release left handBackErr nil, so the run answered nil and the
+// command exited 0, and with the control that drops the assignment
+// (controls/round4/5-gave-up.patch).
+func TestAGateThatGivesUpTheLeaseBeforeTheRunEndsFailsNamingTheHandoff(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	client := connectSettingsBus(t, h.natsURL)
+	callers, err := h.pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For(jobs[jobRedeliveryGate].callers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	carry := newHoldCarry(client, h.limits, h.hook)
+	open := carry.open
+	var broken atomic.Bool
+	var failed atomic.Int64
+	carry.open = func(ctx context.Context) (bus.KeyValue, error) {
+		if broken.Load() {
+			failed.Add(1)
+			return bus.KeyValue{}, errors.New("the test took the listener's bucket away")
+		}
+		return open(ctx)
+	}
+	gate := newRedeliveryGate(leases, carry)
+	gate.logger = slog.New(slog.NewTextHandler(t.Output(), nil))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go gate.run(ctx)
+	testwait.Eventually(t, "the gate to open", func() bool {
+		state, _, err := redeliver.ReadGate(h.state, h.hook)
+		return err == nil && state.Open(time.Now())
+	})
+	broken.Store(true)
+	// gateGiveUpAfter renewals that cannot open the bucket, and then release's own try to close the
+	// gate, which comes after the gate gives up.
+	testwait.Eventually(t, "the gate to give up the earlier sweep's lease", func() bool { return failed.Load() > gateGiveUpAfter })
+	gaveUp := time.Now()
+	cancel()
+	testwait.Receive(t, "the gate to stop once the run ends", (<-chan struct{})(gate.stopped))
+	if since := time.Since(gaveUp); since >= gateGiveUpWait {
+		t.Fatalf("UNKNOWN: the gate stopped %s after it gave up, not within %s, so it may have taken the lease again", since, gateGiveUpWait)
+	}
+	if err := gate.handBackErr; err == nil || !strings.Contains(err.Error(), "envoy-dispatch redelivery-handoff") {
+		t.Fatalf("the gate that gave up the lease with its fence in place left %v, want an error naming envoy-dispatch redelivery-handoff", err)
 	}
 }
