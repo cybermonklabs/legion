@@ -451,6 +451,28 @@ for (const [name, markdown, line] of [
   });
 }
 
+test("a paste of several marks stays whole when somebody types at its place at that moment", async () => {
+  await withTwoEditors("a**b**c\n\na**b**c\n", ({ alice, bob, server, sync }) => {
+    for (const [index, [first, second]] of [
+      [alice, bob],
+      [bob, alice],
+    ].entries()) {
+      const { schema } = first.state;
+      const { strong } = schema.marks;
+      if (strong === undefined) throw new Error("the schema holds no bold");
+      const words = [schema.text("x"), schema.text("y", [strong.create()]), schema.text("w")];
+      const caret = index * (5 + 4) + 2;
+      for (const view of [first, second]) placeCaret(view, caret);
+      first.dispatch(first.state.tr.replace(caret, caret, new Slice(Fragment.from(words), 0, 0)));
+      typeText(second, "z");
+      sync();
+    }
+    for (const text of server.getXmlFragment("prosemirror").toArray().map(lineText)) {
+      expect(["axywzbc", "azxywbc"]).toContain(text);
+    }
+  });
+});
+
 test("an old letter keeps its writer when somebody takes back the letter typed beside it while another types there", async () => {
   await withTwoEditors(
     "Alpha\n\nAlpha\n",

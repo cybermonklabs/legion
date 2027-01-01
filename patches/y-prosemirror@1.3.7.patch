@@ -90,7 +90,7 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..40cb8b52960156dda0050883de5cb449
      mapping: ProsemirrorMapping;
      /**
 diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
-index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276248615c5 100644
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1aa2cf498e 100644
 --- a/dist/y-prosemirror.cjs
 +++ b/dist/y-prosemirror.cjs
 @@ -297,10 +297,14 @@ const ySyncPlugin = (yXmlFragment, {
@@ -511,7 +511,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276
  };
  
  /**
-@@ -1139,29 +1350,76 @@ const ytextTrans = (ytext) => {
+@@ -1139,29 +1350,70 @@ const ytextTrans = (ytext) => {
    }
  };
  
@@ -576,17 +576,11 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276
 -  ytext.applyDelta(
 -    content.map((c) => ({ retain: c.insert.length, attributes: c.attributes }))
 -  );
-+  // Added by legion (patches/y-prosemirror@1.3.7.patch): each run goes in with its own marks.
-+  let start = 0;
-+  const typed = content.flatMap(({ insert: run, attributes }) => {
-+    const part = run.slice(
-+      math__namespace.max(index - start, 0),
-+      math__namespace.max(index + insert.length - start, 0)
-+    );
-+    start += run.length;
-+    return part === '' ? [] : [{ insert: part, attributes: { ...attributes } }];
-+  });
-+  ytext.applyDelta([{ retain: index }, ...typed]);
++  // Added by legion (patches/y-prosemirror@1.3.7.patch): what is typed goes in with its marks.
++  let end = 0;
++  const typed = content.find((c) => (end += c.insert.length) > index);
++  const isOneRun = end >= index + insert.length;
++  ytext.insert(index, insert, typed && isOneRun ? { ...typed.attributes } : undefined);
 +  if (!equalYTextPText(ytext, ptexts)) {
 +    ytext.applyDelta(
 +      content.map((c) => ({ retain: c.insert.length, attributes: c.attributes }))
@@ -595,7 +589,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276
  };
  
  const hashedMarkNameRegex = /(.*)(--[a-zA-Z0-9+/=]{8})$/;
-@@ -1215,8 +1473,9 @@ const marksToAttributes = (marks, meta) => {
+@@ -1215,8 +1467,9 @@ const marksToAttributes = (marks, meta) => {
   * @param {Y.XmlFragment} yDomFragment
   * @param {any} pNode
   * @param {BindingMetadata} meta
@@ -606,7 +600,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276
    if (
      yDomFragment instanceof Y__namespace.XmlElement &&
      yDomFragment.nodeName !== pNode.type.name
-@@ -1246,6 +1505,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1246,6 +1499,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
    }
    // update children
    const pChildren = normalizePNodeContent(pNode);
@@ -614,7 +608,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276
    const pChildCnt = pChildren.length;
    const yChildren = yDomFragment.toArray();
    const yChildCnt = yChildren.length;
-@@ -1287,7 +1547,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1287,7 +1541,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
        const rightP = pChildren[pChildCnt - right - 1];
        if (leftY instanceof Y__namespace.XmlText && leftP instanceof Array) {
          if (!equalYTextPText(leftY, leftP)) {
@@ -623,7 +617,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276
          }
          left += 1;
        } else {
-@@ -1328,7 +1588,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1328,7 +1582,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
              y,
              /** @type {Y.XmlFragment} */ (leftY),
              /** @type {PModel.Node} */ (leftP),
@@ -633,7 +627,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276
            );
            left += 1;
          } else if (updateRight) {
-@@ -1336,7 +1597,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1336,7 +1591,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
              y,
              /** @type {Y.XmlFragment} */ (rightY),
              /** @type {PModel.Node} */ (rightP),
@@ -643,7 +637,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276
            );
            right += 1;
          } else {
-@@ -1418,12 +1680,24 @@ const setMeta = (view, key, value) => {
+@@ -1418,12 +1674,24 @@ const setMeta = (view, key, value) => {
  /**
   * Transforms a Prosemirror based absolute position to a Yjs Cursor (relative position in the Yjs model).
   *
@@ -669,7 +663,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276
    if (pos === 0) {
      // if the type is later populated, we want to retain the 0 position (hence assoc=-1)
      return Y__namespace.createRelativePositionFromTypeIndex(type, 0, type.length === 0 ? -1 : 0)
-@@ -1432,6 +1706,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
+@@ -1432,6 +1700,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
     * @type {any}
     */
    let n = type._first === null ? null : /** @type {Y.ContentType} */ (type._first.content).type;
@@ -696,7 +690,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276
    while (n !== null && type !== n) {
      if (n instanceof Y__namespace.XmlText) {
        if (n._length >= pos) {
-@@ -2006,13 +2300,20 @@ const yCursorPlugin = (
+@@ -2006,13 +2294,20 @@ const yCursorPlugin = (
          const current = awareness.getLocalState() || {};
          if (view.hasFocus()) {
            const selection = getSelection(view.state);
@@ -718,7 +712,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276
            );
            /**
             * @type {Y.RelativePosition}
-@@ -2020,7 +2321,8 @@ const yCursorPlugin = (
+@@ -2020,7 +2315,8 @@ const yCursorPlugin = (
            const head = absolutePositionToRelativePosition(
              selection.head,
              ystate.type,
@@ -728,7 +722,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..eb9c02760b043b495356af9cf56f6276
            );
            if (
              current.cursor == null ||
-@@ -2145,9 +2447,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+@@ -2145,9 +2441,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
        const hasUndoOps = undoManager.undoStack.length > 0;
        const hasRedoOps = undoManager.redoStack.length > 0;
        if (binding) {
@@ -841,7 +835,7 @@ index fde71ca21d91fa5abb6c345db1991df1fc32865f..998408829ea8221c987c00ad71e6eb6f
            if (
              current.cursor == null ||
 diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
-index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..6b1082289b3d9d26ba255df31345ea5046b19868 100644
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..36775082c18c58dfb812c2411ab76c02c98cc592 100644
 --- a/src/plugins/sync-plugin.js
 +++ b/src/plugins/sync-plugin.js
 @@ -223,10 +223,14 @@ export const ySyncPlugin = (yXmlFragment, {
@@ -1262,7 +1256,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..6b1082289b3d9d26ba255df31345ea50
  }
  
  /**
-@@ -1065,29 +1276,76 @@ const ytextTrans = (ytext) => {
+@@ -1065,29 +1276,70 @@ const ytextTrans = (ytext) => {
    }
  }
  
@@ -1327,17 +1321,11 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..6b1082289b3d9d26ba255df31345ea50
 -  ytext.applyDelta(
 -    content.map((c) => ({ retain: c.insert.length, attributes: c.attributes }))
 -  )
-+  // Added by legion (patches/y-prosemirror@1.3.7.patch): each run goes in with its own marks.
-+  let start = 0
-+  const typed = content.flatMap(({ insert: run, attributes }) => {
-+    const part = run.slice(
-+      math.max(index - start, 0),
-+      math.max(index + insert.length - start, 0)
-+    )
-+    start += run.length
-+    return part === '' ? [] : [{ insert: part, attributes: { ...attributes } }]
-+  })
-+  ytext.applyDelta([{ retain: index }, ...typed])
++  // Added by legion (patches/y-prosemirror@1.3.7.patch): what is typed goes in with its marks.
++  let end = 0
++  const typed = content.find((c) => (end += c.insert.length) > index)
++  const isOneRun = end >= index + insert.length
++  ytext.insert(index, insert, typed && isOneRun ? { ...typed.attributes } : undefined)
 +  if (!equalYTextPText(ytext, ptexts)) {
 +    ytext.applyDelta(
 +      content.map((c) => ({ retain: c.insert.length, attributes: c.attributes }))
@@ -1346,7 +1334,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..6b1082289b3d9d26ba255df31345ea50
  }
  
  const hashedMarkNameRegex = /(.*)(--[a-zA-Z0-9+/=]{8})$/
-@@ -1141,8 +1399,9 @@ const marksToAttributes = (marks, meta) => {
+@@ -1141,8 +1393,9 @@ const marksToAttributes = (marks, meta) => {
   * @param {Y.XmlFragment} yDomFragment
   * @param {any} pNode
   * @param {BindingMetadata} meta
@@ -1357,7 +1345,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..6b1082289b3d9d26ba255df31345ea50
    if (
      yDomFragment instanceof Y.XmlElement &&
      yDomFragment.nodeName !== pNode.type.name
-@@ -1172,6 +1431,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1172,6 +1425,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
    }
    // update children
    const pChildren = normalizePNodeContent(pNode)
@@ -1365,7 +1353,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..6b1082289b3d9d26ba255df31345ea50
    const pChildCnt = pChildren.length
    const yChildren = yDomFragment.toArray()
    const yChildCnt = yChildren.length
-@@ -1213,7 +1473,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1213,7 +1467,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
        const rightP = pChildren[pChildCnt - right - 1]
        if (leftY instanceof Y.XmlText && leftP instanceof Array) {
          if (!equalYTextPText(leftY, leftP)) {
@@ -1374,7 +1362,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..6b1082289b3d9d26ba255df31345ea50
          }
          left += 1
        } else {
-@@ -1254,7 +1514,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1254,7 +1508,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
              y,
              /** @type {Y.XmlFragment} */ (leftY),
              /** @type {PModel.Node} */ (leftP),
@@ -1384,7 +1372,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..6b1082289b3d9d26ba255df31345ea50
            )
            left += 1
          } else if (updateRight) {
-@@ -1262,7 +1523,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1262,7 +1517,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
              y,
              /** @type {Y.XmlFragment} */ (rightY),
              /** @type {PModel.Node} */ (rightP),
