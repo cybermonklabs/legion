@@ -218,6 +218,7 @@ func TestEnvoyDispatchConfigCheckAcceptsTheRenderedECSEnvironment(t *testing.T) 
 			in := inputs(t, *row.args, fromUpstream)
 			if row.args.Listener != nil {
 				row.args.WebDist, row.args.OwnReplyInbox = "/srv/dispatch-web", true
+				row.args.NativeNatsUrls = []string{"nats://one.example:4222"}
 				row.args.EventStore = exampleDispatchEventStore()
 				in = inputs(t, *row.args, fromUpstream)
 				in["projectOwnerFallback"] = property.New("operator@example.com")

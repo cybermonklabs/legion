@@ -137,9 +137,12 @@ if [ -n "$LEGION_TEST_HOLD" ]; then
   : >%[1]s/held
   hold_dir=$(dirname "$LEGION_TEST_HOLD")
 %[4]s  [ "$1" = --append-system-prompt ] && cp "$2" %[1]s/held-prompt
+  cp "$LEGION_CONTROLLER_SECRET_FILE" %[1]s/held-secret
   exit 0
 fi
 if [ "$1" = --append-system-prompt ]; then cp "$2" %[1]s/system-prompt; stat -c %%a "$2" >%[1]s/system-prompt-mode; fi
+cp "$LEGION_CONTROLLER_SECRET_FILE" %[1]s/secret
+stat -c %%a "$LEGION_CONTROLLER_SECRET_FILE" >%[1]s/secret-mode
 for a in "$@"; do printf '%%s\0' "$a"; done >%[1]s/argv
 readlink /proc/self/fd/0 >%[1]s/stdin
 env -0 >%[1]s/env
@@ -168,6 +171,23 @@ exit %[2]d
 	t.Cleanup(func() { stdinIsTerminal = isTerminal })
 	c.installPlugin(api.DaemonAPIVersion())
 	return c
+}
+
+func (c *operatorMachine) recorded(name string) string {
+	c.t.Helper()
+	contents, err := os.ReadFile(filepath.Join(c.record, name))
+	if err != nil {
+		c.t.Fatalf("read what Oh My Pi recorded: %v", err)
+	}
+	return string(contents)
+}
+
+func (c *operatorMachine) wantNoRunFiles() {
+	c.t.Helper()
+	left, err := filepath.Glob(filepath.Join(c.defaultDir, "secrets", "legion-demo-controller*"))
+	if err != nil || len(left) != 0 {
+		c.t.Errorf("files of a run left once it ended: %q (%v), want none", left, err)
+	}
 }
 
 func waitForFileScript(file string) string {
@@ -380,16 +400,11 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
-	secretFile := filepath.Join(c.defaultDir, "secrets", "legion-demo-controller")
-	secret, err := os.ReadFile(secretFile)
-	if err != nil {
-		t.Fatalf("read the secret file: %v", err)
-	}
-	if sum := sha256.Sum256(secret); len(d.Controller.Minted) != 1 || !bytes.Equal(d.Controller.Minted[0], sum[:]) {
+	if sum := sha256.Sum256([]byte(c.recorded("secret"))); len(d.Controller.Minted) != 1 || !bytes.Equal(d.Controller.Minted[0], sum[:]) {
 		t.Fatalf("the secret file does not hold the capability the daemon minted")
 	}
-	if got := modeOf(t, secretFile); got != 0o600 {
-		t.Errorf("secret file mode %o, want 0600", got)
+	if got := strings.TrimSpace(c.recorded("secret-mode")); got != "600" {
+		t.Errorf("secret file mode %s, want 600", got)
 	}
 	if got := modeOf(t, filepath.Join(c.defaultDir, "secrets")); got != 0o700 {
 		t.Errorf("secrets directory mode %o, want 0700", got)
@@ -446,7 +461,10 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	for _, shells := range []string{"PWD", "OLDPWD", "SHLVL", "_"} {
 		delete(added, shells)
 	}
-	secrets := filepath.Join(c.defaultDir, "secrets")
+	secretFile := env["LEGION_CONTROLLER_SECRET_FILE"]
+	if !strings.HasPrefix(secretFile, filepath.Join(c.defaultDir, "secrets", "legion-demo-controller-")) {
+		t.Errorf("LEGION_CONTROLLER_SECRET_FILE = %q, want a file of this run in the private directory", secretFile)
+	}
 	bin := filepath.Join(c.defaultDir, "bin")
 	want := map[string]string{
 		"LEGION_TEST_PREFIX_RAN":          "1",
@@ -470,7 +488,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 		"PERSON_SIGNIN_TRADE":             "off",
 		"DISPATCH_URL":                    "https://dispatch.test",
 		"DISPATCH_TOKEN_FILE":             filepath.Join(c.dir, "dispatch-token"),
-		"LEGION_CONTROLLER_SECRET_FILE":   filepath.Join(secrets, "legion-demo-controller"),
+		"LEGION_CONTROLLER_SECRET_FILE":   secretFile,
 		"ENVOY_TOKEN_FILE":                filepath.Join(c.dir, "envoy-token"),
 		"NATS_NKEY_SEED_FILE":             filepath.Join(c.dir, "nats-seed"),
 	}
@@ -487,12 +505,9 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 			t.Errorf("%s = %q, want %q", name, added[name], value)
 		}
 	}
-	secret, err := os.ReadFile(filepath.Join(secrets, "legion-demo-controller"))
-	if err != nil {
-		t.Fatalf("read the secret file: %v", err)
-	}
+	secret := c.recorded("secret")
 	for name, value := range env {
-		if strings.Contains(value, string(secret)) {
+		if strings.Contains(value, secret) {
 			t.Errorf("%s carries the controller secret's value", name)
 		}
 	}
@@ -557,7 +572,7 @@ exit 64
 	}
 }
 
-func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
+func TestOverlappingControllerStartsEachKeepTheirOwnPromptAndSecretFile(t *testing.T) {
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	release := filepath.Join(t.TempDir(), "release")
@@ -585,17 +600,10 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 	if err != nil || !strings.Contains(string(got), daemon.DesignGateFragment([]record.DesignStep{record.DesignStepSpec})) {
 		t.Fatalf("the held run's Oh My Pi read %q (%v) from the prompt file it was handed, want the controller prompt: the other run's exit removed it", got, err)
 	}
-	secrets := filepath.Join(c.defaultDir, "secrets")
-	entries, err := os.ReadDir(secrets)
-	var left []string
-	for _, entry := range entries {
-		if matched, _ := filepath.Match("*-system-prompt.md", entry.Name()); matched {
-			left = append(left, filepath.Join(secrets, entry.Name()))
-		}
+	if sum := sha256.Sum256([]byte(c.recorded("held-secret"))); len(d.Controller.Minted) != 2 || !bytes.Equal(d.Controller.Minted[0], sum[:]) {
+		t.Errorf("the held run's secret file does not hold the secret of its own start, so its commands log in as the controller that replaced it")
 	}
-	if (err != nil && !errors.Is(err, os.ErrNotExist)) || len(left) != 0 {
-		t.Errorf("prompt files left once both runs ended: %q (%v), want none", left, err)
-	}
+	c.wantNoRunFiles()
 }
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
@@ -1351,13 +1359,15 @@ func TestControllerStartSanitizesTheProjectAsTheDaemonDoes(t *testing.T) {
 	stateDir := filepath.Join(c.home, ".local", "state", "legion", "sjawharlegion-controller")
 	env := c.env()
 	for name, want := range map[string]string{
-		"LEGION_PROJECT":                "sjawharlegion",
-		"LEGION_STATE_DIR":              stateDir,
-		"LEGION_CONTROLLER_SECRET_FILE": filepath.Join(stateDir, "secrets", "legion-sjawharlegion-controller"),
+		"LEGION_PROJECT":   "sjawharlegion",
+		"LEGION_STATE_DIR": stateDir,
 	} {
 		if env[name] != want {
 			t.Errorf("%s = %q, want %q", name, env[name], want)
 		}
+	}
+	if secret, want := env["LEGION_CONTROLLER_SECRET_FILE"], filepath.Join(stateDir, "secrets", "legion-sjawharlegion-controller-"); !strings.HasPrefix(secret, want) {
+		t.Errorf("LEGION_CONTROLLER_SECRET_FILE = %q, want it to begin with %s", secret, want)
 	}
 }
 
@@ -1374,8 +1384,8 @@ func TestControllerStartStateDirectory(t *testing.T) {
 		if got := c.env()["LEGION_STATE_DIR"]; got != filepath.Join(c.dir, "state") {
 			t.Fatalf("LEGION_STATE_DIR = %q, want %s", got, filepath.Join(c.dir, "state"))
 		}
-		if _, err := os.Stat(filepath.Join(c.dir, "state", "secrets", "legion-demo-controller")); err != nil {
-			t.Fatalf("the secret file is not under state_dir: %v", err)
+		if secret := c.env()["LEGION_CONTROLLER_SECRET_FILE"]; filepath.Dir(secret) != filepath.Join(c.dir, "state", "secrets") {
+			t.Fatalf("the secret file %s is not under state_dir", secret)
 		}
 	})
 	t.Run("under XDG_STATE_HOME", func(t *testing.T) {
@@ -1543,11 +1553,7 @@ func TestControllerStartWritesTheControllersGitHubCredentialUnderGh(t *testing.T
 	if err != nil || string(startHosts) != ghconfig.Hosts("ghs_first-read") {
 		t.Fatalf("hosts.yml at Oh My Pi's start = %q, %v; want it to already hold the token", startHosts, err)
 	}
-	secret, err := os.ReadFile(filepath.Join(c.defaultDir, "secrets", "legion-demo-controller"))
-	if err != nil {
-		t.Fatalf("read the secret file: %v", err)
-	}
-	if requests := credentialRequests(t, d); len(requests) != 1 || requests[0] != (api.ControllerCredentialRequest{Secret: string(secret)}) {
+	if requests := credentialRequests(t, d); len(requests) != 1 || requests[0] != (api.ControllerCredentialRequest{Secret: c.recorded("secret")}) {
 		t.Fatalf("github-credential requests = %+v, want one carrying the secret and no default", requests)
 	}
 	if !strings.Contains(errb, "[legion] the controller's gh acts as the review App for owners acme, sjawhar (read-only) from "+ghDir) {
@@ -1904,7 +1910,5 @@ func TestControllerStartExitsWhenTheGitHubCredentialFetchFails(t *testing.T) {
 	if c.launched() {
 		t.Fatal("Oh My Pi was launched")
 	}
-	if _, err := os.Stat(filepath.Join(c.defaultDir, "secrets", "legion-demo-controller")); err != nil {
-		t.Errorf("the secret file does not exist (%v); want it left as controllerStart's other post-mint failures leave it", err)
-	}
+	c.wantNoRunFiles()
 }
