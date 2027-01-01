@@ -14,6 +14,12 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
+import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
+import {
+  EVERYONE_FILTER_VALUE,
+  listHoldsAsksOf,
+  UNASSIGNED_FILTER_VALUE,
+} from "../../api/inbox-one-read";
 import { askThreadQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
@@ -74,6 +80,7 @@ import {
 } from "../../components/SelectionBar";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { useNearScreen } from "../../hooks/useQueriesOnScreen";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
   capSearchQuery,
@@ -92,7 +99,6 @@ import {
 import { searchWords } from "../agents/agent-search";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
-import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issueFieldWrite } from "../issue/issue-field-writes";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { useAgentText } from "../refs/AgentName";
@@ -124,7 +130,6 @@ import {
 } from "../shell/keymap";
 import { focusIsLoose } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { useNearScreen } from "../shell/useQueriesOnScreen";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
@@ -199,7 +204,6 @@ import {
 import { ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
-import { listHoldsAsksOf } from "./one-read";
 import { ASK_OPTION_KEYS } from "./option-digits";
 import {
   AskAnswerWritesContext,
@@ -224,14 +228,12 @@ import { RowsLeftContext } from "./rows-left";
 import { ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
 import { useNotedPresses } from "./second-press";
 import {
-  EVERYONE_FILTER_VALUE,
   type InboxSection,
   inAssigneeFilter,
   isOwnList,
   isUnassigned,
   sectionOf,
   sectionTitles,
-  UNASSIGNED_FILTER_VALUE,
 } from "./sections";
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";

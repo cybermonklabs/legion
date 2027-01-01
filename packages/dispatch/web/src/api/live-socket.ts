@@ -7,10 +7,9 @@ import {
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
-
-import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import { noteLiveFrame } from "../lib/read-observation";
 import type { SocketRoundTrip } from "../lib/timing-contract";
+import { applyDelta, applyRevs } from "./applyDelta";
 import { runningBuild } from "./build";
 import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";

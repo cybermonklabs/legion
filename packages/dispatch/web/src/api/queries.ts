@@ -11,18 +11,9 @@ import {
   replaceEqualDeep,
   skipToken,
 } from "@tanstack/react-query";
-
-import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import {
-  INBOX_WAITING_ON_ME,
-  inboxAsksOf,
-  inboxThreadsOf,
-  readsOnePerson,
-  withoutAsks,
-} from "../features/inbox/one-read";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
-
+import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 import {
   ApiError,
   api,
@@ -33,6 +24,13 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import {
+  INBOX_WAITING_ON_ME,
+  inboxAsksOf,
+  inboxThreadsOf,
+  readsOnePerson,
+  withoutAsks,
+} from "./inbox-one-read";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";

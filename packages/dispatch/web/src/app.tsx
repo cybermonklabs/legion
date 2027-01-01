@@ -34,7 +34,6 @@ import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-accoun
 import { useLiveSocketPill } from "./api/live-socket";
 import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
-import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
@@ -133,11 +132,12 @@ import {
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
-import { useKeyboardFit } from "./features/shell/useKeyboardFit";
-import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
+import { useKeyboardFit } from "./hooks/useKeyboardFit";
+import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
+import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";

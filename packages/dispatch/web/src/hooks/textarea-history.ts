@@ -6,8 +6,6 @@ import {
   undoKeyOf,
 } from "@legion/proof-editor/textarea-history";
 import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
-
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   forgetHostEdits,
   nativeEditOf,
@@ -16,7 +14,8 @@ import {
   revealCaret,
   selectionOf,
   takeHostEdits,
-} from "./textarea-edit";
+} from "../lib/textarea-edit";
+import { inputMethodKey } from "./inputMethodKey";
 
 const CARET_KEYS: Record<string, true> = {
   ArrowDown: true,
