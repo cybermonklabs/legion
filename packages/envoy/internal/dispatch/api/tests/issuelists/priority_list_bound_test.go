@@ -336,6 +336,20 @@ func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
 			t.Run("the server's read", func(t *testing.T) {
 				serverRequest := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice")
 				read := func() error {
+					if request.v2 {
+						ctx := t.Context()
+						tx, err := forced.store.Pool.Begin(ctx)
+						if err != nil {
+							return err
+						}
+						defer tx.Rollback(context.WithoutCancel(ctx))
+						if _, err := tx.Exec(ctx, "lock table issues in share mode"); err != nil {
+							return err
+						}
+						if err := tx.Rollback(ctx); err != nil {
+							return err
+						}
+					}
 					response := httptest.NewRecorder()
 					forced.handler.ServeHTTP(response, serverRequest)
 					if response.Code != http.StatusOK {
