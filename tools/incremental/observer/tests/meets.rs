@@ -46,7 +46,9 @@ fn not_named(
     let asked: BTreeSet<String> = facts
         .iter()
         .filter_map(|(ask, _)| match ask {
-            Ask::File(at) | Ask::Link(at) => Some(at.replace("/ll/", "/one/").replace("/l/", "/one/")),
+            Ask::File(at) | Ask::Link(at) | Ask::Dir(at, _) => {
+                Some(at.replace("/ll/", "/one/").replace("/l/", "/one/"))
+            }
             _ => None,
         })
         .collect();
@@ -59,6 +61,15 @@ fn not_named(
                 bad.push(format!("round {round}: it saw {said:?}, and no question names {name}"));
             }
         }
+    }
+    // Before the run the directory holds the same in all rounds. What the unit made there itself is no answer to a question about it.
+    let held: BTreeSet<String> = facts
+        .iter()
+        .filter(|(ask, _)| matches!(ask, Ask::Dir(at, _) if at.ends_with("/one")))
+        .map(|(_, got)| format!("{got:?}"))
+        .collect();
+    if held.len() > 1 {
+        bad.push(format!("the same directory has {} answers: {held:?}", held.len()));
     }
     // The order is certain, so nothing says that something changed meanwhile.
     let gaps: Vec<_> = seen.gaps.iter().filter(|gap| !gap.ends_with(MOVED)).collect();
@@ -116,6 +127,24 @@ fn a_file_that_is_read_in_an_open_directory_while_another_one_comes_there() {
 #[test]
 fn a_file_that_is_read_in_a_directory_that_another_thread_leaves() {
     each_is_named("goes", &read);
+}
+
+/// The two calls name the same file by two texts.
+#[test]
+fn a_file_that_is_read_by_a_second_name_of_its_directory_while_another_one_comes_there() {
+    each_is_named("second", &read);
+}
+
+/// Another thread of the unit makes a name there. The unit can have seen the directory with it or without it, and the record has the directory
+/// without it in both cases, since the next run begins without it.
+#[test]
+fn a_directory_that_is_listed_while_a_name_comes_there() {
+    each_is_named("lists", &|_| vec!["one"]);
+}
+
+#[test]
+fn a_directory_whose_links_are_counted_while_a_directory_comes_there() {
+    each_is_named("counts", &|_| vec!["one"]);
 }
 
 /// What is there in the end of `one/f two/f one/g two/g b`.

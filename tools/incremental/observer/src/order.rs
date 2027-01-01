@@ -400,12 +400,35 @@ impl Heard {
     }
 }
 
+/// Whether two names in one directory can be the same one. Some file systems fold case, some do so beyond ASCII too, and some give a file a
+/// short name or leave out a dot or a space at the end. Where this can not tell, they can be.
+fn can_be_one(one: &[u8], other: &[u8]) -> bool {
+    let is_plain =
+        |name: &[u8]| name.is_ascii() && !name.contains(&b'~') && !name.ends_with(b".") && !name.ends_with(b" ");
+    one == other || !(is_plain(one) && is_plain(other)) || one.eq_ignore_ascii_case(other)
+}
+
+/// Whether a path can be what is at this name, or something below it.
+fn can_be_at(path: &[u8], name: &[u8]) -> bool {
+    let (dir, last) = split(name);
+    let rest = if dir == b"/" {
+        path.strip_prefix(b"/")
+    } else {
+        path.strip_prefix(dir).and_then(|rest| rest.strip_prefix(b"/"))
+    };
+    below(path, name)
+        || rest
+            .and_then(|rest| rest.split(|byte| *byte == b'/').next())
+            .is_some_and(|first| !first.is_empty() && can_be_one(first, last))
+}
+
 /// The name at which two calls meet, by the places to which each comes. `changes` says of the first and of the second one whether it
 /// changes what is there.
 fn meet<'a>(one: &'a [Arc<Place>], other: &'a [Arc<Place>], changes: [bool; 2]) -> Option<&'a [u8]> {
     let at = |one: &'a [Arc<Place>], other: &'a [Arc<Place>]| {
-        let is_on_the_way =
-            |name: &&Vec<u8>| other.iter().any(|to| std::iter::once(&to.name).chain(&to.by).any(|at| below(at, name)));
+        let is_on_the_way = |name: &&Vec<u8>| {
+            other.iter().any(|to| std::iter::once(&to.name).chain(&to.by).any(|at| can_be_at(at, name)))
+        };
         one.iter().map(|to| &to.name).find(is_on_the_way).map(|name| &name[..])
     };
     let by_the_one = changes[0].then(|| at(one, other)).flatten();
@@ -581,6 +604,17 @@ mod tests {
         assert_eq!(makes.meets(&place("/d/one", &[]), [false, true]), Some(&b"/d/one"[..]), "that one looks for it");
         assert_eq!(makes.meets(&place("/d", &[]), [false, true]), Some(&b"/d/one"[..]), "that one lists the directory");
         assert_eq!(makes.meets(&place("/d", &[]), [true, true]), Some(&b"/d"[..]), "that one takes the directory away");
+        for (name, is_one) in [
+            ("/d/ONE", true),
+            ("/d/\u{f6}ne", true),
+            ("/d/on~1", true),
+            ("/d/one.", true),
+            ("/d/ONE/x", true),
+            ("/e/ONE", false),
+        ] {
+            let is_met = makes.meets(&place(name, &[]), [false, true]).is_some();
+            assert_eq!(is_met, is_one, "{name} where a file system can take two names for one");
+        }
         let mut lists = Places::default();
         lists.add(&place("/d", &[])[0], false);
         assert_eq!(lists.meets(&place("/d/one", &[]), [true, false]), None, "what the list lacks is the unit's own");

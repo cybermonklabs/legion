@@ -764,7 +764,19 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
         }
     };
     let first = |at: &dyn Fn(&str) -> String| match shape {
-        "link" | "behind" => *saw.borrow_mut() = read(&at("l/f")),
+        "link" | "behind" | "second" => *saw.borrow_mut() = read(&at("l/f")),
+        "lists" => {
+            let mut names: Vec<String> = std::fs::read_dir(at("one"))
+                .unwrap()
+                .map(|name| name.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            *saw.borrow_mut() = names.join(" ");
+        }
+        "counts" => {
+            use std::os::unix::fs::MetadataExt as _;
+            *saw.borrow_mut() = std::fs::metadata(at("one")).unwrap().nlink().to_string();
+        }
         "links" => *saw.borrow_mut() = read(&at("ll/f")),
         "directory" => *saw.borrow_mut() = read(&at("one/f")),
         "goes" => *saw.borrow_mut() = read("f"),
@@ -786,7 +798,9 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
             std::fs::rename(at("one"), at("old")).and_then(|()| std::fs::rename(at("two"), at("one")))
         }
         "goes" => std::env::set_current_dir(at("two")),
-        "open" => std::fs::rename(at("two/f"), at("one/f")),
+        "open" | "second" => std::fs::rename(at("two/f"), at("one/f")),
+        "lists" => std::fs::write(at("one/g"), "g"),
+        "counts" => std::fs::create_dir(at("one/g")),
         "moves" => std::fs::remove_file(at("a")).or(Ok(())),
         _ => std::fs::rename(at("new"), at("l")),
     };
