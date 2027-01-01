@@ -19,14 +19,15 @@ import (
 
 // StagingCheck is one check run at a staging commit, the newest of its name from its App: its
 // id, its name, the App that posted it, GitHub's status of it (queued, in_progress, completed, …),
-// its conclusion ("" before it completes) and when it completed (zero before, or where GitHub did
-// not say).
+// its conclusion ("" before it completes), when it started and when it completed (zero before, or
+// where GitHub did not say), and the check suite that holds it (zero where GitHub did not say).
 type StagingCheck struct {
-	ID                 int64
-	Name               string
-	App                int64
-	Status, Conclusion string
-	CompletedAt        time.Time
+	ID                     int64
+	Name                   string
+	App                    int64
+	Status, Conclusion     string
+	StartedAt, CompletedAt time.Time
+	Suite                  int64
 }
 
 // githubActionsApp is GitHub Actions' App: a check run of it can be a job of the push's run.

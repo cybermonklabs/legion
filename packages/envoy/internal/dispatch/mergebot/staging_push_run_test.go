@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -21,7 +22,8 @@ type stagingPushRuns struct {
 	calls      []stagingPush
 	conclusion string
 	completed  bool
-	ended      map[int64]string // a run's own conclusion, which ends it whatever completed says
+	ended      map[int64]string    // a run's own conclusion, which ends it whatever completed says
+	endedAt    map[int64]time.Time // when GitHub says a run that ended ended, zero where unset
 	foreign    bool
 }
 

@@ -532,3 +532,34 @@ func TestActionsRunsOfChecksKeepsTheRunAndAttemptOfEachCheck(t *testing.T) {
 		t.Fatalf("runs of no check = %+v, %v; want none and no read", runs, err)
 	}
 }
+
+// An asked check run of an earlier attempt of a run carries that attempt's own end, which GitHub
+// gives at the attempt, not the newest attempt's: an earlier attempt that ended cancelled is kept as
+// cancelled, though the run's newest attempt ended failure.
+func TestActionsRunsOfChecksReadsTheEndOfAnEarlierAttempt(t *testing.T) {
+	job := func(id, checkRun int64) string {
+		return fmt.Sprintf(`{"id":%d,"name":"leg","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/%d"}`, id, head, checkRun)
+	}
+	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch path := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/actions/runs"); {
+		case path == "" && r.URL.Query().Get("head_sha") == head:
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":100,"run_attempt":2,"head_sha":%q,"event":"push","status":"completed","conclusion":"failure"}]}`, head)
+		case path == "/100/attempts/1/jobs":
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[%s]}`, job(1001, 5001))
+		case path == "/100/attempts/2/jobs":
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[%s]}`, job(1002, 5002))
+		case path == "/100/attempts/1":
+			_, _ = fmt.Fprintf(w, `{"id":100,"run_attempt":1,"head_sha":%q,"event":"push","status":"completed","conclusion":"cancelled"}`, head)
+		default:
+			t.Errorf("unexpected %s", r.URL)
+			http.NotFound(w, r)
+		}
+	})
+	runs, err := reads.ActionsRunsOfChecks(t.Context(), repo, head, []int64{5001})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []mergebot.GroupRun{{ID: 100, Attempt: 1, HeadSHA: head, Completed: true, Conclusion: "cancelled"}}; !slices.Equal(runs, want) {
+		t.Fatalf("runs = %+v, want %+v: the earlier attempt with its own end", runs, want)
+	}
+}

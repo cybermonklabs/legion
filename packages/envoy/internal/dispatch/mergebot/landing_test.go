@@ -275,6 +275,11 @@ func (g *landingGitHub) ChecksAt(ctx context.Context, repo string, sha string, n
 	case !set:
 		return g.stagingReads.ChecksAt(ctx, repo, sha, names)
 	}
+	for i := range runs {
+		if runs[i].App == actionsApp && runs[i].Suite == 0 {
+			runs[i].Suite = g.suiteOf(ctx, sha, runs[i].ID)
+		}
+	}
 	return slices.DeleteFunc(runs, func(run mergebot.StagingCheck) bool { return !slices.Contains(names, run.Name) }), statuses, nil
 }
 
