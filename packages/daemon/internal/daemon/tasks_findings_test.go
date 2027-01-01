@@ -35,6 +35,11 @@ func TestNativeMergerForwardsFindingsToTheReplacementArchitect(t *testing.T) {
 	proveNativeFinding(t, "offline-architect")
 }
 
+func TestNativeRetroForwardsFindingsFromAClosedChild(t *testing.T) {
+	t.Parallel()
+	proveNativeFinding(t, "closed-child-retro")
+}
+
 func TestNativeRetroForwardsFindingsFromAClosedRoot(t *testing.T) {
 	t.Parallel()
 	proveNativeFinding(t, "closed-root-retro")
@@ -66,7 +71,22 @@ func proveNativeFinding(t *testing.T, name string) {
 	}
 	rootTopic := notify.RoleTopicPrefix + string(architect.token)
 	inbox, relay := findingInbox(t, listener, bus, architect)
-	late := name == "closed-root-retro"
+	var childInbox <-chan idleRigEnvelope
+	if name == "closed-child-retro" {
+		var child struct {
+			createdIssue
+			PrimaryArtifactID string `json:"primary_artifact_id"`
+		}
+		r.person(http.MethodPost, "/api/v1/issues", map[string]string{
+			"project": r.cfg.Project, "parent": root, "title": "Deliver the child change", "spec": "Deliver the child change.",
+		}, http.StatusCreated, &child)
+		r.specs[child.Key] = child.PrimaryArtifactID
+		r.issues = append(r.issues, walkIssue{key: child.Key, title: "Deliver the child change"})
+		r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+		r.on(child.Key)
+		childInbox, _ = findingInbox(t, listener, bus, r.worker(claim.RoleArchitect))
+	}
+	late := name == "closed-root-retro" || name == "closed-child-retro"
 	issue := r.key
 	branch := claim.IssueBranch(issue)
 	base := r.repo.Head(t, "main")
@@ -104,9 +124,10 @@ Review the change.
 	t.Logf("merger started issue %s attempt %s launch %d, head %s", issue, merger.start.Run, merger.start.Launch, head)
 
 	worker := merger
+	var retroBase string
 	if late {
 		worker = generated(claim.RoleRetro)
-		finishFindingMerge(r, client, listener, merger, branch, head, number)
+		retroBase, _ = finishFindingMerge(r, client, listener, merger, branch, head, number)
 		var closed dispatch.CloseState
 		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to verify close while the retro is still working", func() bool {
 			var err error
@@ -209,6 +230,10 @@ Review the change.
 		wrong := receiveFinding(t, wrongInbox, answer.EventID, finding)
 		t.Logf("control: reviewer %s received event %s on %s", review.saved.Session, wrong.EventID, topic)
 	}
+	if !wrongTopic && childInbox != nil && topic != rootTopic {
+		wrong := receiveFinding(t, childInbox, answer.EventID, finding)
+		t.Logf("the retro brief sent event %s to the child architect on %s", wrong.EventID, topic)
+	}
 	received := receiveFinding(t, inbox, answer.EventID, finding, refusal)
 	if topic != rootTopic {
 		t.Fatalf("the worker published to %q, want the tree root's role %q", topic, rootTopic)
@@ -228,6 +253,16 @@ Review the change.
 		worker.submit(t, client, report.Facts{Summary: "Forwarded the finding to the root architect.",
 			Rating: new(4), RatingReason: new("The plan gave the work an independent review.")})
 		worker.worker.endTurn()
+		if issue != root {
+			next := fmt.Sprintf(":::plan_task{#repair role=\"implementer\" merges=\"false\" workspace=\"worktree\"}\nFix this finding: %s\n:::\n",
+				received.text())
+			rootPlan := r.document("plan.md", next)
+			if status, body := r.registerPlan(rootPlan, 1); status != http.StatusOK {
+				t.Fatalf("root architect could not select the finding's task: %d %s", status, body)
+			}
+			approveTypedPlan(r)
+			startFindingRepair(r, client, received, retroBase)
+		}
 		return
 	}
 
@@ -269,16 +304,23 @@ Review the change.
 	if finalizationSeq <= 0 || grantSeq < finalizationSeq {
 		t.Fatalf("repair was granted before protected finalization: grant sequence %d, finalization sequence %d", grantSeq, finalizationSeq)
 	}
-	repair := takeAttestationTask(r, client, "repair", claim.RoleImplementer, nextHead, 0)
+	repair := startFindingRepair(r, client, received, nextHead)
 	if repair.start.Run != granted {
 		t.Fatalf("started repair attempt %s, want the checked grant %s", repair.start.Run, granted)
 	}
+	requireAttestationResult(t, readTypedPlan(t, client, issue), "work", workReceipt)
+}
+
+func startFindingRepair(r *tasksRig, client *dispatch.HTTPClient, received idleRigEnvelope, head string) attestationTask {
+	t := r.t
+	t.Helper()
+	repair := takeAttestationTask(r, client, "repair", claim.RoleImplementer, head, 0)
 	if !strings.Contains(repair.message, received.text()) {
 		t.Fatalf("new task did not carry the received evidence: %q", repair.message)
 	}
 	t.Logf("new task repair started on %s in session %s attempt %s launch %d at %s",
-		root, repair.saved.Session, repair.start.Run, repair.start.Launch, nextHead)
-	requireAttestationResult(t, readTypedPlan(t, client, issue), "work", workReceipt)
+		r.key, repair.saved.Session, repair.start.Run, repair.start.Launch, head)
+	return repair
 }
 
 func finishFindingMerge(r *tasksRig, client *dispatch.HTTPClient, listener *idleRigListener, merger attestationTask, branch, head string, number int) (string, int64) {
