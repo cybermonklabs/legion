@@ -160,7 +160,7 @@ export function ShortRowFrame({
         >
           {children("check")}
           {children("kind")}
-          <div className="flex min-w-0 grow items-center gap-2 row-tight:order-last row-tight:basis-full row-tight:pl-6">
+          <div className="contents row-tight:order-last row-tight:flex row-tight:min-w-0 row-tight:basis-full row-tight:items-center row-tight:gap-2 row-tight:pl-6">
             {children("title")}
           </div>
           {age === "compact" ? (
@@ -191,7 +191,7 @@ export function ShortRowFrame({
               {children("owner")}
               {actions == null ? null : (
                 <div
-                  className="ml-auto flex shrink-0 items-center gap-2 row-tight:basis-full row-tight:flex-wrap row-tight:justify-end"
+                  className="ml-auto flex shrink-0 items-center gap-2 row-tight:basis-full row-tight:flex-wrap row-tight:justify-end row-tight:empty:hidden"
                   data-inbox-row-actions=""
                 >
                   {actions}

@@ -9,6 +9,8 @@ import {
   dismissInbox,
   getIssue,
   patchIssue,
+  requestApproval,
+  reviewArtifact,
 } from "./api";
 import { setDefaultFont } from "./default-font";
 import { inboxList } from "./inbox-pane";
@@ -90,8 +92,7 @@ async function expectStatus(
   await expect(mark).toHaveText(`Status: ${words}`);
 }
 
-async function expectRoom(page: Page, id: string, what: string, titleRems: number): Promise<void> {
-  const item = row(page, id);
+async function expectRoom(item: Locator, what: string, titleRems: number): Promise<void> {
   await expect(item.locator("[data-inbox-row-status]"), what).toBeVisible();
   const read = await item.evaluate((element, least) => {
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
@@ -108,7 +109,7 @@ async function expectRoom(page: Page, id: string, what: string, titleRems: numbe
     const nameOf = (node: HTMLElement): string =>
       node.getAttribute("aria-label") ?? node.textContent ?? node.tagName;
     const cut = [
-      ["the title", part("[data-inbox-row-head] .truncate")],
+      ["the row's first words", part("[data-inbox-row-head] .truncate")],
       ["the issue's title", part("[data-inbox-row-context] a > .truncate")],
     ] as const;
     return {
@@ -132,6 +133,10 @@ async function expectRoom(page: Page, id: string, what: string, titleRems: numbe
     };
   }, titleRems);
   expect.soft(read, what).toEqual({ cut: [], outside: [], overKey: [] });
+  const [select] = await readPresses(item.locator("label:has([data-inbox-mark])"));
+  expect(select, `${what}: its Select`).toBeDefined();
+  const covered = select?.faults.filter((fault) => fault.startsWith("covers "));
+  expect.soft(covered, `${what}: the words under the press of Select`).toEqual([]);
 }
 
 for (const width of [1440, 390]) {
@@ -279,7 +284,7 @@ test("on a phone the copy button's 44 px press lies over neither the issue's cut
 });
 
 // SLOW(>=2s): seed the Inbox and load it once on a touch screen with large text.
-test("on a phone with 32 px text nothing lies over a row's issue key or runs out of the row, and both titles can be read", async ({
+test("on a phone with 32 px text nothing lies over a row's issue key or runs out of the row, Select takes no press on its words, and its first words and its issue's title can be read", async ({
   browser,
 }) => {
   const seeded = await seed();
@@ -296,10 +301,37 @@ test("on a phone with 32 px text nothing lies over a row's issue key or runs out
       [280, 3],
     ] as const) {
       await page.setViewportSize({ height: 844, width });
-      await expectRoom(page, seeded.ask, `the question at ${width} px`, titleRems);
-      await expectRoom(page, seeded.thread, `the thread at ${width} px`, titleRems);
+      await expectRoom(row(page, seeded.ask), `the question at ${width} px`, titleRems);
+      await expectRoom(row(page, seeded.thread), `the thread at ${width} px`, titleRems);
     }
   } finally {
     await context.close();
   }
+});
+
+// SLOW(>=2s): an approval asked for and sent back, then one load of Done with large text.
+test("in Done with 32 px text a request answered by Changes requested keeps its issue key in the row, and its words and its issue's title can be read", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    priority: 1,
+    project: "CORE",
+    spec: "# Replay\n\nReplay the mirror checkpoint.\n",
+    title: "Replay the corrected mirror checkpoint before the maintenance window",
+  });
+  const spec = issue.primary_artifact_id ?? "";
+  await requestApproval(spec, {}, asSession());
+  await reviewArtifact(
+    spec,
+    { reason: "Name the rollback path.", state: "changes_requested" },
+    { login: "alice" }
+  );
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.goto("/?show=done");
+  await setDefaultFont(page, 32);
+  const item = inboxList(page).locator("[data-inbox-row]").filter({ hasText: issue.key });
+  await expect(item.locator("[data-done-handled]")).toHaveText("Changes requested");
+  await expectRoom(item, "the request in Done", 3);
 });
