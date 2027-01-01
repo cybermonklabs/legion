@@ -122,8 +122,10 @@ func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 		return uuid.Nil, err
 	}
 	fixture = *snapshot.Head.Spec.Workspace
-	incarnation, err := log.RegisterExecutor(ctx, sessionlog.Executor{
-		ID: fixture.ExecutorID, URL: "http://127.0.0.1:1", Token: uuid.NewString(),
+	incarnation, err := log.RegisterExecutor(ctx, sessionlog.Registration{
+		Executor: sessionlog.Executor{ID: fixture.ExecutorID, URL: "http://127.0.0.1:1", Token: uuid.NewString(), Incarnation: uuid.New()},
+		HostRef:  "fixture:" + fixture.ExecutorID,
+		Evidence: "fence_only",
 	})
 	if err != nil {
 		return uuid.Nil, err
@@ -163,7 +165,7 @@ func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 		w.sink = copied
 	}
 	w.start = event.ToolStarted{
-		ExecutorID: fixture.ExecutorID, WorkspaceDir: fixture.Dir, ExecutorIncarnation: incarnation.String(),
+		ExecutorID: fixture.ExecutorID, WorkspaceDir: fixture.Dir, ExecutorIncarnation: incarnation.String(), Generation: 1,
 	}
 	w.fillPools()
 	if o.compressiblePrefix {

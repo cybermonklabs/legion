@@ -768,7 +768,10 @@ func startCallAcrossRenewals(t *testing.T, r *rig, hideRegistration bool, endpoi
 
 func registerForRenewalTest(t *testing.T, r *rig, reg sessionlog.Executor) {
 	t.Helper()
-	if _, err := r.log.RegisterExecutor(testwait.Context(t), sessionlog.Registration{Executor: reg}); err != nil {
+	reg.Incarnation = uuid.New()
+	if _, err := r.log.RegisterExecutor(testwait.Context(t), sessionlog.Registration{
+		Executor: reg, HostRef: r.hostRef, Evidence: r.evidence, RecordDirID: r.recordDirID,
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
