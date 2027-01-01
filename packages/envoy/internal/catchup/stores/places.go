@@ -25,11 +25,10 @@ const (
 	Tool
 	Backlog
 	Readiness
-	PrivateRead
 	kindCount
 )
 
-var readLimits = [...]int{300, 290, 120, 30, 80, 50, 40, 20, 20, 20, 20, 10}
+var readLimits = [...]int{300, 300, 120, 30, 80, 50, 40, 20, 20, 20, 20}
 
 const writePlaces = 512
 

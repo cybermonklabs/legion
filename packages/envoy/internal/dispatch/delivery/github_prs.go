@@ -83,6 +83,30 @@ type pullRequestPayload struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"base"`
+
+	headRepositoryDeleted bool
+}
+
+func (p *pullRequestPayload) UnmarshalJSON(data []byte) error {
+	type pullResponse pullRequestPayload
+	var response pullResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return err
+	}
+	*p = pullRequestPayload(response)
+	if p.Head.Repo != nil {
+		return nil
+	}
+	var source struct {
+		Head struct {
+			Repo json.RawMessage `json:"repo"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(data, &source); err != nil {
+		return err
+	}
+	p.headRepositoryDeleted = string(source.Head.Repo) == "null"
+	return nil
 }
 
 type commitPayload struct {

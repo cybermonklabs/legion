@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -231,7 +230,7 @@ func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filte
 	tb.Helper()
 	viewer := searchkit.SearchParamForTest(searchkit.SearchBM25ParamsViewerOfForTest(searchkit.SearchBM25ReadParamsForTest(searchkit.SearchSinceForTest)))
 	filter := searchkit.SearchBM25OwnerFilterForTest(searchkit.SearchOneProjectForTest, viewer)
-	if strings.HasSuffix(read, core.SearchKeywordListReadOrderForTest) {
+	if strings.HasSuffix(read, searchkit.SearchKeywordListReadOrderForTest) {
 		return keywordListReadReplacingOwnerFilters(tb, read, viewer, replace)
 	}
 	if !strings.Contains(read, filter) {

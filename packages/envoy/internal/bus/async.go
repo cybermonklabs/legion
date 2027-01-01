@@ -654,6 +654,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		return nil, unsentBy(err)
 	}
 	sent := openArmedOn(w.conn, subjectIs(subject))
+	sentAt := time.Now()
 	err = w.conn.PublishMsg(msg)
 	written()
 	if err != nil {
@@ -661,10 +662,15 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		endReplies(inboxSub, false)
 		return w.publishFailed(err, msg)
 	}
-	return func() error {
+	return func() (answer error) {
 		replied := false
 		defer func() { endReplies(inboxSub, replied && w.current()) }()
 		defer sent.close()
+		defer func() {
+			if answer == nil {
+				w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: subject, Request: true, RoundTrip: time.Since(sentAt)})
+			}
+		}()
 		ackWait, cancel := w.client.requestAcknowledgementWait(timeout, deadline)
 		defer cancel()
 		flushed := make(chan error, 1)
@@ -836,14 +842,14 @@ func (w *window) acknowledged(future nats.PubAckFuture, msg *nats.Msg, sentAt ti
 	ok, failed := future.Ok(), future.Err()
 	select {
 	case ack := <-ok:
-		return w.acked(ack, sentAt), nil
+		return w.acked(ack, msg.Subject, sentAt), nil
 	case err := <-failed:
 		return w.ackFailed(err, msg, sentAt, sent)
 	case <-sent.heardRefusal():
 	}
 	select {
 	case ack := <-ok:
-		return w.acked(ack, sentAt), nil
+		return w.acked(ack, msg.Subject, sentAt), nil
 	case err := <-failed:
 		return w.ackFailed(err, msg, sentAt, sent)
 	default:
@@ -854,8 +860,8 @@ func (w *window) acknowledged(future nats.PubAckFuture, msg *nats.Msg, sentAt ti
 	return w.definiteAck(msg, sent.uncertain(), sentAt)
 }
 
-func (w *window) acked(ack *nats.PubAck, sentAt time.Time) StoredAck {
-	w.client.observeAcknowledgedSend(time.Since(sentAt))
+func (w *window) acked(ack *nats.PubAck, subject string, sentAt time.Time) StoredAck {
+	w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: subject, RoundTrip: time.Since(sentAt)})
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate}
 }
 
@@ -889,7 +895,7 @@ func (w *window) definiteAck(msg *nats.Msg, heard error, sentAt time.Time) (Stor
 	case ack.Error != nil:
 		return StoredAck{}, streamFull(ack.Error)
 	}
-	return w.acked(&ack.PubAck, sentAt), nil
+	return w.acked(&ack.PubAck, msg.Subject, sentAt), nil
 }
 
 func (w *window) publishFailed(err error, msg *nats.Msg) (func() error, error) {
