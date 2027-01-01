@@ -1508,6 +1508,16 @@ class ReplayClosureTest(unittest.TestCase):
             self.assertNotIn(rollback.package_directory(path, *listing, directories), directories)
             self.assertNotIn(path, files)
 
+    def test_a_file_renamed_out_of_the_closure_selects_the_template_replay(self):
+        # git's rename detection would name only the new path, which no closure holds.
+        body = "".join(f"func claimAgent{n}() int {{ return {n} }}\n\n" for n in range(12))
+        held = self.tree_edit({STORE + "claim_agent.go": "package store\n\n" + body})
+        reasons = self.assertSelects(held, {"packages/daemon/internal/unrelated/claim_agent.go": "package unrelated\n\n" + body},
+                                     removed=[STORE + "claim_agent.go"])
+        self.assertIn(f"changes: {STORE}claim_agent.go", reasons[-1])
+        # Control: git sees the change as a rename.
+        self.assertEqual("R", self.repo.git("diff", "--name-status", "-M", held, "HEAD")[0])
+
     def test_a_closure_go_cannot_list_runs_the_template_replay(self):
         later = {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"}
         # Control: with a closure go can list, the same change selects nothing.
