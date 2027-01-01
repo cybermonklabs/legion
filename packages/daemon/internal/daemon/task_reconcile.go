@@ -338,7 +338,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			if err != nil {
 				return err
 			}
-			if local != nil && !snapshotRecoversTaskLifecycle(snapshot, *local) {
+			if local == nil || !snapshotRecoversTaskLifecycle(snapshot, *local) {
 				lifecycle = nil
 			}
 		}
@@ -364,7 +364,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 				q.oweWaitingNotices(hint, scan.waiting)
 			}
 		}()
-		if snapshot.Open || snapshot.Parent != nil {
+		if snapshot.Open || snapshot.Parent != nil || verifiedClose {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan, fromScanEnd); err != nil {
 				return err
 			}
@@ -1941,13 +1941,15 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			}
 		}
 		if snapshot.Parent == nil && snapshot.Open && through == snapshot.Revision && snapshot.Status == "todo" && snapshot.Labeled &&
-			fact.Close != nil && fact.Todo != nil {
+			claim.IsTreeRoot(local.Key, local.Tree) && fact.Close != nil && fact.Todo != nil {
 			_, resumed, err := q.recoverSnapshotRootReopen(ctx, snapshot, *local)
 			if resumed || err != nil && !errors.Is(err, errTaskRootAdmissionMoved) {
 				return err
 			}
 		}
-		return q.recoverSnapshotLifecycle(ctx, snapshot, through, applied, local, scan)
+		if snapshotRecoversTaskLifecycle(snapshot, *local) {
+			return q.recoverSnapshotLifecycle(ctx, snapshot, through, applied, local, scan)
+		}
 	}
 	if snapshotRecoversTaskLifecycle(snapshot, *local) && local.ClosedOnChecksAt == nil {
 		return q.recoverSnapshotLifecycle(ctx, snapshot, through, applied, local, scan)
@@ -2079,6 +2081,9 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		fact.TaskRootHistory = history
 	}
 	reopen := (change.Resumed || change.OwnTodo) && snapshot.Open && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage"
+	if reopen && shown.Parent == nil && shown.Lifecycle != nil && shown.Lifecycle.CloseSeq > hint.Revision {
+		return false, nil
+	}
 	if reopen && !change.Resumed {
 		// The daemon's own todo that a person asked for (an own-write asker that names the person, as
 		// for the person's approval of the root's primary spec) clears the stop in the custody write as
@@ -2101,7 +2106,7 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		}
 	}
 	if reopen {
-		history, resumed, err := q.recoverTaskRootReopen(ctx, snapshot)
+		history, resumed, err := q.recoverTaskRootReopen(ctx, shown)
 		if errors.Is(err, errTaskRootAdmissionMoved) {
 			return false, nil
 		}
@@ -2197,7 +2202,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		}
 	}
 	sessionTodo := (snapshot.Parent != nil || fact.Parent != "") && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
-	if sessionTodo && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
+	if sessionTodo && !options.fromSnapshot && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
 		// No task binds the child, so only the todo's own event names its parent. A later change of its
 		// parent, its status or its legion label, or its close, supersedes the todo; that event applies.
 		var superseded bool

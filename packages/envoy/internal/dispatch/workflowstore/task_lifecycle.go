@@ -36,7 +36,7 @@ type taskLifecyclePayload struct {
 }
 
 // ReadTaskLifecycle reads the stop boundary, current hold, and readmission evidence at the snapshot revision.
-func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, seen func(string) bool) (*report.TaskLifecycle, error) {
+func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, bound bool, seen func(string) bool) (*report.TaskLifecycle, error) {
 	rows, err := q.Query(ctx, `with lifecycle_input(issue, cancelled_after) as not materialized (values ($1::text, 0)),
 		lifecycle as (`+TaskLaunchLifecycleSQL+`), candidates as (
 			select id, seq, stops_work from lifecycle
@@ -78,7 +78,7 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, seen 
 		event.Actor = report.TaskLifecycleActor{Kind: actor.Kind, ID: actor.ID}
 		event.Status, event.Parent, event.WriterRole = payload.Status, payload.Parent, payload.WriterRole
 		event.Labeled = slices.ContainsFunc(payload.Labels, func(label string) bool { return strings.EqualFold(label, "legion") })
-		state = foldTaskLifecycle(state, issue, kind, &event, payload, stops)
+		state = foldTaskLifecycle(state, issue, kind, &event, payload, stops, bound && payload.Parent != "")
 		if kind == "issue.updated" && slices.Contains(payload.Changed, "parent") {
 			parentChangeSeq = event.Seq
 		}
@@ -106,7 +106,7 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, seen 
 			}
 		}
 	}
-	state.Readmission, err = readTaskReadmission(ctx, q, issue, max(ownStopSeq, state.CloseSeq))
+	state.Readmission, err = readTaskReadmission(ctx, q, issue, max(ownStopSeq, state.CloseSeq), bound, parentChangeSeq)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +115,7 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, seen 
 	return &state, nil
 }
 
-func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *report.TaskLifecycleEvent, payload taskLifecyclePayload, stops bool) report.TaskLifecycle {
+func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *report.TaskLifecycleEvent, payload taskLifecyclePayload, stops, child bool) report.TaskLifecycle {
 	moved := slices.Contains(payload.Changed, "status")
 	person := event.Actor.Kind == "user" && event.Actor.ID != ""
 	controller := event.WriterRole == "controller"
@@ -166,7 +166,6 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 		return state
 	}
 	proof, _ := strconv.ParseInt(string(payload.TodoAfterStop), 10, 64)
-	child := payload.Parent != ""
 	if !child && moved && !controller && event.Actor.Kind == "session" {
 		project, ok := contracts.IssueProject(issue)
 		if ok && event.Actor.ID == contracts.LegionDaemonSessionPrefix+project {
@@ -189,10 +188,10 @@ func sessionOwnsLifecycleStop(event *report.TaskLifecycleEvent, issue string) bo
 	return event.By == issue && event.Actor.Kind == "session" && event.Actor.ID != "" && event.WriterRole != "controller"
 }
 
-func readTaskReadmission(ctx context.Context, q store.Queryer, issue string, after int64) (*report.TaskReadmission, error) {
+func readTaskReadmission(ctx context.Context, q store.Queryer, issue string, after int64, bound bool, parentChange int64) (*report.TaskReadmission, error) {
 	var fact report.TaskReadmission
 	daemon := contracts.LegionDaemonSessionPrefix + strings.SplitN(issue, "-", 2)[0]
-	err := q.QueryRow(ctx, taskReadmissionSQL, issue, daemon, after).Scan(&fact)
+	err := q.QueryRow(ctx, taskReadmissionSQL, issue, daemon, after, bound, parentChange).Scan(&fact)
 	return &fact, err
 }
 
@@ -200,6 +199,7 @@ const taskReadmissionSQL = `
 	with edits as materialized (
 		select id, seq, type,
 			payload->>'status' as status, nullif(payload->>'parent', '') as parent,
+			payload->>'parent' is null or payload->>'parent' = '' or not $4::boolean and seq > $5::bigint as root,
 			type = 'issue.updated' as moved,
 			coalesce(payload->'changed' @> '"closed_at"'::jsonb, false) as cleared,
 			coalesce(actor->>'kind' = 'user' and actor->>'id' <> '', false) as person,
@@ -211,23 +211,23 @@ const taskReadmissionSQL = `
 		from events where issue_key = $1 and (type in ('issue.created', 'issue.closed', 'issue.reopened')
 			or type = 'issue.updated' and payload->'changed' @> '"status"'::jsonb)
 	), verified as materialized (
-		select id, seq, parent from edits where type = 'issue.closed' and status = 'done'
+		select id, seq, parent, root from edits where type = 'issue.closed' and status = 'done'
 			and disposition = 'verified' and closed_at <> ''
 			and request_id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-			and (parent is null or daemon or person)
+			and (root or daemon or person)
 	), closed as (
 		select * from verified order by seq desc limit 1
 	), clear as (
-		select e.* from edits e, closed c where e.seq > c.seq and e.moved order by e.seq limit 1
+		select e.*, c.root as closed_as_root from edits e, closed c where e.seq > c.seq and e.moved order by e.seq limit 1
 	), clear_authorized as (
 		select id, seq from clear where cleared and (person or controller)
-			and (status = 'todo' or parent is null and status in ('backlog', 'icebox', 'triage'))
+			and (status = 'todo' or closed_as_root and status in ('backlog', 'icebox', 'triage'))
 	), todo as (
 		select e.id, e.seq from edits e, closed c, clear_authorized a
 		where e.seq >= a.seq and e.seq > $3::bigint and e.moved and e.status = 'todo'
 			and e.parent is not distinct from c.parent
-			and (e.person or e.controller and not e.daemon and (c.parent is not null or e.seq = a.seq))
-			and (c.parent is not null or exists (
+			and (e.person or e.controller and not e.daemon and (not c.root or e.seq = a.seq))
+			and (not c.root or exists (
 				select from jsonb_array_elements_text(case when jsonb_typeof(e.labels) = 'array'
 					then e.labels else '[]'::jsonb end) label where lower(label) = 'legion'))
 		order by e.seq desc limit 1
@@ -237,8 +237,8 @@ const taskReadmissionSQL = `
 			select id, seq, type, payload from events
 			where issue_key = $1 and seq > c.seq and (
 				type in ('result.recorded', 'result.retracted')
-					and (c.parent is null or payload->>'check_issue' = $1 and payload->>'issue' = $1)
-				or type = 'issue.stopped' and c.parent is not null and seq > t.seq)
+					and (c.root or payload->>'check_issue' = $1 and payload->>'issue' = $1)
+				or type = 'issue.stopped' and not c.root and seq > t.seq)
 			order by seq
 			offset 0
 		) e
@@ -254,9 +254,9 @@ const taskReadmissionSQL = `
 	)
 	select jsonb_build_object(
 		'close', (select jsonb_build_object('event_id', id, 'sequence', seq) from closed),
-		'close_was_root', coalesce((select parent is null from closed), false),
+		'close_was_root', coalesce((select root from closed), false),
 		'previous_verified_root_close_seq', coalesce((select max(v.seq) from verified v, closed c
-			where v.parent is null and v.seq < c.seq), 0),
+			where v.root and v.seq < c.seq), 0),
 		'root_start_fence_seq', coalesce((select max(seq) from edits where type = 'issue.closed'
 			or moved and not (daemon and status = 'in_progress')), 0),
 		'invalid_root_move_seq', coalesce((select max(seq) from edits where moved
