@@ -1,12 +1,11 @@
 kind: Fixed
 body: |-
-  The listener beside Dispatch can read the sessions' last-seen records where it signs in under a
-  `dispatch-listener` entry. The grant of that entry (`natsgrant.DispatchListener`) now holds the
-  info of the bucket `envoy_last_seen`, the read of each record and the update that raises the
-  bucket's copies. It still holds no create of the bucket and no write of a record. Before, the hub
-  refused the listener's open of the bucket at each try, both of them logged it at ERROR, and after a
-  restart the listener no longer knew when a session that had gone silent was last seen. Deploy the
-  auth service before the listener.
+  The listener beside Dispatch can use the sessions' last-seen records where it signs in under a
+  `dispatch-listener` entry. The grant of that entry (`natsgrant.DispatchListener`) now holds every
+  listener's calls of the bucket `envoy_last_seen` but its create. Before, the hub refused the
+  listener's open of the bucket at each try, both of them logged it at ERROR, and after a restart the
+  listener no longer knew when a session whose registration had ended was last seen. Deploy the auth
+  service before the listener.
 time: 2027-01-01T19:00:00Z
 custom:
     Issue: INFRA-8535

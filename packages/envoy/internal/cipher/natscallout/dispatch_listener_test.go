@@ -74,6 +74,8 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 			"$JS.API.INFO", "$JS.API.STREAM.NAMES", "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"), true, true},
 		{"the-listeners-own-reader", reader("ENVOY_NOTIFICATIONS", "listener-example-dispatch", "INFO", "CREATE"), true, true},
 		{"the-delivery-lease", append(calls("KV_envoy_listener", "INFO", "CREATE", "UPDATE"), "$KV.envoy_listener.lease.listener-example-dispatch"), true, true},
+		{"the-last-seen-records", append(calls("KV_envoy_last_seen", "INFO", "UPDATE"),
+			"$KV.envoy_last_seen.seen.ses_a", "$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a"), true, true},
 		{"the-copied-buckets", slices.Concat(
 			calls("KV_envoy_interests", "INFO", "UPDATE", "PURGE"), keys("envoy_interests"),
 			calls("KV_envoy_roles", "INFO", "UPDATE"), keys("envoy_roles"),
@@ -84,7 +86,6 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"the-copies-of-the-buckets-it-does-not-read", slices.Concat(
 			calls("KV_envoy_ci_state", "INFO", "UPDATE"), calls("KV_envoy_merge_state", "INFO", "UPDATE"), calls("KV_envoy_dpop_proofs", "INFO", "CREATE", "UPDATE"),
 		), true, true},
-		{"the-reads-of-the-last-seen-records-and-their-copies", append(calls("KV_envoy_last_seen", "INFO", "UPDATE"), "$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a"), true, true},
 		{"the-reads-of-the-private-projects", append(calls("KV_envoy_private_projects", "INFO", "MSG.GET"),
 			"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.w1.$KV.envoy_private_projects.>", "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.w1", "$JS.FC.KV_envoy_private_projects.w1.1",
 		), true, true},
@@ -118,7 +119,7 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"the-records-of-ci-and-merges", slices.Concat(keys("envoy_ci_state"), keys("envoy_merge_state")), true, false},
 		{"the-spent-proofs", keys("envoy_dpop_proofs"), true, false},
 		{"the-refusal-history", append(calls("KV_envoy_refusals", "INFO", "CREATE", "UPDATE"), "$KV.envoy_refusals.refusal.listener-example-dispatch.digest.ses_a"), true, false},
-		{"the-last-seen-records", append(calls("KV_envoy_last_seen", "CREATE"), "$KV.envoy_last_seen.seen.ses_a"), true, false},
+		{"the-create-of-the-last-seen-records", calls("KV_envoy_last_seen", "CREATE"), true, false},
 
 		{"a-listeners-calls-to-the-role-service", []string{
 			"envoy.roles.v1.send.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.claim.listener.example-dispatch." + dispatchListenerContext,

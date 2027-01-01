@@ -13,9 +13,9 @@
  func DispatchListener(machineID string, storeWords []string) Permissions {
 -	grant := publishing(listenerGrant(machineID), dispatchLane)
 +	grant := publishing(listenerGrant(machineID), dispatchLane, githubLane, ciLane)
- 	unused := slices.Concat(Refusals(machineID), LastSeen())
- 	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket, keyRead(bus.LastSeenBucket, bus.LastSeenPrefix+"*")}
- 	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket, bus.LastSeenBucket} {
+ 	unused := append(Refusals(machineID), jsAPI+"STREAM.CREATE."+kvStream+bus.LastSeenBucket)
+ 	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
+ 	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
 @@ -777,7 +777,7 @@
  	served := dispatchEndpointsServed(machineID)
  	grant.Publish = append(grant.Publish, served.Publish...)
