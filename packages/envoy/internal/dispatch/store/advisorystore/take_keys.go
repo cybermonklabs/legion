@@ -549,7 +549,7 @@ func (a *KeyAnswer) unrun(err error) {
 	switch {
 	case a.conn == nil, a.conn.IsClosed(), a.part.calls == a.calls,
 		errors.As(err, &server) && !a.part.seen,
-		pgconn.SafeToRetry(err):
+		pgconn.SafeToRetry(err) && (!a.part.seen || !handsOn(a.conn)):
 		a.outcome = keyNotRun
 	}
 	a.part.unrun(&a.attempt, a.state(), err)
