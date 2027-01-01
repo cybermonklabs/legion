@@ -38,8 +38,12 @@ function askRow(id: string, labels?: readonly string[]): InboxListRow {
   return { ask: read, kind: "ask" };
 }
 
-function threadRow(id: string, labels?: readonly string[]): InboxListRow {
-  const thread: MyReplyThreadRow = replyRow(id);
+function threadRow(
+  id: string,
+  labels?: readonly string[],
+  overrides: Partial<MyReplyThreadRow> = {}
+): InboxListRow {
+  const thread: MyReplyThreadRow = replyRow(id, overrides);
   const entry = {
     at: "2026-10-11T00:00:00Z",
     kind: "thread",
@@ -144,12 +148,22 @@ test("only Project, Labels and Assignee draw a search line, and Answered by stan
   expect(done).not.toContain("label");
 });
 
+const CHECK_IN = threadRow("k1", ["Ops", "frontend"], {
+  check_in: {
+    id: "check-in-1",
+    mark: { kind: "", since: null },
+    next_due_at: null,
+    state: "paused",
+  },
+});
+
 const LABELED = [
   askRow("1", ["Frontend", "ops"]),
   askRow("2", ["frontend", "Backend"]),
   threadRow("t1", ["Backend"]),
   askRow("3", []),
   askRow("4", ["none"]),
+  CHECK_IN,
 ];
 
 function labelField(filters: InboxFilterInputs["filters"] = {}): PickManyField {
@@ -176,9 +190,9 @@ test("Labels lists each label of the rows once as first spelled, with no choice 
   ]);
   expect(countsOf(field)).toEqual([
     ["Backend", "2"],
-    ["Frontend", "2"],
+    ["Frontend", "3"],
     ["none", "1"],
-    ["ops", "1"],
+    ["ops", "2"],
   ]);
 });
 
@@ -188,16 +202,17 @@ test("a picked label counts and keeps the rows carrying every picked label, what
   expect(field.selected).toEqual(["Frontend"]);
   expect(countsOf(field)).toEqual([
     ["Backend", "1"],
-    ["Frontend", "2"],
+    ["Frontend", "3"],
     ["none", "0"],
-    ["ops", "1"],
+    ["ops", "2"],
   ]);
   const kept = (chosen: readonly string[]) =>
     LABELED.filter((row) => inFieldFilter(row, "label", chosen, VIEWER)).map(rowId);
   expect(kept(["frontend", "BACKEND"])).toEqual(["2"]);
   expect(kept(["Backend"])).toEqual(["2", "reply:t1"]);
+  expect(kept(["OPS", "Frontend"])).toEqual(["1", rowId(CHECK_IN)]);
   expect(kept(["none"])).toEqual(["4"]);
-  expect(kept([])).toEqual(["1", "2", "reply:t1", "3", "4"]);
+  expect(kept([])).toEqual(["1", "2", "reply:t1", "3", "4", rowId(CHECK_IN)]);
 });
 
 test("Labels stands only where the rows carry labels, and a label elsewhere narrows nothing", () => {
