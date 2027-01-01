@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -32,21 +34,31 @@ type SessionsClient interface {
 	EverySession(ctx context.Context) ([]presence.SessionPresence, error)
 }
 
+// roleRoutes is the whole of a Client that a Direct uses. A Direct embeds no Client, so that a question that
+// Directory gains does not compile until Direct answers it, rather than go to the listener's route unseen.
+type roleRoutes interface {
+	Send(ctx context.Context, input SendInput) (SendResult, error)
+	Role(ctx context.Context, role string) (Session, error)
+	PublishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error)
+}
+
 // Direct is the Directory that reads sessions, ends follows and sends to sessions over Envoy's public
-// interfaces: the presence records, the endpoints for Dispatch and the stream. What it does not name is its
-// Client's.
+// interfaces: the presence records, the endpoints for Dispatch and the stream. Who holds a role, and what
+// goes to one, stay its Client's.
 //
 // Its failures are the Client's for every caller. One with no answer is ErrUnreachable and
 // ErrUnavailable both, so that a delivery tries again, and an endpoint that refuses a request is
 // ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
 type Direct struct {
-	*Client
+	roleRoutes
 	sessions  SessionsClient
 	publisher PublisherClient
+	clock     clock.Clock
+	logger    *slog.Logger
 }
 
 func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient) *Direct {
-	return &Direct{Client: client, sessions: sessions, publisher: publisher}
+	return &Direct{roleRoutes: client, sessions: sessions, publisher: publisher, clock: client.clock, logger: client.logger}
 }
 
 var _ Directory = (*Direct)(nil)
