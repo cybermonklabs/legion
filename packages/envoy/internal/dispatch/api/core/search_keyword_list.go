@@ -23,8 +23,8 @@ const (
 )
 
 type SearchKeywordListDepths struct {
-	Rows, Scan, KindRows, KindScan int  `json:"-" dispatch:"private"`
-	Again                          bool `json:"-" dispatch:"private"`
+	Rows, Scan, KindRows, KindScan, Looked int  `json:"-" dispatch:"private"`
+	Again                                  bool `json:"-" dispatch:"private"`
 }
 
 func (d SearchKeywordListDepths) Deeper() SearchKeywordListDepths {

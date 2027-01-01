@@ -65,7 +65,7 @@ const (
 )
 
 func (s *Server) DocumentOwnerOf(ctx context.Context, q Queryer, id string, version ApiVersion, deleted DeletedDocument) (model.Artifact, Owner, error) {
-	artifact, err := s.LoadArtifact(ctx, q, id)
+	artifact, err := LoadArtifactRowByID(ctx, q, id)
 	if err == nil && deleted == RefusesDeleted {
 		err = ArtifactDeletedError(artifact)
 	}
