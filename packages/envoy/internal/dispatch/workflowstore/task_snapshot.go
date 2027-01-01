@@ -419,10 +419,7 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 // ProjectNativeSteps adds Step records for views of native attempts. It uses
 // each attempt's own plan and the event that accepted its exact report.
 func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, plans []MadePlan, visible func(string) bool) error {
-	expose := func(attempt *TaskAttempt) bool {
-		return attempt.Step == nil && attempt.PlanID != "" && len(attempt.Launches) != 0 &&
-			(attempt.TeamProject == "" || attempt.TeamProject == w.Project || visible(attempt.TeamProject))
-	}
+	expose := w.nativeStepExposed(visible)
 	if !slices.ContainsFunc(w.Attempts, func(attempt TaskAttempt) bool { return expose(&attempt) }) {
 		return nil
 	}
@@ -470,6 +467,13 @@ func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, 
 	}
 	w.projectNativeSteps(plans, accepted, expose)
 	return nil
+}
+
+func (w *TaskWorkflow) nativeStepExposed(visible func(string) bool) func(*TaskAttempt) bool {
+	return func(attempt *TaskAttempt) bool {
+		return attempt.Step == nil && attempt.PlanID != "" && len(attempt.Launches) != 0 &&
+			(attempt.TeamProject == "" || attempt.TeamProject == w.Project || visible(attempt.TeamProject))
+	}
 }
 
 type nativeStepOrdinal struct {

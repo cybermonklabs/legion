@@ -1,0 +1,55 @@
+package issues
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+)
+
+const issueRunsAtACutText = "At a cut the route reads the runs, the plan and the attestations as Dispatch held them then, from the values that " +
+	"each write of a run, a plan or an attestation recorded with its time: a run first written after the cut is not there, and an end, a result " +
+	"or any other value written after it is left as it was before that write. A native run is there from its start, its report from the time " +
+	"Dispatch accepted it, and a launch's end from its own time. No record gives the time of the rest of a native run, so a past answer leaves " +
+	"those members out of that run and never gives the present value for them: model where the run has one, result where the run has a " +
+	"report by then or its launch is retired now, and, for a run with more than one launch and no report by then, each member that its launch " +
+	"gives. Dispatch keeps no history of the sessions that hold an issue's roles, so a past answer has no holders and no holders_revision. " +
+	"include=conversation_sessions is 400 AS_OF_NOT_SERVED at a cut. An issue made after the cut is 404 ISSUE_NOT_FOUND. " +
+	"What the caller may see is decided by what they may see now."
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/runs", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  core.AnswersAtACut(core.ReadNoHistory, issueRunsAtACutText),
+		Description: "Every run of the steps of the issue's workflow, with the tasks of its plan, its attestations and the sessions " +
+			"that hold its roles, all read from one snapshot. The answer is whole: it has no pages and no limit, and a part that cannot be " +
+			"read fails the request, so a run that is not in runs is a run that Dispatch does not hold or that the caller may not see. " +
+			"runs holds the runs of every task and every generation, those of a task that no plan names too, in the order in which they were " +
+			"made, then by id: neither changes, so a run that starts or ends moves no other run. A run's task, generation, kind and step " +
+			"say where it belongs. Of each run, " + stepRecordText +
+			". plan_document is the plan's {artifact_id, version} in force when the run started, or null if no plan was in force or it has no " +
+			"document; without a start it is the newest plan of that generation. " + hiddenRunText +
+			"tasks holds the tasks of the issue's newest plan, in the plan's order, whether a step of them ran or not, and [] with no plan: " +
+			"document, the plan's {artifact_id, version} or null for a plan with no document; needs, the ids of the tasks that the task " +
+			"needs, less each need of an issue the caller cannot see, [] for a task with no other, and null where the plan recorded none; and " +
+			"planned, each step the plan gives the task, its place from 1, its role or role:key, and its state among the runs of the plan's " +
+			"own generation: not started, running, or the result of its newest run. " +
+			"attestations holds the attestations as GET /api/v2/issues/{key}/attestations answers them. " +
+			"holders is each session that holds a role of the issue, as the Legion daemon last published them: " + issueRoleHoldersText +
+			", two sessions of one role among them, each {role, session, claim, works_step, recorded_at}, by role then session. A reader that " +
+			"wants one session of a role takes the one with works_step, then the newest recorded_at, then the greatest session. " +
+			"holders_revision is the revision that PUT /api/v2/issues/{key}/role-holder-set takes as expected_revision. " +
+			"include=conversation_sessions adds the sessions of the runs and the handoffs whose agent conversation the reader can open, " +
+			"sorted: [] for a credential that does not act for a person. A closed issue's read too, and an issue with no plan and no run " +
+			"answers [] for each. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+		Handler:  (&Server{Server: s}).getIssueRuns,
+		Resource: "runs", Kind: core.KindReportForAPI,
+		Query:        issueRunsV2Query{},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: IssueRuns{}},
+		AbsentFields: issueRunsAbsentFields(),
+		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal},
+		RefusalForm:  core.RefusalProblem,
+	}
+})
