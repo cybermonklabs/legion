@@ -53,6 +53,7 @@ const KEPT = "77777777-7777-4777-8777-777777777777"
 const GIVEN_BACK = "88888888-8888-4888-8888-888888888888"
 const LATER_QUESTIONS = 10
 const LATER_CARDS = 20
+const TRIES_OF_A_HELD_LOCK = 20
 
 type Replies = RecordedDispatch["replies"]
 
@@ -1372,7 +1373,11 @@ test("a killed process ends though a call of its store waits for the lock of the
   const { envoy, machine, process } = await startNative()
   const { tries, free } = await process.lockRecords()
   void envoy.library.give("m-1", agentMail("card-1"))
-  await until("a call of the store to wait for the lock", () => tries.onRealClock > 0)
+  await until(
+    "a call of the store to try the held lock again and again",
+    () => tries.onRealClock > TRIES_OF_A_HELD_LOCK,
+  )
+  expect(tries.onFakeClock).toBe(0)
   const killed = process.kill()
   await turnsUntil("that call to wait on the fake clock", () => tries.onFakeClock > 0)
   await free()
