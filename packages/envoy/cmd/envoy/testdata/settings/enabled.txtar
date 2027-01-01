@@ -58,14 +58,22 @@ stdout '"url":"'$LISTENER'"'
 stdout '"bearer":"bearer"'
 [testhooks] exec $CLI_BINARY session list --json
 
-# Row 4: enabled with no envoy.url: http://127.0.0.1:9020, or ENVOY_URL, and the file's token.
+# Row 4: enabled with no envoy.url: http://127.0.0.1:9020, and the file's token is the bearer. With
+# ENVOY_URL at another origin that token stops the call before any request and names both origins
+# (the origin rule), which it does only when the file's token is the bearer.
 env ENVOY_CONFIG_FILE=$WORK/enabled-no-url.json
-exec $CLI_BINARY config view --json --fields enabled,url,bearer
+exec $CLI_BINARY config view --json --fields enabled,url,bearer,/reason/bearer/source
 stdout '"enabled":true'
 stdout '"url":"http://127.0.0.1:9020"'
 stdout '"bearer":"bearer"'
+stdout '"/reason/bearer/source":"envoy\.token"'
 env ENVOY_URL=$LISTENER
-[testhooks] exec $CLI_BINARY session list --json
+[testhooks] fake-mark listener
+[testhooks] exits 1 $CLI_BINARY session list --json
+[testhooks] stderr '"code":"SETTINGS_INVALID"'
+[testhooks] stderr 'is for http://127\.0\.0\.1:9020, but ENVOY_URL names '$LISTENER
+[testhooks] ! stderr 'file-token-default'
+[testhooks] fake-idle listener
 env ENVOY_URL=
 
 [testhooks] fake-expect listener expect.json
@@ -86,6 +94,5 @@ env ENVOY_URL=
 -- expect.json --
 [
   {"method":"GET","path":"/v1/sessions","query":{"limit":["100"],"subagents":["false"]},"authorization":false},
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["100"],"subagents":["false"]},"headers":{"Authorization":["Bearer file-token-url"]}},
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["100"],"subagents":["false"]},"headers":{"Authorization":["Bearer file-token-default"]}}
+  {"method":"GET","path":"/v1/sessions","query":{"limit":["100"],"subagents":["false"]},"headers":{"Authorization":["Bearer file-token-url"]}}
 ]
