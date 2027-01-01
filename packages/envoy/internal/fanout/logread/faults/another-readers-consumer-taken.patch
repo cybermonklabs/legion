@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -404,7 +404,7 @@
+@@ -433,7 +433,7 @@
  	if err != nil {
  		return err
  	}

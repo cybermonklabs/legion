@@ -132,6 +132,7 @@ func (p *Pass) read(ctx context.Context, routes *route.State, reader Reader, nex
 			return ErrLogChanged
 		}
 		m.LogID = p.cfg.LogID
+		p.d.Slice.Read(m)
 		for bytes += storedBytes(m); bytes >= p.cfg.BlockBytes; bytes -= p.cfg.BlockBytes {
 			if err := p.block(ctx); err != nil {
 				return err
@@ -198,7 +199,11 @@ func (p *Pass) admit(ctx context.Context, routes *route.State, next uint64) {
 
 func (p *Pass) board(ctx context.Context, routes *route.State, s *session) bool {
 	p.mu.Lock()
-	mark := s.markAt(s.mark.LogID, s.from, s.list)
+	var storedAt int64
+	if s.from == s.mark.LogSeq {
+		storedAt = s.mark.LogAt
+	}
+	mark := s.markAt(s.mark.LogID, s.from, storedAt, s.list)
 	p.mu.Unlock()
 	entries, err := p.d.History.At(ctx, s.name, mark)
 	var unread *UnreadError

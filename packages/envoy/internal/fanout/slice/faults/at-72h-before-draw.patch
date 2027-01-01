@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -277,7 +277,7 @@
- 	if newest == 0 {
- 		return s.info.At.Add(-noPlaceTells), nil
+@@ -349,7 +349,7 @@
+ 	if err != nil || newest == 0 {
+ 		return s.info.At.Add(-look.NoPlaceTells), err
  	}
--	return time.Unix(0, newest).Add(-storesKeep), nil
-+	return s.info.At.Add(-storesKeep), nil
- }
- 
- func (l *losses) resume(ctx context.Context, stores Stores) (uint64, error) {
+-	at := time.Unix(0, newest).Add(-look.Kept)
++	at := s.info.At.Add(-look.Kept)
+ 	if start := time.Unix(0, earliest).Add(-l.cfg.LossMargin); earliest != 0 && start.Before(at) {
+ 		at = start
+ 	}

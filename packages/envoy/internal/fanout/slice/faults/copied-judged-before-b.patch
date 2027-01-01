@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
 --- a/packages/envoy/internal/fanout/slice/session.go
 +++ b/packages/envoy/internal/fanout/slice/session.go
-@@ -63,6 +63,8 @@
+@@ -64,6 +64,8 @@
  	rowLost  bool
  	from     uint64
  	unjudged bool
@@ -10,7 +10,7 @@ diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/in
  	work     *logWork
  	flight   *copyWork
  	owed     *owing
-@@ -186,10 +188,13 @@
+@@ -187,10 +189,13 @@
  func (c *core) send(s *session) {
  	for s.sent == nil && len(s.open) > 0 && c.maySend(s) {
  		o := s.open[0]

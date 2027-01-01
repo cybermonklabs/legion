@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/entries.go b/packages/envoy/internal/fanout/slice/entries.go
+--- a/packages/envoy/internal/fanout/slice/entries.go
++++ b/packages/envoy/internal/fanout/slice/entries.go
+@@ -40,7 +40,7 @@
+ }
+ 
+ func notGiven(err error) bool {
+-	return errors.Is(err, nats.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject)
++	return errors.Is(err, nats.ErrMsgNotFound)
+ }
+ 
+ func numbers(first, last uint64) iter.Seq[uint64] {

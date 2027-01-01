@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -351,6 +351,9 @@
+@@ -356,6 +356,9 @@
  			s.entry, s.judged = &list, false
  		}
  		applyList(&s.row, c.accepted(list))

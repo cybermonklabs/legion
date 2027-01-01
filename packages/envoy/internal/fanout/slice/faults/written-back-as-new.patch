@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/first.go b/packages/envoy/internal/fanout/slice/first.go
 --- a/packages/envoy/internal/fanout/slice/first.go
 +++ b/packages/envoy/internal/fanout/slice/first.go
-@@ -179,7 +179,7 @@
+@@ -181,7 +181,7 @@
  
  func (l StoredList) asEntry() look.Entry {
  	return look.Entry{
