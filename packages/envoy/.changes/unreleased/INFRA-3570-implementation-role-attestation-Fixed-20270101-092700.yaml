@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   Dispatch accepts an assigned `attests` check even when the role is implementation. An independent pass on the assigned revision can satisfy the merge.
-  A checker whose report names a separate pull request still attests its inputs. Replaying the same launch across a daemon upgrade or rollback preserves its checker binding.
+  A checker whose report names a separate pull request still attests its inputs. Replaying the same launch across a daemon upgrade or rollback preserves the type that launch first recorded.
   During rollout, Dispatch creates missing default merge duties when an older daemon's producer report identifies a pull request. A planner waits for an older join's protected delivery when its pull request is known.
   An older repository implementation that also attested its inputs retains its delivery and authorship when its receipt identifies a pull request distinct from those inputs.
 time: 2027-01-01T09:27:00Z

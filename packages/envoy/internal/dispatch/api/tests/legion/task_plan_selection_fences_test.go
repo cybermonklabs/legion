@@ -571,6 +571,10 @@ func TestStoredRepositoryImplementationKeepsItsOwnCheckedDelivery(t *testing.T) 
 	binding.Session, binding.RoleType = builder.Token, "implementation"
 	apitest.WantStatus(t, "bind the repository worker with its implementation type",
 		f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK)
+	replay := binding
+	replay.RoleType = "review"
+	apitest.WantStatus(t, "replay the older producer binding after upgrading",
+		f.Call(t, http.MethodPut, path, f.Daemon, replay), http.StatusOK)
 	pull := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
 	receipt := f.ReportFor(t, build, binding.BindingID, builder, report.Facts{
 		Summary: "Published the repository worker's pull request", Commit: head, Verdict: "pass", PullRequest: pull,
@@ -656,6 +660,7 @@ func TestARepositoryAttesterKeepsItsCheckAcrossLaunchReplay(t *testing.T) {
 		body.RoleType = roleType
 		apitest.WantStatus(t, message, f.Call(t, http.MethodPut, path+number+apitest.DurableReportBind, f.Daemon, body), http.StatusOK)
 	}
+	roleTypes := []string{"implementation", "review"}
 	requireLaunches := func(sessions ...string) {
 		t.Helper()
 		attempt := apitest.TaskAttemptIn(t, f.Workflow(t), check)
@@ -664,8 +669,8 @@ func TestARepositoryAttesterKeepsItsCheckAcrossLaunchReplay(t *testing.T) {
 		}
 		for i, session := range sessions {
 			l := attempt.Launches[i]
-			if l.Number != int64(i+1) || l.Session != session || l.RoleType != "review" {
-				t.Fatalf("check launch %d = %+v, want session %q with review type", i+1, l, session)
+			if l.Number != int64(i+1) || l.Session != session || l.RoleType != roleTypes[i] {
+				t.Fatalf("check launch %d = %+v, want session %q with %s type", i+1, l, session, roleTypes[i])
 			}
 		}
 	}
