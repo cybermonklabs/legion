@@ -114,7 +114,8 @@ test("issue header closes an issue and reopens it into Backlog", async ({ browse
     await page.getByRole("button", { name: "Board" }).click();
     await expect(page.getByRole("region", { name: "Done (collapsed)" })).toContainText("1");
     await page.getByRole("button", { name: "Show Icebox and Done" }).click();
-    const done = page.getByRole("region", { name: "Done" });
+    const done = page.getByRole("region", { name: "Done", exact: true });
+    await done.scrollIntoViewIfNeeded();
     await expect(
       done.getByRole("article", { name: `${issue.key} Close from the header` })
     ).toBeVisible();
