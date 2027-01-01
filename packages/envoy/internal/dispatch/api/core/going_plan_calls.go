@@ -313,18 +313,22 @@ func (a *AgentListener) goingWordsGuard(reader model.Actor, run string) *goingWo
 		if err != nil {
 			return err
 		}
-		lost, err := backend.hidesWordsOf(ctx, run)
-		switch {
-		case err != nil:
-			return err
-		case lost:
-			guard.lost.Store(true)
-			return GoingAgentRefusal(apicode.AgentRowSkipped, "%s", goingRowWordsLost)
-		}
-		guard.passed.Store(true)
-		return nil
+		return guard.lostIn(ctx, backend, run)
 	}
 	return guard
+}
+
+func (g *goingWordsGuard) lostIn(ctx context.Context, backend *PlanBackend, run string) error {
+	lost, err := backend.hidesWordsOf(ctx, run)
+	switch {
+	case err != nil:
+		return err
+	case lost:
+		g.lost.Store(true)
+		return Errorf(apicode.GoingPlanChanged, "%s", goingRowWordsLost)
+	}
+	g.passed.Store(true)
+	return nil
 }
 
 func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {

@@ -1,0 +1,5 @@
+kind: Fixed
+body: A command-bar write whose words came from something its person can no longer see, when the person loses it after the write starts (a comment, a message, a document edit, or an issue change such as a rename), now answers 409 GOING_PLAN_CHANGED inside the server, and the server logs no error for it. Before, the write answered 500 INTERNAL inside the server and logged the error "API handler failed". It wrote nothing then too, and the row was skipped with the same reason.
+time: 2027-01-01T04:13:58Z
+custom:
+  Issue: INFRA-1588
