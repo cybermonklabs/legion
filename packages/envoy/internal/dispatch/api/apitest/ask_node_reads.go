@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -20,7 +21,7 @@ func SettleAskAsRecorded(t *testing.T, database *store.Store, askID string, chan
 		t.Fatalf("begin the write of the ask's state: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := asks.SettleAtOnce(ctx, tx, askID, change); err != nil {
+	if _, err := askstest.SettleAtOnce(ctx, tx, askID, change); err != nil {
 		t.Fatalf("state the answer state of ask %s: %v", askID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

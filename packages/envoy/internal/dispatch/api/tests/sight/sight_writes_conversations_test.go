@@ -320,11 +320,11 @@ func (w *sightWalk) posts(writer sightCaller) {
 
 func (w *sightWalk) walkConversations() {
 	w.t.Helper()
-	for _, writer := range []sightCaller{w.member, w.outsider, w.restricted, w.agent} {
+	for _, writer := range w.some(w.member, w.outsider, w.restricted, w.agent) {
 		w.posts(writer)
 		w.answers(writer)
 	}
-	for _, writer := range []sightCaller{w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent} {
+	for _, writer := range w.some(w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent) {
 		w.asAgent(writer)
 	}
 }
