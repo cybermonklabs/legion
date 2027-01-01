@@ -4,7 +4,7 @@ import { type DispatchGate, openDispatchGate } from "./host-records-dispatch-gat
 import type { PiHost } from "./host-records-pi-host";
 import { piTag } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { type Json, record, Refusal, rowText } from "./host-records-runtime";
+import { type Json, record, Refusal, rowText, text } from "./host-records-runtime";
 
 const STEP_MS = 120_000;
 const TOLD_MS = 30_000;
@@ -229,6 +229,7 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     await host.start();
     const { busy, turnId } = await scenarios.busyTurn(host);
     held = busy;
+    const queued = (await host.state()).queued as number;
     const ofTheBusyTurn = door.requests(busy).at(-1)!;
     let refusedTakes: number | null = null;
     if (from === "a-person") {
@@ -244,6 +245,7 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
       await orRefuse("The agent's message did not reach the session", () => relay.deliveries.some(({ data }) => String(data).includes(words)));
     }
     await Bun.sleep(CARD_WAITS_MS);
+    const queuedMore = ((await host.state()).queued as number) - queued;
     const rowsBefore = (await scenarios.rows(host, words)).length;
     const requestsBefore = door.requests(words).length;
     if (from === "a-person") gate.become("open");
@@ -261,12 +263,14 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     // The turn that Dispatch shows the person now. Its request is held, so it still runs.
     const shown = await relay.heldTurn(host).then(({ frame }) => frame.turnId as string, () => null);
     const second = shown === null ? null : await presses(shown);
-    const isCut = second !== null && (await soon(() => ofTheCard()?.abortedAt !== undefined, ANSWERED_WITHIN_MS));
+    const running = second === null ? undefined : door.requests(words).findLast((each) => each.at <= second.pressedAt);
+    const isCut = second !== null && (await soon(() => (running?.abortedAt ?? 0) >= second.pressedAt, ANSWERED_WITHIN_MS));
     const seen = {
       storage,
       from,
       turnId,
       refusedTakes,
+      queuedMore,
       rowsBefore,
       requestsBefore,
       busyTurnCutAfterMs: ofTheBusyTurn.abortedAt === undefined ? null : ofTheBusyTurn.abortedAt - stoppedAt,
@@ -274,23 +278,25 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
       first,
       shown,
       second,
-      cardTurnCutAfterMs: isCut ? ofTheCard()!.abortedAt - second!.pressedAt : null,
+      cardTurnCutAfterMs: isCut ? running!.abortedAt - second!.pressedAt : null,
       turns: relay.turns
         .filter((row) => row.session === host.id && row.frame.kind === "turn" && row.at >= stoppedAt - 1_000)
         .map((row) => ({ afterMs: row.at - stoppedAt, running: row.frame.running, turnId: row.frame.turnId })),
       requests: door.requests(words).map((each) => ({ afterMs: each.at - stoppedAt, abortedAfterMs: each.abortedAt === undefined ? null : each.abortedAt - stoppedAt })),
     };
     record(join(dir, "stop-meets-a-card-that-works-on.jsonl"), { at: Date.now(), words, ...seen });
-    await host.capture("final");
+    await host.capture("final").catch(() => undefined);
     const said = JSON.stringify(seen);
     if (refusedTakes === 0) throw new Refusal(`Dispatch refused no take: ${said}`);
     if (rowsBefore > 0 || requestsBefore > 0) throw new Refusal(`The Stop came too late: ${said}`);
-    if (seen.busyTurnCutAfterMs === null) throw new Refusal(`The stand-in saw no end of the turn that the Stop met: ${said}`);
-    if (!hasItsTurn) throw new Refusal(`The card started no turn: ${said}`);
     assert(
       first.answer.outcome === "stopped" && first.answeredAfterMs <= ANSWERED_WITHIN_MS,
-      `The Stop has no answer while the agent works on the card: ${said}`
+      `The Stop has no answer in time: ${said}`
     );
+    if (seen.busyTurnCutAfterMs === null) throw new Refusal(`The stand-in saw no end of the turn that the Stop met: ${said}`);
+    if (!hasItsTurn) throw new Refusal(`The card started no turn: ${said}`);
+    const lastUser = ofTheCard()!.input.messages.findLast((each: Json) => each.role === "user");
+    if (!text(lastUser?.content).includes(words)) throw new Refusal(`The stand-in did not hold the card's request: ${said}`);
     assert(shown !== null, `Dispatch shows no turn to stop while the agent works on the card: ${said}`);
     assert(
       second!.answer.outcome === "stopped" && seen.cardTurnCutAfterMs !== null && second!.answeredAfterMs <= ANSWERED_WITHIN_MS,
