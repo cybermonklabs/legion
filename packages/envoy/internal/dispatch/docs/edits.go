@@ -788,7 +788,7 @@ func resolveEditQuote(tree *batchTree, field, quote string, occurrence *int) (r 
 			return pmdoc.Range{}, pmdoc.Spelling{}, false, describeQuoteError(tree, field, quote, selectErr)
 		}
 	}
-	if r, spelled, err = finder.FindSpelling(quote, occurrence, nil); err == nil {
+	if r, spelled, err = finder.FindSpelling(quote, occurrence); err == nil {
 		return r, spelled, false, nil
 	}
 	return pmdoc.Range{}, pmdoc.Spelling{}, false, describeQuoteError(tree, field, quote, err)
