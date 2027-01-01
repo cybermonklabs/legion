@@ -69,9 +69,8 @@ repository a command names, and `git` reaches the same bundle through a credenti
 picks a directory the same way, so a command naming an owner the bundle holds no directory for is
 refused there, not merely discouraged. The one exception is a `gh` read the wrapper knows (a
 command such as `pr list` typed by its full name with each value its own word, a `gh api` GET,
-or a `gh api graphql -f query=…` in the one form
-[the deployment guide](https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#what-a-panes-gh-git-and-jj-are)
-lists, whose query holds neither the word `mutation` nor `subscription`, in any case) that names
+or a `gh api graphql -f query=…` in the one form,
+whose query holds neither the word `mutation` nor `subscription`, in any case) that names
 only such owners, names no repository a configured
 rename moves, and reads no `github.com` remote of the working directory: it runs with
 `GH_CONFIG_DIR`'s token, which GitHub lets read public data and the repositories that token names
@@ -222,7 +221,7 @@ Use an explicit `joiner` task to combine multiple unmerged inputs and resolve co
 By default, this release of Dispatch refuses a write that brings `role`, `agent`, `model`, `fixes_defect` or `attests` into a document that holds none of that field.
 A document that holds one keeps it, and takes it on its other tasks too.
 Where the Dispatch servers of a deployment run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, an agent can write all five through the API.
-The next release takes them by default.
+A later release takes them by default.
 The `workspace` schema names `issue` for the issue's shared copy, `worktree` for a separate working copy and `pod` for a separate pod.
 Leave `workspace` and `pull_request` out of authored plans until the deployment supports writing and using them.
 
@@ -608,8 +607,12 @@ With the check's name alone, GitHub returns the latest result by `completed_at`,
 On an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review,
 the merger also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
-The merger's own merge of the base, below, is no exception: its new head needs no new review, and
-the merger merges it once the checks the repository requires pass. Where the base's own rules
+The merger's own merge of the base, below, is no exception: while the earlier approval still
+counts and covers the pull request's changes, a clean merge needs no separate review, and the
+merger merges it once the checks the repository requires pass. For a conflict resolved by hand,
+the merger waits for the reviewer's `COMMENT` on a correct resolution, or repairs a faulty one,
+which the reviewer reports with `REQUEST_CHANGES` (in `comment` mode, in its `COMMENT`); no new
+approval is asked for. Where the base's own rules
 require an approving review and drop an approval on a push, or require an approval of the last
 push, the merger asks the reviewer for that approval and merges once it is given.
 
@@ -631,8 +634,11 @@ last pass, runs each check that has no pass it may carry or that those changes c
 why each other pass still holds with `dispatch result --carried-from`, and asks
 no other role for a result. CI supplies the other checks' results. The daemon asks it when two
 reads find the head conflicting, and asks
-no new review of the head the merge leaves: the merger merges that head
-once the checks the repository requires pass. For a pull request in the merge queue, neither that
+no new review of the head the merge leaves. The merger merges that head as its own merge of the
+base above says: once the checks the repository requires pass, after a passing review of a
+conflict it resolved by hand, and after the ordinary review where the base's rules require a new
+approval or the earlier approval does not cover the pull request's changes. For a pull request in
+the merge queue, neither that
 ask nor a `DIRTY` merge state alone is a conflict, since both rest on GitHub's mergeability, which
 can lag behind the base: the merger first tests the head on the tip of the base with
 `git merge-tree`. A clean merge keeps the entry in the queue, and the merger pushes nothing.

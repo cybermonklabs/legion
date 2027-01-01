@@ -319,7 +319,7 @@ func TestAWriteNamesNoRecipientByTheProjectThatItsTokenNamesAlone(t *testing.T) 
 		says := apitest.LiveNamedToken(caller.Jkt)
 		says.Session, says.Person, says.Projects = "session-writing-for-"+row.person, row.person, []string{apitest.SightHidden}
 		w.Rig.Broker.Says(token, says)
-		got := asJSON(t, recipientsOf(t, w.Rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+w.Hidden.Issue+"/messages", token,
+		got := asJSON(t, recipientsOf(t, w.Rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/messages", token,
 			map[string]any{"body": "A word by an agent of " + row.person + "."}))))
 		if !strings.Contains(got, agentOfSeen) || strings.Contains(got, agentOfHidden) != row.names {
 			t.Errorf("a message by an agent of %s, whose token names the private project: %s, want %s named %v", row.person, got, agentOfHidden, row.names)

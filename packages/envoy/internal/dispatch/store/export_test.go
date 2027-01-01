@@ -1,6 +1,10 @@
 package store
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
 
 // export_test.go lends the external test package store_test the parts of this package's tests
 // its rows read. store_test holds the tests that import packages which import this one, such as
@@ -31,6 +35,29 @@ func MigrationBeforeIssueSessionsForTest(t *testing.T) int {
 
 const HealthApplicationName = healthApplicationName
 const HealthRetirementAllowance = healthRetirementAllowance
+
+// ClassedTextKept is the bound of the texts whose class a process keeps.
+const ClassedTextKept = classedTextKept
+
+// ClassCacheForTest is a class cache of a test's own.
+type ClassCacheForTest struct{ cache classCache }
+
+func NewClassCacheForTest() *ClassCacheForTest {
+	return &ClassCacheForTest{cache: classCache{kept: make(map[string]statementClass)}}
+}
+
+func (c *ClassCacheForTest) Class(sql string) Class { return c.cache.of(sql).class }
+
+func (c *ClassCacheForTest) Bytes() int { return c.cache.bytes }
+
+// InnerTxForTest is the transaction of pgx under tx. Its Rollback gives back the connection of a tx
+// that lost it, without which the pool of the failed test never closes.
+func InnerTxForTest(tx pgx.Tx) pgx.Tx { return tx.(*classedTx).inner }
+
+// FailedTxResultsForTest is what a transaction answers for a batch that it could not send for err.
+func FailedTxResultsForTest(err error) pgx.BatchResults {
+	return refusingResults(pgx.FailedBatchResults(&pgx.Batch{}, err))
+}
 
 // TaskRunStartsSelectionForTest, TaskRunStartsTextReadForTest, TaskRunStartsValueWriteForTest,
 // TaskRunStartsRecordWriteForTest and TaskRunStartsHoldDeleteForTest are the text of the task run

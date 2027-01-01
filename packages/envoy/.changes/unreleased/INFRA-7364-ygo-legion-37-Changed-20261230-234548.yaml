@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.37.1` in place of `v1.55.1-legion.36`. What a deletion
+  leaves of a long text or array now holds at most twice its own size in memory, where a few characters
+  left of a long paste kept the whole paste for as long as the document was open. A binary value
+  has bytes of its own instead of a part of the update that brought it, a map has room only for its
+  own entries, and a client's list of items gives up the slots that it no longer uses. The fork's
+  go.mod is unchanged, so no other module version moves.
+time: 2026-12-30T23:45:48Z
+custom:
+  Issue: INFRA-7364

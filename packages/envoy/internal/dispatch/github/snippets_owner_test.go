@@ -29,10 +29,7 @@ func snippetsClosedToRequests(t *testing.T) (*store.Store, *store.Pool, context.
 	for _, table := range snippetTables {
 		exec(t, database, `alter table `+table+` enable row level security`)
 	}
-	requests, err := store.OpenRequestPoolForTest(t.Context(), database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requests := storetest.Request(t, database).Pool
 	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Person: "alice"}), "GET /snippet", snippetRules)
 	return database, requests, ctx, reader
 }

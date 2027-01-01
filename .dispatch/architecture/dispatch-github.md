@@ -14,6 +14,7 @@ depends_on:
   dispatch-text: build
   envoy: build
   envoy-ci-evidence: build
+  envoy-listener: build
 paths:
   - packages/envoy/internal/dispatch/github
   - packages/envoy/internal/dispatch/githubapi

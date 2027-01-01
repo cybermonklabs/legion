@@ -1296,8 +1296,8 @@
         "the first line stands above the question on every surface @phone": 20.68,
         "the first line's shape holds when the Conversation marks the issue read between its reads": 7.45,
         "the reading pane keeps its approval view, and a decision's block in its document draws the question and no button": 8.16,
-        "today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone": 12.39,
-        "today's Decisions tab and the margin draw every decision with the one card": 11.14
+        "today's Decisions view and Spec margin draw every statement's first line from the Decisions read alone": 12.39,
+        "today's Decisions view and the margin draw every decision with the one card": 11.14
       },
       "ask-card-define-ends.e2e.ts": {
         "Define ends (a): the model answers after 40 seconds": 3.41,
@@ -1489,7 +1489,7 @@
         "a link to a block of a comment stops showing the block's text once its author deletes it, with no reload": 2.1,
         "a link to a block of a spec stops showing the block's text once a document edit deletes it, with no reload": 2.69,
         "a pinned link keeps the text of the version it pins, says how the block stands since, and opens that version": 3.41,
-        "the Plan tab names a current block and a pinned version in one read": 3.75,
+        "the Plan view names a current block and a pinned version in one read": 3.75,
         "the Spec names a block without fetching the block's backlinks": 4.46
       },
       "board-claims.e2e.ts": {
@@ -1698,10 +1698,10 @@
       },
       "coverage.e2e.ts": {
         "a check written under the open page takes the gap it fills off its requirement's block, and leaves every other mark": 2.39,
-        "a coverage read that fails is said once on the Spec tab, and each requirement's words are still drawn once": 2.39,
+        "a coverage read that fails is said once on the Spec view, and each requirement's words are still drawn once": 2.39,
         "a plan task that goes leaves its requirement's Referenced by list after a reload, and the check that serves it stays": 2.98,
         "a requirement's Referenced by toggle opens and closes from the keyboard and writes nothing into the spec, and the requirement's words still take typing": 2.17,
-        "the Spec tab draws each requirement's words once, each block with its own gaps, and a served block's Referenced by list": 2.87
+        "the Spec view draws each requirement's words once, each block with its own gaps, and a served block's Referenced by list": 2.87
       },
       "create-document-refusals.e2e.ts": {
         "a closed issue refuses both ways to add a document, in one sentence": 1.92,
@@ -1867,10 +1867,10 @@
         "named versions, the version picker, and the diff stay current across users": 3.85,
         "reading a document gives its headings ids without versioning it or crediting the reader, however the headings got there": 4.07,
         "reloading mid-edit reopens the same content": 4.65,
-        "tab round-trips keep one document connection, the typed text, and the Conversation scroll position": 4.16,
-        "the Conversation tab downloads no editor transport; the Spec tab loads it on demand": 2.43,
+        "the Conversation tab downloads no editor transport; the Spec view loads it on demand": 2.43,
         "the spec opens as a formatted, editable document with no source pane": 1.81,
-        "two users edit the same spec, see each other's text and cursor, and each version up to the first that holds both texts is attributed to both": 4.59
+        "two users edit the same spec, see each other's text and cursor, and each version up to the first that holds both texts is attributed to both": 4.59,
+        "view round-trips keep one document connection, the typed text, and the Conversation scroll position": 4.16
       },
       "document-and-comment-read-alike.e2e.ts": {
         "a NUL reads as the replacement character in the spec editor and in a past version, and a raw one is refused": 2.51,
@@ -1895,9 +1895,9 @@
       "document-picture.e2e.ts": {
         "adds a picture: drops a JPEG at the pointer and a PDF as a link": 2.93,
         "adds a picture: ignores clipboard HTML with a file, pins versions, and moves a picture without uploading": 4.15,
-        "adds a picture: pastes between words on the Plan tab": 3.13,
-        "adds a picture: pastes between words on the Spec tab": 3.38,
-        "adds a picture: pastes between words on the Verification tab": 3.36,
+        "adds a picture: pastes between words on the Plan view": 3.13,
+        "adds a picture: pastes between words on the Spec view": 3.38,
+        "adds a picture: pastes between words on the Verification view": 3.36,
         "adds a picture: pastes between words on the issue document": 3.4,
         "adds a picture: pastes between words on the project document": 2.94,
         "adds a picture: picks a GIF and a WebP on empty lines": 3.39,
@@ -1917,9 +1917,9 @@
       "document-table-edit.e2e.ts": {
         "insert: Escape and unmatched queries keep their text and leave the reference picker usable": 2.22,
         "insert: Table is offered in a callout but not in a cell or a requirement": 2.22,
-        "insert: pointer adds and undoes a table on the Plan tab": 5.21,
-        "insert: pointer adds and undoes a table on the Spec tab": 4.77,
-        "insert: pointer adds and undoes a table on the Verification tab": 4.78,
+        "insert: pointer adds and undoes a table on the Plan view": 5.21,
+        "insert: pointer adds and undoes a table on the Spec view": 4.77,
+        "insert: pointer adds and undoes a table on the Verification view": 4.78,
         "insert: pointer adds and undoes a table on the issue document": 4.96,
         "insert: pointer adds and undoes a table on the project document": 4.03,
         "insert: slash and `ta` list Table first, and typing starts in its first header cell": 2.82,
@@ -4565,11 +4565,11 @@
       },
       "verification.e2e.ts": {
         "a conflict at a required head stays visible until retraction leaves its pass": 2.82,
-        "a merged pull request's head reads as the final head of a merged pull request on the Verification tab": 1.92,
+        "a merged pull request's head reads as the final head of a merged pull request on the Verification view": 1.92,
         "a pasted check block whose ci_check breaks a rule loses it, and the Activity names the rule": 3.44,
         "a result at a linked pull request's head stands at it, and one at another commit of that repository names it": 2.17,
         "a result the pull request has moved past stands at no commit the check compared with": 2.23,
-        "the Verification tab lists every check of the document, each with the results recorded against it": 2.41
+        "the Verification view lists every check of the document, each with the results recorded against it": 2.41
       },
       "whole-text-input.e2e.ts": {
         "**Zed** and a line break put in as one inserted text at the end of a paragraph keep the delimiters as typed text before the block Enter makes @webkit": 2.15,
@@ -5748,7 +5748,7 @@
         "the rail's New issue button opens the create dialog, preselecting the page's project": 1.03
       },
       "plan-tab.stub.e2e.ts": {
-        "the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval": 1.19
+        "the Plan view shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval": 1.19
       },
       "priority-description.stub.e2e.ts": {
         "the priority page's first row stays where it first stood while the description's editor is built and draws its references": 1.56

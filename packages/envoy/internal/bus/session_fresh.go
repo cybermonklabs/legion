@@ -253,7 +253,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 			startSeq = bound.firstStart()
 		}
 		config := s.freshConfig(name, sessionID, startSeq, filters)
-		info, err := s.createUnlessFaulted(ctx, name, config)
+		info, err := s.sendCreate(ctx, name, config)
 		if errors.Is(err, ErrConsumerLimitReached) {
 			return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
 		}
@@ -300,7 +300,7 @@ type loweredStart struct {
 	asked, floor, start uint64
 }
 
-func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStopped bool, lowered *loweredStart) func(context.Context) (consumernames.Start, error) {
+func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStopped bool, lowered *loweredStart, judged *judgedEnd) func(context.Context) (consumernames.Start, error) {
 	return func(ctx context.Context) (consumernames.Start, error) {
 		state, err := s.streamState(ctx)
 		if err != nil {
@@ -310,19 +310,34 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 		if err != nil {
 			return consumernames.Start{}, err
 		}
+		first := startSeq
 		switch {
 		case startSeq > 0:
 			if recorded && floor+1 < startSeq {
 				*lowered = loweredStart{lowered: true, asked: startSeq, floor: floor, start: floor + 1}
 				return consumernames.Start{Seq: floor + 1}, nil
 			}
-			return consumernames.Start{Seq: startSeq}, nil
+			if recorded {
+				return consumernames.Start{Seq: startSeq}, nil
+			}
 		case recorded:
 			return consumernames.Start{Seq: floor + 1}, nil
 		case wasStopped:
 			return consumernames.Start{Seq: state.firstStart()}, nil
+		default:
+			if first, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
+				return consumernames.Start{}, err
+			}
 		}
-		first, err := s.firstOwnMessage(ctx, sessionID, state.lastSeq+1)
+		bound, past, err := s.pastStreamEnd(ctx, sessionID, state, first)
+		if err != nil {
+			return consumernames.Start{}, err
+		}
+		if past {
+			*judged = judgedEnd{seq: first, read: bound}
+			return consumernames.Start{Seq: first}, nil
+		}
+		first, err = s.startAtOwed(ctx, sessionID, bound, first)
 		return consumernames.Start{Seq: first}, err
 	}
 }
@@ -352,9 +367,10 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	}
 	var result SessionConsumerStart
 	var lowered loweredStart
+	var judged judgedEnd
 	sel, created, err := s.fresh.names.Ensure(ctx, sessionID, consumernames.CreateRequest{
-		Create: s.freshCreate(sessionID, filters, &result, &lowered, nil),
-		First:  s.freshFirst(sessionID, startSeq, wasStopped, &lowered),
+		Create: s.freshCreate(sessionID, filters, &result, &lowered, &judged),
+		First:  s.freshFirst(sessionID, startSeq, wasStopped, &lowered, &judged),
 		Lower:  startSeq,
 	})
 	s.deleteFinished(sessionID, sel.Deleted)

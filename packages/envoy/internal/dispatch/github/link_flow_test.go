@@ -233,7 +233,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		claim, tokens := claimed(t, "refused")
 		ctx, cancel := context.WithCancel(t.Context())
 		refusal := errors.New("the sign-in ended")
-		err := connections.CompleteLink(store.WithBeforeWriteCommit(ctx, func(context.Context, pgx.Tx) error {
+		err := connections.CompleteLink(store.WithBeforeWrite(ctx, nil, func(context.Context, pgx.Tx) error {
 			cancel()
 			return refusal
 		}), claim, user, tokens, nil)

@@ -115,7 +115,7 @@ func (s *Connections) commitRefresh(ctx context.Context, claimed Connection, cla
 }
 
 func (s *Connections) writeRefresh(ctx context.Context, claimed Connection, claimant, access string, refresh *string, tokens githuboauth.Tokens) (bool, error) {
-	tx, err := s.pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return false, fmt.Errorf("begin: %w", err)
 	}

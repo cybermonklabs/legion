@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -65,7 +64,8 @@ func commentsReadTogether(t *testing.T, builds *twoBuilds, writer *dispatchProce
 	if _, err := builds.database.Pool.Exec(t.Context(), `
 		drop function outbox_run_not_due() cascade;
 		update events set next_attempt_at = null where issue_key = '`+issue+`' and published_at is null;
-		select pg_notify('`+events.EventsChannel+`', '')`); err != nil {
+		insert into events (seq, type, actor, payload, notify)
+		values (0, 'wakes.test', '{"kind":"user","id":"alice"}', '{}', false)`); err != nil {
 		t.Fatal(err)
 	}
 	return run

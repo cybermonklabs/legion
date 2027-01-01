@@ -12,6 +12,7 @@ go_library(
         "doc.go",
         "flight.go",
         "importer.go",
+        "nohooks.go",
         "push.go",
         "testhooks.go",
         "ticker.go",
@@ -46,6 +47,7 @@ go_test(
     srcs = [
         "ci_checks_map_test.go",
         "importer_content_failure_test.go",
+        "importer_hooks_test.go",
         "importer_line_endings_test.go",
         "importer_record_test.go",
         "importer_refusers_test.go",
@@ -87,6 +89,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/githubtest",
