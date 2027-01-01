@@ -3357,6 +3357,127 @@ func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T
 	}
 }
 
+// TestTheCheckReadsThePreviousSourceWithoutTheCallersAttributes runs check on a candidate whose
+// foreign key the previous daemon's source reads, first with no git attributes file of the caller's,
+// then with one at $XDG_CONFIG_HOME/git/attributes or at $HOME/.config/git/attributes that drops .go
+// files from git archive or re-encodes them as UTF-16, which git check-attr shows in effect. The check
+// reads the previous source as the commit holds it, so each run prints and refuses what the run with
+// no file does.
+func TestTheCheckReadsThePreviousSourceWithoutTheCallersAttributes(t *testing.T) {
+	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
+	gitRepository(t, claimsReader, map[string]string{migration: "create table fence (claim_token text references claims (token));\n"})
+	run := func() (string, string) {
+		var out strings.Builder
+		err := check(&out, "HEAD~1", "HEAD", runStatic)
+		return out.String(), fmt.Sprint(err)
+	}
+	wantOut, wantErr := run()
+	if want := "previous release uses it at " + daemon + "/store/claims.go:3:"; !strings.Contains(wantErr, want) {
+		t.Fatalf("check with no attributes file = %s, want a refusal that holds %q", wantErr, want)
+	}
+	for _, where := range []string{"XDG_CONFIG_HOME", "HOME"} {
+		for _, tc := range []struct{ attributes, live string }{
+			{"*.go export-ignore\n", "export-ignore: set"},
+			{"*.go working-tree-encoding=UTF-16\n", "working-tree-encoding: UTF-16"},
+		} {
+			t.Run(where+" "+strings.TrimSpace(tc.attributes), func(t *testing.T) {
+				plantGitAttributes(t, where, tc.attributes)
+				requireGitAttribute(t, daemon+"/store/claims.go", tc.live)
+				if out, err := run(); out != wantOut || err != wantErr {
+					t.Errorf("check with %q in the caller's attributes file under %s = %q, %s; want %q, %s", tc.attributes, where, out, err, wantOut, wantErr)
+				}
+			})
+		}
+	}
+}
+
+// TestTheReplayExtractsEachFileAsTheCommitHoldsIt runs extractTree, which writes the trees that the
+// replay builds and migrates, with no git attributes file of the caller's, with one under
+// $XDG_CONFIG_HOME or $HOME that drops .go and .sql files from git archive or re-encodes them as
+// UTF-16, and with core.autocrlf set in the caller's git config. Each file it writes holds the bytes
+// of its blob.
+func TestTheReplayExtractsEachFileAsTheCommitHoldsIt(t *testing.T) {
+	const source = daemon + "/store/claims.go"
+	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
+	gitRepository(t, map[string]string{source: claimsReader[source], migration: "create table fence (claim_token text);\n"})
+	const dropped = "*.go export-ignore\n*.sql export-ignore\n"
+	const utf16 = "*.go working-tree-encoding=UTF-16\n*.sql working-tree-encoding=UTF-16\n"
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T)
+	}{
+		{"no attributes file", func(*testing.T) {}},
+		{"export-ignore under XDG_CONFIG_HOME", func(t *testing.T) {
+			plantGitAttributes(t, "XDG_CONFIG_HOME", dropped)
+			requireGitAttribute(t, migration, "export-ignore: set")
+		}},
+		{"UTF-16 under XDG_CONFIG_HOME", func(t *testing.T) {
+			plantGitAttributes(t, "XDG_CONFIG_HOME", utf16)
+			requireGitAttribute(t, migration, "working-tree-encoding: UTF-16")
+		}},
+		{"export-ignore under HOME", func(t *testing.T) {
+			plantGitAttributes(t, "HOME", dropped)
+			requireGitAttribute(t, migration, "export-ignore: set")
+		}},
+		{"UTF-16 under HOME", func(t *testing.T) {
+			plantGitAttributes(t, "HOME", utf16)
+			requireGitAttribute(t, migration, "working-tree-encoding: UTF-16")
+		}},
+		{"core.autocrlf in the caller's git config", func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "gitconfig")
+			if err := os.WriteFile(config, []byte("[core]\n\tautocrlf = true\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GIT_CONFIG_GLOBAL", config)
+			if value, err := git("config", "core.autocrlf"); err != nil || strings.TrimSpace(string(value)) != "true" {
+				t.Fatalf("git config core.autocrlf = %q (%v), want true: git must read the planted config", value, err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.plant(t)
+			destination := t.TempDir()
+			if err := extractTree("HEAD", destination); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{source, migration} {
+				blob, err := git("cat-file", "blob", "HEAD:"+path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := os.ReadFile(filepath.Join(destination, path)); err != nil || string(got) != string(blob) {
+					t.Errorf("extractTree wrote %s as %q (%v), want its blob %q", path, got, err, blob)
+				}
+			}
+		})
+	}
+}
+
+func plantGitAttributes(t *testing.T, where, attributes string) {
+	t.Helper()
+	home := t.TempDir()
+	file := filepath.Join(home, "git", "attributes")
+	t.Setenv(where, home)
+	if where == "HOME" {
+		file = filepath.Join(home, ".config", "git", "attributes")
+		t.Setenv("XDG_CONFIG_HOME", "")
+		if err := os.Unsetenv("XDG_CONFIG_HOME"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, []byte(attributes), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireGitAttribute(t *testing.T, path, want string) {
+	t.Helper()
+	listed, err := git("check-attr", "-a", "--", path)
+	if err != nil || !strings.Contains(string(listed), want) {
+		t.Fatalf("git check-attr -a -- %s = %q (%v), want %q: git must read the planted attributes file", path, listed, err, want)
+	}
+}
+
 // TestASecondMigrationsClassificationRefusalStillStopsTheCheck runs check on a candidate that adds the
 // recorded migration and a second migration whose trigger draws a classification refusal of its own.
 // The record accepts only the recorded file's findings, and the second file's refusal fails the check.
