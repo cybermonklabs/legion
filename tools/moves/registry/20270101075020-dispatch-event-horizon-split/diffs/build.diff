@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/events/BUILD.bazel b/packages/envoy/internal/dispatch/events/BUILD.bazel
+index 6be6742451d609faf2b927392563edd93664faaf..628e46d3f0cefe0bd4da94a1f522b9c692d8a135 100644
+--- a/packages/envoy/internal/dispatch/events/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/events/BUILD.bazel
+@@ -13,7 +13,11 @@ go_library(
+         "event_stream_relay_nohooks.go",
+         "event_stream_relay_testhooks.go",
+         "horizon.go",
++        "horizon_marks.go",
++        "horizon_persisted.go",
++        "horizon_readings.go",
+         "horizon_sharing.go",
++        "horizon_stalls.go",
+         "horizon_writers.go",
+         "identity.go",
+         "nohooks.go",

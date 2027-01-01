@@ -1,8 +1,8 @@
-import { Button, PaletteScope } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette } from "../../components/tooltips";
 import { STOP_TRYING_LABEL, STOPPING_LABEL, STOPPING_REASON } from "./write-words";
 
 export function StopTrying({
@@ -12,10 +12,9 @@ export function StopTrying({
   readonly onStop: () => void;
   readonly stopping: boolean;
 }): ReactNode {
-  const tooltips = useTooltips();
   useHeldThroughAnswer(stopping);
   return (
-    <PaletteScope name={tooltips ? null : "page"}>
+    <PagePalette>
       <Button
         data-acts-at-once=""
         onClick={heldPress(stopping, onStop).onClick}
@@ -24,6 +23,6 @@ export function StopTrying({
       >
         {stopping ? STOPPING_LABEL : STOP_TRYING_LABEL}
       </Button>
-    </PaletteScope>
+    </PagePalette>
   );
 }
