@@ -546,17 +546,11 @@ function createStore(login: string, issueKey: string): HeldStore {
     return create;
   };
 
-  const keepsEdit = (line: Line, resumed: boolean) => {
-    const { edit, stored } = line;
-    if (edit === undefined || stored === undefined) return false;
-    return resumed || sameWords(line, edit) || !isPosted(stored);
-  };
-
   const editOf = (line: Line, resumed: boolean): FrozenEdit | undefined => {
     if (line.stored === undefined) return undefined;
     const held = line.edit;
-    if (held !== undefined && keepsEdit(line, resumed)) return held;
-    if (held === undefined && (!unsaved(line) || onlyClashes(line))) return undefined;
+    if (held !== undefined) return held;
+    if (!unsaved(line) || onlyClashes(line)) return undefined;
     const words = goingOut(line);
     const read = treeOf().rows.get(storedRowId(line.stored))?.node.revision;
     const built = editLineRequest(issueKey, { revision: read, ...line.stored }, line);
@@ -566,10 +560,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       return undefined;
     }
     const before = { negative: line.savedNegative, text: line.savedText ?? "" };
-    const over =
-      held === undefined
-        ? [...(line.guess === undefined ? [] : [wordsOf(line.guess)]), before]
-        : [...held.over, { negative: held.negative, text: held.text }];
+    const over = [...(line.guess === undefined ? [] : [wordsOf(line.guess)]), before];
     const edit = {
       ...words,
       ...(line.clashed === undefined ? {} : { clashed: line.clashed }),
@@ -780,7 +771,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       saveAtRead(key);
       return;
     }
-    const fresh = line.stored === undefined ? line.create === undefined : !keepsEdit(line, resumed);
+    const fresh = frozen === undefined;
     if ((fresh || !resumed) && !waited && isWatched(line)) {
       waitThen(key, watchMs, () => save(key, resumed, true));
       return;

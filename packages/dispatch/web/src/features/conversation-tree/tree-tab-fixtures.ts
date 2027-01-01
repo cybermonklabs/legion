@@ -71,6 +71,7 @@ type Network = "cut" | "hold" | "lose" | "up";
 type KeyedOutcome = { readonly answer: unknown } | { readonly error: Error };
 
 interface Held {
+  readonly arrive: () => void;
   readonly land: () => void;
   readonly landUnheard: () => void;
   readonly lose: () => void;
@@ -232,11 +233,14 @@ export function issueServer() {
       if ("error" in outcome) reject(outcome.error);
       else resolve(outcome.answer);
     };
-    const landUnheard = () => {
+    const arrive = () => {
       once({ key, request }, () => write(request, key));
+    };
+    const landUnheard = () => {
+      arrive();
       lose();
     };
-    if (state.network === "hold") held.push({ land, landUnheard, lose });
+    if (state.network === "hold") held.push({ arrive, land, landUnheard, lose });
     else if (state.network === "cut") lose();
     else if (state.network === "up") land();
     else landUnheard();
