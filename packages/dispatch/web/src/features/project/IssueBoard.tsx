@@ -11,7 +11,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { Button, Chip } from "@legion/design/ui";
+import { Button, Chip, ChipText } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import {
@@ -41,7 +41,6 @@ import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
-import { Pill } from "../../components/Pill";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
@@ -148,7 +147,7 @@ const BoardColumnView = memo(function BoardColumnView({
       >
         <div className="flex items-center justify-between gap-2">
           <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
-          <Pill>{column.total ?? "–"}</Pill>
+          <ChipText label={String(column.total ?? "–")} tone="muted" />
         </div>
       </header>
       {column.total !== 0 && column.issues.length === 0 ? (
@@ -225,7 +224,12 @@ const BoardLaneRow = memo(function BoardLaneRow({
         className={`mb-2 flex items-center gap-2 text-xs font-semibold ${textSecondaryOnSurface}`}
       >
         {laneLabel(boardLane.lane)}
-        <Pill>{boardLane.columns.every((column) => column.total !== undefined) ? count : "–"}</Pill>
+        <ChipText
+          label={
+            boardLane.columns.every((column) => column.total !== undefined) ? String(count) : "–"
+          }
+          tone="muted"
+        />
       </h2>
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label is given only with role="group", while the lane draws no card and keeps its Tab stop */}
       <div

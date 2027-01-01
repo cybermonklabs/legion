@@ -121,6 +121,15 @@ for (const scheme of SCHEMES) {
         owner,
         ["Not requested", "12px 500", `dashed ${roles[edge]}`, NO_FILL, roles[muted]],
       ]);
+      const labels = page
+        .getByRole("region", { exact: true, name: set })
+        .locator('[data-row="labels"] > span');
+      expect(await looks(labels)).toEqual([
+        ["api", "12px 500", `solid ${NO_LINE}`, roles[quietFace], roles[quietInk]],
+        ["2 unread replies", "12px 500", `solid ${NO_LINE}`, roles[stated], roles[muted]],
+        ["In progress", "12px 600", `solid ${NO_LINE}`, roles[quietFace], roles["status-pill-ink"]],
+        ["Read", "12px 500", `solid ${NO_LINE}`, roles[quietFace], roles[quietInk]],
+      ]);
       const value = row(page, set, "choices").nth(1).getByText("1", { exact: true });
       await expect(value).toHaveCSS("font-size", "12px");
       await expect(value).toHaveCSS("font-weight", "500");
@@ -211,16 +220,37 @@ for (const width of [390, 1440]) {
           const room = face.parentElement?.clientWidth ?? 0;
           const { height, width: across } = face.getBoundingClientRect();
           return {
+            corner: getComputedStyle(face).borderTopLeftRadius,
             cut: words !== null && words.scrollWidth > words.clientWidth,
             height,
             inRoom: across <= room,
           };
         })
       );
-    const whole = { cut: false, height: 24, inRoom: true };
+    const whole = { corner: "12px", cut: false, height: 24, inRoom: true };
     expect(drawn).toEqual([whole, whole, { ...whole, cut: true }, { ...whole, height: 40 }]);
   });
 }
+
+test("text in a line without its side padding is as wide as its words, and keeps its height", async ({
+  page,
+}) => {
+  await open(page, 390);
+  const facts = await page
+    .getByRole("region", { exact: true, name: "page" })
+    .locator('[data-row="labels"] > span')
+    .evaluateAll((faces) =>
+      faces.map((face) => {
+        const words = document.createRange();
+        words.selectNodeContents(face);
+        const box = face.getBoundingClientRect();
+        return { beside: box.width - words.getBoundingClientRect().width, height: box.height };
+      })
+    );
+  const [padded, , , tight] = facts;
+  expect(padded).toEqual({ beside: 16, height: 24 });
+  expect(tight).toEqual({ beside: 0, height: 24 });
+});
 
 test("the words of a chip that is wider than they are stand in its middle", async ({ page }) => {
   await open(page, 1440);
