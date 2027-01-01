@@ -1,4 +1,5 @@
 import {
+  Icon,
   type IconName,
   ListboxHead,
   ListboxNote,
@@ -34,7 +35,6 @@ import {
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
-import { ChevronIcon } from "./DisclosureToggle";
 import { ChoiceRows, FieldChoice, FieldClear, useKeptFoot } from "./field-list";
 import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus-place";
 import { PanelPopover } from "./PanelPopover";
@@ -632,7 +632,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   {triggerText}
                 </span>
               )}
-              <ChevronIcon expanded={open} />
+              <span className={open ? "rotate-180" : undefined}>
+                <Icon name="chevron-down" />
+              </span>
             </span>
           ) : single ? (
             <span
