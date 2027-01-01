@@ -45,6 +45,7 @@ func TestTheControllerGrantEntries(t *testing.T) {
 		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
 		"envoy.dispatch.controller-delivery.*",
 		"envoy.dispatch.controller-delivery-reply.*",
+		"envoy.dispatch.controller-projection-reply.*",
 		"envoy.dispatch.marked-expiry.v1",
 		"$JS.API.CONSUMER.INFO.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries",
 		"$JS.API.CONSUMER.MSG.NEXT.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries",
@@ -53,6 +54,7 @@ func TestTheControllerGrantEntries(t *testing.T) {
 	dispatchSubscribe := []string{
 		"envoy.dispatch.controller-delivery.* dispatch-controller-delivery",
 		"envoy.dispatch.controller-delivery-reply.*",
+		"envoy.dispatch.controller-projection.*",
 	}
 	edgePublish := []string{
 		"envoy.dispatch.edge-controller-claim.PRIV.m",

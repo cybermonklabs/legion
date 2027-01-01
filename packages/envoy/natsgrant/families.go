@@ -125,6 +125,7 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(bus.EdgeControllerClaimReplyPrefix + ">"),
 		listenerWritten(bus.ControllerFeedIntakePrefix+"*.*", edge...),
 		listenerWritten(bus.ControllerFeedIntakeAnswerPrefix + ">"),
+		family(bus.ControllerProjectionOperatorPrefix+"*", "ControllerCutoverOperator"),
 		listenerWritten(bus.LegionWakeTopic, writerRoleStorage),
 		listenerWritten(contracts.LegionWakeSubject("*"), writerFanout, writerRoleStorage),
 		listenerWritten(levelOnePrivateWakes, writerFanout, writerRoleStorage),
