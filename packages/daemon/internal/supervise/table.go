@@ -2119,7 +2119,7 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	// An architect keeps its failed launches of the hour through ready. It does not exhaust, so the launch hold at
 	// launch_failure_limit of them is the only bound on its starts after failures: a run that fails soon after each
 	// ready must fill the hour, and a run that stayed up for launchFailureWindow finds them aged out.
-	if m.claim.ArchitectExitStreak == 0 && m.claim.Role != claim.RoleArchitect {
+	if m.claim.ArchitectExitStreak == 0 {
 		m.clearLaunchFailures()
 	}
 	if m.claim.ArchitectExitStreak == 0 || m.claim.LastStartFailure != UnproductiveExit {
