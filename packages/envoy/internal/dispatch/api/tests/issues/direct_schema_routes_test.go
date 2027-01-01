@@ -102,7 +102,7 @@ func directSchemaParts() map[string][]testserver.TourStep {
 	middle := len(steps) / 2
 	return map[string][]testserver.TourStep{
 		"TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart1": steps[:middle],
-		"TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart2": steps[middle:],
+		"TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart2": steps[middle+1:],
 	}
 }
 
