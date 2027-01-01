@@ -89,6 +89,7 @@ func (c *raceCodes) Add(key string) {
 
 func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 	t.Parallel()
+	var closedChain []string
 	cases := []struct {
 		name  string
 		build func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite
@@ -127,16 +128,20 @@ func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 				apitest.PatchOf(e, map[string]any{"status": "todo"}),
 			}
 		}},
-		{"b1 two reopens under one closed chain", func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite {
-			g := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("G %d", i), "in_progress", "")
-			p := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("P %d", i), "in_progress", g)
-			c1 := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("C1 %d", i), "done", p)
-			c2 := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("C2 %d", i), "done", p)
-			apitest.SetIssueStatus(t, rig.Handler, p, "done")
-			apitest.SetIssueStatus(t, rig.Handler, g, "done")
+		{"b1 two reopens under one closed chain", func(t *testing.T, rig testserver.RuleRig, _ int) []apitest.RuleWrite {
+			if closedChain == nil {
+				g := rig.FileIn(t, apitest.RuleProject, "G", "in_progress", "")
+				p := rig.FileIn(t, apitest.RuleProject, "P", "in_progress", g)
+				closedChain = []string{g, p, rig.FileIn(t, apitest.RuleProject, "C1", "todo", p), rig.FileIn(t, apitest.RuleProject, "C2", "todo", p)}
+			}
+			// To file a new chain for each race would be most of the test's time.
+			if _, err := rig.Database.Pool.Exec(context.Background(),
+				`update issues set status = 'done', closed_at = now() where key = any($1)`, closedChain); err != nil {
+				t.Fatalf("close the chain straight in the database: %v", err)
+			}
 			return []apitest.RuleWrite{
-				apitest.PatchOf(c1, map[string]any{"status": "todo"}),
-				apitest.PatchOf(c2, map[string]any{"status": "todo"}),
+				apitest.PatchOf(closedChain[2], map[string]any{"status": "todo"}),
+				apitest.PatchOf(closedChain[3], map[string]any{"status": "todo"}),
 			}
 		}},
 		{"b2 close of P against a reopen of its closed child C", func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite {
