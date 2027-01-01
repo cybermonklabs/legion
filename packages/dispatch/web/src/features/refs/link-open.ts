@@ -4,8 +4,10 @@ import { type ReactNode, useCallback, useContext, useLayoutEffect, useRef } from
 import { type Location, useLocation, useNavigate } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
+import { artifactVersionUrl } from "../artifacts/version-address";
+import { fileAtVersion } from "./file-address";
 import { isPlainClick } from "./picture-lightbox";
-import { fetchReferenceHref, needsSpecSlug } from "./reference-target";
+import { fetchArtifactID, fetchReferenceHref, needsSpecSlug } from "./reference-target";
 import { parseNodeReference, referenceHref } from "./routes";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "./WorkspaceLink";
 
@@ -85,7 +87,23 @@ export function useLinkOpener(): OpenLink {
     }
 
     if (!DISPATCH_REFERENCE.test(target)) {
-      open(target);
+      const file = fileAtVersion(target);
+      if (file?.downloads === undefined) {
+        open(file?.link ?? target);
+        return;
+      }
+      const { route, version } = file.downloads;
+      const origin = live.current;
+      const pageAddress = window.location.href;
+      void fetchArtifactID(client, route)
+        .catch(() => undefined)
+        .then((id) => {
+          if (id !== undefined) {
+            window.location.assign(artifactVersionUrl(id, version, { download: true }));
+          } else if (live.current === origin && window.location.href === pageAddress) {
+            open(file.link);
+          }
+        });
       return;
     }
     const route = parseNodeReference(target);
@@ -145,12 +163,14 @@ export function LinkClickHost(): ReactNode {
       const metadata = anchor.dataset.dispatchHref ?? anchor.dataset.dispatchRef ?? "";
       const target = /^(?:dispatch|https?):\/\//iu.test(href) ? href : metadata;
       const route = DISPATCH_REFERENCE.test(target) ? parseNodeReference(target) : undefined;
+      const readsFirst =
+        route === undefined ? fileAtVersion(target)?.downloads !== undefined : needsSpecSlug(route);
       const plain = isPlainClick(event);
       const modified =
         !event.altKey &&
         !event.shiftKey &&
         (event.button === 1 || (event.button === 0 && (event.ctrlKey || event.metaKey)));
-      if (route !== undefined && needsSpecSlug(route) && (plain || modified)) {
+      if (readsFirst && (plain || modified)) {
         event.preventDefault();
         openLink(target, { newTab: modified, source: anchor });
         return;

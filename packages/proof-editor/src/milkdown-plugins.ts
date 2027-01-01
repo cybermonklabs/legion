@@ -89,12 +89,12 @@ function nativeDispatchLinkSchema(resolve: NativeLinkPath) {
       ],
       toDOM(mark, inline) {
         const output = draw(mark, inline);
-        const reference = dispatchHref(mark.attrs.href);
-        const path = reference === undefined ? undefined : resolve(reference);
+        const written: string = dispatchHref(mark.attrs.href) ?? mark.attrs.href;
+        const path = resolve(written);
         if (path === undefined || !Array.isArray(output)) return output;
         const attrs: unknown = output[1];
         if (typeof attrs !== "object" || attrs === null) return output;
-        return ["a", { ...attrs, href: path }];
+        return ["a", { ...attrs, href: path, "data-dispatch-href": written }];
       },
     };
   });

@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { IssueReferenceSummary } from "../../api/types";
+import { artifactVersionUrl } from "../artifacts/version-address";
 import { LinkClickHost, useLinkOpener } from "./link-open";
 
 function wrapper(client: QueryClient) {
@@ -224,6 +225,90 @@ for (const [tabLocation, closes] of [
     }
   });
 }
+
+const OLD_DOWNLOAD = "/api/v1/issues/CORE-1/artifacts/design/versions/2?download=true";
+
+function oldDownloadPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function Place() {
+    const location = useLocation();
+    return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
+  }
+  const view = render(
+    <>
+      <LinkClickHost />
+      <div className="dispatch-markdown">
+        <a href={PINNED_PATH} data-dispatch-href={OLD_DOWNLOAD}>
+          The file
+        </a>
+      </div>
+      <Place />
+    </>,
+    { wrapper: wrapper(client) }
+  );
+  return { client, user: userEvent.setup(), view };
+}
+
+for (const [gesture, ctrlKey] of [
+  ["a plain click", false],
+  ["a Ctrl click", true],
+] as const) {
+  test(`${gesture} on an old download address reads the file's id and downloads that version`, async () => {
+    const read = spyOn(api, "getIssueSummary").mockResolvedValue(summary);
+    const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
+    const { user, view } = oldDownloadPage();
+    try {
+      expect(read).not.toHaveBeenCalled();
+      if (ctrlKey) await user.keyboard("{Control>}");
+      await user.click(view.getByRole("link", { name: "The file" }));
+      await waitFor(() =>
+        expect(assign.mock.calls).toEqual([[artifactVersionUrl("a-1", 2, { download: true })]])
+      );
+      expect(read.mock.calls).toEqual([["CORE-1"]]);
+      expect(view.getByTestId("location").textContent).toBe("/");
+    } finally {
+      view.unmount();
+      assign.mockRestore();
+      read.mockRestore();
+    }
+  });
+}
+
+test("an old download address whose file cannot be read opens the file's page", async () => {
+  const read = spyOn(api, "getIssueSummary").mockRejectedValue(new Error("not allowed"));
+  const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
+  const { user, view } = oldDownloadPage();
+  try {
+    await user.click(view.getByRole("link", { name: "The file" }));
+    await waitFor(() => expect(view.getByTestId("location").textContent).toBe(PINNED_PATH));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(assign).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    assign.mockRestore();
+    read.mockRestore();
+  }
+});
+
+test("the editor's opener takes an old address of a file by its slug to the file's page", () => {
+  const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
+  const view = renderHook(() => ({ location: useLocation(), open: useLinkOpener() }), {
+    wrapper: wrapper(new QueryClient()),
+  });
+  try {
+    act(() =>
+      view.result.current.open("/api/v1/issues/CORE-1/artifacts/design/versions/2", {
+        newTab: false,
+      })
+    );
+    const { pathname, search } = view.result.current.location;
+    expect(`${pathname}${search}`).toBe(PINNED_PATH);
+    expect(assign).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    assign.mockRestore();
+  }
+});
 
 for (const [label, destination] of [
   ["Plan", "/issues/CORE-1/plan"],

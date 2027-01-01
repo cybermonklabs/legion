@@ -1620,6 +1620,79 @@ for (const [name, markdown, language] of [
   });
 }
 
+test("a link at an old file address keeps its words, adds no read, and is quoted as it was written", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+  const address = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
+  const bare = `${window.location.origin}${address}`;
+  const markdown = `see [the shot](${address}), ${bare} and \`${address}\``;
+  const view = render(withQueries(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />));
+  try {
+    const page = "/issues/CORE-1/artifacts/shot-png?v=1";
+    for (const name of ["the shot", bare]) {
+      expect(await within(view.container).findByRole("link", { name })).toHaveAttribute(
+        "href",
+        page
+      );
+    }
+    expect(view.container.querySelector("code")?.textContent).toBe(address);
+    const range = document.createRange();
+    range.selectNodeContents(view.container);
+    expect(selectionMarkdown(range, view.container)).toEqual([markdown]);
+    expect(getIssueSummary).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a reader who is refused the file of a picture at an old address sees the caption alone", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "No issue CORE-1" })
+  );
+  const view = render(
+    withQueries(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="![the shot](/api/v1/issues/CORE-1/artifacts/shot-png/versions/1)"
+      />
+    )
+  );
+  try {
+    const picture = await within(view.container).findByRole("img", { name: "the shot" });
+    expect(picture.closest("[data-dispatch-picture]")).not.toBeNull();
+    fireEvent.error(picture);
+    await waitFor(() => expect(within(view.container).queryByRole("img")).not.toBeInTheDocument());
+    await waitFor(() => expect(view.container.textContent).toBe("the shot"));
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a picture at another website's address of the same form is drawn from that website", async () => {
+  const address = "https://elsewhere.test/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
+  const view = render(
+    withQueries(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`![shot](${address}) [the shot](${address})`}
+      />
+    )
+  );
+  try {
+    expect(await within(view.container).findByRole("img", { name: "shot" })).toHaveAttribute(
+      "src",
+      address
+    );
+    expect(within(view.container).getByRole("link", { name: "the shot" })).toHaveAttribute(
+      "href",
+      address
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a hand-authored Markdown link to a dispatch:// target resolves through data-dispatch-href", async () => {
   await warmMarkdownRenderer();
   const askRead: AskRead = {

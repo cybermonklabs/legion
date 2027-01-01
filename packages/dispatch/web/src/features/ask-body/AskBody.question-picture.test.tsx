@@ -7,7 +7,8 @@ import type { ReactNode } from "react";
 
 import { seedChunk } from "../../__tests__/registry-states";
 import { whoAmIQuery } from "../../api/queries";
-import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
+import { artifactVersionUrl } from "../artifacts/version-address";
+import { answeredAsk, firstAnswer, renderCard } from "../inbox/ask-card-fixture";
 import { namesValues } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Body, bodyOf, openAsk } from "./ask-body-fixture";
@@ -147,6 +148,36 @@ test("a stored picture in the card's question keeps the same frame and opens at 
     view.unmount();
   }
 });
+
+const STORED_ID = "3f0c6f3e-6f0a-4f43-9d7c-0d5c6f1c2b7a";
+const BY_ID = `/api/v2/artifacts/${STORED_ID}/versions/2`;
+const OLD_ADDRESSES = `![By slug](${STORED_PICTURE}) ![By id](${BY_ID})\n\n[the page](${STORED_PICTURE}) and [the bytes](${BY_ID})`;
+
+for (const [kind, ask] of [
+  ["a question", askingWith(OLD_ADDRESSES)],
+  ["an answer", answeredAsk({ answer: { ...firstAnswer, selected: [], text: OLD_ADDRESSES } })],
+] as const) {
+  test(`${kind} draws a picture and a link at an old file address by one that lives on`, async () => {
+    const view = draw(<Body framed ask={ask} />);
+    try {
+      const text = within(view.container);
+      const bySlug = await text.findByRole("img", { name: "By slug" });
+      expect(bySlug.closest("[data-dispatch-picture]")).toHaveAttribute(
+        "data-dispatch-picture",
+        "dispatch://CORE-1/artifact/rollout-png@v1"
+      );
+      const living = artifactVersionUrl(STORED_ID, 2);
+      expect(await text.findByRole("img", { name: "By id" })).toHaveAttribute("src", living);
+      expect(text.getByRole("link", { name: "the page" })).toHaveAttribute(
+        "href",
+        "/issues/CORE-1/artifacts/rollout-png?v=1"
+      );
+      expect(text.getByRole("link", { name: "the bytes" })).toHaveAttribute("href", living);
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 for (const [kind, words, src] of [
   ["web", `![Flip rate](${WEB_PICTURE})`, WEB_PICTURE],

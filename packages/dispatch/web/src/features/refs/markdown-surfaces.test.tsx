@@ -37,6 +37,7 @@ import type {
 import { AgentThread } from "../agent-view/AgentThread";
 import { dispatchMetadata, type KeyedMessage, turnKey } from "../agent-view/dispatch-marks";
 import { BroadcastsPage } from "../agents/BroadcastsPage";
+import { artifactVersionUrl } from "../artifacts/version-address";
 import { ReplyQuote } from "../conversation/ReplyQuote";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { ThreadCard } from "../margin/ThreadCard";
@@ -666,6 +667,33 @@ async function expectThumbnail(
   }
 }
 
+const STORED_ID = "3f0c6f3e-6f0a-4f43-9d7c-0d5c6f1c2b7a";
+
+const OLD_ADDRESSES = [
+  `![by slug](${PICTURE_SRC}) and ![by id](/api/v2/artifacts/${STORED_ID}/versions/2)`,
+  `[the page](${PICTURE_SRC}) and [the bytes](/api/v2/artifacts/${STORED_ID}/versions/2)`,
+].join("\n\n");
+
+async function expectLivingAddresses(element: HTMLElement): Promise<void> {
+  const bySlug = await within(element).findByRole("img", { name: "by slug" });
+  expect(bySlug.closest("[data-dispatch-picture]")).toHaveAttribute(
+    "data-dispatch-picture",
+    "dispatch://CORE-1/artifact/shot-png@v1"
+  );
+  expect(within(element).getByRole("img", { name: "by id" })).toHaveAttribute(
+    "src",
+    artifactVersionUrl(STORED_ID, 2)
+  );
+  expect(within(element).getByRole("link", { name: "the page" })).toHaveAttribute(
+    "href",
+    "/issues/CORE-1/artifacts/shot-png?v=1"
+  );
+  expect(within(element).getByRole("link", { name: "the bytes" })).toHaveAttribute(
+    "href",
+    artifactVersionUrl(STORED_ID, 2)
+  );
+}
+
 describe("a Dispatch picture on every surface", () => {
   const testWindow = window as unknown as HappyDOMWindow;
   let pageBefore = "about:blank";
@@ -735,6 +763,69 @@ describe("a Dispatch picture on every surface", () => {
       for (const testId of ["agent-message-user", "agent-message-other", "agent-dispatch-reply"]) {
         await expectBlockPicture(await within(view.container).findByTestId(testId));
       }
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a message draws a picture and a link at an old file address by one that lives on", async () => {
+    const view = render(
+      <Providers>
+        <Transcript
+          messages={[
+            {
+              content: [{ text: OLD_ADDRESSES, type: "text" }],
+              createdAt: new Date("2026-09-10T00:00:00Z"),
+              id: "u2",
+              metadata: dispatchMetadata({ author: { actor: { id: "bob", kind: "user" } } }),
+              role: "user",
+            },
+          ]}
+        />
+      </Providers>
+    );
+    try {
+      await expectLivingAddresses(await within(view.container).findByTestId("agent-message-other"));
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a comment draws a picture and a link at an old file address by one that lives on", async () => {
+    const stored = { ...comment, body: OLD_ADDRESSES };
+    const view = render(
+      <Providers>
+        <ThreadCard
+          actionFailure={undefined}
+          artifactSlug="spec"
+          editingCommentId={undefined}
+          expanded
+          hovered={false}
+          isClosed={false}
+          onAction={() => {}}
+          onEdit={async () => undefined}
+          onEditingChange={() => {}}
+          onRetryAction={() => {}}
+          onToggle={() => {}}
+          owner={{ key: "CORE-1", kind: "issue" }}
+          pendingAction={false}
+          savingCommentEditId={undefined}
+          thread={{
+            anchor: null,
+            key: comment.id,
+            lastReplyAt: undefined,
+            replies: [],
+            resolved: false,
+            root: { comment: stored, kind: "comment" },
+          }}
+          viewerLogin="alice"
+        />
+      </Providers>
+    );
+    try {
+      await expectLivingAddresses(
+        await within(view.container).findByTestId(`margin-comment-${comment.id}`)
+      );
     } finally {
       view.unmount();
     }

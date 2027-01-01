@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import { press, withMarksEditor } from "./marks-editor";
+import { pasteHtml, withHTMLElementGlobal } from "./paste";
 
 const MARKDOWN = "Read [this link](https://example.com/a) today.";
 
@@ -69,6 +70,36 @@ test("a linked picture opens its link by a click, in a new tab with Ctrl or Cmd,
       nativeLinkPath: (reference) =>
         reference === "dispatch://CORE-2" ? "/issues/CORE-2" : undefined,
       openLink: (target, { newTab }) => void opened.push([target, newTab]),
+    }
+  );
+});
+
+test("a link and a linked picture that the host draws at another address keep and open the address as written", async () => {
+  const markdown = 'See [the file](/old/file) and [![shot](i.png "t")](/old/file).\n';
+  const opened: string[] = [];
+  await withMarksEditor(
+    markdown,
+    ({ handle, view }) => {
+      const drawn = [...view.dom.querySelectorAll("a")];
+      expect(drawn.map((link) => [link.getAttribute("href"), link.dataset.dispatchHref])).toEqual([
+        ["/files/1", "/old/file"],
+        ["/files/1", "/old/file"],
+      ]);
+      for (const target of [drawn[0], view.dom.querySelector("img")]) {
+        target?.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+      }
+      expect(opened).toEqual(["/old/file", "/old/file"]);
+      expect(handle.getMarkdown()).toBe(markdown);
+
+      const all = TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1);
+      const { dom } = view.serializeForClipboard(all.content());
+      view.dispatch(view.state.tr.setSelection(all));
+      withHTMLElementGlobal(() => pasteHtml(view, dom.innerHTML));
+      expect(handle.getMarkdown()).toBe(markdown);
+    },
+    {
+      nativeLinkPath: (address) => (address === "/old/file" ? "/files/1" : undefined),
+      openLink: (target) => void opened.push(target),
     }
   );
 });

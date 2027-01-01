@@ -356,6 +356,85 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
   }
 });
 
+// SLOW(>=2s): one issue's comment and then its spec are opened, and two files are saved from each.
+test("a picture and a link stored at an old file address show and save the file in a comment and a spec, and the spec keeps its text through an edit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "# Pictures\n\nIntro.",
+    title: "Old file addresses",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const upload = await page.request.post(`/api/v1/issues/${issue.key}/artifacts`, {
+      headers: { Origin: dashboardOrigin },
+      multipart: {
+        file: {
+          buffer: Buffer.from(ONE_PIXEL_PNG, "base64"),
+          mimeType: "image/png",
+          name: "shot.png",
+        },
+        name: "shot.png",
+      },
+    });
+    expect(upload.status(), await upload.text()).toBeLessThan(300);
+    const { id, slug } = ((await upload.json()) as ArtifactUploadResponse).artifact;
+    const bySlug = `/api/v1/issues/${issue.key}/artifacts/${slug}/versions/1`;
+    const byId = `${dashboardOrigin}/api/v2/artifacts/${id}/versions/1`;
+    const missing = `/api/v1/issues/${issue.key}/artifacts/gone-png/versions/1`;
+    const stored = [
+      `![by slug](${bySlug}) ![by id](${byId})`,
+      `[the page](${bySlug}), [save by slug](${bySlug}?download=true), [save by id](${byId}?download=true) and [a missing file](${missing}?download=true)`,
+    ].join("\n\n");
+    const filePage = `/issues/${issue.key}/artifacts/${slug}?v=1`;
+
+    async function expectFileShownAndSaved(text: Locator): Promise<void> {
+      for (const name of ["by slug", "by id"]) {
+        const picture = text.getByRole("img", { name });
+        await picture.scrollIntoViewIfNeeded();
+        await expect
+          .poll(() => picture.evaluate((image: HTMLImageElement) => image.naturalWidth), {
+            message: `the picture ${name}`,
+          })
+          .toBeGreaterThan(0);
+      }
+      await expect(text.getByRole("link", { name: "the page" })).toHaveAttribute("href", filePage);
+      for (const name of ["save by slug", "save by id"]) {
+        const saved = page.waitForEvent("download");
+        await text.getByRole("link", { name }).click();
+        expect((await saved).suggestedFilename(), name).toBe("shot.png");
+      }
+    }
+
+    const comment = await createComment(issue.key, { body: stored });
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const thread = page.locator(`[data-turn="comment:${comment.id}"]`);
+    await thread.getByRole("button", { name: "Expand thread" }).click();
+    await expectFileShownAndSaved(thread);
+    await thread.getByRole("link", { name: "a missing file" }).click();
+    await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/gone-png?v=1`);
+
+    await editArtifact(
+      issue.primary_artifact_id,
+      { ops: [{ after: "end", markdown: `${stored}\n\nBelow the picture.`, op: "insert" }] },
+      agentSession
+    );
+    await openSpec(page, issue.key, "Below the picture.");
+    await expectFileShownAndSaved(documentEditor(page));
+    await typeAtEnd(page, "Typed in the editor.");
+    const markdown = async () => (await getIssueArtifactText(issue.key, "spec")).markdown;
+    await expect.poll(markdown).toContain("Typed in the editor.");
+    expect(await markdown()).toContain(stored);
+    await documentEditor(page).getByRole("link", { name: "the page" }).click();
+    await expect(page).toHaveURL(filePage);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("a long-named picture in a comment draws, its link to a long-named document opens it, and a page URL past a reference's bound stays a plain link", async ({
   browser,
 }) => {

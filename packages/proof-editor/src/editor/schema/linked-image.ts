@@ -187,10 +187,11 @@ function sameAddress(one: string, other: string): boolean {
 // Editor copies keep unresolved references; comment copies make their resolved paths absolute.
 function anchorLink(anchor: Element, nativePath: NativeLinkPath | undefined): string {
   const href = anchor.getAttribute("href") ?? "";
-  const reference = dispatchHref(anchor.getAttribute("data-dispatch-href"));
-  const drawn = reference === undefined ? undefined : drawnAnchor(reference, null, nativePath);
-  return reference !== undefined && drawn !== undefined && sameAddress(drawn.href ?? "", href)
-    ? reference
+  const attribute = anchor.getAttribute("data-dispatch-href");
+  const written = dispatchHref(attribute) ?? attribute;
+  const drawn = drawnAnchor(written, null, nativePath);
+  return written !== null && drawn !== undefined && sameAddress(drawn.href ?? "", href)
+    ? written
     : href;
 }
 
@@ -209,7 +210,7 @@ function pictureLink(picture: Element, nativePath: NativeLinkPath | undefined): 
     : {};
 }
 
-export type NativeLinkPath = (reference: string) => string | undefined;
+export type NativeLinkPath = (address: string) => string | undefined;
 
 export function linkedImageAnchor(
   image: ProseMirrorNode,
@@ -226,11 +227,15 @@ function drawnAnchor(
 ): Readonly<Record<string, string | null>> | undefined {
   if (!link) return undefined;
   const href = sanitizeLinkHref(link);
-  const dispatch = dispatchHrefAttribute(link);
-  const reference = dispatch["data-dispatch-href"];
+  const reference = dispatchHref(link);
   if (href === "" && reference === undefined) return undefined;
-  const path = reference === undefined ? undefined : nativePath?.(reference);
-  return { href: path ?? href, title: linkTitle || null, ...dispatch };
+  const written = reference ?? link;
+  const path = nativePath?.(written);
+  return {
+    href: path ?? href,
+    title: linkTitle || null,
+    ...(path === undefined ? dispatchHrefAttribute(link) : { "data-dispatch-href": written }),
+  };
 }
 
 export function linkedImageNodeSpec(
