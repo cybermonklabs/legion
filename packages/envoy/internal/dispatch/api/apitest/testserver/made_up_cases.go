@@ -15,9 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// The names of the entries of MadeUpCases, which no address serves.
+// The names of the entries of MadeUpCases. The first is also the name of its own route, and no
+// address serves the others.
 const (
-	MadeUpReadingOfMine    = "GET /api/v2/_test/me/made-up-readings"
+	MadeUpReadingOfMine    = "GET /api/v2/_test/made-up-readings"
 	MadeUpReadingOfAnIssue = "GET /api/v2/_test/issues/{key}/made-up-readings"
 	MadeUpWritingOfMine    = "POST /api/v2/_test/me/made-up-writings"
 	MadeUpWritingOfAnIssue = "POST /api/v2/_test/issues/{key}/made-up-writings"
@@ -33,8 +34,9 @@ func MadeUp(route core.ApiRouteForTest) bool {
 
 // MadeUpCases are two routes with cases that only a test's server serves: a read whose query
 // chooses the case, one case of which answers a past time, and a write whose body chooses it. Their
-// cases differ in the caller's rule, the sight and the scope. So a walk over the tests' table that
-// asks a route for what only its entries state fails also while the product serves no such route.
+// cases differ in the caller's rule, the sight and the scope, and one has the address of its route.
+// So a walk over the tests' table that asks a route for what only its entries state fails also while
+// the product serves no such route, and so does one that keeps both under one name.
 func MadeUpCases() []func(*core.Server) core.RouteRow {
 	return []func(*core.Server) core.RouteRow{madeUpReadings, madeUpWritings}
 }
@@ -63,7 +65,7 @@ func MadeUpRoutes() []core.ApiRouteForTest {
 
 // MadeUpDrives is the drive of each read of MadeUpCases, as ReadRowDrives is of the other reads.
 var MadeUpDrives = map[string]apitest.RowDrive{
-	MadeUpReadingOfMine: {Target: "/api/v2/_test/me/made-up-readings", FromMemory: "the made-up reading of the caller is a constant"},
+	MadeUpReadingOfMine: {Target: "/api/v2/_test/made-up-readings", FromMemory: "the made-up reading of the caller is a constant"},
 	MadeUpReadingOfAnIssue: {Target: "/api/v2/_test/issues/$issue/made-up-readings",
 		Statement: apitest.StatementOf(`\bselect\s+title\s+from\s+issues\s+where\s+key\b`)},
 }
@@ -88,7 +90,7 @@ func madeUpReadings(s *core.Server) core.RouteRow {
 		By:       core.CaseChoice{Sent: []string{"issue"}, None: "mine"},
 		Cases: core.Cases{
 			"mine": {Entry: core.RouteRow{
-				Method: http.MethodGet, Pattern: "/_test/me/made-up-readings", Versions: core.OnlyV2ForAPI,
+				Method: http.MethodGet, Pattern: "/_test/made-up-readings", Versions: core.OnlyV2ForAPI,
 				Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Sight: core.SightOwnForAPI,
 				Read:        core.ReadNoHistory,
 				Description: "Read the caller's own made-up reading.",
