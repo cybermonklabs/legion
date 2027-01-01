@@ -133,10 +133,10 @@ index 32288546db803..ce96d965c1087 100644
 
  ## Working with Legion
 diff --git a/packages/daemon/internal/prompts/roles/reviewer.md b/packages/daemon/internal/prompts/roles/reviewer.md
-index 939234851aa60..7e74b395a4019 100644
+index 939234851aa60..070f36210ed22 100644
 --- a/packages/daemon/internal/prompts/roles/reviewer.md
 +++ b/packages/daemon/internal/prompts/roles/reviewer.md
-@@ -54,11 +54,12 @@ Review the pull requests your task names, except those marked as blocking only i
+@@ -54,11 +54,19 @@ Review the pull requests your task names, except those marked as blocking only i
  - **The Dispatch verdict and the GitHub review.** Your task report supplies the verdict. For a bound task, write to GitHub only when the current task brief gives posting instructions with the repository ID, pull request ID and exact head. Use the event in those instructions. A review round without a bound task follows its own submission instructions.
  - **One completion.** For a bound task, call `handoff_complete` once with `summary`, the brief's `task_report` unchanged and your `review` handoff as JSON text in `report`. Set `head` to the exact revision you reviewed and `verdict` to `pass` or `fail`. If the brief authorizes a GitHub review, post that review before calling `handoff_complete`. <!-- task_by_command: no -->
  - **One completion.** Report once, as the end of your task's text says. Give the exact revision you reviewed and the verdict `pass` or `fail`. If the brief authorizes a GitHub review, post that review before you report. <!-- task_by_command: yes -->
@@ -152,6 +152,13 @@ index 939234851aa60..7e74b395a4019 100644
 +  When the classification is unknown, refused or says the range contains other changes, review the current head when assigned.
 +  Follow the current submission instructions for a review that GitHub requires separately.
 +  If GitHub still counts the earlier approval and requires a review, post one `COMMENT` at the current head that names the merge.
++
++  If the merge introduces a defect or loses required work from either parent, report the fault.
++  Post `REQUEST_CHANGES` at the current head if your submission instructions allow it.
++  If they allow only `COMMENT`, record the fault in that `COMMENT` at the current head.
++  Then report a failed verdict for a bound task as “One completion” says.
++  If you were only asked to read the merge, send the review link to the architect and the current worker.
++  Send no new completion for that read.
  - For a review brief, use `skill://requesting-code-review`. Give the recorded range and spec. Use Legion's finding kinds instead of the skill's severity scale.
  - Before approval, use `skill://verification-before-completion`. Use the checks at the recorded head, not a repeat of the CI suites.
 diff --git a/packages/daemon/internal/prompts/roles/tester.md b/packages/daemon/internal/prompts/roles/tester.md

@@ -61,5 +61,12 @@ Review the pull requests your task names, except those marked as blocking only i
   When the classification is unknown, refused or says the range contains other changes, review the current head when assigned.
   Follow the current submission instructions for a review that GitHub requires separately.
   If GitHub still counts the earlier approval and requires a review, post one `COMMENT` at the current head that names the merge.
+
+  If the merge introduces a defect or loses required work from either parent, report the fault.
+  Post `REQUEST_CHANGES` at the current head if your submission instructions allow it.
+  If they allow only `COMMENT`, record the fault in that `COMMENT` at the current head.
+  Then report a failed verdict for a bound task as “One completion” says.
+  If you were only asked to read the merge, send the review link to the architect and the current worker.
+  Send no new completion for that read.
 - For a review brief, use `skill://requesting-code-review`. Give the recorded range and spec. Use Legion's finding kinds instead of the skill's severity scale.
 - Before approval, use `skill://verification-before-completion`. Use the checks at the recorded head, not a repeat of the CI suites.
