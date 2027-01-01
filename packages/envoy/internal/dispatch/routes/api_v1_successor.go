@@ -17,6 +17,9 @@ func (r *router) successorOfV1(req *http.Request) string {
 	if !under {
 		return ""
 	}
+	if successor, ended := r.ctx.endedV1.successorOf(req); ended && r.servesEach(successor) {
+		return forCallers(successor)
+	}
 	moved, err := http.NewRequestWithContext(req.Context(), req.Method, "/api/v2"+rest, nil)
 	if err != nil {
 		return ""

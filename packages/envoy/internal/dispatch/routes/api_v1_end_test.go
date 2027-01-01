@@ -122,24 +122,23 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 	} {
 		ended(request.what, request.method, request.path, "")
 	}
-	const list = "its /api/v2 route: GET /api/v2 lists every route. "
 	for _, request := range []struct{ what, method, path, use string }{
-		{"the list of the credentials a person granted", http.MethodGet, "/api/v1/credential-grants", "GET /api/v2/credential-grants in its place. "},
-		{"the revoke of such a credential", http.MethodPost, "/api/v1/credential-grants/grant-1/revoke", list},
-		{"the lookup of a machine login's code", http.MethodPost, "/api/v1/credential-requests/machine-lookup", list},
-		{"the denial of a credential request", http.MethodPost, "/api/v1/credential-requests/record-1/deny", list},
-		{"the dismissal of a credential request", http.MethodPost, "/api/v1/credential-requests/record-1/dismiss", list},
-		{"what the secrets broker offers", http.MethodGet, "/api/v1/credentials/capabilities", list},
-		{"the list of a person's agent tokens", http.MethodGet, "/api/v1/me/agent-tokens", "GET /api/v2/me/agent-tokens in its place. "},
-		{"the mint of an agent token", http.MethodPost, "/api/v1/me/agent-tokens", "POST /api/v2/me/agent-tokens in its place. "},
-		{"the change of an agent token", http.MethodPatch, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7", "PATCH /api/v2/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7 in its place. "},
-		{"the revoke of an agent token", http.MethodDelete, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7", "DELETE /api/v2/tokens/{id} in its place. "},
-		{"the list of people with their names", http.MethodGet, "/api/v1/people", list},
-		{"the list of people by login", http.MethodGet, "/api/v1/users", "GET /api/v2/users in its place. "},
-		{"lines of a file on GitHub", http.MethodGet, "/api/v1/repositories/acme/widgets/snippet", "GET /api/v2/snippets in its place. "},
-		{"the list of every project's architecture sources", http.MethodGet, "/api/v1/settings/architecture-sources", list},
+		{"the list of the credentials a person granted", http.MethodGet, "/api/v1/credential-grants", "GET /api/v2/credential-grants"},
+		{"the revoke of such a credential", http.MethodPost, "/api/v1/credential-grants/grant-1/revoke", "DELETE /api/v2/credential-grants/{id}"},
+		{"the lookup of a machine login's code", http.MethodPost, "/api/v1/credential-requests/machine-lookup", "POST /api/v2/machine-login-lookups"},
+		{"the denial of a credential request", http.MethodPost, "/api/v1/credential-requests/record-1/deny", "PUT /api/v2/credential-requests/{id}/state"},
+		{"the dismissal of a credential request", http.MethodPost, "/api/v1/credential-requests/record-1/dismiss", "PUT /api/v2/credential-requests/{id}/state"},
+		{"what the secrets broker offers", http.MethodGet, "/api/v1/credentials/capabilities", "GET /api/v2/settings/credential-broker"},
+		{"the list of a person's agent tokens", http.MethodGet, "/api/v1/me/agent-tokens", "GET /api/v2/me/agent-tokens"},
+		{"the mint of an agent token", http.MethodPost, "/api/v1/me/agent-tokens", "POST /api/v2/me/agent-tokens"},
+		{"the change of an agent token", http.MethodPatch, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7", "PATCH /api/v2/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
+		{"the revoke of an agent token", http.MethodDelete, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7", "DELETE /api/v2/tokens/{id}"},
+		{"the list of people with their names", http.MethodGet, "/api/v1/people", "GET /api/v2/users"},
+		{"the list of people by login", http.MethodGet, "/api/v1/users", "GET /api/v2/users"},
+		{"lines of a file on GitHub", http.MethodGet, "/api/v1/repositories/acme/widgets/snippet", "GET /api/v2/snippets"},
+		{"the list of every project's architecture sources", http.MethodGet, "/api/v1/settings/architecture-sources", "GET /api/v2/projects/{key}/architecture-sources"},
 	} {
-		ended(request.what, request.method, request.path, request.use)
+		ended(request.what, request.method, request.path, request.use+" in its place. GET /api/v2 lists every route. ")
 	}
 	for _, awaited := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/agents/s-alpha/comments"},
