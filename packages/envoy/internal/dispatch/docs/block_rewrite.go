@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -22,8 +23,8 @@ type BlockEdit struct {
 // after them, the token of the document they were read on, each edited block in document order,
 // the ids of the document's top-level blocks as they were read, the number of top-level blocks no
 // edit names, and each run of adjacent edited blocks, in document order. IDs names, by the index of
-// a top-level block of Markdown, the id of the edited block it replaces, for each run that writes
-// as many blocks as it edits.
+// a top-level block of Markdown, the id of the edited block whose edit writes that one block alone,
+// in each run whose edits together write the blocks of its After.
 type BlockRewrite struct {
 	Markdown string
 	Token    string
@@ -128,8 +129,19 @@ func (s *Service) RewriteBlocks(ctx context.Context, artifactID string, edits []
 		run.Written = place.first + shift
 		shift += run.Blocks - (place.last - place.first + 1)
 		total += run.Blocks
-		for at := 0; run.Blocks == place.last-place.first+1 && at < run.Blocks; at++ {
-			rewrite.IDs[run.Written+at] = read.tree.Children[place.first+at].ID()
+		kept, at := map[int]string{}, run.Written
+		for offset, written := range place.written {
+			blocks, err := topLevelBlocks(written)
+			if err != nil {
+				return BlockRewrite{}, err
+			}
+			if blocks == 1 {
+				kept[at] = read.tree.Children[place.first+offset].ID()
+			}
+			at += blocks
+		}
+		if at == run.Written+run.Blocks {
+			maps.Copy(rewrite.IDs, kept)
 		}
 	}
 	after, err := topLevelBlocks(current)
