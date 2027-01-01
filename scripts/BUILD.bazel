@@ -271,7 +271,7 @@ with_tools_test(
     size = "medium",
     args = [
         "$(rlocationpath @bun//:bun)",
-        "$(rlocationpath @bun_deps//:workspaces.txt)",
+        "$(rlocationpath @bun_checkout//:members.txt)",
         ".",
         "--",
         "bash",
@@ -289,7 +289,8 @@ with_tools_test(
         "//packages/pi-envoy:callout_clients",
         "//scripts/e2e/lib:callout_helpers",
         "@bun",
-        "@bun_deps//:workspaces.txt",
+        "@bun_checkout//:members.txt",
+        "@bun_checkout//:store",
     ],
     deadline = 120,
     env = {
