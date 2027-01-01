@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -11,7 +12,7 @@ import (
 // Each row is something that happens to a text, and each column the mark that stood before it.
 func TestWhatHappensToATextChangesItsMarkAsThePlanSays(t *testing.T) {
 	t.Parallel()
-	marks := []string{"", "failed 42703", "to_build moved", "differs created_at"}
+	marks := []string{"", "failed 42703", "to_build locked", "differs created_at"}
 	const link = `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b2', '', 'issue', $2)`
 	for _, row := range []struct {
 		happens string
@@ -127,6 +128,75 @@ func TestASaveWaitsWhileTheJobTakesAMarkAway(t *testing.T) {
 				t.Errorf("table_copy_open holds %q, want %q", open, want)
 			}
 			w.save(t, `delete from `+source.links+` where `+source.item+` = $1`, text.ID)
+		})
+	}
+}
+
+// A save comes to the marks of two texts in the order of its own writes, and the fill in the order of
+// their ids, which is the other one here. The fill leaves both texts for later, since the save holds
+// their links. The holder keeps the save at its first mark until the fill waits there too.
+//
+// Control: a fill that marks both texts in one step holds the mark that the save needs next, and
+// PostgreSQL ends one of the two with 40P01.
+func TestTheFillAndASaveThatMeetAtTwoMarksBothGoOn(t *testing.T) {
+	t.Parallel()
+	low, high := "00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b"
+	for _, test := range []struct {
+		name string
+		mark string
+		save func(ctx context.Context, pool Pool) error
+		want []string
+	}{
+		{
+			name: "a sweep of orphans takes marks away that stood before",
+			mark: `update table_copy_open set at = at where id = $1`,
+			save: func(ctx context.Context, pool Pool) error {
+				_, err := sweepOrphans(ctx, pool)
+				return err
+			},
+		},
+		{
+			name: "a save whose copies fail makes new marks",
+			mark: `insert into table_copy_open (copy, kind, id, why, detail) values ('text_links', 'comment', $1, 'failed', '42703')`,
+			save: func(ctx context.Context, pool Pool) error {
+				_, err := pool.Exec(ctx, `update refs set to_id = 'secret words' where from_id = any($1)`, []string{low, high})
+				return err
+			},
+			want: []string{"comment " + low + " failed 23514 no_secret", "comment " + high + " failed 23514 no_secret"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			w := newLinkWorld(t)
+			w.save(t, `alter table text_links add constraint no_secret check (to_id <> 'secret words')`)
+			stood := len(test.want) == 0
+			w.withoutTriggers(t, func() {
+				for _, id := range []string{high, low} {
+					w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'LNK-1')`, id)
+					if stood {
+						w.save(t, `insert into table_copy_open (copy, kind, id, why, detail) values ($1, 'comment', $2, 'failed', '42703')`, TextLinksCopy, id)
+					}
+				}
+			})
+			holder := w.begin(t)
+			w.exec(t, holder, test.mark, high)
+			saved, filled := make(chan error, 1), make(chan error, 1)
+			go func() { saved <- test.save(t.Context(), w.database.Pool) }()
+			w.waitBlocked(t, "the save to wait for the mark of its first text", 1)
+			w.save(t, `update table_copies set copied_at = null, place = '{"fill": {"walk": "texts", "kind": "comment", "id": "00000000-0000-4000-8000-000000000000"}}' where copy = $1`, TextLinksCopy)
+			w.links.fillSize = 2
+			go func() { filled <- w.run(t.Context()) }()
+			w.waitBlocked(t, "the fill to wait for the same mark", 2)
+			w.commit(t, holder)
+			for what, ended := range map[string]chan error{"the save": saved, "the fill": filled} {
+				if err := testwait.Receive(t, what, ended); err != nil {
+					t.Errorf("%s: %v", what, err)
+				}
+			}
+			w.mustRun(t)
+			if open := w.open(t); !slices.Equal(open, test.want) {
+				t.Errorf("table_copy_open holds %q, want %q", open, test.want)
+			}
 		})
 	}
 }

@@ -182,9 +182,8 @@ func TestAnIndexOfADirectMessageWaitsForTheFillThatCopiesIt(t *testing.T) {
 		w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-1')`, direct.ID)
 	})
 	batch := w.begin(t)
-	_, texts, done, err := w.links.Fill(t.Context(), batch, []byte(`{"walk": "texts", "kind": "message"}`))
-	if err != nil || texts != 1 || !done {
-		t.Fatalf("the batch copied %d texts and was the last one: %t (%v), want the one message", texts, done, err)
+	if _, texts, _, err := w.links.Fill(t.Context(), batch, []byte(`{"walk": "texts", "kind": "message"}`)); err != nil || texts != 1 {
+		t.Fatalf("the batch copied %d texts (%v), want the one message", texts, err)
 	}
 	indexed := make(chan error, 1)
 	go func() {

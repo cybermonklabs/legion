@@ -57,10 +57,11 @@ func textLinkSourceOf(kind string) (textLinkSource, error) {
 type linkedText struct{ Kind, ID string }
 
 type textLinksFillPlace struct {
-	Walk  string `json:"walk,omitempty"`
-	Owner string `json:"owner,omitempty"`
-	Kind  string `json:"kind,omitempty"`
-	ID    string `json:"id,omitempty"`
+	Walk  string                    `json:"walk,omitempty"`
+	Owner string                    `json:"owner,omitempty"`
+	Kind  string                    `json:"kind,omitempty"`
+	ID    string                    `json:"id,omitempty"`
+	Left  []store.OpenTableCopyItem `json:"left,omitempty"`
 }
 
 // Fill copies the next batch of texts after place. It walks the issues, then the documents of no
@@ -71,7 +72,9 @@ type textLinksFillPlace struct {
 // A text that no lock orders is copied while tx holds its comment, question or message for update and
 // each of its links for share. An index of its blocks that comes later waits for the first, through a
 // foreign key, and a delete of its links for the second, and then their triggers see the copy. Where
-// another transaction has one of these rows, Fill waits for none and leaves the text to Again.
+// another transaction has one of these rows, Fill waits for none and leaves the text to Again. A step
+// keeps the texts that it leaves in its place, and each step behind it marks one of them and does
+// nothing else, as store.MarkTableCopyOpen asks.
 //
 // A document whose links name a block that it has no more goes into refs_forms_owed, because only
 // another index of it drops those links.
@@ -85,9 +88,13 @@ func (c *TextLinks) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) 
 	if at.Walk == "" {
 		at.Walk = walkIssues
 	}
-	if at.Walk == walkTexts {
+	switch {
+	case len(at.Left) > 0:
+		err = store.MarkTableCopyOpen(ctx, tx, TextLinksCopy, at.Left[:1])
+		at.Left = at.Left[1:]
+	case at.Walk == walkTexts:
 		at, texts, done, err = c.fillTexts(ctx, tx, at)
-	} else {
+	default:
 		at, texts, err = c.fillOwner(ctx, tx, at)
 	}
 	if err != nil {
@@ -211,12 +218,16 @@ func (c *TextLinks) fillTexts(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 	if err != nil {
 		return at, 0, false, err
 	}
-	walked, err := source.textsAfter(ctx, tx, at.ID, textLinksMostTexts, false)
+	started := clock.Real().Now()
+	size := max(c.fillSize, 1)
+	if at.ID == "" {
+		size = 1
+	}
+	walked, err := source.textsAfter(ctx, tx, at.ID, size, false)
 	if err != nil {
 		return at, 0, false, err
 	}
 	var unowned []string
-	var open []store.OpenTableCopyItem
 	for _, id := range walked {
 		owner, _, err := sourceOwner(ctx, tx, source.kind, id)
 		if err != nil {
@@ -231,7 +242,7 @@ func (c *TextLinks) fillTexts(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 			return at, 0, false, fmt.Errorf("read whether %s %s is copied: %w", source.kind, id, err)
 		}
 		if !copied {
-			open = append(open, store.OpenTableCopyItem{Kind: source.kind, ID: id, Why: store.TableCopyToBuild, Detail: "moved"})
+			at.Left = append(at.Left, store.OpenTableCopyItem{Kind: source.kind, ID: id, Why: store.TableCopyToBuild, Detail: "moved"})
 		}
 	}
 	held, err := source.holdUnowned(ctx, tx, unowned)
@@ -244,17 +255,13 @@ func (c *TextLinks) fillTexts(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 			texts = append(texts, linkedText{Kind: source.kind, ID: id})
 			continue
 		}
-		open = append(open, store.OpenTableCopyItem{Kind: source.kind, ID: id, Why: store.TableCopyToBuild, Detail: "locked"})
+		at.Left = append(at.Left, store.OpenTableCopyItem{Kind: source.kind, ID: id, Why: store.TableCopyToBuild, Detail: "locked"})
 	}
 	if err := followTextLinks(ctx, tx, texts); err != nil {
 		return at, 0, false, err
 	}
-	if len(open) > 0 {
-		if err := store.MarkTableCopyOpen(ctx, tx, TextLinksCopy, open); err != nil {
-			return at, 0, false, err
-		}
-	}
-	if len(walked) == textLinksMostTexts {
+	c.fillSize = store.NextTimedBatch(size, textLinksMostTexts, clock.Real().Now().Sub(started), textLinksBatchTarget, false)
+	if len(walked) == size || len(at.Left) > 0 {
 		at.ID = walked[len(walked)-1]
 		return at, len(texts), false, nil
 	}

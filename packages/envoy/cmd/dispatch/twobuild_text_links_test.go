@@ -15,10 +15,14 @@ import (
 // TestThePreviousReleaseWritesLinksWhileThisBuildCopiesThem: the previous release writes documents,
 // comments and messages, first without the triggers of text_links, so that only the old tables have
 // their links, and then beside the fill of this build. At the end both places hold the same links.
+//
+// The copy begins again first. Where this build is also the earlier one, its server has already run the
+// job on the empty database, and the job only compares a copy that is filled.
 func TestThePreviousReleaseWritesLinksWhileThisBuildCopiesThem(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 1)
+	builds.beginTableCopy(t, refs.TextLinksCopy)
 	previous, pool := builds.startPrevious(t, map[string]string{"DISPATCH_TABLE_COPIES": "off"}), builds.database.Pool
 	project := uniqueProjectKey(t, "TL")
 	previous.createProject(t, project, "Links copied")
