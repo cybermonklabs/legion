@@ -99,8 +99,8 @@ def loaded_files(bun, words):
 
 class BunFlagProbeTest(TestCase):
     def cases(self):
-        """(name, words, the files Bun loads where the tables are right, and whether only an error
-        exit is right) for each probed flag."""
+        """(name, words, want, error) for each probed flag. Where `error` is true, only an error exit is
+        right, and `want` is not read; elsewhere `want` holds the files Bun loads where the tables are right."""
         values = {**reader_tests.FilesRunTest.VALUE_WORDS, **OTHER_VALUES}
         self.assertEqual(set(values), VALUE_FLAGS)
         self.assertLessEqual(CHECKED_VALUES, VALUE_FLAGS)
@@ -133,13 +133,15 @@ class BunFlagProbeTest(TestCase):
                          - len((EQUALS_FLAGS | PLAIN_FLAGS) & UNREAD_FLAGS) - len(UNPROBED))
         with ThreadPoolExecutor(max_workers=4) as pool:
             runs = list(pool.map(lambda case: loaded_files(bun, case[1]), cases))
-        wrong = [f"{name}: `bun test {' '.join(words)}` exited {code} and loaded {sorted(loaded)}, "
-                 f"where the tables say it {'exits with an error' if error else f'loads {sorted(want)}'}"
+        wrong = [f"{name}: `bun test {' '.join(words)}` exited {code} and loaded {sorted(loaded)}, where "
+                 + ("CHECKED_VALUES says it exits with an error" if error
+                    else f"the tables say it loads {sorted(want)}")
                  for (name, words, want, error), (code, loaded) in zip(cases, runs, strict=True)
                  if not (code not in (0, "timeout") if error else code == 0 and loaded == want)]
-        self.assertEqual(wrong, [], "move each flag to the table the pinned Bun reads it as, or change how "
-                         "both readers take a word that starts with -, in bazel/casecap/bun_timeouts.py and "
-                         "bazel/bun/case-timeout.sh")
+        self.assertEqual(wrong, [], "for a line that names CHECKED_VALUES, take that flag out of CHECKED_VALUES in "
+                         "this file: the pinned Bun does not check its value; for any other line, move the flag to the "
+                         "table the pinned Bun reads it as, or change how both readers take a word that starts with "
+                         "-, in bazel/casecap/bun_timeouts.py and bazel/bun/case-timeout.sh")
 
 
 if __name__ == "__main__":
