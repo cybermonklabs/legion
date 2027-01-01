@@ -5987,6 +5987,84 @@ tests:
       - {eval_time: 10m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
       - {eval_time: 20m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
 
+  # Three slices stand still from 30s on, each for another cause. Every copy stands, so none is late. Slice 4 meets a
+  # refused build of a server, which has a rule of its own.
+  - name: 'envoy_fanout_stopped: slices stand still, and no mail comes'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_stopped{partition="1",cause="settings",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 1x19'
+      - series: 'envoy_fanout_partition_stopped{partition="2",cause="loss_look",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 1x19'
+      - series: 'envoy_fanout_partition_stopped{partition="3",cause="sign_note",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 1x19'
+      - series: 'envoy_fanout_partition_stopped{partition="4",cause="hub_refused",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '1x20'
+      - series: 'envoy_fanout_partition_late_seconds{partition="3",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+    promql_expr_test:
+      - expr: 'max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"})'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{partition="1",cause="settings"}'
+            value: 1
+          - labels: '{partition="2",cause="loss_look"}'
+            value: 1
+          - labels: '{partition="3",cause="sign_note"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_stopped, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_stopped, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_stopped, exp_alerts: []}
+      - eval_time: 1m30s
+        alertname: envoy_fanout_stopped
+        exp_alerts:
+          - exp_labels: {partition: "1", cause: settings}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute a slice of fan-out has stood still, and the label cause says why.
+          - exp_labels: {partition: "2", cause: loss_look}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute a slice of fan-out has stood still, and the label cause says why.
+          - exp_labels: {partition: "3", cause: sign_note}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute a slice of fan-out has stood still, and the label cause says why.
+      - eval_time: 10m
+        alertname: envoy_fanout_stopped
+        exp_alerts:
+          - exp_labels: {partition: "1", cause: settings}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute a slice of fan-out has stood still, and the label cause says why.
+          - exp_labels: {partition: "2", cause: loss_look}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute a slice of fan-out has stood still, and the label cause says why.
+          - exp_labels: {partition: "3", cause: sign_note}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute a slice of fan-out has stood still, and the label cause says why.
+      - {eval_time: 10m, alertname: envoy_fanout_late, exp_alerts: []}
+
+  - name: 'envoy_fanout_stopped: a look at the stores that gets its answer'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_stopped{partition="3",cause="loss_look",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 1 1 0x17'
+    promql_expr_test:
+      - expr: 'max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"})'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{partition="3",cause="loss_look"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_fanout_stopped, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_stopped, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_stopped, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_stopped, exp_alerts: []}
+
   # Slice 3 stands still from 30s on, beside one that is 1.5 seconds behind. The alert fires 2 minutes
   # after the first evaluation above 2 seconds.
   - name: 'envoy_fanout_late: a slice stands still'

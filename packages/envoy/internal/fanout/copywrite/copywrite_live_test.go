@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -312,27 +313,34 @@ func TestQuietBrakeKeepsEncounterOrder(t *testing.T) {
 		return js.PublishMsg(ctx, msg, opts...)
 	}
 	w := New(transport, Config{MailboxID: "mailbox", QuietOpen: 1})
-	w.Known("quiet1", 0, time.Now().Add(-3*time.Minute).UnixNano())
+	for _, sid := range []string{"quiet1", "quiet2", "quiet3"} {
+		w.Known(sid, 0, time.Now().Add(-3*time.Minute).UnixNano())
+	}
 	w.Known("hot", 0, time.Now().UnixNano())
 	done := make(chan Result, 4)
 	for _, sid := range []string{"quiet1", "quiet2", "quiet3", "hot"} {
 		c, m := copyFor(sid, strings.Repeat("a", 64), 1)
 		w.Send(c, m, func(r Result) { done <- r })
 		if sid == "quiet1" {
-			<-started
+			testwait.Receive(t, "the copy of quiet1 to start", started)
 		}
 	}
-	if name := <-started; !strings.Contains(name, ".hot.") {
+	if name := testwait.Receive(t, "the copy of hot to start", started); !strings.Contains(name, ".hot.") {
 		t.Fatalf("quiet brake let a second quiet copy through: %s", name)
 	}
 	if r := result(t, done); r.Copy.Session != "hot" {
 		t.Fatalf("quiet brake blocked hot session: %+v", r)
 	}
+	select {
+	case name := <-started:
+		t.Fatalf("quiet brake let a second quiet copy through: %s", name)
+	default:
+	}
 	release <- struct{}{}
-	if name := <-started; !strings.Contains(name, ".quiet2.") {
+	if name := testwait.Receive(t, "the copy of quiet2 to start", started); !strings.Contains(name, ".quiet2.") {
 		t.Fatalf("quiet order: %s", name)
 	}
-	if name := <-started; !strings.Contains(name, ".quiet3.") {
+	if name := testwait.Receive(t, "the copy of quiet3 to start", started); !strings.Contains(name, ".quiet3.") {
 		t.Fatalf("quiet order: %s", name)
 	}
 	for range 3 {

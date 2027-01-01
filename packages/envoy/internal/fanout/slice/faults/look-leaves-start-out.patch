@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
 --- a/packages/envoy/internal/fanout/slice/takeover.go
 +++ b/packages/envoy/internal/fanout/slice/takeover.go
-@@ -200,7 +200,7 @@
+@@ -225,7 +225,7 @@
  
  func (s *Start) lookFromStart(ctx context.Context, judge Look) (*native.FanoutSign, error) {
  	start := lookStart(s.Place)
@@ -13,7 +13,7 @@ diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/i
 diff --git a/packages/envoy/internal/fanout/slice/compare.go b/packages/envoy/internal/fanout/slice/compare.go
 --- a/packages/envoy/internal/fanout/slice/compare.go
 +++ b/packages/envoy/internal/fanout/slice/compare.go
-@@ -198,9 +198,6 @@
+@@ -201,9 +201,6 @@
  	if s.Place.LogAt > 0 {
  		add(readMessage{Known: look.Known{LogID: s.Place.LogID, Seq: s.Place.LogSeq, StoredAt: s.Place.LogAt}})
  	}
