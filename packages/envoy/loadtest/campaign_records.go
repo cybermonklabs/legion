@@ -384,8 +384,8 @@ func emptyCampaignDir(dir string) (bool, error) {
 	return err == nil && len(entries) == 0, err
 }
 
-func campaignResumeCommand(dir, namespace, campaign string) string {
-	return fmt.Sprintf("loadgen campaign -resume -state %s -namespace %s -campaign %s", dir, namespace, campaign)
+func campaignResumeCommand(dir, namespace, kubeContext, campaign string) string {
+	return fmt.Sprintf("loadgen campaign -resume -state %s -namespace %s -context %s -campaign %s", dir, namespace, kubeContext, campaign)
 }
 
 func campaignRecordsDeleteCommand(namespace, campaign string) string {

@@ -29,18 +29,36 @@ func (c *campaign) startRecords(ctx context.Context) error {
 	if err := c.save(); err != nil {
 		return err
 	}
-	c.say("its records are kept off this pod on the claim %s; if this pod is lost, take the campaign up with: %s", name, campaignResumeCommand(c.dir, st.Config.Namespace, st.ID))
+	c.say("its records are kept off this pod on the claim %s; if this pod is lost, take the campaign up with: %s", name, campaignResumeCommand(c.dir, st.Config.Namespace, st.Config.Context, st.ID))
 	return nil
 }
 
-func (c *campaign) takeUpRecords(ctx context.Context, namespace, id string) error {
+// inCluster refuses a campaign whose cluster is not the one of kubectl's current context. In another cluster a
+// create may fail, but a read answers that nothing is there, which a deletion would take as its proof.
+func (c *campaign) inCluster(ctx context.Context, want string) error {
+	current, err := c.tools.KubeContext(ctx)
+	switch {
+	case err != nil:
+		return err
+	case current == "" && c.googleLater:
+		c.say("no kubeconfig names a cluster here: kubectl and cluster.sh reach the cluster of this pod, with the pod's own ServiceAccount")
+	case current == "" || current != want:
+		return fmt.Errorf("nothing was made: kubectl and cluster.sh act in the current context %q, and the campaign's cluster is the context %q: give a KUBECONFIG whose current context that is", current, want)
+	}
+	return nil
+}
+
+func (c *campaign) takeUpRecords(ctx context.Context, namespace, kubeContext, id string) error {
 	empty, err := emptyCampaignDir(c.dir)
 	if err != nil {
 		return err
 	}
 	if empty {
-		if namespace == "" || id == "" {
-			return fmt.Errorf("%s holds no campaign: give -namespace and -campaign, which the campaign's start printed, to restore its records there", c.dir)
+		if namespace == "" || id == "" || (kubeContext == "" && !c.googleLater) {
+			return fmt.Errorf("%s holds no campaign: give -namespace, -context and -campaign, which the campaign's start printed, to restore its records there", c.dir)
+		}
+		if err := c.inCluster(ctx, kubeContext); err != nil {
+			return err
 		}
 		if err := c.restoreRecords(ctx, c.recordsStore(namespace, id), id); err != nil {
 			return err
@@ -49,8 +67,14 @@ func (c *campaign) takeUpRecords(ctx context.Context, namespace, id string) erro
 	if c.st, err = readCampaignState(c.dir); err != nil {
 		return err
 	}
-	if (id != "" && id != c.st.ID) || (namespace != "" && namespace != c.st.Config.Namespace) {
-		return fmt.Errorf("%s holds the campaign %s in %s, not %s in %s", c.dir, c.st.ID, c.st.Config.Namespace, cmp.Or(id, c.st.ID), cmp.Or(namespace, c.st.Config.Namespace))
+	if (id != "" && id != c.st.ID) || (namespace != "" && namespace != c.st.Config.Namespace) || (kubeContext != "" && kubeContext != c.st.Config.Context) {
+		return fmt.Errorf("%s holds the campaign %s in %s of the context %s, not %s in %s of %s", c.dir, c.st.ID, c.st.Config.Namespace, c.st.Config.Context,
+			cmp.Or(id, c.st.ID), cmp.Or(namespace, c.st.Config.Namespace), cmp.Or(kubeContext, c.st.Config.Context))
+	}
+	if !empty {
+		if err := c.inCluster(ctx, c.st.Config.Context); err != nil {
+			return err
+		}
 	}
 	c.records = newCampaignRecords(ctx, c.recordsStore(c.st.Config.Namespace, c.st.ID), c.dir, c.st.ID)
 	return c.records.adopt()

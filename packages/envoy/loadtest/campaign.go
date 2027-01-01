@@ -109,6 +109,7 @@ type campaignConfig struct {
 	ToolKey             string            `json:"tool_key"`
 	ScratchSQLImage     string            `json:"scratch_sql_image,omitempty"`
 	Namespace           string            `json:"namespace"`
+	Context             string            `json:"context"`
 	SQLProxy            *campaignSQLProxy `json:"sql_proxy,omitempty"`
 	StorageCap          float64           `json:"storage_cap,omitempty"`
 	StorageCapSource    string            `json:"storage_cap_source,omitempty"`
@@ -1188,6 +1189,7 @@ type campaignCluster interface {
 type campaignTools interface {
 	Loadgen(ctx context.Context, args []string) (int, error)
 	HarnessHelp(ctx context.Context, binary string) (string, error)
+	KubeContext(ctx context.Context) (string, error)
 	MergeBase(ctx context.Context, repo, commit string) (string, error)
 	ImageDigest(ctx context.Context, image, tag string) (string, error)
 	UnruledTables(ctx context.Context, dsnFile, repo, commit string) ([]string, error)
@@ -8150,7 +8152,7 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 	return b, source, nil
 }
 
-var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-claim", "dump-manifest-sha256", "dump-prefix", "dump-snapshot", "accept-dump-reason", "public-projects", "title-check-accept", "second-run", "taken", "held-ruling",
+var campaignResumeFlags = []string{"state", "resume", "namespace", "context", "campaign", "dump-bucket", "dump-claim", "dump-manifest-sha256", "dump-prefix", "dump-snapshot", "accept-dump-reason", "public-projects", "title-check-accept", "second-run", "taken", "held-ruling",
 	"keep-copy", "window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
 	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling",
 	"load-ruling", "neighbour-releases", "search-index-fix", "swap-again", "room-reserve", "first-passed", "first-cutoff", "first-pause", "first-defect", "first-review",
@@ -8160,7 +8162,7 @@ var campaignVersionFlagNames = []string{"recall-version-command", "recall-versio
 	"recall-version-takes", "recall-value", "recall-version-dry-run"}
 
 func campaignCommand(ctx context.Context, args []string, deps campaignDeps) error {
-	fs := newCommandFlagSet("campaign", "-state <dir> -table <table.json> -dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339> <inputs...> | -state <dir> -table <table.json> -dry-run -seed-manifest <replay manifest> -seed-issue <key> <inputs...> | -state <dir> -resume [-namespace <namespace> -campaign <id>] [-dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339>] [-second-run NAME ...]",
+	fs := newCommandFlagSet("campaign", "-state <dir> -table <table.json> -dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339> <inputs...> | -state <dir> -table <table.json> -dry-run -seed-manifest <replay manifest> -seed-issue <key> <inputs...> | -state <dir> -resume [-namespace <namespace> -context <context> -campaign <id>] [-dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339>] [-second-run NAME ...]",
 		`Runs the campaign of candidate Cloud SQL shapes at ten times from the issue pod, holding no Cloud SQL
 administration of its own: every copy, clone, instance step and replay is a Job in -namespace that
 cluster.sh run-job --create --own-names makes, named <campaign>-d<dump>-c<copy> or
@@ -8606,7 +8608,7 @@ search index build or an hour that stands for the other databases' load, named o
 minutes, its Jobs going on (resume once Cloud Monitoring answers for it), 6 with -google-later where
 the campaign goes on only with a reading at Google (resume where one can be made), 7 with -hand-over
 once it waits for the cluster alone (resume with -google-later), 1 on an error
-(resume once it is fixed), 2 for a flag it refused. -resume takes only -state, -namespace with
+(resume once it is fixed), 2 for a flag it refused. -resume takes only -state, -namespace and -context with
 -campaign, -hand-over or -google-later, the next dump's flags, -second-run, -taken, -held-ruling, -window-ruling, -stop-resolution, -case-none,
 -degraded-ruling, -copy-ruling, -load-ruling, -neighbour-releases, -search-index-fix, -recall-fix with its
 version's -recall-version-command, -recall-version-input, -recall-version-commit,
@@ -8639,6 +8641,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	sqlProxy := campaignSQLProxyFlags(fs)
 	scratchSQLImage := fs.String("scratch-sql-image", "", "the tool's image by digest, in place of cluster.sh's pinned one (default: cluster.sh's)")
 	namespace := fs.String("namespace", "", "the namespace the Jobs and the campaign's records claim are in (required to start; with -resume, beside -campaign)")
+	kubeContext := fs.String("context", "", "the kubeconfig context of the cluster that holds -namespace: a start and each -resume are refused where kubectl's current context, which every call of the campaign and of cluster.sh acts in, is another (required to start; with -resume, beside -campaign, but not with -google-later in a Job, which has no kubeconfig)")
 	storageCap := fs.String("campaign-storage-cap", "", "the storage the runs' hub claims may hold together, in bytes or as a Kubernetes quantity such as 2052Gi, within the namespace's quota, while a wait posted elsewhere caps it; with -resume, a new cap, 0 to drop it (default: none, the quota alone)")
 	var roomReserve campaignAsk
 	fs.Func("room-reserve", "what each run leaves free of the namespace's ResourceQuota for its other tenants, as `LINE=AMOUNT[,LINE=AMOUNT...]`, LINE one of cpu, memory, ephemeral-storage, storage, persistentvolumeclaims, pods and services, for example cpu=21,memory=51Gi; with -resume, a new reserve in place of the campaign's (default: none)", func(v string) (err error) {
@@ -8935,7 +8938,7 @@ A common defect stays held until -first-passed.`)
 				return fmt.Errorf("-resume takes the campaign's inputs from its state, so -%s is refused: start a new campaign to change it", name)
 			}
 		}
-		if err := c.takeUpRecords(ctx, *namespace, *campaignID); err != nil {
+		if err := c.takeUpRecords(ctx, *namespace, *kubeContext, *campaignID); err != nil {
 			return fmt.Errorf("-resume: %w", err)
 		}
 		st := c.st
@@ -9266,7 +9269,7 @@ A common defect stays held until -first-passed.`)
 			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun, keepCopy: *keepCopy,
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
 			config: campaignConfig{Project: *project, LogView: *logView, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
-				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, ClusterSh: *clusterSh,
+				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, Context: *kubeContext, ClusterSh: *clusterSh,
 				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, RecallHost: *recallHost, NoControls: *noControls, FirstAlone: *firstAlone, LeaveInstance: *leaveInstance, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				FirstAuto: *firstAuto, FirstCutoff: firstCutoffAt,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
@@ -9338,7 +9341,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		source = "dump-claim"
 	}
 	required := []string{"table", source, "project", "prod-instance", "prod-address", "instance-prefix", "tool-configmap", "tool-key",
-		"namespace", "cluster-sh", "image", "dispatch-image", "base-commit", "up-args", "replay-args", "prepare-args", "copy-tier",
+		"namespace", "context", "cluster-sh", "image", "dispatch-image", "base-commit", "up-args", "replay-args", "prepare-args", "copy-tier",
 		"copy-time", "clone", "warmup", "window", "degraded-mark-evidence", "rules-seed-dsn-file", "named-changes", "version-pass", "server-commit", "repo",
 		"neighbour-prefix", "mark-sql", "mark-source", "guard-sql", "guard-source", "title-check-accept", "log-view", "issue"}
 	if in.seedManifest == "" {
@@ -9348,6 +9351,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		if !given[name] {
 			return fmt.Errorf("-%s is required to start a campaign", name)
 		}
+	}
+	if err := c.inCluster(ctx, cfg.Context); err != nil {
+		return err
 	}
 	for _, p := range []struct{ flag, value string }{{"instance-prefix", cfg.InstancePrefix}, {"neighbour-prefix", cfg.NeighbourPrefix}} {
 		if p.value == "" {
@@ -10559,6 +10565,15 @@ func (podCampaignTools) Loadgen(_ context.Context, args []string) (int, error) {
 func (podCampaignTools) HarnessHelp(ctx context.Context, binary string) (string, error) {
 	out, err := exec.CommandContext(ctx, binary, "stub-embed", "-h").CombinedOutput()
 	return string(out), err
+}
+
+// KubeContext is the context that a kubectl call acts in when it names none, and empty where no kubeconfig names one.
+func (podCampaignTools) KubeContext(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, "kubectl", "config", "view", "-o", "jsonpath={.current-context}").Output()
+	if err != nil {
+		return "", fmt.Errorf("reading kubectl's current context: %w", err)
+	}
+	return string(out), nil
 }
 
 func (podCampaignTools) MergeBase(ctx context.Context, repo, commit string) (string, error) {

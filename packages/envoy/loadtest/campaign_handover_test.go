@@ -32,6 +32,8 @@ func (k noGoogleCluster) Warmup(_ context.Context, name string) (campaignWarmupL
 
 type noGoogleTools struct{ *fakeCampaignTools }
 
+func (noGoogleTools) KubeContext(context.Context) (string, error) { return "", nil }
+
 func (f noGoogleTools) Loadgen(ctx context.Context, args []string) (int, error) {
 	if slices.Contains([]string{"judge", "search-times", "neighbour-cpu"}, args[0]) {
 		f.cluster.t.Errorf("a process with -google-later ran loadgen %s, which reads at Google", args[0])

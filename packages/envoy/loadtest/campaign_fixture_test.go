@@ -1409,6 +1409,8 @@ func (f *fakeCampaignTools) RunRequests(_ context.Context, clusterSh string, arg
 
 func (f *fakeCampaignTools) HarnessHelp(context.Context, string) (string, error) { return f.help, nil }
 
+func (f *fakeCampaignTools) KubeContext(context.Context) (string, error) { return f.context, nil }
+
 func (f *fakeCampaignTools) MergeBase(_ context.Context, repo, commit string) (string, error) {
 	if repo == "" || commit == "" {
 		f.cluster.t.Errorf("git merge-base of %q in %q, not of the head's commit in -repo", commit, repo)
@@ -1943,7 +1945,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 	tc.start = []string{"-state", tc.state, "-table", writeShapeTable(t, root, testShapeTable()),
 		"-dump-bucket", "example-dumps", "-dump-prefix", "dumps/2026-12-20T06:00:00Z/", "-dump-snapshot", testCampaignSnapshot.Format(time.RFC3339),
 		"-project", "example-project", "-prod-instance", "example-production", "-prod-address", "10.0.0.9",
-		"-instance-prefix", "example-scratch-", "-tool-configmap", "example-tool", "-tool-key", "tool.py", "-namespace", "example-namespace",
+		"-instance-prefix", "example-scratch-", "-tool-configmap", "example-tool", "-tool-key", "tool.py", "-namespace", "example-namespace", "-context", testKubeContext,
 		"-cluster-sh", filepath.Join(root, "cluster.sh"), "-image", "example.invalid/loadtest" + testDigest,
 		"-dispatch-image", "example.invalid/envoy-head" + testDigest, "-base-commit", testBaseCommit,
 		"-up-args", file("up-args.json", []string{"--listener-image", "example.invalid/listener" + testDigest, "--runner-compute-class", "example-class"}),

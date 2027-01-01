@@ -689,6 +689,7 @@ Where an instance, a Secret, a claim or a snapshot still carries the campaign's 
 
 `loadgen campaign` keeps its records on the PersistentVolumeClaim `<campaign>-records` of `-namespace`, 10 GiB, which its start makes, with a pod of the same name that mounts it, before anything else in the cluster.
 Both are labelled `app.kubernetes.io/part-of=dispatch-loadtest` and `dispatch-loadtest/role=campaign-records` and carry no `dispatch-loadtest/run`, so no run's teardown selects them.
+`-context` names the kubeconfig context of that namespace's cluster, and `state.json` keeps it. The program and `cluster.sh` name no context to `kubectl`, so a start and each `-resume` are refused, before they make or read anything in a cluster, where the current context is another.
 The claim's annotations name the campaign, its issue, the absolute path of its `-state` and the pod's image.
 Each save of `state.json` stores, before the campaign acts on it, `state.json` and every file of `inputs`, `dumps`, `runs`, `prices` and `reports` and the campaign's own files beside it: only the bytes the claim lacks, then a manifest of each path's SHA-256, size and mode under a new generation.
 The claim takes a write only over the manifest the campaign last held, and the campaign goes on only once the claim answers with the new manifest's SHA-256.
@@ -714,7 +715,7 @@ The files `-up-args`, `-replay-args` and `-prepare-args` name for the Jobs to ca
 The start prints the claim's name and the command that takes the campaign up on another pod:
 
 ```sh
-loadgen campaign -resume -state /absolute/campaign-state -namespace NS -campaign ID
+loadgen campaign -resume -state /absolute/campaign-state -namespace NS -context CONTEXT -campaign ID
 ```
 
 With an empty or absent `-state` it restores the records there, all of them or none, each file's hash checked, and goes on as any resume does.
@@ -733,7 +734,7 @@ Those are each copy's instance that is still listed, a failed copy's among them,
 A Job in the cluster can carry a campaign with Kubernetes alone, from the campaign's records, between two processes that read at Google:
 
 1. `loadgen campaign ... -hand-over`, at the start or with `-resume`, does what needs Google and ends with exit 7 as soon as the campaign waits for the cluster alone: the seed's parts are in their copy's pod, no recall check runs, each ended Job is read, and a counted campaign has production's load. It writes production's database flags into the state with their time.
-2. `loadgen campaign -resume -google-later` takes it up within 24 hours of those flags. It makes the Jobs, holds each new instance to the handed-over flags, or to newer ones of the same instance in the ConfigMap `<campaign>-production-flags` (key `production-flags.json`, the file of `loadgen production-flags`), which a process with a Google identity writes again while the campaign goes on, and reads a copy's files from the pod's own log. It judges and counts no run.
+2. `loadgen campaign -resume -google-later` takes it up within 24 hours of those flags. A Job has no kubeconfig and gives no `-context`: `kubectl` reaches the Job's own cluster with its ServiceAccount, which the output says. It makes the Jobs, holds each new instance to the handed-over flags, or to newer ones of the same instance in the ConfigMap `<campaign>-production-flags` (key `production-flags.json`, the file of `loadgen production-flags`), which a process with a Google identity writes again while the campaign goes on, and reads a copy's files from the pod's own log. It judges and counts no run.
 3. It ends with exit 6 where the campaign goes on only with a reading at Google: a verdict, a paused run's recall check, an index swap's answer, the campaign's end, flags over 24 hours old, a failed copy, or a copy's log that is not whole. `loadgen campaign -resume` then makes the readings and judges, and with `-hand-over` it hands over again.
 
 The state's `left_readings` names each reading left out with its Job, its instance and its exact times: a run's files and verdict, its warm-up's disk reads and CPU, and a copy's memory in each step. `shapes-result.md` and the last line of output name those not read yet, and no campaign ends with one of them.

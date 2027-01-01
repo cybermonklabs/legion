@@ -23,7 +23,7 @@ const (
 )
 
 func (tc *testCampaign) resume(args ...string) []string {
-	return append([]string{"-state", tc.state, "-resume", "-namespace", "example-namespace", "-campaign", tc.records.owner.Campaign}, args...)
+	return append([]string{"-state", tc.state, "-resume", "-namespace", "example-namespace", "-context", testKubeContext, "-campaign", tc.records.owner.Campaign}, args...)
 }
 
 func (tc *testCampaign) losePod() {
@@ -487,7 +487,7 @@ func TestCampaignEndsWithItsRecordsClaimAloneAndNamesIt(t *testing.T) {
 			t.Errorf("the campaign's %s names no claim %s with %q", what, claim, remove)
 		}
 	}
-	resume := "loadgen campaign -resume -state " + tc.state + " -namespace example-namespace -campaign " + id
+	resume := "loadgen campaign -resume -state " + tc.state + " -namespace example-namespace -context " + testKubeContext + " -campaign " + id
 	if start, _, _ := strings.Cut(tc.out.String(), "created the Job"); !strings.Contains(start, claim) || !strings.Contains(start, resume) {
 		t.Errorf("before its first Job the campaign printed no claim %s with %q:\n%s", claim, resume, start)
 	}
