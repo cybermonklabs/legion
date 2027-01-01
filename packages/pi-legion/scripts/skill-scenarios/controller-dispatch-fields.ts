@@ -714,6 +714,10 @@ const SCOPED_QUERY = [
     fields: exclusions(["include", "read-only search selector"]),
   },
   {
+    match: routes([["PATCH", "/api/v2/me/marks"]]),
+    fields: exclusions(["type", "inbox filters and personal read state"]),
+  },
+  {
     match: routes([
       ["POST", "/api/v1/agents/{session_id}/stream/_test/publish"],
       ["POST", "/api/v2/_test/agents/{session_id}/stream/publish"],
