@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // An import that declares a wait on a person announces workflow.wait.declared once, after its
@@ -31,7 +31,7 @@ func TestAnImportedWaitIsAnnouncedOnceItsImportIsStored(t *testing.T) {
 	route := f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/import")
 	send := func(key, wait, importID string) *httptest.ResponseRecorder {
 		return f.Tour.Send(t, route, testserver.TourRequest{
-			Path: map[string]string{"key": f.Issue.Key}, As: f.Daemon, Header: http.Header{"Prefer": {core.RecipientPreference}},
+			Path: map[string]string{"key": f.Issue.Key}, As: f.Daemon, Header: http.Header{"Prefer": {routing.RecipientPreference}},
 			Body: map[string]any{"import_id": importID, "attempts": []any{}, "person_wait": map[string]any{"id": wait, "ask_id": ask.ID, "ask_revision": revision}},
 		}, key)
 	}

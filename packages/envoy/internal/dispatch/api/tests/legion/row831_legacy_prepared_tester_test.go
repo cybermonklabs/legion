@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -257,7 +258,7 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 				delete(pull, "merged_at")
 				delete(pull, "merge_commit_sha")
 				rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/pulls/"+strconv.Itoa(number), func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, pull)
+					routing.WriteJSON(w, http.StatusOK, pull)
 				})
 				runLegacyPullReconcile(t, rig)
 				current, err = workflowstore.ReadTaskPullHead(ctx, pool, repo, number)

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -407,7 +408,7 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	}
 	revision := health.Header.Get("X-Build-Revision")
 	serveVerificationCommit(f, revision, func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+		routing.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
 	})
 	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "the architect records the deployed health check",
 		f.Call(t, http.MethodPost, "/results", architect, apitest.ResultBody(deployedCheck, "fail", revision,

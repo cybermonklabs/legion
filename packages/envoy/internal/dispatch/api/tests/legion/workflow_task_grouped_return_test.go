@@ -18,12 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -258,14 +259,14 @@ func TestTheRunningCIFixReceivesBothManualFindingsWithoutAnotherReturn(t *testin
 			mu.Lock()
 			sends = append(sends, send)
 			mu.Unlock()
-			core.WriteJSON(w, http.StatusOK, map[string]string{
+			routing.WriteJSON(w, http.StatusOK, map[string]string{
 				"event_id": "envelope-" + uuid.NewString(), "recipient": apitest.TourRecipient,
 				"recipient_state": dispatchenvoy.StateLive, "state": dispatchenvoy.SendStateConnected,
 			})
 		case r.URL.Path == "/v1/registry/"+apitest.TourRecipient:
-			core.WriteJSON(w, http.StatusOK, apitest.ReadAsBeforeLiveRow(apitest.TourRecipient, "repair agent", []string{"steer", "aside", "btw"}))
+			routing.WriteJSON(w, http.StatusOK, apitest.ReadAsBeforeLiveRow(apitest.TourRecipient, "repair agent", []string{"steer", "aside", "btw"}))
 		default:
-			core.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "no live session", "state": dispatchenvoy.StateGone})
+			routing.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "no live session", "state": dispatchenvoy.StateGone})
 		}
 	}))
 	t.Cleanup(listener.Close)

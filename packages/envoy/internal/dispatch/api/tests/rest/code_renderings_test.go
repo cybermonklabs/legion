@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 var updateCodeRenderings = flag.Bool("update-code-renderings", false, "rewrite the files of internal/dispatch/api/testdata/code-renderings/")
@@ -104,11 +105,11 @@ func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 		for _, row := range []struct {
 			name     string
 			answered bool
-			form     apirefusal.Form
+			form     refusalform.Form
 		}{
-			{fmt.Sprintf("v1 %s", code), code.InV1(), apirefusal.V1},
-			{fmt.Sprintf("v2 %s", code), code.InV2(), apirefusal.V2},
-			{fmt.Sprintf("v2 problem %s", code), code.InV2(), apirefusal.V2Problem},
+			{fmt.Sprintf("v1 %s", code), code.InV1(), refusalform.V1},
+			{fmt.Sprintf("v2 %s", code), code.InV2(), refusalform.V2},
+			{fmt.Sprintf("v2 problem %s", code), code.InV2(), refusalform.V2Problem},
 		} {
 			if !row.answered {
 				continue

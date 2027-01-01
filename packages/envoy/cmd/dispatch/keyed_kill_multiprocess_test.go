@@ -20,8 +20,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -169,7 +169,7 @@ func TestARevokeAProcessDiedAfterSendingIsNamedWithNoStatus(t *testing.T) {
 				t.Fatalf("%s: decode %s: %v: %s", when, where, err, answer.body)
 			}
 			steps := body.Steps
-			if apirefusal.IsProblem(answer.header) {
+			if refusalform.IsProblem(answer.header) {
 				steps = body.Refused
 			}
 			steps = slices.DeleteFunc(steps, func(named namedStep) bool { return named.Key != step })

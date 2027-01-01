@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/limit-set", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightDeploymentForAPI,
+		Method: http.MethodGet, Pattern: "/limit-set", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightDeployment,
 		Read:  s.DeclaredRead("GET /api/v1/limits"),
 		Description: "The bounds a write is held to, each read from the constant that enforces it: block_units, how " +
 			"long one block of a body may be; item_blocks, how many blocks a body may hold; ask_options and " +
@@ -23,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"file an upload may hold, with file_too_large, the words this server refuses a larger upload with, " +
 			"which name the deployment's place for larger files where it has one.",
 		Handler:  (&Server{Server: s}).getLimitSet,
-		Resource: "limit-set", Kind: core.KindSingletonForAPI,
+		Resource: "limit-set", Kind: routing.KindSingleton,
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.DispatchLimitSet{}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}

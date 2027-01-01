@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type mergeWindowTailQuery struct {
@@ -39,5 +40,5 @@ func (s *Server) writeMergeWindowTail(w http.ResponseWriter, r *http.Request, re
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, tail)
+	routing.WriteJSON(w, http.StatusOK, tail)
 }
