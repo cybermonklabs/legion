@@ -16,6 +16,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/catchup/mailrules",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -47,6 +48,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
@@ -54,6 +56,7 @@ go_test(
     ],
 )
 
+# Its bound is on time, so it runs alone (exclusive-if-local): nothing else loads its machine.
 # keep
 go_test(
     name = "followers_latency_test",
@@ -67,10 +70,15 @@ go_test(
     deadline = 60,
     embed = [":followers"],
     gotags = ["natslive"],
+    tags = [
+        "cpu:4",
+        "exclusive-if-local",
+    ],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
@@ -105,7 +113,7 @@ _CONTROLS = [
         ["notifications.role.reviewer: the followers are"],
     ),
     (
-        "followers-on-stale-list",
+        "followers-on-unread-list",
         "TestAPrivateListThatDoesNotCountWithholdsWhatRestsOnIt",
         ["on a private list that does not count the followers are"],
     ),

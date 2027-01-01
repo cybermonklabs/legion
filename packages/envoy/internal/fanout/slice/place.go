@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -188,6 +189,12 @@ func (c *core) writeMark(w markWrite) {
 				c.stop(err)
 			case answer.Outcome == state.Refused:
 				c.verifyClaim()
+			case errors.Is(err, state.ErrFormRefused):
+				slog.ErrorContext(c.ctx, "fanout: a session's mark does not fit its stored form, so it is tried again and holds its slice's place",
+					"slice", c.cfg.Slice, "session", w.s.name, "log_seq", mark.LogSeq, "error", err)
+				c.r.count.formsRefused.Add(1)
+				c.ownerBusy = true
+				c.later(func() { c.ownerBusy = false })
 			case err != nil || answer.Outcome != state.Stored:
 				c.renewal = true
 			case w.end:
@@ -263,7 +270,7 @@ func (c *core) startAgain(s *session) {
 }
 
 func (c *core) leaveToMark(s *session) {
-	var own []*openCopy
+	var own, untold []*openCopy
 	for _, o := range s.open {
 		if o.stood && s.stood != nil && s.stood.gap == o {
 			if s.sent != o {
@@ -272,6 +279,18 @@ func (c *core) leaveToMark(s *session) {
 			continue
 		}
 		if o.own {
+			if o.owed != nil {
+				c.giveBack(o.owed)
+				o.owed = nil
+			}
+			if reason := o.gap().Reason; reason == native.FanoutGapRowLost || reason == native.FanoutGapListMissing {
+				if s.sent != o {
+					untold = append(untold, o)
+				} else {
+					own = append(own, o)
+				}
+				continue
+			}
 			if o.work != nil {
 				c.front.complete(o.work)
 				o.work = nil
@@ -287,9 +306,24 @@ func (c *core) leaveToMark(s *session) {
 		}
 		o.work, o.owed = nil, nil
 	}
-	s.open, s.gapFirst = own, false
+	s.open, s.gapFirst = own, len(untold) > 0 || s.gapFirst && s.sent != nil && s.sent.own
+	for _, o := range untold {
+		c.oweByMark(s, o)
+	}
 	c.tellMarked(s)
+	c.keepDebt(s)
 	c.writeRow(s)
+}
+
+func (c *core) oweByMark(s *session, o *openCopy) {
+	gap := o.gap()
+	c.ask(s, look.Asked{Since: gap.Since, Written: uint64(c.now().UnixMilli())}, gap.LastLostLogSeq, func() {
+		if o.work != nil {
+			c.front.complete(o.work)
+		}
+		s.gapFirst = false
+		c.writeRow(s)
+	})
 }
 
 func (c *core) tellMarked(s *session) {
@@ -300,7 +334,9 @@ func (c *core) tellMarked(s *session) {
 	s.behind.told = true
 	if c.d.Marked != nil {
 		mark := s.behind.mark
-		mark.LogSeq = max(mark.LogSeq, s.behind.from)
+		if s.behind.from > mark.LogSeq {
+			mark = c.markMoved(s, mark, s.behind.from)
+		}
 		c.d.Marked(s.name, mark, s.behind.turn)
 	}
 }
@@ -355,7 +391,7 @@ func (c *core) caughtUp(name string, turn, through uint64) (joined bool, read ui
 	switch {
 	case !s.owes(turn):
 		return false, c.applied, ErrOwedAgain
-	case through < c.applied:
+	case through < c.applied, c.applied < min(s.behind.mark.ListLogSeq, c.bound(s.behind.mark.ListLogID)):
 		return false, c.applied, nil
 	}
 	s.behind.joined = true
@@ -401,16 +437,34 @@ func (c *core) changeMark(s *session, to func(native.FanoutBehind) native.Fanout
 	c.marks = append(c.marks, markWrite{s: s, to: to, done: done})
 }
 
+func (c *core) markMoved(s *session, mark native.FanoutBehind, seq uint64) native.FanoutBehind {
+	fits := func(list StoredList) bool { return list.Raw != nil && list.Entry.Change == mark.Change }
+	list, ok := s.listAt(seq)
+	ok = ok && fits(list)
+	switch raised := seq > mark.LogSeq; {
+	case ok:
+	case !raised:
+		seq = max(seq, min(mark.LogSeq, mark.ListCountFrom))
+	case len(s.lists) > 0 && s.lists[0].Entry.WriteBefore != mark.ListWriteID && fits(s.lists[0]):
+		list, ok = s.lists[0], true
+	}
+	mark.LogSeq, mark.LogAt = seq, 0
+	switch {
+	case ok && list.Entry.WriteID == mark.ListWriteID:
+		mark.ListCountFrom = min(mark.ListCountFrom, list.counts())
+	case ok:
+		mark.List, mark.ListLogSeq, mark.ListLogID = list.Raw, list.Entry.Seq, c.logID
+		mark.ListWriteID, mark.ListCountFrom = list.Entry.WriteID, list.counts()
+	}
+	return mark
+}
+
 func (c *core) owesFromStart(s *session, w *logWork) {
 	mark, next := s.behind.mark, c.stretch.start.Seq+1
 	if mark.LogSeq <= next {
 		return
 	}
-	mark.LogSeq, mark.LogAt = next, 0
-	if list, ok := s.listAt(next); ok && list.Raw != nil && list.Entry.Change == mark.Change {
-		mark.List, mark.ListLogSeq, mark.ListLogID = list.Raw, list.Entry.Seq, c.logID
-		mark.ListWriteID, mark.ListCountFrom = list.Entry.WriteID, list.counts()
-	}
+	mark = c.markMoved(s, mark, next)
 	w.open++
 	s.behind.mark = mark
 	c.changeMark(s, func(stands native.FanoutBehind) native.FanoutBehind { return stands }, func(error) { c.front.complete(w) })

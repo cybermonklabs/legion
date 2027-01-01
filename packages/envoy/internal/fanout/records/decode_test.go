@@ -111,7 +111,7 @@ func TestTheRightsOfAnEntryOpenWhatItsScopeNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		of := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"ALPHA"}, BindingGeneration: 1, OnBehalfOf: "person:alex@example.com", Member: member}
-		want := visible.ReaderOf("ses_a", of, map[string]visible.Member{native.TokenMemberFull: visible.FullMember, native.TokenMemberLimited: visible.LimitedMember}[member])
+		want := visible.ReaderOf("ses_a", of)
 		if got := records.ReaderOf("ses_a", entry.Rights); !reflect.DeepEqual(got, want) {
 			t.Errorf("a %s member reads as %+v, want %+v", member, got, want)
 		}

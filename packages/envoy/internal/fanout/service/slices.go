@@ -15,6 +15,7 @@ import (
 	fanoutmetrics "github.com/sjawhar/envoy/internal/fanout/metrics"
 	"github.com/sjawhar/envoy/internal/fanout/owner"
 	"github.com/sjawhar/envoy/internal/fanout/state"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsversion"
@@ -358,4 +359,4 @@ func (m memory) Read(slice int, topic string) followers.Reading {
 	return running.Followers(topic)
 }
 
-func (m memory) PrivateList() followers.PrivateList { return m.on.private.list() }
+func (m memory) PrivateList() visible.PrivateList { return m.on.private.Now() }

@@ -124,7 +124,7 @@ type Slice struct {
 	mu       sync.Mutex
 	owing    slice.Owing
 	run      Runner
-	passLate func() time.Duration
+	passLate func() int64
 	stands   string
 	counted  slice.Counts
 
@@ -157,7 +157,7 @@ func (s *Slice) Finds(fault slice.Fault) {
 // Runs says that run has the slice from now on, and with a nil run that the last one has ended and a takeover
 // begins. passLate is Late of its old-log pass's Values: only the pass knows of a session that had waited for
 // another reason and now waits for rights that cannot be read.
-func (s *Slice) Runs(run Runner, passLate func() time.Duration) {
+func (s *Slice) Runs(run Runner, passLate func() int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.count()
@@ -200,6 +200,9 @@ func (s *Slice) count() {
 	s.v.faults.Add(now.CopiesMissing-before.CopiesMissing, s.partition, copyNotFound)
 	s.v.faults.Add(now.CopiesImpossible-before.CopiesImpossible, s.partition, copyImpossible)
 	s.v.faults.Add(now.NoBorder-before.NoBorder, s.partition, noBorder)
+	for reason, forged := range now.Forged {
+		s.v.forged.Add(forged-before.Forged[reason], s.partition, reason)
+	}
 	s.counted = now
 }
 
@@ -272,7 +275,7 @@ func (s *Slice) judge(ctx context.Context) (ages, error) {
 	if err != nil {
 		return ages{}, err
 	}
-	late = max(late, unread, s.pass())
+	late = max(late, unread, s.pass(log))
 	return ages{lag: max(owed, late), late: late}, nil
 }
 
@@ -303,14 +306,17 @@ func (s *Slice) owes(ctx context.Context) (slice.Owing, error) {
 	return owing, nil
 }
 
-func (s *Slice) pass() time.Duration {
+func (s *Slice) pass(log logread.Info) time.Duration {
 	s.mu.Lock()
 	passLate := s.passLate
 	s.mu.Unlock()
 	if passLate == nil {
 		return 0
 	}
-	return passLate()
+	if since := passLate(); since != 0 {
+		return ageAt(log, since)
+	}
+	return 0
 }
 
 func (s *Slice) unreadFor(ctx context.Context, log logread.Info, owing slice.Owing) (time.Duration, error) {

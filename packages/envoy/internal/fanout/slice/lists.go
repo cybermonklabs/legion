@@ -107,15 +107,3 @@ func (c *core) tellNotReadable(sessions []string) {
 		}
 	}
 }
-
-func (c *core) chainChanged(listed string, m route.Message) {
-	if c.d.ListChanged == nil {
-		return
-	}
-	if c.owns(listed) {
-		c.d.ListChanged(listed)
-	}
-	if end, ok := c.route.End(listed, m.StoredAt); ok && end != listed && c.owns(end) {
-		c.d.ListChanged(end)
-	}
-}

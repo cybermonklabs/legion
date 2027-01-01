@@ -48,6 +48,7 @@ type rig struct {
 	failed    []string
 	events    []string
 	messageID []string
+	walks     time.Duration
 }
 
 func newRig(border time.Time) *rig {
@@ -80,6 +81,10 @@ func (r *rig) End(_ context.Context, mailbox string) (string, error) {
 
 func (r *rig) Unread(ctx context.Context, mailbox string) (string, bool, error) {
 	end, err := r.End(ctx, mailbox)
+	if r.walks > 0 {
+		r.clock.Advance(r.walks)
+		err = ctx.Err()
+	}
 	return end, !r.isRead, err
 }
 
@@ -183,6 +188,15 @@ func TestAnUnreadCopyWakesItsSessionOnceForEachAbsence(t *testing.T) {
 				t.Fatalf("%s: %q, want %q", name, events, c.want)
 			}
 		})
+	}
+}
+
+func TestALookThroughALongMailboxHasNoLimitAsAWhole(t *testing.T) {
+	r := newRig(time.Time{})
+	r.walks = 3 * requestTimeout
+	ctx := context.Background()
+	if got := r.lookAt(ctx, r.readService(ctx), "ses_a"); got.session != "ses_a" || len(r.failed) != 0 {
+		t.Fatalf("a look whose walk takes %s, with %s for each read, gives %+v and fails with %q, want the session whose mail is unread", r.walks, requestTimeout, got, r.failed)
 	}
 }
 

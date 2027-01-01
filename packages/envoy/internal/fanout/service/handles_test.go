@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -15,13 +14,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
-	"github.com/sjawhar/envoy/internal/fanout/followers"
 	"github.com/sjawhar/envoy/internal/fanout/owner"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -76,30 +73,6 @@ func TestACopyGoesOverThePresentConnectionOfTheOwnerAlone(t *testing.T) {
 	}
 	if err := send(); !errors.Is(err, owner.ErrNotHeld) || len(last.took) != 0 {
 		t.Errorf("without the claim: %v with %v, want no write", err, last.took)
-	}
-}
-
-func TestTheListOfPrivateProjectsCountsAsWholeForAMinute(t *testing.T) {
-	now := followers.Now()
-	whole := followers.PrivateList{Readable: true, Synced: true, ReadStart: now}
-	unsynced, unreadable := whole, whole
-	unsynced.Synced, unreadable.Readable = false, false
-	for name, row := range map[string]struct {
-		read followers.PrivateList
-		past time.Duration
-		want visible.PrivateList
-	}{
-		"just_read":  {whole, 0, visible.PrivateList{State: visible.ListWhole, Projects: []string{"SECRET"}}},
-		"too_old":    {whole, 2 * time.Minute, visible.PrivateList{State: visible.ListUnread}},
-		"unsynced":   {unsynced, 0, visible.PrivateList{State: visible.ListPartial}},
-		"unreadable": {unreadable, 0, visible.PrivateList{State: visible.ListUnread}},
-	} {
-		p := &privateList{newest: row.read, names: []string{"SECRET"}, now: func() followers.Instant {
-			return followers.Instant{Wall: now.Wall.Add(row.past), Monotonic: now.Monotonic + row.past}
-		}}
-		if got := p.judged(); !reflect.DeepEqual(got, row.want) {
-			t.Errorf("%s: copies are judged by %+v, want %+v", name, got, row.want)
-		}
 	}
 }
 

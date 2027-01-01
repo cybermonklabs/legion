@@ -67,14 +67,14 @@ func TestLagIsTheAgeOfTheOldestOwedMessage(t *testing.T) {
 		name      string
 		owing     slice.Owing
 		log       hourlyLog
-		pass      time.Duration
+		pass      int64
 		lag, late int
 		unknown   bool
 	}{
 		{name: "caught up", owing: read},
 		{name: "a copy that waits for fan-out", owing: with(func(o *slice.Owing) { o.Owed, o.Late = known(40, 40), known(70, 70) }), lag: 60, late: 30},
 		{name: "mail that waits for another reason", owing: with(func(o *slice.Owing) { o.Owed = known(40, 40) }), lag: 60},
-		{name: "a session that only the old-log pass knows as late", owing: read, pass: 7 * time.Hour, lag: 7, late: 7},
+		{name: "a session that only the old-log pass knows as late", owing: read, pass: known(93, 93).StoredAt, lag: 7, late: 7},
 		{name: "a mark without the time of its message", owing: with(func(o *slice.Owing) { o.Owed.Seq = 30 }), lag: 70},
 		{name: "a mark whose message has ended", owing: with(func(o *slice.Owing) { o.Owed.Seq = 30 }), log: hourlyLog{first: 45}, lag: 55},
 		{name: "a mark at a number that nothing has yet", owing: with(func(o *slice.Owing) { o.Owed.Seq = 91 })},
@@ -92,7 +92,7 @@ func TestLagIsTheAgeOfTheOldestOwedMessage(t *testing.T) {
 			log := c.log
 			log.first, log.last, log.hour = cmp.Or(log.first, 1), cmp.Or(log.last, 90), 100
 			s := fanout.New(registry, clocktest.New(logStart)).Slice(3, &log)
-			s.Runs(&fakeSlice{owing: c.owing}, func() time.Duration { return c.pass })
+			s.Runs(&fakeSlice{owing: c.owing}, func() int64 { return c.pass })
 			if err := s.Sample(t.Context()); (err != nil) != c.unknown {
 				t.Fatalf("the sample gives %v, want an error: %t", err, c.unknown)
 			}
@@ -153,6 +153,20 @@ func TestEachFaultIsCountedByItsName(t *testing.T) {
 	want = map[string]float64{"form_refused": 2, "older_row": 5, "place_lost": 1, "damaged_copy": 5, "copy_not_found": 6, "copy_impossible": 7, "no_border": 8}
 	if got := counted(); !maps.Equal(got, want) {
 		t.Errorf("after a takeover and two runs %v are counted, want %v", got, want)
+	}
+}
+
+func TestAForgedMessageIsCountedByItsReason(t *testing.T) {
+	registry := metrics.New()
+	s := fanout.New(registry, clocktest.New(logStart)).Slice(3, &hourlyLog{first: 1, last: 90, hour: 100})
+	s.Runs(&fakeSlice{counts: slice.Counts{Forged: map[string]int64{"forged_topic": 2, "private_name": 1}}}, noPass)
+	s.Runs(nil, nil)
+	s.Runs(&fakeSlice{counts: slice.Counts{Forged: map[string]int64{"forged_topic": 3}}}, noPass)
+	s.Runs(nil, nil)
+	for reason, want := range map[string]float64{"forged_topic": 5, "private_name": 1, "lane_message_id": 0} {
+		if got := served(t, registry)[fmt.Sprintf("envoy_fanout_forged_messages_total{partition=\"3\",reason=%q}", reason)]; got != want {
+			t.Errorf("after two runs %v messages are counted as %s, want %v", got, reason, want)
+		}
 	}
 }
 

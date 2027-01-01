@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -223,6 +224,102 @@ func TestIssueProgressCountsDirectChildren(t *testing.T) {
 		if !found {
 			t.Fatalf("GET %s: root %s missing from %d rows", target, root.Key, len(rows))
 		}
+	}
+}
+
+func TestIssueProgressCountsOnlyTheChildrenThatItsReaderSees(t *testing.T) {
+	t.Parallel()
+	handler, database, settle := issuestest.NewIssueAtCutServer(t)
+	for _, key := range []string{"PROPUB", "PROSEC"} {
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key}, "alice")
+	}
+	issue := func(project, title, parent string) string {
+		fields := map[string]any{"project": project, "title": title}
+		if parent != "" {
+			fields["parent"] = parent
+		}
+		return apitest.AsOfIssue(t, handler, fields).Key
+	}
+	finish := func(key string) {
+		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, "alice")
+	}
+	const priority = "counted-children"
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "Counted children"}, "alice")
+	top := issue("PROPUB", "The issue that is read", "")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+top, map[string]any{"advances": []string{priority}}, "alice")
+	visible := issue("PROPUB", "A visible child", top)
+	issue("PROPUB", "Another visible child", top)
+	hidden := issue("PROSEC", "A hidden child", top)
+	issue("PROSEC", "Another hidden child", top)
+	hiddenOnly := issue("PROPUB", "An issue whose one child is hidden", "")
+	issue("PROSEC", "Its hidden child", hiddenOnly)
+	finish(hidden)
+	apitest.SeedExec(t, database, "the hidden children's project is made private",
+		`update projects set owner = 'alice', visibility = 'private' where key = 'PROSEC'`)
+	cut := apitest.CutAfterSettling(t, database, settle)
+	finish(visible)
+	settle()
+
+	counts := func(login, target, key string) string {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %s", target, login, answer.Code, answer.Body)
+		}
+		type row struct {
+			Key      string              `json:"key"`
+			Progress model.IssueProgress `json:"progress"`
+		}
+		var rows []row
+		switch body := answer.Body.Bytes(); {
+		case strings.Contains(target, "/issues/"):
+			rows = []row{apitest.DecodeBody[row](t, answer)}
+		case strings.Contains(target, "limit="):
+			rows = apitest.DecodeBody[struct {
+				Issues []row `json:"issues"`
+			}](t, answer).Issues
+		case strings.HasPrefix(target, "/api/v2/"):
+			rows = apitest.DecodeBody[struct {
+				Items []row `json:"items"`
+			}](t, answer).Items
+		default:
+			if err := json.Unmarshal(body, &rows); err != nil {
+				t.Fatalf("GET %s as %s: %v: %s", target, login, err, body)
+			}
+		}
+		for _, listed := range rows {
+			if listed.Key != key {
+				continue
+			}
+			if listed.Progress.Children == nil {
+				return "none"
+			}
+			return fmt.Sprintf("%d/%d", listed.Progress.Children.Done, listed.Progress.Children.Total)
+		}
+		t.Fatalf("GET %s as %s does not answer %s: %s", target, login, key, answer.Body)
+		return ""
+	}
+	require := func(target, key, outsider, member string) {
+		t.Helper()
+		for login, want := range map[string]string{"bob": outsider, "alice": member} {
+			if got := counts(login, target, key); got != want {
+				t.Errorf("GET %s answers %s the children %s of %s, want %s", target, login, got, key, want)
+			}
+		}
+	}
+	lists := []string{"/api/v1/issues?project=PROPUB", "/api/v1/issues?project=PROPUB&limit=50"}
+	priorityPage := "/api/v1/issues?advances=" + priority + "&limit=50"
+	require(priorityPage, top, "1/2", "2/4")
+	for _, list := range append(lists, "/api/v2/issues?project=PROPUB") {
+		require(list, top, "1/2", "2/4")
+		require(list, hiddenOnly, "none", "0/1")
+	}
+	for key, want := range map[string][2]string{top: {"1/2", "2/4"}, hiddenOnly: {"none", "0/1"}} {
+		require("/api/v1/issues/"+key, key, want[0], want[1])
+		require("/api/v2/issues/"+key+"?include=progress", key, want[0], want[1])
+	}
+	for _, target := range append(lists, priorityPage, "/api/v2/issues?project=PROPUB", "/api/v1/issues/"+top, "/api/v2/issues/"+top+"?include=progress") {
+		require(testserver.WithAsOf(t, target, cut), top, "0/2", "1/4")
 	}
 }
 
