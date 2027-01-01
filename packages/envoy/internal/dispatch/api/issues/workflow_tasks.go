@@ -935,7 +935,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if err != nil {
 		return nil, err
 	}
-	if !historical && result.Decision == report.TaskPass && facts.Verdict == "pass" && workflowstore.TaskForAttempt(a).ReviewsWork() {
+	if !historical && result.Decision == report.TaskPass && facts.Verdict == "pass" && workflow.TaskForAttempt(a).ReviewsWork() {
 		pending, err := workflow.ReviewChecksPending(ctx, write.tx, a, launch.Placement, facts.Commit, core.ReadReviewCIEvidence)
 		if err != nil {
 			return nil, err
@@ -985,7 +985,7 @@ func (s *Server) historicalTaskReport(write *runReportWrite, launch workflowstor
 		return report.Receipt{}, err
 	}
 	receipt.ID = id
-	if task.Decision == report.TaskWaiting && workflowstore.TaskForAttempt(task.attempt).Testing() {
+	if task.Decision == report.TaskWaiting && task.workflow.TaskForAttempt(task.attempt).Testing() {
 		if err := s.noticeUndecidedHistoricalTest(write, task.attempt, receipt, task.Tested.Head); err != nil {
 			return report.Receipt{}, err
 		}

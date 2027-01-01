@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 type (
@@ -1295,7 +1296,7 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 			known = false
 			continue
 		}
-		if !TaskForAttempt(input).ProducesWork() {
+		if !w.TaskForAttempt(input).ProducesWork() {
 			continue
 		}
 		hasProducer = true
@@ -1337,7 +1338,7 @@ func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Pl
 		if source == nil {
 			return nil
 		}
-		if !TaskForAttempt(source).ProducesWork() {
+		if !w.TaskForAttempt(source).ProducesWork() {
 			continue
 		}
 		receipt := source.Report
@@ -1944,7 +1945,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 		a.Current = selectedAttempt(slot, a) && slot.ClosedAt == nil
 		pull := w.DeliveryPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
-		a.Delivered = !generated && TaskForAttempt(a).ProducesWork() && pull != nil && w.DeliveryMerge(pull) != "" &&
+		a.Delivered = !generated && w.TaskForAttempt(a).ProducesWork() && pull != nil && w.DeliveryMerge(pull) != "" &&
 			(w.pullHoldsReport(pull, a.Report) || w.mergeInclusions[w.mergeInclusionOf(a, pull)]) && !w.JoinedDeliveryOwed(pull, a.Report)
 	}
 	w.holdJoinedDeliveries()
@@ -1961,7 +1962,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 			a.Decision = report.TaskWaiting
 			continue
 		}
-		if a.Report == nil || !TaskForAttempt(a).Testing() || state.decision != report.TaskPass {
+		if a.Report == nil || !w.TaskForAttempt(a).Testing() || state.decision != report.TaskPass {
 			continue
 		}
 		if a.CheckSerial > 0 && !w.testingInputsMatchPlan(a) {
@@ -2137,7 +2138,7 @@ func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task Plan
 			if selected == nil {
 				return false
 			}
-			if TaskForAttempt(input).ProducesWork() {
+			if w.TaskForAttempt(input).ProducesWork() {
 				if !w.SeparatelyMerges(*selected) {
 					return false
 				}
@@ -2328,7 +2329,7 @@ func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
 			continue
 		}
 		source := reportingTaskLaunch(a)
-		if TaskForAttempt(a).ProducesWork() &&
+		if w.TaskForAttempt(a).ProducesWork() &&
 			(source == nil || source.Agent == "" || canonicalTaskAgent(source.Agent) == agent || source.Session == launch.Session) {
 			return false
 		}
@@ -2373,23 +2374,51 @@ func (task PlanTask) ProducesWork() bool {
 }
 
 // TaskForAttempt reads the reporting launch, or the latest launch while the attempt is running.
-func TaskForAttempt(attempt *TaskAttempt) PlanTask {
+func (w *TaskWorkflow) TaskForAttempt(attempt *TaskAttempt) PlanTask {
 	launch := attempt.LatestLaunch()
 	if attempt.Report != nil {
 		launch = reportingTaskLaunch(attempt)
 	}
 	if launch != nil {
 		task := TaskForLaunch(attempt, launch.RoleType)
-		if len(task.Attests) != 0 && report.IsProducerTask(task.Role, task.Type, nil) &&
-			attempt.Report != nil && launch.Placement != nil &&
-			commitid.Valid(launch.Placement.Revision) && commitid.Valid(attempt.Report.Commit) &&
-			!commitid.Zero(launch.Placement.Revision) && !commitid.Zero(attempt.Report.Commit) &&
-			!strings.EqualFold(launch.Placement.Revision, attempt.Report.Commit) {
+		if len(task.Attests) != 0 && !slices.Contains(legionclaim.Roles, task.Role) &&
+			!report.IsLegacyProducerLaunch(task.Role, "") && task.RolePrompt == nil &&
+			report.IsProducerTask("", attempt.Definition.Type, nil) && report.IsProducerTask("", launch.RoleType, nil) &&
+			w.reportNamesOwnPull(attempt) {
 			task.Attests = nil
 		}
 		return task
 	}
 	return PlanTask(attempt.Definition).withRoleTypeFrom(attempt)
+}
+
+func (w *TaskWorkflow) reportNamesOwnPull(attempt *TaskAttempt) bool {
+	if attempt.Report == nil || attempt.Report.PullRequest == nil {
+		return false
+	}
+	pull := attempt.Report.PullRequest
+	if pull.Repository == "" || pull.Number <= 0 {
+		return false
+	}
+	pullID := cmp.Or(w.byAttempt[attempt.ID].pullRequestID, pull.PullID)
+	hasAttestedInput := false
+	for _, edge := range attempt.Inputs {
+		if !edge.Attests {
+			continue
+		}
+		hasAttestedInput = true
+		input := w.Attempt(edge.Attempt)
+		if input == nil || input.Report == nil {
+			return false
+		}
+		if source := ResultPullRequest(input); source != nil && source.Number == pull.Number {
+			sourceID := cmp.Or(w.byAttempt[input.ID].pullRequestID, source.PullID)
+			if pullID <= 0 || sourceID <= 0 || sourceID == pullID {
+				return false
+			}
+		}
+	}
+	return hasAttestedInput
 }
 
 // TaskForLaunch classifies a confirmed or proposed launch. Older daemons left the role type

@@ -1017,7 +1017,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
-	needsPullIdentity := taskReport != nil && workflowstore.TaskForAttempt(taskReport.attempt).ProducesWork()
+	needsPullIdentity := taskReport != nil && taskReport.workflow.TaskForAttempt(taskReport.attempt).ProducesWork()
 	identity, err := write.reportPullIdentity(input.PullRequest, launch, needsPullIdentity)
 	if err != nil {
 		return write.keepRefusal(launch.Number, err)
@@ -1050,7 +1050,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		}
 		joinOwed := taskReport.Decision == report.TaskPass && legionkit.HasJoinedMerge(taskReport.workflow)
 		reviewOwed := taskReport.Decision == report.TaskWaiting && receipt.Verdict == "pass" &&
-			workflowstore.TaskForAttempt(taskReport.attempt).ReviewsWork()
+			taskReport.workflow.TaskForAttempt(taskReport.attempt).ReviewsWork()
 		if joinOwed || reviewOwed {
 			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
 				return nil, err
@@ -1089,7 +1089,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 }
 
 func (s *Server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue string, task *taskReportWrite, receipt report.Receipt, placement *report.Placement) ([]model.Event, error) {
-	if task.Decision != report.TaskWaiting || !workflowstore.TaskForAttempt(task.attempt).Testing() ||
+	if task.Decision != report.TaskWaiting || !task.workflow.TaskForAttempt(task.attempt).Testing() ||
 		workflowstore.TestedHead(placement, receipt.Commit) != "" {
 		return nil, nil
 	}

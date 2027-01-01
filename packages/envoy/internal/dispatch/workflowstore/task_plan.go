@@ -413,14 +413,7 @@ type taskWait struct {
 }
 
 func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
-	if task.Checking() || task.Joins() || !w.sourceSeparatelyMerges(input) {
-		return false
-	}
-	if !defaultMergeNeedsAttempt(input) {
-		return true
-	}
-	result := w.TaskResultAttempt(w.Slot(input.TaskKey()))
-	return result != nil && ResultPullRequest(result) != nil
+	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
 }
 
 func validateTaskMergeWaits(tasks []PlanTask, byID map[string]PlanTask) error {

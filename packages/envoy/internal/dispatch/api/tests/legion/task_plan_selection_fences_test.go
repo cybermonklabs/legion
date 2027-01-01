@@ -417,6 +417,220 @@ func TestAnImplementationRoleCanGiveTheOnlyIndependentPassForAMerge(t *testing.T
 	}
 }
 
+func TestAnOlderImplementerLaunchCannotMergeUncheckedWork(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []string{"architect", "daemon"} {
+		t.Run(writer, func(t *testing.T) {
+			t.Parallel()
+			const head = apitest.TaskWorkflowHead
+			f := testserver.NewTaskSettlementFixture(t)
+			artifact := apitest.UploadVersionsTo(t, f.Handler, f.Issue.Key, "plan.md",
+				":::plan_task{#a}\nWrite the change.\n:::\n\n:::plan_task{#b}\nCheck the change.\n:::\n")
+			testserver.ActivateTaskTeamRun(t, f.TaskWorkflowRig, f.Team)
+			architect := f.Worker(t, "session-architect")
+			custody := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read held plan task",
+				f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
+			if custody == nil || custody.Attempt == "" || custody.TeamRun != f.Team {
+				t.Fatalf("no held plan attempt for the team: %+v", custody)
+			}
+			work := map[string]any{"id": "a", "role": "implementer"}
+			check := map[string]any{"id": "b", "role": "implementer", "needs": []string{"a"}, "attests": []string{"a"}}
+			selectPlan := func(b map[string]any) *httptest.ResponseRecorder {
+				t.Helper()
+				body := map[string]any{"source": "owner", "plan_group": "owner", "generation": 1,
+					"artifact_id": artifact, "version": 1, "tasks": []map[string]any{work, b}}
+				caller := architect
+				if writer == "daemon" {
+					body["plan_attempt"], body["architect_session"] = custody.Attempt, architect.Token
+					caller = f.Daemon
+				}
+				return f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), caller, body)
+			}
+			apitest.RequireRefused(t, selectPlan(apitest.WithFields(check, map[string]any{"attests": []string{"b"}})),
+				http.StatusBadRequest, "PLAN_INPUT")
+			apitest.WantStatus(t, "select the built-in implementer as the only assigned checker", selectPlan(check), http.StatusOK)
+			apitest.SeedExec(t, f.Database, "record the protected default branch", `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+			apitest.SeedExec(t, f.Database, "attribute the pull request to the issue", `
+				update pull_request_heads set attribution_complete = true
+				where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+			a := testserver.TakeDispositionTask(t, f.TaskWorkflowRig, apitest.TaskSlotIn(t, f.Workflow(t), "a"), f.Team)
+			author := f.Worker(t, "session-write-a")
+			pull := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+			f.ReportFor(t, a, f.ConfirmAt(t, a, author, head), author,
+				report.Facts{Summary: "Wrote a", Commit: head, Body: "{}", PullRequest: pull})
+			gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+			before, err := gate.ResultsAt(t.Context(), f.Issue.Key, head, pull.Repository, "", pull.Number)
+			if err != nil || !before.Read || !slices.Contains(before.Failing, "independent_pass:a") {
+				t.Fatalf("before b reports, a's pull must require its independent pass: %+v, %v", before, err)
+			}
+			b := testserver.TakeDispositionTask(t, f.TaskWorkflowRig, apitest.TaskSlotIn(t, f.Workflow(t), "b"), f.Team)
+			worker := f.Worker(t, "session-write-b")
+			binding := report.Binding{TeamRun: f.Team, BindingID: uuid.NewString(), AgentKey: worker.Token,
+				ReadinessRevision: f.LaunchRevision(t, b), Repository: apitest.SettlementRepo, Revision: head}
+			path := "/runs/" + b + "/launches/1" + apitest.DurableReportBind
+			confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "reserve the untyped worker launch",
+				f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK))
+			binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
+			binding.Session = worker.Token
+			apitest.WantStatus(t, "bind the untyped worker", f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK)
+			receipt := f.ReportFor(t, b, binding.BindingID, worker,
+				report.Facts{Summary: "Checked a without opening another pull", Commit: head, Body: "{}", Verdict: "pass"})
+			w, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			built := apitest.TaskAttemptIn(t, *w, b)
+			merger := func(taskKey string) *workflowstore.TaskSlot {
+				t.Helper()
+				for _, slot := range w.Tasks {
+					if slot.Role == "merger" && slot.Serves != nil && *slot.Serves == taskKey {
+						return &slot
+					}
+				}
+				return nil
+			}
+			akey := apitest.TaskAttemptIn(t, *w, a).TaskKey
+			mergeA := merger(akey)
+			mergeB := merger(built.TaskKey)
+			var bMerges bool
+			var bDuties int
+			if err := f.Database.Pool.QueryRow(t.Context(), `select merges, (select count(*) from workflow_task_slots
+				where issue_key = $1 and task_key = any($3::text[])) from workflow_task_slots where issue_key = $1 and task_key = $2`,
+				f.Issue.Key, built.TaskKey, []string{"generated/merger/1/" + built.TaskKey, "generated/retro/1/" + built.TaskKey}).Scan(&bMerges, &bDuties); err != nil {
+				t.Fatal(err)
+			}
+			at, err := gate.ResultsAt(t.Context(), f.Issue.Key, head, pull.Repository, "", pull.Number)
+			t.Logf("launch %+v, target %s at %s (%s#%d), receipt %s, b independent %v, b merge flag %t, b generated duties %d",
+				binding, akey, head, pull.Repository, pull.Number, receipt.ID, built.Independent, bMerges, bDuties)
+			if !built.PassStands || built.RoleType != "" || !slices.Equal(built.Independent, []string{akey}) ||
+				mergeA == nil || !mergeA.Ready || err != nil || !at.Read || !at.AcceptancePassed || len(at.Failing) != 0 {
+				t.Fatalf("a's merger must be ready with b's independent pass")
+			}
+			if mergeB != nil || bMerges || bDuties != 0 {
+				t.Errorf("b has no pull request, but the old report gave it implicit merge duties")
+			}
+			m := testserver.TakeDispositionTask(t, f.TaskWorkflowRig, *mergeA, f.Team)
+			merged, _ := f.WorkflowWithPlan(t)
+			if !slices.ContainsFunc(apitest.TaskAttemptIn(t, merged, m).Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == b }) {
+				t.Fatal("a's merger did not bind b's independent pass")
+			}
+			mergerAgent := f.Worker(t, "session-merge-a")
+			mergeBinding := f.ConfirmAt(t, m, mergerAgent, head)
+			now := time.Now()
+			pull.MergeCommit = strings.Repeat("c", 40)
+			if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events,
+				apitest.WithTestPullIDs(delivery.PullRequestHead{
+					Repo: pull.Repository, Number: pull.Number, HeadSHA: head, HeadRef: "legion/" + f.Issue.Key,
+					BaseRef: "main", IssueKey: &f.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
+					State: "merged", MergeCommitSHA: pull.MergeCommit, MergedAt: &now, EventAt: &now, CheckedAt: &now,
+					VerifiedHeadRepository: pull.Repository,
+				})); err != nil {
+				t.Fatal(err)
+			}
+			f.ReportFor(t, m, mergeBinding, mergerAgent, report.Facts{Summary: "Merged a", Commit: head, PullRequest: pull})
+			close := testserver.CloseRig{RouteTour: f.RouteTour, Issue: f.Issue.Key, Daemon: f.Daemon}
+			testserver.WantClosed(t, close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
+		})
+	}
+}
+
+func TestStoredRepositoryImplementationKeepsItsOwnCheckedDelivery(t *testing.T) {
+	t.Parallel()
+	const head = apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "base", "role": "implementer", "merges": false},
+		map[string]any{"id": "build", "role": "repo-builder", "type": "implementation", "merges": true,
+			"needs": []string{"base"}, "attests": []string{"base"}},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"base", "build"}})
+	apitest.SeedExec(t, f.Database, "record the protected default branch", `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	apitest.SeedExec(t, f.Database, "attribute the pull request to the issue", `
+		update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`,
+		apitest.SettlementRepo, apitest.SettlementPull)
+	base := f.Take(t, "base", f.Team)
+	baseWorker := f.Worker(t, "session-write-base")
+	baseBinding := report.Binding{TeamRun: f.Team, BindingID: uuid.NewString(), AgentKey: baseWorker.Token, Session: baseWorker.Token,
+		Repository: apitest.SettlementRepo, Revision: head, ReadinessRevision: f.LaunchRevision(t, base)}
+	apitest.WantStatus(t, "record the original input author", f.Call(t, http.MethodPut,
+		"/runs/"+base+"/launches/1"+apitest.DurableReportBind, f.Daemon, baseBinding), http.StatusOK)
+	f.ReportFor(t, base, baseBinding.BindingID, baseWorker, report.Facts{
+		Summary: "Prepared the input", Commit: head, Body: "{}",
+	})
+	build := f.Take(t, "build", f.Team)
+	builder := f.Worker(t, "session-repository-builder")
+	binding := report.Binding{TeamRun: f.Team, BindingID: uuid.NewString(), AgentKey: builder.Token,
+		Repository: apitest.SettlementRepo, Revision: head, ReadinessRevision: f.LaunchRevision(t, build)}
+	path := "/runs/" + build + "/launches/1" + apitest.DurableReportBind
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "reserve the repository worker launch",
+		f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK))
+	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
+	binding.Session, binding.RoleType = builder.Token, "implementation"
+	apitest.WantStatus(t, "bind the repository worker with its implementation type",
+		f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK)
+	pull := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+	receipt := f.ReportFor(t, build, binding.BindingID, builder, report.Facts{
+		Summary: "Published the repository worker's pull request", Commit: head, Verdict: "pass", PullRequest: pull,
+	})
+	w, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer := w.Attempt(build)
+	if producer == nil || producer.Report == nil || producer.Report.ID != receipt.ID ||
+		producer.Definition.Type != "implementation" || !slices.Equal(producer.Definition.Attests, []string{"base"}) ||
+		producer.RoleType != "implementation" || w.MergeProducer(pull.Repository, pull.Number) != producer {
+		t.Fatalf("the retained repository launch and its pull request were not selected: %+v", producer)
+	}
+	review := f.Take(t, "review", f.Team)
+	reviewer := f.Worker(t, "session-review-repository-builder")
+	reviewBinding := f.ConfirmAt(t, review, reviewer, head)
+	f.ReportReview(t, review, reviewBinding, reviewer, "pass")
+	w, err = workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := w.Attempt(review)
+	if !slices.Contains(check.Independent, producer.TaskKey) {
+		t.Fatalf("the producer's pull request lost its independent check: %+v", check)
+	}
+	authorReview := *check
+	authorReview.Launches = slices.Clone(check.Launches)
+	authorReview.Launches[0].Agent = builder.Token
+	if w.IndependentOf(&authorReview, w.Attempt(build)) {
+		t.Fatal("the repository producer was able to check its own work in a second session")
+	}
+	mergeIndex := slices.IndexFunc(w.Tasks, func(slot workflowstore.TaskSlot) bool {
+		return slot.Role == "merger" && slot.Serves != nil && *slot.Serves == producer.TaskKey && slot.Ready
+	})
+	if mergeIndex < 0 {
+		t.Fatal("the independently checked repository producer has no ready merger")
+	}
+	merge := testserver.TakeGeneratedRolesTask(t, f, w.Tasks[mergeIndex])
+	merger := f.Worker(t, "session-merge-repository-builder")
+	mergeBinding := f.ConfirmAt(t, merge, merger, head)
+	now := time.Now()
+	pull.MergeCommit = strings.Repeat("c", 40)
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events,
+		apitest.WithTestPullIDs(delivery.PullRequestHead{
+			Repo: pull.Repository, Number: pull.Number, HeadSHA: head, HeadRef: "legion/" + f.Issue.Key,
+			BaseRef: "main", IssueKey: &f.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
+			State: "merged", MergeCommitSHA: pull.MergeCommit, MergedAt: &now, EventAt: &now, CheckedAt: &now,
+			VerifiedHeadRepository: pull.Repository,
+		})); err != nil {
+		t.Fatal(err)
+	}
+	f.ReportFor(t, merge, mergeBinding, merger, report.Facts{Summary: "Delivered the checked work", Commit: head, PullRequest: pull})
+	saved := apitest.TaskAttemptIn(t, f.Workflow(t), build)
+	t.Logf("launch %+v, result pull %s#%d, original receipt %s, read receipt %s, delivered %t, independent check %v",
+		binding, pull.Repository, pull.Number, receipt.ID, saved.Report.ID, saved.Delivered, check.Independent)
+	if saved.Report.ID != receipt.ID || !saved.Delivered {
+		t.Fatalf("the stored producer receipt changed or lost delivery: %+v", saved)
+	}
+}
+
 // A child with its own architect holds its own plan: the daemon cannot relay the child's architect's
 // version of the parent's plan, nor the parent's architect's version of the child's.
 func TestANestedIssueAndItsParentEachChangeOnlyTheirOwnPlan(t *testing.T) {

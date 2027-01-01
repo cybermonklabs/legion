@@ -74,6 +74,12 @@ func TestReportedLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			w, pull := joinedDeliveryWorkflow(repo, repo, head, head)
 			base, join := w.Attempt("base-run"), w.Attempt("top-run")
+			if tc.role != "" {
+				base.Report.PullRequest = &report.ResultPullRequest{Repository: repo, Number: pull.Number}
+				if tc.produced {
+					base.Report.PullRequest.Number--
+				}
+			}
 			w.Plan.Tasks[0].Merges = new(false)
 			w.Plan.Tasks[1].Role = "joiner"
 			if tc.role != "" {
@@ -121,6 +127,56 @@ func TestReportedLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testing.T) 
 			if !settled.PassStands || slices.Contains(settled.Independent, join.TaskKey) == tc.produced {
 				t.Errorf("the join author's review stands = %t, independent for %v, want independent = %t",
 					settled.PassStands, settled.Independent, !tc.produced)
+			}
+			if tc.produced && tc.role != "" {
+				settled.Launches[0].Agent = "independent-reviewer"
+				w.deriveAttempts()
+				delivered := w.Attempt(join.ID)
+				t.Logf("stored %s receipt %s names %s#%d, delivered %t, independent check %v",
+					delivered.Launches[0].RoleType, delivered.Report.ID, repo, pull.Number, delivered.Delivered, settled.Independent)
+				if delivered.Report.ID != "top-receipt" || !delivered.Delivered || !slices.Contains(settled.Independent, join.TaskKey) {
+					t.Fatal("the retained producer's own pull lost delivery or its independent pass")
+				}
+			}
+		})
+	}
+}
+
+func TestProducerRoleAttestersKeepTheirPassOnTheCleanupHead(t *testing.T) {
+	const repo = "example-org/source"
+	const head = "2222222222222222222222222222222222222222"
+	for _, role := range []string{"implementer", "repo-builder"} {
+		t.Run(role, func(t *testing.T) {
+			w, pull := joinedDeliveryWorkflow(repo, repo, head, head)
+			input, check := w.Attempt("base-run"), w.Attempt("top-run")
+			pull.State, pull.Merge = "open", ""
+			w.Plan.Tasks[0].Merges = new(true)
+			w.Plan.Tasks[1].Role = role
+			w.Plan.Tasks[1].Type = "implementation"
+			w.Plan.Tasks[1].Attests = []string{"base"}
+			input.Definition = report.AttemptPlanTask(w.Plan.Tasks[0])
+			check.Definition = report.AttemptPlanTask(w.Plan.Tasks[1])
+			input.Report.PullRequest = &report.ResultPullRequest{Repository: repo, Number: pull.Number}
+			check.Inputs[0].Attests = true
+			check.Launches = []AttemptLaunch{{Number: 1, Session: "top-session", Agent: "checker", RoleType: "implementation",
+				Placement: &report.Placement{Repository: repo, PullRequest: pull.Number, Revision: input.Report.Commit}}}
+			input.Launches[0].Agent = "author"
+			input.Decision, check.Decision = report.TaskPass, report.TaskPass
+			w.setSlotResultAttempt(w.Slot(input.TaskKey), input.ID)
+			w.setSlotResultAttempt(w.Slot(check.TaskKey), check.ID)
+			w.pullState[taskPullID{repo, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
+				carriedReceipts: []string{input.Report.ID}}
+
+			w.deriveAttempts()
+			if !check.PassStands || !slices.Contains(check.Independent, input.TaskKey) {
+				t.Errorf("cleanup report lost its independent pass on the producer: %+v", check)
+			}
+			if got := w.MergeProducer(repo, pull.Number); got != input {
+				t.Errorf("cleanup report displaced the pull's producer: %v", got)
+			}
+			got, ready := w.generatedInputs(generatedTask{serves: input.TaskKey, role: generatedMerger}, false)
+			if !ready || !slices.Equal(got, []AttemptInput{{Attempt: input.ID}, {Attempt: check.ID}}) {
+				t.Errorf("merger inputs after cleanup = %v, ready = %t, want the producer and its attester", got, ready)
 			}
 		})
 	}

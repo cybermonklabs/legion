@@ -269,7 +269,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		if !selectedAttempt(slot, attempt) {
 			continue
 		}
-		if TaskForAttempt(attempt).ProducesWork() {
+		if w.TaskForAttempt(attempt).ProducesWork() {
 			if pull := ResultPullRequest(attempt); pull != nil {
 				subject := *pull
 				state := w.byAttempt[attempt.ID]

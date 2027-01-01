@@ -2268,14 +2268,19 @@ func testDefaultJoinMerger(t *testing.T, tc defaultJoinMergerCase) {
 	join := f.Take(t, "join", f.Team)
 	joiner := f.Worker(t, "session-default-join")
 	pull := report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+	launchPull := pull.Number
+	if tc.roleType == "" && !tc.amendPlan {
+		launchPull = 0
+	}
 	binding := uuid.NewString()
 	apitest.WantStatus(t, "bind the join launch", f.Call(t, http.MethodPut,
 		"/runs/"+join+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
 			BindingID: binding, TeamRun: f.Team, Session: joiner.Token, AgentKey: joiner.Token, RoleType: tc.roleType,
-			Repository: pull.Repository, PullRequest: pull.Number, Revision: head, ReadinessRevision: f.LaunchRevision(t, join),
+			Repository: pull.Repository, PullRequest: launchPull, Revision: head, ReadinessRevision: f.LaunchRevision(t, join),
 		}), http.StatusOK)
 	facts := report.Facts{Summary: "Joined the change", Body: "{}", Commit: head, Verdict: "pass", PullRequest: &pull}
 	receipt := f.ReportFor(t, join, binding, joiner, facts)
+	t.Logf("launch pull %d, result pull %s#%d, receipt %s", launchPull, pull.Repository, pull.Number, receipt.ID)
 	if tc.amendPlan {
 		if !storedMerges() {
 			t.Error("the untyped report left the authored slot's merge flag false")
@@ -2284,6 +2289,7 @@ func testDefaultJoinMerger(t *testing.T, tc defaultJoinMergerCase) {
 	}
 	if !tc.syncPlan {
 		first := duties()
+		t.Logf("generated duties %+v", first)
 		replayed := f.ReportFor(t, join, binding, joiner, facts)
 		if replayed.ID != receipt.ID || !reflect.DeepEqual(duties(), first) {
 			t.Fatal("replaying the join report changed its receipt or generated duties")

@@ -48,12 +48,12 @@ func (task generatedTask) occurrence(issue string) string {
 }
 
 func defaultMergeNeedsAttempt(task PlanTask) bool {
-	return task.Merges == nil && len(task.Attests) != 0 && report.IsProducerTask(task.Role, "", nil)
+	return task.Merges == nil && len(task.Attests) != 0 && report.IsProducerTask(task.Role, task.Type, nil)
 }
 
 func (w *TaskWorkflow) sourceSeparatelyMerges(task PlanTask) bool {
 	if defaultMergeNeedsAttempt(task) {
-		if attempt := w.TaskResultAttempt(w.Slot(task.TaskKey())); attempt != nil && TaskForAttempt(attempt).ProducesWork() {
+		if attempt := w.TaskResultAttempt(w.Slot(task.TaskKey())); attempt != nil && ResultPullRequest(attempt) != nil && w.TaskForAttempt(attempt).ProducesWork() {
 			task.Attests = nil
 		}
 	}
@@ -371,7 +371,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 	}
 	for _, contribution := range included {
 		if attempt := w.TaskResultAttempt(w.Slot(contribution.TaskKey())); attempt != nil {
-			contribution = TaskForAttempt(attempt)
+			contribution = w.TaskForAttempt(attempt)
 		}
 		if w.NeedsIndependentPass(contribution) && !independent[contribution.TaskKey()] {
 			return nil, false
@@ -393,7 +393,7 @@ func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAt
 			if input == nil || input.Delivered {
 				continue
 			}
-			task := TaskForAttempt(input)
+			task := w.TaskForAttempt(input)
 			if task.ProducesWork() && !w.SeparatelyMerges(task) {
 				collect(input)
 			}

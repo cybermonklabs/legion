@@ -193,7 +193,7 @@ func (w *TaskWorkflow) mergerReturnChecks(merger *TaskAttempt) (*TaskAttempt, *T
 // attempt and records no CI fix (R7a).
 func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger *TaskAttempt) error {
 	source, pull, failed := w.mergerReturnChecks(merger)
-	if len(failed) == 0 || !TaskForAttempt(source).ProducesWork() {
+	if len(failed) == 0 || !w.TaskForAttempt(source).ProducesWork() {
 		return nil
 	}
 	slot := w.Slot(source.TaskKey)
