@@ -41,11 +41,12 @@ func ReadLine(ctx context.Context, decide Decide, request Request, survive Survi
 
 // LineAsk is the judgment of the first line as one typed decision, which a caller asks together
 // with questions of its own about the same words. State is what the questions read: the words as
-// request among it and, only on a document's own page, the page, so that words there that say what
-// the document's work should do read as an edit of it; every other page is asked as the bounds of
-// question.FirstLine were set. Questions are those of the words' writes, which ReadWants asks, and
-// question.AsksQuestions; Read reads their answers into a reading, with a nil field for a part
-// whose answers are missing. Words that are an issue key or one quoted phrase have no Questions.
+// request among it and, only on a document's own page, the page as this_page, which sorts after
+// the words, so that words there that say what the document's work should do read as an edit of
+// it; every other page is asked as the bounds of question.FirstLine were set. Questions are those
+// of the words' writes, which ReadWants asks, and question.AsksQuestions; Read reads their answers
+// into a reading, with a nil field for a part whose answers are missing. Words that are an issue
+// key or one quoted phrase have no Questions.
 type LineAsk struct {
 	State     map[string]any
 	Questions map[string]agentloop.Question
@@ -60,7 +61,7 @@ func AskLine(request Request) LineAsk {
 	p := wantsPlanner(request)
 	state, writes := p.intentAsk()
 	if page := (going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}); page.ShowsDocument() {
-		state["page"] = page.Words()
+		state["this_page"] = page.Words()
 	}
 	questions := maps.Clone(writes)
 	maps.Copy(questions, question.AsksQuestions())

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -139,7 +140,7 @@ func TestTheFirstLineReadsThePageOnlyWhereItShowsADocument(t *testing.T) {
 		{Request{Path: "/projects/DEMO/documents/style-guide", Project: "DEMO"}, "the page /projects/DEMO/documents/style-guide"},
 	} {
 		row.request.Words = words
-		if page, _ := AskLine(row.request).State["page"].(string); page != row.page {
+		if page, _ := AskLine(row.request).State["this_page"].(string); page != row.page {
 			t.Errorf("on %s the first line read the page as %q, want %q: the document the words were typed on", row.request.Path, page, row.page)
 		}
 	}
@@ -156,11 +157,24 @@ func TestTheFirstLineReadsThePageOnlyWhereItShowsADocument(t *testing.T) {
 		without := request
 		without.Path = ""
 		got, want := AskLine(request).State, AskLine(without).State
-		if page, held := got["page"]; held {
+		if page, held := got["this_page"]; held {
 			t.Errorf("on %q the first line read the page as %v, want no page: it shows no document", request.Path, page)
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("on %q the first line's state is %v, want %v: a page that shows no document is asked as the bounds were set", request.Path, got, want)
 		}
+	}
+}
+
+func TestTheFirstLineGivesTheDocumentPageAfterTheWords(t *testing.T) {
+	t.Parallel()
+	request := Request{Words: "add the label pdf to this issue", Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"}
+	state, err := json.Marshal(AskLine(request).State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	words, page := strings.Index(string(state), `"request":`), strings.Index(string(state), "the page /issues/DEMO-9/spec")
+	if words < 0 || page < 0 || page < words {
+		t.Errorf("the first line's state is %s, want the page after the words: a page before them weakens the other questions of the decision", state)
 	}
 }
