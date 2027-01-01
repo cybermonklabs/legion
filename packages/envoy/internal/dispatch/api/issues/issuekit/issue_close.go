@@ -375,6 +375,18 @@ func (s *Server) RefuseUnreportedProductionClose(ctx context.Context, tx pgx.Tx,
 	if !productionChecksMayHoldClose(writer, read) {
 		return nil
 	}
+	// A production check holds a close only through the result attempt of the task it checks
+	// (heldProductionChecks), and the workflow holds the task attempts of this issue alone. An issue
+	// with no task attempt holds no production check, so its close reads no workflow: most agent
+	// closes judge no check because no merged head is attributed, and the workflow read resolves the
+	// issue's repository, which can fail (refs.ErrIssueRepoTooDeep).
+	attempts, err := workflowstore.IssueHasTaskAttempts(ctx, tx, key)
+	if err != nil {
+		return fmt.Errorf("read whether %s holds a task attempt: %w", key, err)
+	}
+	if !attempts {
+		return nil
+	}
 	workflow, err := workflowstore.ReadTaskWorkflowForClose(ctx, tx, key, nil)
 	if err != nil {
 		return fmt.Errorf("read the production checks of %s: %w", key, err)
@@ -416,7 +428,8 @@ func productionChecksMayHoldClose(writer core.IssueWriter, read *core.CloseCheck
 
 // verificationConfiguresPostMergeWork reads whether the issue's Verification configures work after
 // the merge as the generated production task reads it (legion productionTaskHold): the checks of its
-// approved version, none while it waits for approval.
+// approved version where it has one, none while it needs approval and has no approved version, and
+// the checks of its live text while it needs no approval (checkkit.RequiredCheckBlocksOf).
 func (s *Server) verificationConfiguresPostMergeWork(ctx context.Context, q core.Queryer, key string) (bool, error) {
 	artifact, held, err := checkkit.Of(s.Server).VerificationDocument(ctx, q, key, "")
 	if err != nil || !held {

@@ -63,7 +63,7 @@ Done, and a closed issue offers **Reopen**, which puts it back in Backlog.
 If an issue has a merged pull request, Dispatch closes it only when every check in its Verification
 document passes, including checks that run after the merge. Dispatch reads each check at the same
 head as `dispatch results --issue <KEY>`. An issue with no merged pull request or no Verification
-document closes as before.
+document closes as before, except for the agent's status change described below.
 
 A refused close leaves the issue open, including on a dry run. `409 ISSUE_CHECKS_NOT_PASSING` lists
 the first ten checks that do not pass and the number of any others. If every non-passing check
@@ -73,10 +73,16 @@ issue when all checks pass, or edit the Verification document to remove a check 
 applies.
 
 An agent's status change to Done, with no close request, is also refused while a generated
-production task of the issue's merged work has no report at the merge it checks. Dispatch answers
-`409 ISSUE_CHECKS_NOT_PASSING`, names the task, and says that the task's report at the merge clears
-the refusal. A report with either verdict clears it, and a dry run gives the same answer. A person's
-status change to Done is not refused this way.
+production task of the issue's merged work has no report at the merge it checks. This holds when
+a plan task delivered the merge but Dispatch attributes no merged pull request to the issue.
+Dispatch answers `409 ISSUE_CHECKS_NOT_PASSING`, names the task, and says that the task's report
+at the merge clears the refusal. A report with either verdict clears it, and a dry run gives the
+same answer. A person's status change to Done is not refused this way.
+
+The refusal applies only while the Verification's checks that a verified close requires list work
+after the merge: an `after_merge` or `default_branch` check with no `ci_check`. Those checks come
+from the approved version when the Verification has one. If the Verification needs approval and
+has no approved version, it has no such checks. Otherwise they come from its live text.
 
 Dispatch checks every issue in a close that includes children before changing any status.
 If saving pending document edits changes a check, Dispatch checks it again. Those versions

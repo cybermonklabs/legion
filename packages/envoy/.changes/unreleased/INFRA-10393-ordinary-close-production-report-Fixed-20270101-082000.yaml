@@ -1,7 +1,9 @@
 kind: Fixed
 body: >-
   A status write to done with no close request, by a writer that is not a person, no longer closes an issue
-  while a generated production task of the issue has no report at the merge it checks. Dispatch answers
+  while a generated production task of the issue has no report at the merge it checks. The refusal applies only
+  while the checks a verified close requires list work after the merge. It also applies when no merged pull
+  request is attributed to the issue. Dispatch answers
   409 ISSUE_CHECKS_NOT_PASSING, names the task, and says that the task's report at the merge clears the refusal.
   A report of any verdict clears it. A dry run of the same write answers the same refusal, and a status change
   that also closes children is refused before it closes any of them. A person's status write to done still
