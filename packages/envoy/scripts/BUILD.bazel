@@ -505,7 +505,7 @@ with_tools_test(
     tools = ["jq"],
 )
 
-_OLD_POD_LIVES_ON_NATURAL = "TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheNextOwnerEveryMessageOnceInStreamOrder/^natural$$"
+_OLD_POD_LIVES_ON_NATURAL = "TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheNextOwnerEveryMessageOnceInStreamOrder/natural"
 
 # keep
 [
