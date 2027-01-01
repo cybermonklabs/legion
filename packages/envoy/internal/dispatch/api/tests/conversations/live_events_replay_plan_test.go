@@ -197,9 +197,18 @@ func privateConn(t *testing.T, database *store.Store) *pgx.Conn {
 // 2^32, and the replay answers each of them that it owes.
 func TestTheReplayReadsOnlyItsRangeOfTheLogInEveryPlan(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	previous := started
+	phase := func(name string) {
+		instant := time.Now()
+		t.Logf("replay phase %s duration_ns=%d elapsed_ns=%d", name, instant.Sub(previous).Nanoseconds(), instant.Sub(started).Nanoseconds())
+		previous = instant
+	}
 	traced := &replayStatements{}
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Tracer: traced}, nil)
+	phase("live rig")
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "PLAN")
+	phase("create issue")
 	const logged, past = 30_000, int64(5_000_000_000)
 	apitest.SeedExec(t, rig.Database, "move the event ids past 2^32", `select setval(pg_get_serial_sequence('events', 'id'), $1::bigint)`, past)
 	if err := storetest.WithoutStatementTimeout(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
@@ -216,22 +225,27 @@ func TestTheReplayReadsOnlyItsRangeOfTheLogInEveryPlan(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the log: %v", err)
 	}
+	phase("seed events")
 	apitest.SeedExec(t, rig.Database, "move the issue's sequence past the log", `update issues set last_seq = last_seq + $2::int where key = $1`, issue, logged)
 	head := apitest.EventHead(t, rig.Database)
 	if head != past+logged {
 		t.Fatalf("the log's head is %d, want %d", head, past+logged)
 	}
 	conn := privateConn(t, rig.Database)
+	phase("update sequence and read head")
 	if _, err := conn.Exec(t.Context(), "analyze events", pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("analyze the events: %v", err)
 	}
+	phase("connect and analyze")
 	at := eventCreatedAt(t, rig.Database, head)
+	phase("read created-at")
 	for _, behind := range []int64{0, 10, access.MaxLiveReplayForTest} {
 		from := head - behind
 		traced.armed.Store(true)
 		ids, start, complete, err := api.ServerReplayThroughForTest(rig.Served, t.Context(), from, head, at, false, -1)
 		traced.armed.Store(false)
 		statements := traced.take()
+		phase(fmt.Sprintf("replay %d", behind))
 		if want := ordinaryIDs(t, rig.Database, from, head); err != nil || !slices.Equal(ids, want) || start != from || complete {
 			t.Fatalf("the replay from %d through %d answered %d ids from %d, complete %t, %v; want the %d ids after %d, incomplete", from, head, len(ids), start, complete, err, len(want), from)
 		}
@@ -239,8 +253,10 @@ func TestTheReplayReadsOnlyItsRangeOfTheLogInEveryPlan(t *testing.T) {
 			t.Fatalf("the replay from %d through %d sent %d of its statements, want its count then its read", from, head, len(statements))
 		}
 		for _, statement := range statements {
+			phase(fmt.Sprintf("before plans %d %s", behind, statement.kind))
 			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 				plan, text := explainReplay(t, conn, mode, statement)
+				phase(fmt.Sprintf("plan %d %s %s", behind, statement.kind, mode))
 				if problems := replayRangeProblems(plan, float64(behind+1)); len(problems) > 0 {
 					t.Errorf("the replay's %s from %d through %d, %d behind, under %s: %s; its plan:\n%s", statement.kind, from, head, behind, mode, strings.Join(problems, "; "), text)
 				} else if statement.kind == "read" && behind == 10 {
@@ -249,6 +265,7 @@ func TestTheReplayReadsOnlyItsRangeOfTheLogInEveryPlan(t *testing.T) {
 			}
 		}
 	}
+	phase("end")
 }
 
 const (
