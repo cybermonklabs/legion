@@ -167,12 +167,9 @@ function TitleCell({ item }: { item: PriorityItem }) {
           surface="priority-description"
           tree={descriptionTree}
         >
-          {(excerpt) =>
+          {(excerpt, label) =>
             excerpt === undefined || excerpt === "" ? null : (
-              <p
-                className={`line-clamp-2 break-words text-xs ${textMutedOnCanvas}`}
-                title={excerpt}
-              >
+              <p className={`line-clamp-2 break-words text-xs ${textMutedOnCanvas}`} title={label}>
                 {excerpt}
               </p>
             )

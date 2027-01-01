@@ -31,7 +31,7 @@ Egress policies are stored for read-back, not enforced.
 
 ## Parity with the fork
 
-The fake matches the pinned fork in two areas:
+The fake matches the pinned fork in three areas:
 
 1. Request validation.
    Each served RPC first refuses a request that carries a field the fork has no descriptor for,
@@ -40,8 +40,9 @@ The fake matches the pinned fork in two areas:
    It then runs the fork's own request validation:
    the metadata scrub of `cmd/ateapi/internal/controlapi/validate.go`,
    the defaults of `cmd/ateapi/internal/defaults`
-   and the generated validators of `cmd/ateapi/internal/apivalidation`,
-   with every preview gate off, as an `ate-api-server` started without preview features does.
+   and the request validator of `cmd/ateapi/internal/apivalidation` that the fork's handler calls,
+   with every preview gate off but ExternalVolumes, as an `ate-api-server` started with `--preview=ExternalVolumes` does.
+   A request without the `Ate-Preview-Allowed` header sees every gate off, as the fork's preview interceptor (`internal/preview/request.go`) makes it.
    The fake refuses a request that the fork refuses as invalid with the same code and field path.
    The request checks run before the fake changes any state or uses an injected fault;
    the update checks against the stored actor or policy run inside the update, as the fork's do.
@@ -50,21 +51,49 @@ The fake matches the pinned fork in two areas:
    and `TestCopiesMatchTheFork` compares each copied declaration with the pinned fork's source.
    The fixture keeps no limits of its own on request fields.
 
-2. Calls and states.
+2. Store outcomes.
+   The fixture follows the fork's store checks for the resources it models.
+   An actor update takes the name's lease, then checks its UID and version guards before looking up its target.
+   `CreateActor` resolves the actor template before it looks for a duplicate name.
+   For a tagged request with a valid template, an existing name returns `AlreadyExists` and a new name returns `Unimplemented`.
+   The fork resolves and validates the tag before attempting to insert the actor.
+   A missing actor template or egress policy parent is a failed precondition.
+   A template can have an external volume (`"external_volume": true`).
+   `CreateActor` from such a template refuses a request without the header with the fork's `InvalidArgument`, and refuses a tag with the fork's failed precondition, before it looks for a duplicate name.
+   Such an actor gets the volume's name at create and its `ExternalVolume` at its first resume, as the fork's `initialExternalVolumes` (`cmd/ateapi/internal/controlapi/volumes.go`) gives them.
+   `UpdateActor` refuses a template change that changes the volumes, with the fork's message.
+   `UpdateActor` refuses an actor that is being deleted.
+   The handlers turn most of these outcomes into codes and messages with the fork's own error mappers,
+   copied and compared in the same way from `cmd/ateapi/internal/controlapi` and `cmd/ateapi/internal/store`.
+   The messages that the fork's handlers write inline, such as `Actor %s already exists`, `Actor %s is being deleted`
+   and `EgressPolicy for actor %s not found`, are typed by hand with the fork's text, and `TestCopiesMatchTheFork` does not compare them.
+   An `apierror` from any layer reaches the caller with its own code and message, as the fork's server interceptor returns it.
+
+3. Calls and states.
    The RPCs that Legion's actor runtime, session owners and recovery tests use:
    `CreateActor`, `GetActor`, `ListActors`, `UpdateActor`, `SuspendActor`, `ResumeActor`, `RevertActor`, `DeleteActor`,
    `Create`, `Get`, `Update` and `DeleteActorEgressPolicy` for the singleton `default`,
    `ListWorkers`, `ListWorkerActorAssignments`, `DrainWorker` and `DeleteWorker`,
    with the actor states of `ateapi.proto` and the paging, placement and revert rules above.
 
-Outside these two areas the fake claims no parity: other RPCs return `Unimplemented`, and it checks no caller's identity.
+Outside these three areas the fake claims no parity: other RPCs return `Unimplemented`, and it checks no caller's identity.
+Inside them, five differences remain:
+
+- Lifecycle, local-process, worker and injected-fault errors carry the fake's own messages, and no reply carries the fork's `x-server-elapsed-us` trailer.
+
+- The fork caps each call at 10 minutes (`cmd/ateapi/internal/server/server.go`), and the fake has no cap, so a call that a `Hold` gate stops waits until the gate is released, the caller gives up or the fake stops.
+
+- Lists sort names by byte order, while the fork's SQL `ORDER BY name` uses its database's collation, which can put a name that contains `-` in another place.
+
+- A tagged `CreateActor` for a new name answers `Unimplemented`, where the fork creates the actor from the tag.
+
+- A template has at most one external volume, named `volume`, and the fake keeps no ExternalVolume resource for it: the actor's `ExternalVolume` reference names its own UID.
 
 ## Build and dependencies
 
-The fixture has its own `go.work` because adding the fork to the root workspace would raise the versions of Testcontainers and other libraries in shipped modules.
-Bazel imports the Control stubs with `go_deps.module` and an `archive_override` of the same Go module zip that the fixture's `go.mod` selects; the override's patch exports the fork files that `TestCopiesMatchTheFork` reads.
+The fixture is a module of the root `go.work`, so Go and Bazel select one version of each dependency across it and the shipped modules.
+The daemon module requires it for the tests of its Agent Substrate client, with the same fork replacement as the fixture's `go.mod`.
+Bazel finds the Control stubs through `go_deps.from_file` on the root `go.work`, and an `archive_override` fetches the same Go module zip that the fixture's `go.mod` selects; the override's patch exports the fork files that `TestCopiesMatchTheFork` reads.
 The descriptor pin test checks the generated schema linked by each build against the same fork cut.
-Each module that the fixture's packages and tests compile, and that the root workspace also uses, has the same version in both, so Bazel and the go command build it from the same code.
-The one exception is `k8s.io/utils`: the fixture's `go.mod` selects `v0.0.0-20260626114624-be93311217bd`, and the root workspace, which Bazel builds from, selects `v0.0.0-20260707023825-cf1189d6abe3`.
 
-This test-only package has no note in `.dispatch/architecture/`.
+`.dispatch/architecture/daemon-supervision.md` at the repository root is the note that lists this package.

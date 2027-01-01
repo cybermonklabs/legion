@@ -159,7 +159,7 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 
 func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	t.Parallel()
-	kinds := hubServiceKinds(t)
+	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSDispatch)
 	reaches := func(entry string) bool {
 		fields := strings.Fields(entry)
@@ -181,8 +181,6 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 		})
 	}
 	t.Run("session", func(t *testing.T) {
-		grant, err := natsgrant.Session("ses_a")
-		require.NoError(t, err)
-		check(t, grant, false)
+		check(t, sessionAnswer(t, newSession(t, "ses_a", time.Hour)), false)
 	})
 }

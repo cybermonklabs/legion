@@ -1,0 +1,34 @@
+# nats-role-send-every-subject: a caller's grant publishes every role send subject in place of its own, so a session sends as another session, as Dispatch, as a daemon and with projects that its token does not name, and Dispatch sends as a session.
+# package: ./natsgrant/
+# must fail: TestARoleSessionIsBoundToItsSessionAndItsContext
+# must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
+# must fail: TestARoleDispatchIsBoundToItsMachineID
+# must fail: TestOnlyACallersOwnGrantPublishesItsCalls
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/as-answered/another-session
+# must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/as-answered/dispatch
+# must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/as-answered/daemon
+# must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/as-answered/its-own-with-other-projects
+# must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/native/as-answered/another-session
+# must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/native/as-answered/dispatch
+# must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/native/as-answered/daemon
+# must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/native/as-answered/its-own-with-other-projects
+# must fail: TestDispatchPublishesItsOwnRoleSendAndNoOthers/as-answered/session
+# must fail: TestDispatchPublishesItsOwnRoleSendAndNoOthers/as-answered/another-dispatch
+# must fail: TestDispatchPublishesItsOwnRoleSendAndNoOthers/as-answered/daemon
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -123,11 +123,11 @@
+ func roleCaller(kind, identity, contextID string, verbs ...string) (Permissions, error) {
+ 	var calls []string
+ 	for _, verb := range verbs {
+-		call, err := native.RoleServiceSubject(verb, kind, identity, contextID)
++		_, err := native.RoleServiceSubject(verb, kind, identity, contextID)
+ 		if err != nil {
+ 			return Permissions{}, err
+ 		}
+-		calls = append(calls, call)
++		calls = append(calls, native.RoleServicePrefix+verb+".>")
+ 	}
+ 	reply, err := native.RoleServiceReplyPrefix(kind, identity, contextID)
+ 	if err != nil {

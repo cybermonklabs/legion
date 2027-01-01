@@ -20,10 +20,12 @@ a clock. A stubbed row skips only inside its own body: a `describe`-level skip w
 reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools/row-map.ts`).
 
 The replay answers a bounded set of URLs, `REPLAYED_ROUTES` (`e2e/stub/recording.ts`): every
-`/api/v1`, `/api/v2`, `/api/github` and `/auth/whoami` request. Within that set `recordable()`
-keeps every GET and refuses a write under `/api/v2`. A request the replay takes and the recording
-does not answer is aborted, and the row fails at teardown in every stub project, naming each such
-request in `requestKey`'s form (`e2e/stub/known-misses.ts`): the method, the path, the query with
+`/api/v1`, `/api/v2`, `/api/github` and `/auth/whoami` request. Within that set `capturable()`
+keeps every request but the writes that carry a secret, in the body or in the answer, because a
+recording is committed to a public repository. A row that sends such a write stays on the real
+stack. A request the replay takes and the recording does not answer is aborted, and the row fails
+at teardown in every stub project, naming each such request in `requestKey`'s form
+(`e2e/stub/known-misses.ts`): the method, the path, the query with
 its names sorted and each repeated name in the order the page sent it, and, for a write, `body:`
 and the SHA-256 of the body, so no body text is written down. The ids in that form are the
 ones the committed recording holds, so they stand until the row is recorded again; an entry for a
@@ -31,12 +33,12 @@ row that mints an id each run may write `{uuid}` in that one place, which stands
 and matches nothing else.
 A request outside that set reaches the static file server instead, which
 answers any path under `/api` or `/auth` with a 404 that names itself
-(`e2e/stub/static-server.ts`); a non-GET request under `/api/v2` is one of those, so it is never
-counted as an unanswered request and never fails a row here.
+(`e2e/stub/static-server.ts`), so it is never counted as an unanswered request and never fails a
+row here.
 
 Replay changes the origin of a recorded request URL to the stub server's origin.
 It keeps the request body as recorded, including literal text that contains the recorded origin.
-Replay matches PUT, PATCH and DELETE by method, URL and body bytes.
+Replay matches every request but a GET by method, URL and body bytes.
 
 An issue's page left open for a second marks the issue as read. A row that checks only how such a
 page looks can end its seed with `markIssuesRead` (`e2e/stub/read-issues.ts`), after the last
@@ -55,6 +57,15 @@ form, so an entry exempts the one request it names: another id, another value, a
 another body, another route, another row or another project still fails the row. `knownMisses`
 wraps the entries in an
 object because Playwright reads an array given to `use` as a value and its fixture options.
+
+The replay finds a recorded answer as Playwright's `routeFromHAR` does (`e2e/stub/har-lookup.ts`),
+but a `POST` with a body never takes the answer to one without a body, or the other way round.
+In Chromium it answers through a DevTools `Fetch` session that takes only the replayed URLs
+(`replayByFetch` in `e2e/stub/replay.ts`), because a Playwright route on a page turns off the
+browser's HTTP and code caches, and then each load of the page fetches and compiles the whole SPA
+again. In WebKit and Firefox it answers through one `page.route` (`replayByRoute`). A Chromium page
+moves to `page.route` before the first route a row adds with `page.route` or `context.route`, so
+the row's own route still runs before the replay; that page then loads without the caches.
 
 A typed fixture gives each row its own scenario data and composes the endpoints it needs.
 Each endpoint names the method, path and supported query parameters and answers from the scenario.

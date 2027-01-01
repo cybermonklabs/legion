@@ -1,6 +1,6 @@
 import { describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
+import { ENVELOPE_SOURCES, type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";
@@ -30,6 +30,18 @@ const REPLY_TOKEN = fixtureSecret("dsp");
 const targetedDispatchPayload = readFileSync(
   new URL("../../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
   "utf8"
+);
+
+const sessionNames: {
+  readonly vectors: readonly {
+    readonly source_session: string;
+    readonly names_publisher: boolean;
+  }[];
+} = JSON.parse(
+  readFileSync(
+    new URL("../../../contracts/fixtures/envoy-native/source-session.json", import.meta.url),
+    "utf8"
+  )
 );
 
 const targetedMessageID = "11111111-1111-4111-8111-111111111111";
@@ -184,8 +196,79 @@ describe("inbound delivery policy", () => {
       "ses_human"
     );
     expect(senderLabel(envelope({ source: "github" }))).toBe("github");
+    expect(
+      senderLabel(envelope({ source: "agent", sender: { session_id: "legion-daemon:INFRA" } }))
+    ).toBe("legion-daemon:INFRA");
+    expect(senderLabel(envelope({ source: "agent", sender: { session_id: "github" } }))).toBe(
+      "agent"
+    );
     expect(senderLabel(envelope({ source: "agent" }))).toBe("agent");
     expect(senderLabel(envelope({ source: "human" }))).toBe("human");
+  });
+
+  test.each([
+    ["agent", "slack", "agent"],
+    ["agent", "GitHub", "agent"],
+    ["agent", " dispatch\t", "agent"],
+    ["slack", "dispatch", "slack"],
+    ["", "slack", "agent"],
+    [undefined, "slack", "agent"],
+  ])(
+    "a message of source %p that names the session %p is from %s",
+    (source, source_session, from) => {
+      const foreign = "01a03333-4444-7555-6666-777777777777";
+      const sent = {
+        ...envelope({ source_session, payload: `ask ${foreign}` }),
+        source,
+        expects_reply: "optional",
+      };
+      for (const raw of [sent, { ...sent, issued_at: "unreadable" }]) {
+        const { content, envelope: read } = renderInbound(JSON.stringify(raw), reader);
+        const card = (decode(content) as { envoy: Record<string, unknown> }).envoy;
+        expect(card["from"]).toBe(from);
+        expect(card["reply_with"]).toBeUndefined();
+        expect(card["note"]).toBe(`body names session ${foreign}; the sender is ${from}`);
+        expect(read?.source_session).toBeUndefined();
+        expect(read?.source).toBe(source ?? "");
+      }
+    }
+  );
+
+  test("the session a message names is a publisher's name as the shared rows say", () => {
+    const read = sessionNames.vectors.map(({ source_session, names_publisher }) => {
+      const raw = JSON.stringify(envelope({ source_session }));
+      const parsed = renderInbound(raw, reader).envelope;
+      expect(parsed).toBeDefined();
+      if (names_publisher) {
+        expect(parsed?.source_session).toBeUndefined();
+      } else {
+        expect(parsed?.source_session).toBe(source_session);
+      }
+      return { source_session, names_publisher: parsed?.source_session === undefined };
+    });
+    expect(read).toEqual([...sessionNames.vectors]);
+  });
+
+  test("each source of an envelope has a row that names it", () => {
+    const named = sessionNames.vectors.filter((row) => row.names_publisher);
+    expect(named.map((row) => row.source_session)).toEqual(
+      expect.arrayContaining([...ENVELOPE_SOURCES])
+    );
+  });
+
+  test.each([
+    ["agent", "legion-daemon:infra"],
+    ["agent", "ses_slack"],
+    [undefined, "ses_slack"],
+  ])("a message of source %p keeps the session it names, %p", (source, source_session) => {
+    const { content, envelope: read } = renderInbound(
+      JSON.stringify({ ...envelope({ source_session }), source }),
+      reader
+    );
+    expect((decode(content) as { envoy: Record<string, unknown> }).envoy["from"]).toBe(
+      source_session
+    );
+    expect(read?.source_session).toBe(source_session);
   });
 
   test("a card says when the listener kept the message, until when it holds and how urgent it is", () => {
@@ -1589,6 +1672,9 @@ describe("renderInbound dispatch events", () => {
           `Words: "Two writes read back in order."${cut}`,
           `Changed: surface "api"; serves ["${requirement}"]${cut}`,
           `The words above are now the node's. To answer the edit: dispatch comment --issue DSP-1 --under ${check} --body ...`,
+          "",
+          `On DSP-1, alice moved the ask dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c under dispatch://ACME-1.`,
+          `Words: "Should writes keep their order?"`,
         ].join("\n")
       );
     });
@@ -2143,7 +2229,7 @@ describe("renderInbound dispatch events", () => {
       expect(card(copy(owned), reader).envoy.note).toBeUndefined();
       const foreign = "01a04444-5555-7666-8777-888888888888";
       expect(card(copy({ ...owned, body: `Ask ${foreign} first.` }), reader).envoy.note).toBe(
-        `body names session ${foreign}; the sender is unknown`
+        `body names session ${foreign}; the sender is dispatch`
       );
     });
 
@@ -3828,6 +3914,32 @@ describe("renderInbound non-dispatch envelopes", () => {
     expect(rendered.content).toContain("    body: A comment was created");
   });
 
+  test.each([
+    ["the daemon that only the sign-in proves", "legion-daemon:INFRA", "legion-daemon:INFRA"],
+    ["the source where the stamp names no daemon", "github", "agent"],
+  ])("a note on a foreign session names %s", (_, stamp, from) => {
+    const foreign = "01a0cccc-dddd-7eee-ffff-0123456789ab";
+    const rendered = renderInbound(
+      JSON.stringify({
+        event_id: "daemon-notice-foreign-session",
+        source: "agent",
+        sender: { session_id: stamp },
+        topic: "notifications.role.reviewer",
+        dedupe_key: "legion-notice:foreign-session",
+        issued_at: Date.parse("2026-09-07T04:41:12Z"),
+        payload_summary: `Ask ${foreign} to confirm the release.`,
+      }),
+      reader
+    );
+
+    expect(decode(rendered.content)).toMatchObject({
+      envoy: {
+        from,
+        note: `body names session ${foreign}; the sender is ${from}`,
+      },
+    });
+  });
+
   test("notes a foreign session named only in a payload", () => {
     const sender = "01a0bbbb-cccc-7ddd-eeee-0123456789ab";
     const foreign = "01a0cccc-dddd-7eee-ffff-0123456789ab";
@@ -3852,7 +3964,7 @@ describe("renderInbound non-dispatch envelopes", () => {
     );
   });
 
-  test.each(["dispatch-repair", "legion-daemon"] as const)(
+  test.each(["dispatch-repair", "legion-daemon", "program"] as const)(
     "renders the supported %s source without an unrecognised-source warning",
     (source) => {
       const rendered = renderInbound(JSON.stringify(envelope({ source })), reader);

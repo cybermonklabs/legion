@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -73,8 +74,8 @@ func TestTheShutdownWritesEveryQueuedAccessLine(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, server, startServing(t.Context(), cancel, server, listener), documentService, database.Pool,
-			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), lines)
+		_, err := serveUntilStopped(ctx, cancel, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), cancel, server, listener), documentService, database.Pool,
+			func(time.Time) {}, nil, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), lines)
 		served <- err
 	}()
 	cancel()
@@ -227,7 +228,14 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 	p.Terminate(t)
 	abandoned := accesslog.LinesMetric + `{outcome="` + accesslog.LineAbandoned + `"}`
 	counted := testwait.Until(t, "/metrics to count the access lines the stop abandoned", func() (float64, bool) {
-		count := metricSample(t, scrapeMetrics(t, p), abandoned)
+		answer, err := p.trySendWithin(testwait.Context(t), http.MethodGet, "/metrics", "", nil)
+		if errors.Is(err, io.EOF) || errors.Is(err, unix.ECONNRESET) {
+			return 0, false
+		}
+		if err != nil || answer.status != http.StatusOK {
+			t.Fatalf("read /metrics while Dispatch stops: status %d (%v), want 200: %s", answer.status, err, answer.body)
+		}
+		count := metricSample(t, string(answer.body), abandoned)
 		return count, count > 0
 	})
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url("/api/v1/issues/"+issue), nil)
@@ -252,17 +260,16 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 	pipe.resume(t, p)
 	p.WaitExit(t, "SIGTERM, once its standard error was read again")
 	testwait.Receive(t, "the end of Dispatch's standard error", pipe.copied)
-	output := p.Output.String()
 	if code := p.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
 	}
-	for _, line := range []string{
-		`level=INFO msg="dispatch: GitHub could not say whether a recorded result's commit is held" repo=acme/widgets`,
-		`level=INFO msg="dispatch: shutting down"`,
-		`level=WARN msg="dispatch: skip shutdown document settlement while cursor lock is held" room=` + artifactID,
-		fmt.Sprintf(`level=WARN msg="dispatch: access lines abandoned at shutdown" lines=%.0f bound=%s`, counted, accessDrainBound),
+	for _, line := range []lineWant{
+		logLine("dispatch: GitHub could not say whether a recorded result's commit is held", "repo", "acme/widgets").at("INFO"),
+		logLine("dispatch: shutting down").at("INFO"),
+		logLine("dispatch: skip shutdown document settlement while cursor lock is held", "room", artifactID).at("WARNING"),
+		logLine("dispatch: access lines abandoned at shutdown", "lines", fmt.Sprintf("%.0f", counted), "bound", accessDrainBound.String()).at("WARNING"),
 	} {
-		if !strings.Contains(output, line) {
+		if !p.loggedLine(line) {
 			t.Errorf("Dispatch's standard error lacks %s", line)
 		}
 	}
@@ -299,8 +306,8 @@ func TestABlockedLogPipeHoldsNoGitHubCall(t *testing.T) {
 	written := stderr.log.String()
 	for line := range strings.Lines(written) {
 		var record struct {
-			Level    string `json:"level"`
-			Message  string `json:"msg"`
+			Severity string `json:"severity"`
+			Message  string `json:"message"`
 			Path     string `json:"path"`
 			Kind     string `json:"kind"`
 			Sequence int    `json:"sequence"`
@@ -310,7 +317,7 @@ func TestABlockedLogPipeHoldsNoGitHubCall(t *testing.T) {
 		}
 		switch record.Message {
 		case githubrate.UntaggedMsg:
-			untagged = append(untagged, record.Level+" "+record.Path)
+			untagged = append(untagged, record.Severity+" "+record.Path)
 		case githubrate.ReceiptMsg:
 			kinds = append(kinds, record.Kind)
 			if record.Sequence != len(kinds) {
@@ -318,8 +325,8 @@ func TestABlockedLogPipeHoldsNoGitHubCall(t *testing.T) {
 			}
 		}
 	}
-	if len(untagged) != 1 || !strings.HasPrefix(untagged[0], "WARN ") || !strings.HasSuffix(untagged[0], "/graphql") {
-		t.Errorf("the untagged calls logged %q, want one WARN of the query", untagged)
+	if len(untagged) != 1 || !strings.HasPrefix(untagged[0], "WARNING ") || !strings.HasSuffix(untagged[0], "/graphql") {
+		t.Errorf("the untagged calls logged %q, want one WARNING of the query", untagged)
 	}
 	if first := []string{"open", "checkpoint", "attempt", "answer"}; len(kinds) < len(first) || !slices.Equal(kinds[:len(first)], first) {
 		t.Errorf("the receipts begin %q, want %q:\n%s", kinds, first, written)

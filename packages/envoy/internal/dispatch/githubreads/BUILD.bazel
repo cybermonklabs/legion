@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "attempts.go",
         "budget.go",
+        "failure.go",
         "githubreads.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubreads",
@@ -14,6 +15,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
@@ -22,6 +24,7 @@ go_test(
     srcs = [
         "attempts_test.go",
         "budget_test.go",
+        "failure_test.go",
         "githubreads_test.go",
         "main_test.go",
     ],
@@ -36,5 +39,6 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

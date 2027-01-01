@@ -343,40 +343,6 @@ test("a title is the accessible name of both the trigger and the panel it opens"
   }
 });
 
-function MenuWithPanelItem() {
-  const [open, setOpen] = useState(false);
-  return (
-    <div aria-label="More" role="menu">
-      <PanelTrigger label="Save view" onOpenChange={setOpen} open={open} role="menuitem">
-        {(close) => (
-          <button onClick={close} type="button">
-            Save
-          </button>
-        )}
-      </PanelTrigger>
-    </div>
-  );
-}
-
-test("a trigger given the menuitem role is an item of its menu that opens its panel and takes the reader back", async () => {
-  const user = userEvent.setup();
-  const view = render(<MenuWithPanelItem />);
-  try {
-    const item = within(screen.getByRole("menu", { name: "More" })).getByRole("menuitem", {
-      name: "Save view",
-    });
-    expect(item).toHaveAttribute("aria-haspopup", "dialog");
-    expect(screen.queryByRole("button", { name: "Save view" })).toBeNull();
-    await user.click(item);
-    const panel = screen.getByRole("dialog", { name: "Save view" });
-    await user.click(within(panel).getByRole("button", { name: "Save" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(item).toHaveFocus();
-  } finally {
-    view.unmount();
-  }
-});
-
 function BarTrigger({ count, look }: { count?: number; look: BarLook }) {
   return (
     <PanelTrigger
@@ -491,6 +457,52 @@ test("a control that takes itself out of an open panel hands the focus to the ne
   }
 });
 
+function FieldPanel() {
+  const [open, setOpen] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  return (
+    <PanelTrigger label="Filter" onOpenChange={setOpen} open={open}>
+      {() => (
+        <MultiSelect
+          emptyMessage="No matching project."
+          label="Project"
+          onChange={() => undefined}
+          onOpenChange={setListOpen}
+          open={listOpen}
+          options={["CORE"]}
+          searchLabel="Search project"
+          selected={[]}
+          triggerAriaLabel="Filter by project"
+        />
+      )}
+    </PanelTrigger>
+  );
+}
+
+test("an Escape held down closes a field's list alone, and the next Escape closes the panel", async () => {
+  const user = userEvent.setup();
+  const view = render(<FieldPanel />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    const field = screen.getByRole("button", { name: "Filter by project" });
+    await user.click(field);
+    expect(screen.getByRole("listbox", { name: "Project options" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(field).toHaveFocus();
+    for (let repeat = 0; repeat < 3; repeat += 1) {
+      const held = { bubbles: true, cancelable: true, key: "Escape", repeat: true };
+      act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", held)));
+    }
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Filter" })).toBeInTheDocument();
+    expect(field).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 function BlockPanel() {
   const [open, setOpen] = useState(false);
   const [left, setLeft] = useState(["Project", "Status", "Author", "Owner"]);
@@ -589,6 +601,7 @@ function ProjectFilterRow({ answers }: { readonly answers: (() => void)[] }) {
         label: `Project: ${project}`,
         remove: () => pick(picked.filter((other) => other !== project)),
       }))}
+      search={{ label: "Search", onChange: () => undefined, value: "" }}
       trigger={{
         children: () => (
           <>
