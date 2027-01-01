@@ -864,6 +864,7 @@ prepare_run() {
   copy_visibility_check prepare public "nothing was frozen"
   prepare_unwritten_wait
   prepare_keyword_option_wait
+  prepare_derived_rows "the finished copy" ""
   PREPARE_COPY_CHECK=null
   [ -z "${OPT[copy-check-sql]:-}" ] || prepare_copy_check "${OPT[copy-check-sql]}"
   scratch_freeze
@@ -1450,6 +1451,7 @@ prepare_m1_build() {
   started=$(utc_ms)
   prepare_hnsw_count "dispatch on the clone $PREPARE_M1" 1 "$COPY_DIR/hnsw-m1.json" "" "$at"
   scratch_step hnsw-m1 "$started"
+  prepare_derived_rows "the clone $PREPARE_M1" " -count-only" "$at"
   started=$(utc_ms)
   scratch_sql_run delete "$PREPARE_M1"
   : >"$RUN_DIR/prepare-m1.deleted" || die "prepare: recording the 1x clone's delete failed"
@@ -1954,6 +1956,16 @@ prepare_hnsw_count() {
   [ -z "$compare" ] ||
     die "prepare: the copy at multiple $multiple is no copy at ten times: loadgen hnsw-count -compare refused it (exit $rc), naming each index above; nothing was frozen"
   die "prepare: loadgen hnsw-count on $where at multiple $multiple ended with $rc (above)"
+}
+
+prepare_derived_rows() {
+  local where=$1 head=$2 at=${3:-} script output rc=0
+  [ -z "$at" ] || at+=$'\n'
+  script=$(printf '# copy-derived-rows\nDSN_DBNAME=dispatch\n%s%s\n/work/loadgen copy-derived-rows%s %s\n' "$at" "$COPY_DSN_ENV_PREFIX" "$head" "$COPY_TARGET")
+  note "prepare: counting the source rows that lack their derived row on $where (loadgen copy-derived-rows$head)"
+  output=$(runner_exec -t 7200 sh -c "$script" sh 2>&1) || rc=$?
+  [ -z "$output" ] || note "$output"
+  ((rc == 0)) || die "prepare: loadgen copy-derived-rows$head on $where ended with $rc (above), and nothing was frozen"
 }
 
 neighbour_seed_files() {

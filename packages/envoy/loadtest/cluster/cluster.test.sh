@@ -2023,6 +2023,13 @@ case $verb in
         fi
         echo '{"rows":{"issue":11,"ask":0},"eligible":{"issue":12,"ask":4},"queued":{"issue":0,"ask":0}}'
         ;;
+      *"/work/loadgen copy-derived-rows "*)
+        echo '{"document_search":{"source_rows":4,"lacking":2}}'
+        if [ -n "${FAKE_DERIVED_ROWS_SHORT:-}" ] && [[ $c != *" -count-only "* ]]; then
+          echo 'loadgen copy-derived-rows: document_search: 50.0% of the source rows lack their row here (2 of 4), and 0.0% in production'"'"'s data' >&2
+          exit 1
+        fi
+        ;;
       *"/work/loadgen copy-fills "*"-mark-serving"*)
         [[ $* != *" exec -i "* ]] || cat >/dev/null
         if [ "${FAKE_SEARCH_SERVING_FAIL:-}" = 1 ]; then
@@ -12437,6 +12444,19 @@ FAKE_PRIVATE_PROJECT=THIRD run_cluster prepare "${up_args[@]}" --dispatch-commit
   fail "prepare froze a copy that holds a private project, or marked it ready: $(cat "$fake/pod-calls" "$fake/mark-ready-runs" 2>/dev/null)"
 [ ! -f "$fake/lock.json" ] && grep -qF -- "delete $inst" "$tmp/out" || fail "the refused prepare did not run down, or does not name the instance's delete command: $(cat "$tmp/out")"
 pass "prepare freezes no copy that holds a private project: it names the project, writes no ready time, runs down and leaves the instance with its delete command"
+}
+
+part_prepare_derived_rows_stops() {
+
+prepare_stop_setup "$tmp/root-prepare-derived-rows"
+FAKE_DERIVED_ROWS_SHORT=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+{ ((RC == 1)) && grep -qF 'document_search: 50.0% of the source rows lack their row here (2 of 4), and 0.0% in production' "$tmp/out" &&
+  grep -qF 'on the finished copy ended with 1 (above), and nothing was frozen' "$tmp/out"; } ||
+  fail "prepare of a copy that lacks more derived rows than production exited $RC, not 1, or named no table with both shares: $(cat "$tmp/out")"
+in_order "clone=$(kline '/work/loadgen copy-derived-rows -count-only ')" "delete=$(awk -v i="$m1inst" '$2 == "delete" && $3 == i { print $1; exit }' "$fake/scratch-sql-calls")" "copy=$(kline '/work/loadgen copy-derived-rows -target ')"
+! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" && [ ! -s "$fake/mark-ready-runs" ] ||
+  fail "prepare froze a copy that lacks more derived rows than production, or marked it ready: $(cat "$fake/pod-calls" "$fake/mark-ready-runs" 2>/dev/null)"
+pass "prepare counts the derived rows on the 1x clone and on the finished copy, and freezes no copy that lacks more of them than production: it names the table and both shares"
 }
 
 part_prepare_mark_stops() {
