@@ -21,13 +21,6 @@ type EarlierTurn struct {
 	Changed, Dropped, Question bool
 }
 
-// Replied says whether run id has already answered its person.
-func Replied(ctx context.Context, q store.Queryer, id string) (bool, error) {
-	var replied bool
-	err := q.QueryRow(ctx, `select exists (select from going_run_events where run_id = $1::uuid and name = 'reply')`, id).Scan(&replied)
-	return replied, err
-}
-
 const replyWords = `e.name = 'reply' and jsonb_typeof(e.data->'text') = 'string' and e.data->>'text' <> ''`
 
 // Replies answers the words of each reply the run has given, the oldest first. A reply may be a question.

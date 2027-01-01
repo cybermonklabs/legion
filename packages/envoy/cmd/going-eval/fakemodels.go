@@ -401,11 +401,6 @@ func startFakeModels(dir string, tasks []eval.Task, checks map[string]answerChec
 	return f, nil
 }
 
-func (f *fakeModels) close() {
-	_ = f.chat.Close()
-	_ = f.decision.Close()
-}
-
 func systemAuthorities() ([]byte, error) {
 	candidates := []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/tls/cacert.pem", "/etc/ssl/cert.pem"}
 	if own := os.Getenv("SSL_CERT_FILE"); own != "" {
