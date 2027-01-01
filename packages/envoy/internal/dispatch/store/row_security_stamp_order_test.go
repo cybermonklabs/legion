@@ -20,8 +20,9 @@ func readRowFills(t *testing.T, q store.Queryer) []rowFill {
 		select c.relname::text, fill.tgname::text, stamp.tgname::text, fill.tgname > stamp.tgname
 		from pg_trigger stamp
 		join pg_class c on c.oid = stamp.tgrelid and c.relnamespace = 'public'::regnamespace
-		join pg_proc p on p.oid = stamp.tgfoid and p.proname = c.relname || '_row_security_stamp'
-		join pg_trigger fill on fill.tgrelid = stamp.tgrelid and fill.tgfoid <> stamp.tgfoid
+		join pg_proc p on p.oid = stamp.tgfoid and p.proname like '%\_row\_security\_stamp'
+		join pg_trigger fill on fill.tgrelid = stamp.tgrelid
+		join pg_proc filling on filling.oid = fill.tgfoid and filling.proname not like '%\_row\_security\_stamp'
 		where stamp.tgtype & 7 = 7 and fill.tgtype & 7 = 7 and not fill.tgisinternal and fill.tgparentid = 0
 		order by 1, 2`)
 	if err != nil {

@@ -185,9 +185,9 @@ func TestOneSourceFactsAskAnswersFollowTheGraphWhereTheRowDiffers(t *testing.T) 
 	requireAnswerOfGraph(t, database, resolvedAsk)
 }
 
-func requireGraphReadByAsk(t testing.TB, subject string, plan json.RawMessage) {
+func requireReadByID(t testing.TB, subject string, plan json.RawMessage, relations ...string) {
 	t.Helper()
-	for _, relation := range []string{"graph_nodes", "graph_tuples"} {
+	for _, relation := range relations {
 		if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, relation); len(unkeyed) > 0 {
 			t.Errorf("%s reads all of %s through %s:\n%s", subject, relation, strings.Join(unkeyed, ", "), explaintest.Outline(t, plan))
 		}
@@ -198,7 +198,7 @@ func requireGraphReadByAsk(t testing.TB, subject string, plan json.RawMessage) {
 			}
 			reads++
 			if !strings.Contains(scan.Cond, "id = ") {
-				t.Errorf("%s reads %s on %q, which names no question:\n%s", subject, scan, scan.Cond, explaintest.Outline(t, plan))
+				t.Errorf("%s reads %s on %q, which names no question and no session:\n%s", subject, scan, scan.Cond, explaintest.Outline(t, plan))
 			}
 		}
 		if reads == 0 {
@@ -256,12 +256,12 @@ func TestOneSourceFactsAskAnswersReadTheGraphByTheQuestion(t *testing.T) {
 				"generic": explaintest.AnalyzedGenericPlan(t, ctx, connection, "ask_answers_"+read.name, statement, []string{read.parameter}, []string{read.literal}),
 			} {
 				subject := fmt.Sprintf("the %s plan for %s under %s statistics", mode, read.name, statistics)
-				requireGraphReadByAsk(t, subject, plan)
+				requireReadByID(t, subject, plan, "graph_nodes", "graph_tuples")
 				explaintest.LogPlan(t, subject, plan)
 			}
 			control := explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, noIndex, read.argument)
 			explaintest.RequireControlFails(t, "the read of "+read.name, "without its indexes", "a read by the question from a read of the whole table", control, func(t testing.TB) {
-				requireGraphReadByAsk(t, "the control", control)
+				requireReadByID(t, "the control", control, "graph_nodes", "graph_tuples")
 			})
 		}
 	}

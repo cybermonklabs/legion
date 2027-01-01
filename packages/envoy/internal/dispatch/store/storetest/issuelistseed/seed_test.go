@@ -1000,6 +1000,9 @@ func TestEveryQuestionOfTheBoardFollowsTheGraph(t *testing.T) {
 	}
 	t.Logf("wrote the board's %d asks and %d read marks in %s", corpus.OpenAsks, corpus.ReadMarks, time.Since(started).Round(time.Millisecond))
 	storetest.RequireItemsFollowTheGraph(t, database)
+	if left := number(t, database, "the schemas by_hand", `select count(*) from pg_namespace where nspname = 'by_hand'`); left != 0 {
+		t.Error("the board left the facts of hand-written rows in a database that had none")
+	}
 	if asked := number(t, database, "the board's asks", `select count(*) from asks where state = 'open' and issue_key is not null`); asked == 0 || asked != corpus.OpenAsks {
 		t.Errorf("the database holds %d asks, the corpus says %d, so the comparison says nothing of them", asked, corpus.OpenAsks)
 	}

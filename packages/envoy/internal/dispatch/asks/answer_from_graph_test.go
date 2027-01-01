@@ -12,13 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
-
-const clearAnswersOfRows = `
-	alter table asks drop constraint asks_answer_state_check, drop constraint asks_resolution_state_check;
-	alter table asks disable trigger user;
-	update asks set answer = null, resolution = null;
-	alter table asks enable trigger user`
 
 func TestAnswerFromTheGraph(t *testing.T) {
 	ctx := context.Background()
@@ -60,9 +55,7 @@ func TestAnswerFromTheGraph(t *testing.T) {
 		}
 		ids, want[id] = append(ids, id), each
 	}
-	if _, err := database.Pool.Exec(ctx, clearAnswersOfRows); err != nil {
-		t.Fatalf("clear the answers of the rows: %v", err)
-	}
+	facts.EmptyAnswers(t, database.Pool)
 
 	reads := NewReads(database.Pool, Settings{})
 	listed := func(state string) func() ([]Ask, error) {

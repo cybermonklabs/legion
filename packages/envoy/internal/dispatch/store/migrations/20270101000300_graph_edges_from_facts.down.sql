@@ -203,3 +203,4 @@ create or replace view public.graph_edges (from_kind, from_id, kind, to_kind, to
   ) finding
   join graph_nodes node on node.kind = finding.from_kind and node.id = finding.from_id
   where finding.asserted and node.state <> 'gone';
+delete from public.schema_migrations where version = 20270101000300;
