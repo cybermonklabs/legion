@@ -8,14 +8,12 @@ import (
 )
 
 // TurnLoad is what a write loads into memory before its transaction (Pool.BeginInTurnLoading). Owner
-// is the owner whose turn the write needs, and Key names what it loads. Needed tells whether the write
-// has anything to load once it may go, and Load loads it. Forget, where it is set, drops what was
-// loaded once the write has ended: pgx keeps the context of a connection's last statement, and with it
-// all that the context carries, for as long as the connection is idle.
+// is the owner whose turn the write needs, Key names what it loads, and Load loads it. Forget, where it
+// is set, drops what was loaded once the write has ended: pgx keeps the context of a connection's last
+// statement, and with it all that the context carries, for as long as the connection is idle.
 type TurnLoad struct {
 	Owner  Owner
 	Key    string
-	Needed func() bool
 	Load   func(ctx context.Context) error
 	Forget func()
 }
@@ -46,9 +44,6 @@ func (w *turnWriter) loadFirst(ctx context.Context) error {
 		if _, err := w.await(ctx, turnLock{}); err != nil {
 			return err
 		}
-	}
-	if !w.load.Needed() {
-		return nil
 	}
 	w.queue.startLoad(w.turn)
 	began := time.Now()
