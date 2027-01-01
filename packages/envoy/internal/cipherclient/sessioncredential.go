@@ -157,7 +157,7 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	ctx = withLockWaitDeadline(ctx, time.Now().Add(deviceLoginAttempt))
 	waits, stop := lockWaitContext(ctx)
 	defer stop()
-	if err := c.mu.LockContext(waits); err != nil {
+	if err := c.mu.LockContext(ctx); err != nil {
 		return nil, attemptWaitError(ctx, err, "this process's other request for the session's broker token")
 	}
 	defer c.mu.Unlock()
