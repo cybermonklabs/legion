@@ -128,6 +128,45 @@ documentkit.EditArtifactInput precondition.blocks[].id none
 documentkit.EditArtifactInput precondition.blocks[].token none
 documentkit.EditArtifactInput precondition.document none
 documentkit.EditArtifactInput summary none
+documents.editArtifactV2Input actor.act.agent none
+documents.editArtifactV2Input actor.act.run none
+documents.editArtifactV2Input actor.act.scopes[] none
+documents.editArtifactV2Input actor.act.session none
+documents.editArtifactV2Input actor.act.session_proven none
+documents.editArtifactV2Input actor.act.token_id none
+documents.editArtifactV2Input actor.act.token_name none
+documents.editArtifactV2Input actor.id none
+documents.editArtifactV2Input actor.kind none
+documents.editArtifactV2Input actor.origin.cwd none
+documents.editArtifactV2Input actor.origin.host none
+documents.editArtifactV2Input actor.origin.machine none
+documents.editArtifactV2Input actor.origin.pane none
+documents.editArtifactV2Input actor.origin.session_title none
+documents.editArtifactV2Input actor.origin.tmux none
+documents.editArtifactV2Input actor.owner none
+documents.editArtifactV2Input actor.project none
+documents.editArtifactV2Input actor.proven none
+documents.editArtifactV2Input actor.service none
+documents.editArtifactV2Input delete_count none
+documents.editArtifactV2Input ops[].after none
+documents.editArtifactV2Input ops[].attributes{key} none
+documents.editArtifactV2Input ops[].attributes{} none the retyped block's attribute values, schema-checked; block pointers resolve as the caller or must name this issue; a plan_task issue attribute is checked for its dispatch:// form only, like document content, and binds a child only when a plan selects the document, which refuses a missing, hidden or non-child issue (api/plans.go:306, api/plan_dependencies.go:81-97)
+documents.editArtifactV2Input ops[].before none
+documents.editArtifactV2Input ops[].block none
+documents.editArtifactV2Input ops[].find none
+documents.editArtifactV2Input ops[].index none decoded as a non-negative integer by the table row and column operations, else refused; holds no issue key
+documents.editArtifactV2Input ops[].into none
+documents.editArtifactV2Input ops[].markdown none
+documents.editArtifactV2Input ops[].occurrence none
+documents.editArtifactV2Input ops[].op none
+documents.editArtifactV2Input ops[].type none
+documents.editArtifactV2Input ops[].with none
+documents.editArtifactV2Input precondition.blocks[].id none
+documents.editArtifactV2Input precondition.blocks[].token none
+documents.editArtifactV2Input precondition.document none
+documents.editArtifactV2Input rebuild.delete_count none
+documents.editArtifactV2Input rebuild.markdown none
+documents.editArtifactV2Input summary none
 graph.FileRoundTripInput file none base64 of Markdown text, rendered as the server would store it and returned; nothing is stored or resolved
 graph.FileRoundTripInput new_document none
 documents.forceCompactionInput hold_ms none

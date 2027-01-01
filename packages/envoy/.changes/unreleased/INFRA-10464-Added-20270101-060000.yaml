@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `POST /api/v2/artifacts/{id}/edits` also names a version and rebuilds a document.
+  - A body with a `summary` and no operation names the document's current version. The answer is the answer of an edit, and its `version` is the named version. Before, such a request answered 200 and named nothing. `POST /api/v1/artifacts/{id}/edits` still names nothing.
+  - A body with `rebuild`, an object with the optional members `markdown` and `delete_count`, rebuilds a document whose stored history cannot load. The answer is the report of `POST /api/v2/artifacts/{id}/rebuilds`. Only a credential with the person scope can send it. It stands alone in its request: a null `rebuild`, or one beside `ops`, `summary`, `precondition` or `delete_count`, is refused `400 INVALID_INPUT`. `markdown` that is no Dispatch document is refused `400 INVALID_MARKDOWN`. An agent that asks for a rebuild of a document that it may not read gets `404 ARTIFACT_NOT_FOUND`.
+  - An edit with no operation answers `503 DOC_SERVICE_UNAVAILABLE`, as each other edit does, when the document service cannot load the document. Before, it answered `500 INTERNAL`.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10464

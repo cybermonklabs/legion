@@ -37,6 +37,17 @@
         }
       ]
     },
+    "rebuild": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/RebuildArtifactInput"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Rebuilds the document's stored history, which Dispatch cannot load. It stands alone in its request, with {} for a rebuild with no markdown, and needs the person scope."
+    },
     "summary": {
       "type": "string"
     }

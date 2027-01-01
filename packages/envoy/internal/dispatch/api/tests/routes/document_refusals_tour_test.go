@@ -202,10 +202,11 @@ func walkUnderADocumentFault(t *testing.T, tests []func(*testing.T), fault docum
 				select coalesce(array_agg(distinct artifact_id::text), '{}') from artifact_versions where markdown is not null`).Scan(&documents); err != nil {
 				t.Fatalf("list the tour's documents: %v", err)
 			}
+			rebuilds := step.Pattern == "/artifacts/{id}/rebuilds" || step.NameMethod() == "POST /api/v2/artifacts/{id}/edits: a rebuild"
 			for _, document := range documents {
 				if fault.serviceDown || !faulty[document] {
 					faulty[document] = true
-					fault.put(t, tour, document, step.Pattern != "/artifacts/{id}/rebuilds" || document != request.Path["id"])
+					fault.put(t, tour, document, !rebuilds || document != request.Path["id"])
 				}
 			}
 			if down := tour.DocumentsDown; down != nil {

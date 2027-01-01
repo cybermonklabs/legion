@@ -311,6 +311,9 @@ func (w *batchWrite) answer(ctx context.Context, err error) (EditOutcome, error)
 
 func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, removal model.RemovalRule, working stillWorking) (EditOutcome, error) {
 	if len(ops) == 0 {
+		if err := s.warmLiveDocument(ctx, artifactID); err != nil {
+			return EditOutcome{}, editLoadError(err)
+		}
 		token, err := s.currentToken(ctx, artifactID)
 		if err != nil {
 			return EditOutcome{}, err

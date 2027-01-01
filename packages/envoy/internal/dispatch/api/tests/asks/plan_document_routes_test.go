@@ -68,10 +68,18 @@ func TestPlanDocumentPublishAndSuggestionUsePlanCustody(t *testing.T) {
 	}
 	apitest.WantStatus(t, "a person cannot rebuild the held plan with supplied text",
 		rig.Serve(write(http.MethodPost, "/api/v2/artifacts/"+plan.ID+"/rebuilds", testserver.TourPerson("alice"), map[string]string{"markdown": "Replacement plan."})), http.StatusForbidden)
-	rebuild := rig.Serve(write(http.MethodPost, "/api/v2/artifacts/"+plan.ID+"/rebuilds", architect, map[string]string{"markdown": "Replacement plan."}))
-	apitest.WantStatus(t, "the named architect credential lacks the rebuild route's person scope", rebuild, http.StatusForbidden)
-	if code := apitest.DecodeBody[core.ErrorBodyForTest](t, rebuild).Code; code != "OAUTH_SCOPE_REQUIRED" {
-		t.Fatalf("the architect's rebuild returned %q, want OAUTH_SCOPE_REQUIRED", code)
+	for what, body := range map[string]any{"rebuild": map[string]any{"rebuild": map[string]string{"markdown": "Replacement plan."}}, "name": map[string]string{"summary": "As it was approved"}} {
+		asEdit := rig.Serve(write(http.MethodPost, "/api/v2/artifacts/"+plan.ID+"/edits", testserver.TourPerson("alice"), body))
+		if code := apitest.DecodeBody[core.ErrorBodyForTest](t, apitest.WantStatus(t, "a person's "+what+" of the held plan as an edit", asEdit, http.StatusForbidden)).Code; code != "RUN_REPORT_FORBIDDEN" {
+			t.Fatalf("a person's %s of the held plan as an edit returned %q, want RUN_REPORT_FORBIDDEN", what, code)
+		}
+	}
+	for address, body := range map[string]any{"rebuilds": map[string]string{"markdown": "Replacement plan."}, "edits": map[string]any{"rebuild": map[string]string{"markdown": "Replacement plan."}}} {
+		rebuild := rig.Serve(write(http.MethodPost, "/api/v2/artifacts/"+plan.ID+"/"+address, architect, body))
+		apitest.WantStatus(t, "the named architect credential lacks the person scope of a rebuild at the "+address, rebuild, http.StatusForbidden)
+		if code := apitest.DecodeBody[core.ErrorBodyForTest](t, rebuild).Code; code != "OAUTH_SCOPE_REQUIRED" {
+			t.Fatalf("the architect's rebuild at the %s returned %q, want OAUTH_SCOPE_REQUIRED", address, code)
+		}
 	}
 }
 

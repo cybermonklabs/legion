@@ -223,7 +223,7 @@
     }
   },
   "post": {
-    "description": "Name a document's current version, a bearer naming its session in actor: a new named version of the live document, and artifact.version appended. Answers 201 the version. 400 INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND.",
+    "description": "Name a document's current version, a bearer naming its session in actor: a new named version of the live document, and artifact.version appended. Answers 201 the version. 400 INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND. POST /api/v2/artifacts/{id}/edits with a summary and no ops names the version too, and answers it in version.",
     "operationId": "postApiV2ArtifactsByIdVersions",
     "parameters": [
       {

@@ -6,6 +6,7 @@ INVALID_ASK_BLOCK ask block refused
 INVALID_CHECK_BRANCHES check branches invalid
 INVALID_CI_CHECK ci check rule broken
 INVALID_MARKDOWN document's block pointer breaks a rule
+INVALID_MARKDOWN markdown refused
 INVALID_OP edit op invalid
 INVALID_PRECONDITION edit precondition malformed
 NOT_DOCUMENT artifact not a document
