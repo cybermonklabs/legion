@@ -66,7 +66,7 @@ func TestControllerDeletesOnlyTheIssuesPodThroughTheDaemonAPI(t *testing.T) {
 	deletePod := func(d *daemon, issue string) (int, []byte) {
 		d.t.Helper()
 		return d.request(http.MethodPost, "/legion/v1/issues/pod-delete",
-			api.PodDeleteRequest{GrantID: d.registerControllerGrant(), Issue: issue, Reason: "retire its node"}, false)
+			api.PodDeleteRequest{GrantID: (&handoffRow{t: d.t, d: d}).controllerGrant(), Issue: issue, Reason: "retire its node"}, false)
 	}
 	t.Run("sandbox", func(t *testing.T) {
 		kube := newIssueSandboxAPI()

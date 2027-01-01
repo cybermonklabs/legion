@@ -116,18 +116,18 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		return err
 	}
 	var notice string
-	deleteAdvice := fmt.Sprintf("You may delete that pod with `legion controller delete-pod --issue %s --reason <why>`", f.Issue)
+	deleteAdvice := "You may delete that pod"
 	switch {
 	case count.inRow >= limit:
 		if err := record.StopPodTries(ctx, tx, f.Issue, f.At); err != nil {
 			return err
 		}
 		notice = fmt.Sprintf("The pod of %s failed %d times in a row, so the daemon starts nothing of this issue any more, its architect included.", f.Issue, count.inRow)
+		deleteAdvice = fmt.Sprintf("You may delete that pod with `legion controller delete-pod --issue %s --reason <why>`", f.Issue)
 	case told.After(ready):
 		return nil
 	case count.updates >= limit:
 		notice = fmt.Sprintf("An update of the pod of %s failed %d times in a row, because the old pod does not go.", f.Issue, count.updates)
-		deleteAdvice = "You may delete that pod"
 	case count.freezes >= limit:
 		notice = fmt.Sprintf("%d pods of %s stopped answering within a day, and the daemon ends each such pod. It goes on with the issue in a new pod.", count.freezes, f.Issue)
 	default:

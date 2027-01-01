@@ -660,7 +660,7 @@ func TestThreePodsThatFreezeWithinADayAreToldAndStopNothing(t *testing.T) {
 	freeze(4)
 	freeze(5)
 	r.want(1, false, "after three frozen pods within a day, with a finished turn between them")
-	if notice := r.notice(); !strings.Contains(notice, "3 pods of LEGION-1 stopped answering within a day") || strings.Contains(notice, "legion controller retry") {
+	if notice := r.notice(); !strings.Contains(notice, "3 pods of LEGION-1 stopped answering within a day") || strings.Contains(notice, "legion controller ") {
 		t.Errorf("the notice is %q, want the three frozen pods and no command, because nothing is stopped", notice)
 	}
 	freeze(5)
