@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -50,7 +51,7 @@ func refillingWatcher(t *testing.T, kv bus.KeyValue) (*kvwatch.Watcher, *armed) 
 	now := newClock()
 	w := kvwatch.New("test cache", scripted(kv, stallsAfter(0)).handle(), into,
 		kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithNow(now.Now),
-		kvwatch.WithStreamProbeInterval(0))
+		kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	testwait.Until(t, "the first read to begin", func() ([]kvwatch.Read, bool) {

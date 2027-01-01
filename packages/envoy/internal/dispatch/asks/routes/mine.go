@@ -3,11 +3,9 @@ package routes
 import (
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -17,67 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
-
-// AskSnoozeInput says until when a person puts an ask off.
-type AskSnoozeInput struct {
-	SnoozedUntil *string `json:"snoozed_until" required:"true"`
-}
-
-// UserAskSnooze says until when a person put an ask off.
-type UserAskSnooze struct {
-	SnoozedUntil string `json:"snoozed_until"`
-}
-
-// PutSnooze puts an ask off for the person who asks.
-func (h *Routes) PutSnooze(w http.ResponseWriter, r *http.Request) {
-	person, ok := h.person(w, r)
-	if !ok {
-		return
-	}
-	id, ok := h.askID(w, r)
-	if !ok {
-		return
-	}
-	var input AskSnoozeInput
-	if !h.decode(w, r, &input) {
-		return
-	}
-	if input.SnoozedUntil == nil {
-		h.refuse(w, r, apicode.SnoozeInput, "snoozed_until is required")
-		return
-	}
-	until, err := time.Parse(time.RFC3339, *input.SnoozedUntil)
-	if err != nil {
-		h.refuse(w, r, apicode.SnoozeInput, "snoozed_until must be an RFC3339 timestamp")
-		return
-	}
-	stored, events, err := h.Asks.Snooze(r.Context(), id, &until, person)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	h.Kit.Wrote(r.Context(), id, nil, events...)
-	h.Kit.Answer(w, http.StatusOK, UserAskSnooze{SnoozedUntil: apiform.Timestamp(stored)})
-}
-
-// DeleteSnooze takes back that the person who asks put an ask off.
-func (h *Routes) DeleteSnooze(w http.ResponseWriter, r *http.Request) {
-	person, ok := h.person(w, r)
-	if !ok {
-		return
-	}
-	id, ok := h.askID(w, r)
-	if !ok {
-		return
-	}
-	_, events, err := h.Asks.Snooze(r.Context(), id, nil, person)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	h.Kit.Wrote(r.Context(), id, nil, events...)
-	w.WriteHeader(http.StatusNoContent)
-}
 
 // AnswerAgreementInput marks an answer that a person agrees with, or takes the mark off.
 type AnswerAgreementInput struct {
@@ -127,9 +64,26 @@ func (h *Routes) PutAgreement(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Routes) personAndViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
+	person, ok := h.person(w, r)
+	if !ok {
+		return model.Actor{}, model.Viewer{}, false
+	}
+	caller, ok := h.caller(w, r)
+	if !ok {
+		return model.Actor{}, model.Viewer{}, false
+	}
+	viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, model.Viewer{}, false
+	}
+	return person, viewer, true
+}
+
 // ListMyAgreements lists the marks of the person who asks, on /api/v1.
 func (h *Routes) ListMyAgreements(w http.ResponseWriter, r *http.Request) {
-	person, ok := h.person(w, r)
+	person, viewer, ok := h.personAndViewer(w, r)
 	if !ok {
 		return
 	}
@@ -143,12 +97,7 @@ func (h *Routes) ListMyAgreements(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	credential, err := h.historyCredential(r)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	marks, total, err := h.Asks.Reads.Agreements(r.Context(), model.CanonicalLogin(person.ID), credential, ids, asks.Page{Limit: limit, Offset: offset})
+	marks, total, err := h.Asks.Reads.Agreements(r.Context(), model.CanonicalLogin(person.ID), viewer, ids, asks.Page{Limit: limit, Offset: offset})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -185,14 +134,19 @@ func namedAsks(r *http.Request) ([]string, error) {
 
 // MyAnswersV2Query pages a person's own answers and filters by the recorded act.
 type MyAnswersV2Query struct {
-	routing.PageQuery
+	ownhistory.V2Query
 	Session *string `query:"session"`
 	TokenID *string `query:"token_id"`
 }
 
+func (query MyAnswersV2Query) filters() (ownhistory.Filters, error) {
+	filters, err := query.V2Query.Filters()
+	return filters.WithRecordedAct(query.Session, query.TokenID), err
+}
+
 // ListMyAnswers lists what the person who asks answered and replied, on /api/v1.
 func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
-	person, ok := h.person(w, r)
+	person, viewer, ok := h.personAndViewer(w, r)
 	if !ok {
 		return
 	}
@@ -206,11 +160,13 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	answers, err := h.myAnswers(r, person, "", asks.Page{Limit: limit, Offset: offset}, filters)
+	page := asks.Page{Limit: limit, Offset: offset}
+	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, "", filters, page)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	answers := h.myAnswers(r, said, total, page)
 	if len(answers.Rows) == 0 {
 		answers.Total = 0
 	}
@@ -219,19 +175,25 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 
 // ListMyAnswersV2 lists what the person who asks answered and replied, on /api/v2.
 func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query MyAnswersV2Query) {
-	person, ok := h.person(w, r)
+	person, viewer, ok := h.personAndViewer(w, r)
 	if !ok {
 		return
 	}
-	filters := ownhistory.RecordedAct(query.Session, query.TokenID)
-	answers, err := h.myAnswers(r, person, "", asks.Page(query.PageQuery), filters)
+	filters, err := query.filters()
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
-	for index := range answers.Rows {
-		items[index] = answers.Rows[index].V2Item()
+	page := asks.Page(query.PageQuery)
+	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, "", filters, page)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	answers := h.myAnswers(r, said, total, page)
+	items := make([]displaymodel.MyAnswerV2, len(answers.Rows))
+	for index, row := range answers.Rows {
+		items[index] = displaymodel.MyAnswerV2{MyAnswerRow: row, AnswerEventID: row.EventID}
 	}
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, answers.Total, query.PageQuery))
 }
@@ -239,9 +201,16 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 // MyAskAnswerRow is an own-history row for a single ask, with its issue placement.
 type MyAskAnswerRow displaymodel.MyAnswerRow
 
+// MyAskAnswersV2Query pages the history of one ask and filters by the recorded act.
+type MyAskAnswersV2Query struct {
+	routing.PageQuery
+	Session *string `query:"session"`
+	TokenID *string `query:"token_id"`
+}
+
 // ListMyAskAnswersV2 lists what the caller answered and replied on the ask that the path names.
-func (h *Routes) ListMyAskAnswersV2(w http.ResponseWriter, r *http.Request, query MyAnswersV2Query) {
-	person, ok := h.person(w, r)
+func (h *Routes) ListMyAskAnswersV2(w http.ResponseWriter, r *http.Request, query MyAskAnswersV2Query) {
+	person, viewer, ok := h.personAndViewer(w, r)
 	id := r.PathValue("id")
 	if !ok || !h.Kit.RequireRead(w, r, NoAsk(id)) {
 		return
@@ -250,12 +219,14 @@ func (h *Routes) ListMyAskAnswersV2(w http.ResponseWriter, r *http.Request, quer
 		h.Kit.Refuse(w, r, NoAsk(id))
 		return
 	}
-	filters := ownhistory.RecordedAct(query.Session, query.TokenID)
-	answers, err := h.myAnswers(r, person, id, asks.Page(query.PageQuery), filters)
+	filters := (ownhistory.Filters{}).WithRecordedAct(query.Session, query.TokenID)
+	page := asks.Page(query.PageQuery)
+	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, id, filters, page)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	answers := h.myAnswers(r, said, total, page)
 	items := make([]MyAskAnswerRow, len(answers.Rows))
 	for index, row := range answers.Rows {
 		items[index] = MyAskAnswerRow(row)
@@ -263,30 +234,14 @@ func (h *Routes) ListMyAskAnswersV2(w http.ResponseWriter, r *http.Request, quer
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, answers.Total, query.PageQuery))
 }
 
-func (h *Routes) historyCredential(r *http.Request) ([]byte, error) {
-	caller, err := h.Kit.Caller(r)
-	if err != nil {
-		return nil, err
-	}
-	return access.CredentialArgument(caller.Actor)
-}
-
-func (h *Routes) myAnswers(r *http.Request, person model.Actor, askID string, page asks.Page, filters ownhistory.Filters) (displaymodel.MyAnswersResponse, error) {
-	credential, err := h.historyCredential(r)
-	if err != nil {
-		return displaymodel.MyAnswersResponse{}, err
-	}
-	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, credential, askID, filters, page)
-	if err != nil {
-		return displaymodel.MyAnswersResponse{}, err
-	}
+func (h *Routes) myAnswers(r *http.Request, said []asks.Said, total int, page asks.Page) displaymodel.MyAnswersResponse {
 	reader := h.Kit.Trees(r.Context(), texttrees.Wanted(r))
 	response := displaymodel.MyAnswersResponse{Rows: make([]displaymodel.MyAnswerRow, len(said)), Total: total, Limit: page.Limit, Offset: page.Offset}
 	for index, one := range said {
 		fillMyAnswer(&response.Rows[index], one, reader)
 	}
 	reader.Resolve()
-	return response, nil
+	return response
 }
 
 func fillMyAnswer(row *displaymodel.MyAnswerRow, said asks.Said, reader *texttrees.Reader) {

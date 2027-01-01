@@ -25,9 +25,9 @@ import {
   MarginComposerSlot,
   MarginKeptDrafts,
 } from "./CommentsTab";
-import { marginReplySendKey } from "./margin-context";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
+import type { PinnedAsksStatus } from "./useAnsweredAsks";
 import { useCardReturn } from "./useCardReturn";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import { useMarginDialogReturn } from "./useMarginDialogReturn";
@@ -40,6 +40,7 @@ import type {
   PinnedConversationCard,
   Thread,
 } from "./useMarginItems";
+import type { MarginReply } from "./useMarginReply";
 
 type MarginDialog = "review" | "thread";
 
@@ -54,9 +55,9 @@ export interface MarginSheetModel {
     discardKeptDraft: (away: AwayDraft) => void;
     onUnpin: (eventId: number) => void;
     onUnpinConversation: (id: string) => void;
-    onRetryAnsweredAsk: (() => void) | undefined;
-    onRetryComments: () => void;
-    onRetryIssue: () => void;
+    onRetryAnsweredAsk: (() => Promise<unknown>) | undefined;
+    onRetryComments: () => Promise<unknown>;
+    onRetryIssue: () => Promise<unknown>;
     onToggleThread: (key: string) => void;
     onEditingChange: (id: string | undefined) => void;
     onToggleResolved: () => void;
@@ -83,6 +84,7 @@ export interface MarginSheetModel {
     openAskCount: number;
     pendingActionIds: ReadonlySet<string>;
     pinned: DispatchEvent[];
+    pinnedAsksStatus?: PinnedAsksStatus | undefined;
     pinnedConversations: PinnedConversationCard[];
     pinnedIds: string[];
     resolvedThreads: Thread[];
@@ -106,11 +108,12 @@ export interface MarginSheetModel {
     selectedItemId: string | undefined;
     showResolved: boolean;
   };
+  recoveredReply?: boolean;
   sheet: {
     closedByReader: (dialog: MarginDialog) => boolean;
     closeThread: () => void;
     expanded: boolean;
-    reach: () => void;
+    reply: MarginReply | undefined;
     replySending: boolean;
     thread: Thread | undefined;
     toggle: (expanded?: boolean) => void;
@@ -163,6 +166,7 @@ export function MarginSheet({
       openAskCount,
       pendingActionIds,
       pinned,
+      pinnedAsksStatus,
       pinnedConversations,
       pinnedIds,
       needsYou,
@@ -301,9 +305,6 @@ export function MarginSheet({
         data-margin-sheet=""
         data-testid="margin-sheet"
         id="review-margin"
-        onFocusCapture={sheet.reach}
-        onPointerDownCapture={sheet.reach}
-        onWheelCapture={sheet.reach}
         ref={(element) => {
           dialog.containerRef.current = element;
           marginRef.current = element;
@@ -351,6 +352,7 @@ export function MarginSheet({
           className={sheet.expanded ? "px-4 pb-4 xl:px-0 xl:pb-0" : "hidden xl:block"}
           drawer={drawer}
           hidden={covered}
+          recoveredReply={model.recoveredReply === true}
         >
           {covered ? null : (
             <>
@@ -397,6 +399,7 @@ export function MarginSheet({
               ) : null}
               {tab.value === "pinned" && owner?.kind === "issue" ? (
                 <PinnedTab
+                  asksStatus={pinnedAsksStatus}
                   conversations={pinnedConversations}
                   events={pinned}
                   onUnpin={actions.onUnpin}
@@ -486,7 +489,10 @@ export function MarginSheet({
               onRetryAction={actions.onRetryAction}
               onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
               onRetryComments={actions.onRetryComments}
-              onSelectCard={onSelectCard}
+              onSelectCard={(id, blockId) => {
+                threadCard.pressed(id);
+                onSelectCard(id, blockId);
+              }}
               onToggleResolved={actions.onToggleResolved}
               onToggleThread={(key) => {
                 threadCard.pressed(key);
@@ -543,7 +549,7 @@ export function MarginSheet({
                 onToggle={sheet.closeThread}
                 owner={owner}
                 pendingAction={pendingActionIds.has(phoneThread.key)}
-                replyMutationKey={marginReplySendKey(phoneThread.key)}
+                reply={sheet.reply}
                 thread={phoneThread}
                 viewerLogin={viewerLogin}
               />
@@ -560,11 +566,13 @@ function SheetBody({
   className,
   drawer,
   hidden,
+  recoveredReply,
 }: {
   children: ReactNode;
   className: string;
   drawer: boolean;
   hidden: boolean;
+  recoveredReply: boolean;
 }): ReactNode {
   const fill = useMarginSlotFill();
   if (!drawer) {
@@ -574,5 +582,5 @@ function SheetBody({
       </div>
     );
   }
-  return fill === undefined ? null : <div hidden={hidden}>{fill(children)}</div>;
+  return fill === undefined ? null : <div hidden={hidden}>{fill(children, recoveredReply)}</div>;
 }

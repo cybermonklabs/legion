@@ -6,6 +6,9 @@
 -- 20261204071105) goes before the columns: it keys embeddings.dead_model and tests
 -- embeddings.dead, which the release before alone writes, and the dead arm of the coverage
 -- pass reads embedding_queue_dead_model instead.
+-- A database can still owe the two window indexes and embeddings_dead_model, so their drops say
+-- if exists, and the release that takes this step on a server also retires the three
+-- (retiredIndexes in retired_indexes.go): the background job would otherwise go on building them.
 drop trigger issues_embeddings_enqueue on public.issues;
 drop trigger artifact_versions_issue_embeddings_enqueue on public.artifact_versions;
 drop trigger search_coverage_issues_rows on public.issues;
@@ -50,11 +53,13 @@ drop function public.search_upkeep_off();
 drop table public.search_coverage_counts;
 drop table public.search_coverage_deltas;
 drop table public.search_coverage_issues;
+-- The stamp of that table's project key, whose triggers go with it.
+drop function public.search_coverage_issues_row_security_stamp();
 
-drop index public.embeddings_pending;
-drop index public.embeddings_window_unembedded_since;
-drop index public.embeddings_window_embedded_since;
-drop index public.embeddings_dead_model;
+drop index if exists public.embeddings_pending;
+drop index if exists public.embeddings_window_unembedded_since;
+drop index if exists public.embeddings_window_embedded_since;
+drop index if exists public.embeddings_dead_model;
 alter table public.embeddings
   drop column next_attempt_at,
   drop column attempt_count,

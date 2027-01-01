@@ -55,6 +55,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 		go func() {
 			defer releasing.Done()
 			l.release = s.releaseUnfinishedClaim(pg.Worker(ctx, pg.ClassSupervise), l.token, l.m)
+			l.generation = l.m.Published().Generation
 		}()
 	}
 	releasing.Wait()
@@ -74,32 +75,39 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 	}
 	s.placeRelaunches(launches)
 	var launching sync.WaitGroup
-	refused := map[claim.Token]*wakepace.Place{}
 	for _, l := range launches {
 		if l.release == releaseRefused {
-			refused[l.token] = l.place
 			continue
 		}
 		launching.Add(1)
 		go func() {
 			defer launching.Done()
-			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place, Unfinished: true}
+			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place, Unfinished: true, UnfinishedGeneration: new(l.generation)}
 			if l.death {
 				ev = supervise.RecordedDeath{Claim: l.token, Generation: l.generation, Place: l.place}
 			} else {
 				s.log.Warn("supervise: launching again a launch the previous daemon did not finish", "claim", l.token)
 			}
 			if err := l.m.Handle(pg.Worker(ctx, pg.ClassSupervise), ev); err != nil {
-				s.supervisor.decisionFailed(l.token, fmt.Sprintf("%T", ev), err, "supervise: launch again a launch the previous daemon held")
+				retry := s.supervisor.decisionFailed(l.token, fmt.Sprintf("%T", ev), err, "supervise: launch again a launch the previous daemon held")
+				if retry && !l.death && l.m.Published().BootRelaunchOwed {
+					l.release, l.place = releaseRefused, nil
+				}
 			}
 		}()
 	}
 	launching.Wait()
+	refused := map[claim.Token]*wakepace.Place{}
+	for _, l := range launches {
+		if l.release == releaseRefused {
+			refused[l.token] = l.place
+		}
+	}
 	return refused
 }
 
 func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.Token, m *supervise.Machine) releaseOutcome {
-	if exact, err := s.recoverUnfinishedTaskProcess(ctx, m); exact || err != nil {
+	if exact, err := s.recoverUnfinishedTaskProcess(ctx, m, true); exact || err != nil {
 		if err != nil {
 			s.log.Warn("recover the task process", "claim", token, "error", err)
 			return releaseRefused
@@ -122,7 +130,17 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 	return releaseQueued
 }
 
-func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *supervise.Machine) (bool, error) {
+// unprovedEnd is the error of a look at a start of which the runtime did not prove that nothing is left.
+type unprovedEnd struct {
+	error
+	launch store.SavedTaskLaunch
+}
+
+func (e unprovedEnd) Unwrap() error { return e.error }
+
+// recoverUnfinishedTaskProcess settles a start of a task that the claim did not finish. With ask it also
+// asks the launcher for the end of the start, which can take as long as a stop.
+func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *supervise.Machine, ask bool) (bool, error) {
 	st := s.supervisor.store
 	if st == nil {
 		return false, nil
@@ -136,7 +154,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if err != nil {
 		return true, err
 	}
-	recovering := !c.UnfinishedLaunch() && (c.State != supervise.StateFailed || c.Locator != nil)
+	recovering := !c.UnfinishedLaunch() && (!supervise.IsGone(c.State) || c.Locator != nil)
 	if recovering && !taskProcessSearchOwed(c, launches) {
 		return true, nil
 	}
@@ -173,7 +191,19 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		if reader, ok := s.runtime.(runtime.TaskScopeEndReader); ok {
 			ended, err := reader.TaskScopeEnd(ctx, expected, c.Generation)
 			if err != nil {
-				return true, errors.Join(readErr, err)
+				return true, unprovedEnd{errors.Join(readErr, err), launch}
+			}
+			if stopper, ok := s.runtime.(runtime.TaskScopeStopper); ok && ask && !ended && readErr == nil && !found {
+				// The launcher keeps no exit of a start that it refused, so only its answer to a stop says
+				// that nothing of it is left. The claim's view can show a launch that still goes on. A launch
+				// holds the claim until it is over, so this waits for that and stops no good start.
+				if held := m.Claim(); held.Generation != c.Generation || held.Locator != nil {
+					return true, nil
+				}
+				if err := stopper.StopTaskScope(ctx, expected, c.Generation); err != nil {
+					return true, unprovedEnd{err, launch}
+				}
+				ended = true
 			}
 			if ended {
 				if err := st.RecordTaskScopeEnd(ctx, launch, runtime.Observation{
@@ -185,22 +215,41 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 				return true, err
 			}
 		}
-		return true, errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation))
+		return true, unprovedEnd{errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation)), launch}
 	}
-	if readErr != nil {
-		return true, readErr
+	if readErr == nil && found && recovering {
+		var observed runtime.Observation
+		observed, readErr = s.runtime.Probe(ctx, loc)
+		found = observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess
 	}
-	if found && recovering {
+	if readErr == nil && found && recovering {
 		// The claim runs nothing and its reservation is bound, yet a process answers for that
 		// generation. Adoption is not this path's to make, so the launch stays bound and held.
-		return true, fmt.Errorf("the runtime holds the process %s at generation %d of the queued task claim %s, so its launch stays bound",
+		readErr = fmt.Errorf("the runtime holds the process %s at generation %d of the queued task claim %s, so its launch stays bound",
 			loc.Incarnation, c.Generation, c.Token)
+	}
+	if readErr != nil {
+		if i := slices.IndexFunc(launches, func(l store.SavedTaskLaunch) bool { return l.ProcessGeneration == c.Generation }); i >= 0 {
+			readErr = unprovedEnd{readErr, launches[i]}
+		}
+		return true, readErr
 	}
 	if found {
 		return true, m.AdoptTaskProcess(ctx, c.Generation, loc)
 	}
-	if err := st.ClearUnstartedTaskProcess(ctx, c.Token, c.Generation); err != nil {
-		return true, err
+	for _, launch := range launches {
+		if !taskLaunchUnstartedAt(c, launch) {
+			continue
+		}
+		cleared := st.ClearUnstartedTaskProcess(ctx, launch, c.Generation)
+		if errors.Is(cleared, store.ErrTaskCustodyChanged) {
+			s.supervisor.log.Info("supervise: the unstarted task launch moved on before the boot cleared its binding, so it is left as it stands",
+				"claim", c.Token, "generation", c.Generation, "issue", launch.Issue, "attempt", launch.Attempt, "launch", launch.Launch)
+			continue
+		}
+		if cleared != nil {
+			return true, cleared
+		}
 	}
 	_, err = m.ReleaseUnfinishedLaunchAt(ctx, c.Generation)
 	return true, err
@@ -211,6 +260,11 @@ func nativeTaskStartIsUnbound(c supervise.Claim, launch store.SavedTaskLaunch) b
 		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session == "" && launch.EndedAt == nil
 }
 
+func taskLaunchUnstartedAt(c supervise.Claim, launch store.SavedTaskLaunch) bool {
+	return c.Generation != 0 && launch.Claim == c.Token && launch.Issue == c.Issue && launch.ProcessGeneration == c.Generation &&
+		launch.ProcessLocator == nil && launch.EndedAt == nil
+}
+
 // A start held after its first preparation leaves a launch bound to a generation that has no
 // process, and so does a process that was made and never recorded. A nil locator is therefore not
 // absence: the binding is cleared only after the runtime's own search answers for that generation.
@@ -219,7 +273,7 @@ func taskProcessSearchOwed(c supervise.Claim, launches []store.SavedTaskLaunch) 
 		return false
 	}
 	return slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
-		return !isOutsideTaskLaunch(l) && l.ProcessGeneration == c.Generation && l.ProcessLocator == nil && l.Session == "" && l.EndedAt == nil &&
+		return !isOutsideTaskLaunch(l) && l.ProcessGeneration == c.Generation && l.ProcessLocator == nil && l.EndedAt == nil &&
 			(c.State == supervise.StateQueued || c.Pending != nil && c.Pending.ID != "" && l.RecoveryNotice == c.Pending.ID)
 	})
 }

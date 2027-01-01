@@ -5,11 +5,14 @@
 package aborttest
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -98,14 +102,9 @@ func AdvisoryLockHolders(t testing.TB, q Querier) []uint32 {
 	return holders
 }
 
-// Idler is a pool whose idle connections KeptLockHolders reads: a store.Pool or a pgxpool.Pool.
-type Idler interface {
-	AcquireAllIdle(ctx context.Context) []*pgxpool.Conn
-}
-
 // KeptLockHolders lists the backends of the idle connections pool keeps, which its next acquires
 // hand out, that hold a granted advisory lock (AdvisoryLockHolders, read on q).
-func KeptLockHolders(t testing.TB, pool Idler, q Querier) []uint32 {
+func KeptLockHolders(t testing.TB, pool *pgxpool.Pool, q Querier) []uint32 {
 	t.Helper()
 	var kept []uint32
 	for _, conn := range pool.AcquireAllIdle(context.Background()) {
@@ -113,26 +112,6 @@ func KeptLockHolders(t testing.TB, pool Idler, q Querier) []uint32 {
 		conn.Release()
 	}
 	return slices.DeleteFunc(AdvisoryLockHolders(t, q), func(holder uint32) bool { return !slices.Contains(kept, holder) })
-}
-
-// ForwardDuringRelease delivers a held cancel once its backend runs the release SQL or has closed.
-func ForwardDuringRelease(t testing.TB, q Querier, proxy *CancelProxy, cancel HeldCancel, statement string) {
-	t.Helper()
-	testwait.Until(t, "the aborted backend to close or run its release statement", func() (bool, bool) {
-		rows, err := q.Query(context.Background(), `
-			select state = 'active' and strpos(query, $2) > 0
-			from pg_stat_activity where datname = current_database() and pid = $1`, cancel.PID, statement)
-		if err != nil {
-			t.Fatalf("read the aborted backend's release: %v", err)
-		}
-		active, err := pgx.CollectRows(rows, pgx.RowTo[bool])
-		if err != nil {
-			t.Fatalf("read the aborted backend's release: %v", err)
-		}
-		ready := len(active) == 0 || active[0]
-		return ready, ready
-	})
-	proxy.Forward(t, cancel)
 }
 
 // RequireBackendGone waits until PostgreSQL has removed a closed session and all its locks.
@@ -152,4 +131,35 @@ func RequireBackendGone(t testing.TB, q Querier, backend uint32) {
 		}
 		return len(pids), len(pids) == 0
 	})
+}
+
+// SlowRollbacks holds each rollback that a connection opened with config sends for by before it goes
+// out, and returns the count of the rollbacks it held. A rollback whose bound is shorter than by
+// closes its connection.
+func SlowRollbacks(t testing.TB, config *pgxpool.Config, by time.Duration) *atomic.Int64 {
+	held := &atomic.Int64{}
+	dial := testdb.PlaintextObserverDial(&config.ConnConfig.Config)
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &slowRollbackConn{Conn: conn, hold: func() {
+			held.Add(1)
+			testwait.Span(t, by, "a rollback's bound is a real deadline on its connection, which no fake clock moves and no state shows before it passes, so the rollback itself must take this long")
+		}}, nil
+	}
+	return held
+}
+
+type slowRollbackConn struct {
+	net.Conn
+	hold func()
+}
+
+func (c *slowRollbackConn) Write(sent []byte) (int, error) {
+	if bytes.Contains(sent, []byte("rollback")) {
+		c.hold()
+	}
+	return c.Conn.Write(sent)
 }

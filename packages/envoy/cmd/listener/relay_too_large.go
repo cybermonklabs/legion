@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
@@ -110,8 +111,7 @@ type tooLargeMessage struct {
 }
 
 func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxPayload, issuedAt int64) tooLargeMessage {
-	var original contracts.Envelope
-	_ = json.Unmarshal(msg.Data, &original)
+	original, _ := roleframe.DecodeEnvelope(msg.Data)
 	seq := strconv.FormatUint(msg.StreamSeq, 10)
 	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Subject, msg.Data), seq: seq,
 		noticeID:  id.Keyed(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),
@@ -203,7 +203,7 @@ func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) n
 		role:           original.Role,
 		traceID:        original.TraceID,
 	}
-	owner, name, named, err := eventRepository(subject, data)
+	owner, name, named, err := copyrules.EventRepository(subject, data)
 	switch {
 	case err != nil:
 		held.repoUnread = true

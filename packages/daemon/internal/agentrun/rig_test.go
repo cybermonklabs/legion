@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
 type rig struct {
@@ -39,6 +41,7 @@ type rig struct {
 	opened   string
 
 	listener *pipes
+	clients  *pipes
 	stop     context.CancelFunc
 	ended    chan error
 	watch    func()
@@ -63,20 +66,29 @@ func newRig(t *testing.T) *rig {
 		Environment:    []string{"PATH=/usr/bin"},
 		SkillInstaller: "/opt/legion/bin/activate-role",
 		RoleType:       "implementer",
-		Dispatch:       "/opt/legion/bin/dispatch",
 		NewTries:       3,
 		Socket:         filepath.Join(dir, "agent.sock"),
+		Clients:        filepath.Join(dir, "acp.sock"),
 		Journal:        filepath.Join(dir, "journal"),
 		Saved:          filepath.Join(dir, "saved"),
 		Log:            slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}}
-	r.host = &host{agent: agent, saved: r.settings.Saved, refused: make(map[string]bool)}
+	r.host = &host{agent: agent}
 	t.Cleanup(func() {
 		if r.ended != nil {
 			_ = r.end()
 		}
 	})
 	return r
+}
+
+func socketPath(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(testtmp.Dir(t, "agent.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "agent.sock")
 }
 
 func (r *rig) program() *claudecode.Claude {
@@ -100,6 +112,9 @@ func (r *rig) program() *claudecode.Claude {
 func (r *rig) launch() {
 	r.t.Helper()
 	var program agentrun.Program = r.program()
+	if r.agent.Hang == nil && r.agent.Answer == nil {
+		program = answersAtOnce(program)
+	}
 	if r.wrap != nil {
 		program = r.wrap(program)
 	}
@@ -108,7 +123,8 @@ func (r *rig) launch() {
 	r.settings.Conversation = r.opened
 	ctx, stop := context.WithCancel(context.Background())
 	r.stop, r.listener, r.ended = stop, &pipes{open: make(chan net.Conn), closed: make(chan struct{}), watch: r.watch}, make(chan error, 1)
-	settings, listener, ended := r.settings, r.listener, r.ended
+	r.clients = &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
+	settings, listener, clients, ended := r.settings, r.listener, r.clients, r.ended
 	now := time.Now
 	if r.watch != nil {
 		now = func() time.Time {
@@ -116,7 +132,7 @@ func (r *rig) launch() {
 			return time.Now()
 		}
 	}
-	go func() { ended <- agentrun.RunOn(ctx, settings, program, r.host, r.daemon, listener, now) }()
+	go func() { ended <- agentrun.RunOn(ctx, settings, program, r.host, r.daemon, listener, clients, now) }()
 	synctest.Wait()
 	if state := r.daemon.last(); state.Conversation != "" {
 		r.opened = state.Conversation
@@ -155,12 +171,12 @@ func refusesOnce() func(string) *acp.RequestError {
 
 func (r *rig) journalAway() (back func()) {
 	r.t.Helper()
-	away := r.settings.Journal + ".away"
-	if err := errors.Join(os.Rename(r.settings.Journal, away), os.WriteFile(r.settings.Journal, nil, 0o600)); err != nil {
+	state, away := filepath.Join(r.settings.Journal, "state.json"), r.settings.Journal+".away"
+	if err := errors.Join(os.Rename(state, away), os.Mkdir(state, 0o700)); err != nil {
 		r.t.Error(err)
 	}
 	return sync.OnceFunc(func() {
-		if err := errors.Join(os.Remove(r.settings.Journal), os.Rename(away, r.settings.Journal)); err != nil {
+		if err := errors.Join(os.Remove(state), os.Rename(away, state)); err != nil {
 			r.t.Error(err)
 		}
 	})
@@ -288,7 +304,12 @@ func (r *rig) save(request launcherwire.SavedRequest) string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix), data, 0o600); err != nil {
+	path := filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix)
+	err = os.WriteFile(path+".tmp", data, 0o600)
+	if r.watch != nil {
+		r.watch()
+	}
+	if err := errors.Join(err, os.Rename(path+".tmp", path)); err != nil {
 		r.t.Fatal(err)
 	}
 	return key
@@ -443,34 +464,77 @@ func (p *pipes) Addr() net.Addr { return &net.UnixAddr{} }
 
 type host struct {
 	agent *agentruntest.Agent
-	saved string
 
 	mu       sync.Mutex
 	commands []agentrun.Command
 	program  agentrun.Command
 	process  *process
-	refused  map[string]bool
 	fail     error
 	gate     chan struct{}
 	last     chan struct{}
 	stops    chan struct{}
+	holds    chan struct{}
 }
 
 func (h *host) Start(_ context.Context, command agentrun.Command) (agentrun.Process, error) {
 	client, agent := net.Pipe()
-	p := &process{Conn: client, exited: make(chan struct{}), host: h}
+	p := &process{Conn: client, exited: make(chan struct{}), host: h, out: make(chan []byte, 16), closed: make(chan struct{})}
 	h.mu.Lock()
 	h.program, h.process = command, p
 	h.commands = append(h.commands, command)
 	h.mu.Unlock()
 	p.kill = func() { _ = agent.Close() }
+	p.agent = agent
 	p.last = h.last
 	go func() {
 		_ = h.agent.Serve(agent)
 		_ = agent.Close()
 		close(p.exited)
 	}()
+	go func() {
+		defer close(p.out)
+		for {
+			part := make([]byte, 4096)
+			n, err := client.Read(part)
+			if n > 0 {
+				p.out <- part[:n]
+			}
+			if err != nil {
+				break
+			}
+		}
+		if h.holds != nil {
+			<-h.holds
+		}
+	}()
 	return p, nil
+}
+
+func (p *process) Read(b []byte) (int, error) {
+	select {
+	case <-p.closed:
+		return 0, net.ErrClosed
+	default:
+	}
+	if len(p.rest) == 0 {
+		select {
+		case <-p.closed:
+			return 0, net.ErrClosed
+		case part, open := <-p.out:
+			if !open {
+				return 0, io.EOF
+			}
+			p.rest = part
+		}
+	}
+	n := copy(b, p.rest)
+	p.rest = p.rest[n:]
+	return n, nil
+}
+
+func (p *process) Close() error {
+	p.once.Do(func() { close(p.closed) })
+	return p.Conn.Close()
 }
 
 func (h *host) Run(ctx context.Context, command agentrun.Command) error {
@@ -484,27 +548,14 @@ func (h *host) Run(ctx context.Context, command agentrun.Command) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.commands = append(h.commands, command)
-	if h.fail != nil {
-		return h.fail
-	}
-	if command.Argv[1] != "resend" {
-		return nil
-	}
-	key := strings.TrimSuffix(filepath.Base(command.Argv[2]), launcherwire.SavedRequestSuffix)
-	if h.refused[key] || h.refused["all"] {
-		return errors.New("exit status 1: Dispatch did not answer")
-	}
-	data, err := json.Marshal(launcherwire.SavedAnswer{Status: 200, Body: "{}", At: time.Now().UTC()})
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(h.saved, key+launcherwire.SavedAnswerSuffix), data, 0o600)
+	return h.fail
 }
 
-func (h *host) refuse(key string, refused bool) {
+func (h *host) writes(lines string) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.refused[key] = refused
+	agent := h.process.agent
+	h.mu.Unlock()
+	_, _ = io.WriteString(agent, lines)
 }
 
 func (h *host) die() {
@@ -527,9 +578,14 @@ func (h *host) ran(verb string) (commands []agentrun.Command) {
 type process struct {
 	net.Conn
 	host   *host
+	agent  net.Conn
 	kill   func()
 	last   chan struct{}
 	exited chan struct{}
+	out    chan []byte
+	rest   []byte
+	once   sync.Once
+	closed chan struct{}
 }
 
 func (p *process) Write(line []byte) (int, error) {
@@ -560,25 +616,43 @@ func (p *process) End(ctx context.Context) error {
 var _ io.ReadWriteCloser = (*process)(nil)
 
 type daemon struct {
-	mu       sync.Mutex
-	states   []agentrun.State
-	got      []journal.End
-	waits    []launcherwire.SavedWait
-	asked    int
-	down     bool
-	noWaits  bool
-	untaken  bool
-	answer   agentrun.StartAnswer
-	onEnd    func()
-	onChange func(agentrun.State)
+	mu           sync.Mutex
+	states       []agentrun.State
+	got          []journal.End
+	waits        []launcherwire.SavedWait
+	reports      []string
+	asked        int
+	down         bool
+	noWaits      bool
+	noReport     bool
+	untaken      bool
+	receipt      string
+	refusal      string
+	answer       agentrun.StartAnswer
+	unsent       string
+	onEnd        func()
+	onReport     func()
+	onChange     func(agentrun.State)
+	answerReport func(json.RawMessage) (int, string, error)
+	takes        agentrun.Orders
+
+	sendTakes, askTakes time.Duration
 }
 
 var errDown = errors.New("the daemon is down")
+
+const notReadable = `{"code":"SAVED_REPORT_NOT_READABLE","error":"nobody can read it"}`
+
+const receipt = "{\"id\": \"r1\", \"status\": \"historical\"}\n"
 
 func (d *daemon) set(change func(*daemon)) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	change(d)
+}
+
+func (d *daemon) dispatchAway(away bool) {
+	d.set(func(d *daemon) { d.noReport = away })
 }
 
 func (d *daemon) last() agentrun.State {
@@ -590,16 +664,47 @@ func (d *daemon) last() agentrun.State {
 	return d.states[len(d.states)-1]
 }
 
+func (d *daemon) all() []agentrun.State {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.states)
+}
+
+func (d *daemon) orders() agentrun.Orders {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.takes
+}
+
+func (d *daemon) Opened(orders agentrun.Orders) {
+	d.set(func(d *daemon) { d.takes = orders })
+}
+
 func (d *daemon) ends() []journal.End {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.got)
 }
 
-func (d *daemon) StartTask(context.Context) (agentrun.StartAnswer, error) {
+func after(ctx context.Context, takes time.Duration) error {
+	select {
+	case <-time.After(takes):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (d *daemon) StartTask(ctx context.Context) (agentrun.StartAnswer, error) {
+	d.mu.Lock()
+	d.asked++
+	takes := d.askTakes
+	d.mu.Unlock()
+	if err := after(ctx, takes); err != nil {
+		return agentrun.StartAnswer{}, err
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.asked++
 	if d.down {
 		return agentrun.StartAnswer{}, errDown
 	}
@@ -617,6 +722,40 @@ func (d *daemon) TurnEnded(_ context.Context, end journal.End) error {
 	}
 	d.got = append(d.got, end)
 	return nil
+}
+
+func (d *daemon) sent() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.reports)
+}
+
+func (d *daemon) SendReport(ctx context.Context, _ string, report json.RawMessage) (int, string, error) {
+	d.mu.Lock()
+	d.reports = append(d.reports, string(report))
+	takes := d.sendTakes
+	d.mu.Unlock()
+	if err := after(ctx, takes); err != nil {
+		return 0, "", err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.onReport != nil {
+		d.onReport()
+	}
+	if d.down || d.noReport || d.unsent != "" && strings.Contains(string(report), d.unsent) {
+		return 0, "", errDown
+	}
+	if d.answerReport != nil {
+		return d.answerReport(report)
+	}
+	if _, err := launcherwire.DecodeSavedRequest(report); err != nil {
+		return 400, notReadable, nil
+	}
+	if d.refusal != "" {
+		return 409, d.refusal, nil
+	}
+	return 200, cmp.Or(d.receipt, receipt), nil
 }
 
 func (d *daemon) DeclareWait(_ context.Context, wait launcherwire.SavedWait) (int, string, error) {

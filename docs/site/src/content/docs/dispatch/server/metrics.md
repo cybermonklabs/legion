@@ -5,16 +5,97 @@ title: Server metrics
 
 Each Dispatch server process exports the instruments it registers on `/metrics`.
 Use that build's `/metrics` output for its registered names, types and help text, emitted from the instruments' registrations by [`metrics.Registry`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/metrics/metrics.go).
-A counter or a histogram can show its labels and bucket bounds only from its first observation on; before that, the output holds only its help and type.
+A dynamic counter or histogram can show its labels and bucket bounds only from its first observation on; before that, the output holds only its help and type.
 So a series with no sample can be idle, not missing: a process that has taken no GitHub webhook shows no sample of `envoy_dispatch_webhook_projection_seconds`.
 No label holds an issue key, a session id or a person.
 The [access log page](/legion/dispatch/server/access-log/#access-writer) says which lost access lines `envoy_dispatch_access_lines_total` cannot show.
+`envoy_dispatch_diagnostic_lines_total` counts the writes that go through the diagnostic queue and the stop-report queue, those of background jobs among them, separately from access lines, under the same `written`, `dropped`, `failed` and `abandoned` outcomes.
+Its fixed outcome series start at zero and restart with the process.
+It includes GitHub receipt records, so a lost diagnostic can also make a native-cost interval incomplete.
+A search coverage report enters its queue in one write, so all its lines count as one.
+The event log writes to standard error by itself, so neither count holds its lines.
+
+### Snippet GitHub waits and access time
+
+`envoy_dispatch_github_snippet_wait_seconds{operation}` observes each snippet request's wait for a linked account's token refresh (`refresh_token`) or repository authority recheck (`recheck_authority`).
+It includes the call's database statements and time waiting for shared work, once per invocation, whether it succeeds or fails.
+Two requests waiting on one recheck each add their own observation.
+A request that rechecks visibility and then its reader's proof adds two observations, so p99 describes one wait rather than the request's total wait.
+A canceled request is observed when its call returns; shared work can continue after that return.
+Both waits, including the database statements of both refresh and authority recheck, stay outside `envoy_dispatch_auth_duration_seconds`.
+`envoy_dispatch_github_request_seconds` instead ends at the headers of each outbound call.
+
+The only label is the fixed `operation`, with `other` for an unknown value.
+All three operation series start at zero.
+The buckets are `metrics.LimitBuckets`, from 5 ms to 60 s, plus `+Inf`.
+These cover whole waits that can span several upstream calls and shared database claims.
+
+For one deployment and the same ten-minute measurement window, report these three results together.
+Apply the deployment's scrape-target selector to each expression.
+Before the window, send one warm-up request for each credential being measured to every selected process.
+Wait for those requests to finish so each process has created the credentials' access series.
+Start the ten-minute window and take the first scrape from every selected process inside it.
+Only then issue the measured requests, and wait for all of them to return before taking the last scrape from those same processes, before the window ends.
+The first and last scrapes must bracket all measured observations; keep the warm-up requests outside the window.
+The estimated access sum, in seconds, is:
+
+```promql
+sum(increase(envoy_dispatch_auth_duration_seconds_sum[10m]))
+```
+
+The estimated number of excluded waits, by operation, is:
+
+```promql
+sum by (operation) (
+  increase(envoy_dispatch_github_snippet_wait_seconds_count[10m])
+)
+```
+
+Their estimated p99, in seconds, by operation, is:
+
+```promql
+histogram_quantile(0.99,
+  sum by (operation, le) (
+    rate(envoy_dispatch_github_snippet_wait_seconds_bucket[10m])
+  )
+)
+```
+
+Take each process's increase or rate before combining replicas so a restart is handled first.
+Use the same window and targets as the access sum.
+Prometheus extrapolates `increase` for each count and bucket series independently, so a window's reported count can be fractional.
+The p99 is a bucket estimate; with no observations it is `NaN`, not zero.
+Also report the estimated count above `60` seconds, since the `+Inf` bucket gives no finite estimate above that bound.
+
+```promql
+sum by (operation) (increase(envoy_dispatch_github_snippet_wait_seconds_count[10m]))
+-
+sum by (operation) (increase(envoy_dispatch_github_snippet_wait_seconds_bucket{le=~"60([.]0)?"}[10m]))
+```
+
+The selector accepts Prometheus 2's `le="60"` and Prometheus 3's normalized `le="60.0"`.
+Independent extrapolation can make this estimated difference nonzero even when no observed wait exceeded 60 seconds.
+It does not establish that a long wait occurred.
+For an isolated run without process restarts or unrelated observations, use the first and last scrapes that bracket the measured requests for exact access time and counts.
+For each process and measured credential, subtract the first `envoy_dispatch_auth_duration_seconds_sum` from its last value, then sum those differences for the access time.
+For each process and operation, subtract the first `_count` from the last `_count` for the invocation count.
+Separately subtract the first finite `_bucket` with the 60-second bound from its last value, accepting either `le="60"` or `le="60.0"`.
+Subtract that finite-bucket difference from the count difference for the exact number of waits above 60 seconds, then sum the results across the same selected processes.
 
 ### Combining replicas
 
-Dispatch's request, committed-event and room-sync counters count each process's own work and restart with that process.
+Dispatch's request, committed-event, room-sync and room-bus counters count each process's own work and restart with that process.
 For a deployment-wide counter rate, take each process's rate before summing, so a restart is handled before the values are combined.
 Room and socket gauges describe each process alone.
+`envoy_dispatch_room_bus_sends_total{kind,result}` counts messages taken off the room bus's sending queue, with `result` set to `sent` or `failed`.
+`envoy_dispatch_room_bus_drops_total{kind}` counts room messages dropped at a queue or subscription bound, and messages the room bus refuses.
+`envoy_dispatch_room_sync_sends_total{channel}` counts awareness notifications accepted by Postgres.
+`envoy_dispatch_room_sync_drops_total{channel}` counts notifications dropped at the awareness receiving queue's bound and payloads left unsent on Postgres.
+A failed Postgres send counts the failed payload and every unattempted payload in its batch.
+A batch whose wait for the sending turn ends counts every payload as unsent.
+These Postgres drops count even when the same payload reached the room bus.
+Both room-sync counters have only `channel="dispatch_doc_awareness"`: a process sends there while its own room bus connection is down or while answering another process's outage mark heard on Postgres, for 25 seconds after its last mark.
+Postgres room notifications fall silent within 30 seconds after the last process's room bus connection recovers.
 `envoy_dispatch_horizon_lag_seconds` comes from a process with the `api` or `worker` role, the roles that read the event log up to its horizon.
 Each of them observes the log every 5 seconds for it, and an observation takes one transaction id: up to 17,280 a day for each process from these observations alone.
 The observations that live readers ask for take more, and so does each write of the stored horizon, at most one a second for each process that stores it.
@@ -86,11 +167,39 @@ The timestamp can therefore advance even when a skipped relation kept an older v
 Unlike the minute sampler's values, size samples do not expire after a freshness bound.
 Use each process's `read_at` and warnings to distinguish an old retained size from a recent measurement.
 
+### Dropped statements and foreign cancels
+
+`dispatch_db_dropped_statements_total` counts the statements whose client left while they ran, by `pool` and by `outcome`.
+The outcome says what became of the statement's connection ([Dropped requests](/legion/dispatch/server/dropped-requests/)):
+
+| `outcome` | What happened | Connection |
+| --- | --- | --- |
+| `kept` | Postgres took Dispatch's cancel, and the statement ended, on a cancel or by itself. | Serves the next statement. |
+| `cancel_undelivered` | The statement ended, and Postgres did not show that it took the cancel: the cancel's connection was reset, or did not close within 3 seconds. | Closed. |
+| `cancel_refused` | The cancel could not be sent: its own connection was refused or failed first. | Closed. |
+| `past_bound` | The statement still ran after 3 seconds. | Closed. |
+| `connection_lost` | The statement's connection broke before the 3 seconds were over. | Closed. |
+
+The outcomes other than `kept` together count the connections that closed at a dropped statement.
+Each can make the pool open one connection in its place.
+Connections that a burst opens while a pool grows to its size are not counted here.
+
+`dispatch_db_foreign_cancels_total` counts the statements that failed with SQLSTATE `57014` and the text `canceling statement due to user request` while Dispatch had no cancel of its own under way for their connection.
+A `pg_cancel_backend` of an operator, of a job or of a migration counts, and so does a cancel of Dispatch's own that comes late and ends the connection's next statement ([a cancel that comes late](/legion/dispatch/server/dropped-requests/#a-cancel-that-comes-late)).
+A statement that ends at its `statement_timeout` does not count, although it fails with the same SQLSTATE.
+On a server whose `lc_messages` is not English the text is another one, so nothing counts here.
+
+Neither metric has a series for the `health`, `room-appends`, `listen`, `leases` and `registry` pools.
+Another pool's series start when it opens its first connection.
+
 ### Delivery timing and clocks
 
 [`envoy_dispatch_outbox_send_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/outbox/send_time.go) measures from an event's `created_at` to the moment the outbox reads that a send of the event reached its destination.
 `created_at` is the start of the transaction that wrote the event, so the time that transaction took to commit is in the measure.
-Its label `destination` names the kind: `owner_topic`, `session`, `task_dependency` (the wake of an issue that depends on the event's issue), `role_forward` or `role_kept`.
+Its label `destination` names the kind: `owner_topic`, `session`, `task_dependency` (the wake of an issue that depends on the event's issue), `role_forward`, `role_kept` or `other` (a destination the outbox has not classified).
+Only a recognised agent-session subject counts as `session`; supported Dispatch session-copy forms are normalised before owner-topic classification.
+Other subjects under `notifications.dispatch.` count as `owner_topic`, or as `task_dependency` if they end in `.workflow.task.dependency_changed`.
+A plain subject outside those families that names no recognised agent session counts as `other`, without changing how the outbox sends or settles it.
 A send to a topic, a session or a dependent issue whose answer the outbox never reads, because the batch was canceled first, adds no observation; its retry adds its own.
 A role send that is still out when the batch ends is timed when its answer comes.
 A failed send adds no observation, with two exceptions, which are timed and then sent again: a forward to a role's holder that the stream stored too late, and a kept copy whose handover to a new holder failed.
@@ -106,3 +215,12 @@ It includes time waiting in the stream and the intake's work before that commit,
 A write that rolls back, a head older than the stored one, a repair's answer and a replayed message add no sample, and neither does a message with no stream timestamp.
 The stream's clock and the Dispatch process's clock must agree.
 Both histograms clamp a negative duration to zero, so clock skew can hide or inflate latency.
+
+### GitHub events that were not applied
+
+[`envoy_dispatch_delivery_unapplied_total`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go) counts the parts of GitHub's events that Dispatch did not apply as they came.
+Its label `part` names the part: `envelope`, `pull_request`, `push`, `checks`, `deploy_run`, `merge_window`, `merge_group` or `authority`.
+Its label `outcome` says what became of the part: `kept` (the database holds what the repeated work needs), `gave_up` (never applied) or `too_old` (kept until it was too old, and never applied).
+[The rule of the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) decides between `kept` and `gave_up`.
+Each `gave_up` is a lost fact, and an ERROR line `dispatch delivery: gave up a part of a GitHub event` names its event and its error.
+Each `too_old` is a lost fact too, and the ERROR line `dispatch delivery: owed envelope expired with its work still owed` names it.

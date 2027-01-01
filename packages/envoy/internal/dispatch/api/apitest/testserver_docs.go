@@ -7,12 +7,15 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type DocsTestOptions struct {
+	LeavesOwedSettlements bool
 	DocumentTestHooks     docs.TestHooks
 	DeferBlockIndexBlocks int
 	Persistence           func(*store.Store) docs.VersionedStore
@@ -21,9 +24,10 @@ type DocsTestOptions struct {
 	BrowserPeers          bool
 	NoCompactionQueue     bool
 	DocumentRoomIdle      time.Duration
+	Rooms                 roombus.Transport
+	RoomQueryDeadline     clock.Deadline
 
-	AfterConditionalEditAdmission func(artifactID string)
-	AfterSettleVersionWrite       func(room string) error
+	AfterSettleVersionWrite func(room string) error
 }
 
 func DocsTestPersistence(options DocsTestOptions, database *store.Store) docs.VersionedStore {
@@ -46,13 +50,12 @@ func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
 	deps.NoCompactionQueue = options.NoCompactionQueue
 	deps.TestHooks = options.DocumentTestHooks
 	deps.RoomIdleTimeout = options.DocumentRoomIdle
+	deps.Rooms = cmp.Or(options.Rooms, roombus.None())
+	deps.RoomQueryDeadline = options.RoomQueryDeadline
 	return deps
 }
 
 func DocsTestServiceHooks(options DocsTestOptions, service *docs.Service) {
-	if options.AfterConditionalEditAdmission != nil {
-		service.AfterConditionalEditAdmissionForTest(options.AfterConditionalEditAdmission)
-	}
 	if options.AfterSettleVersionWrite != nil {
 		service.AfterSettleVersionWriteForTest(options.AfterSettleVersionWrite)
 	}

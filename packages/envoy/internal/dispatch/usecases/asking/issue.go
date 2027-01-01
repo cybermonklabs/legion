@@ -91,7 +91,8 @@ type ClosedIssue struct {
 	Key string
 	// Withdrawn are the asks that the close closed.
 	Withdrawn []asks.Ask
-	// Hold takes the issue's lock and returns whether the issue is still closed.
+	// Hold takes the issue's lock and returns whether the issue is still closed. It is a
+	// Server.BeginInTurn's hold.
 	Hold func(ctx context.Context, tx store.Tx) (closed bool, err error)
 }
 
@@ -101,11 +102,18 @@ var errOpenAgain = errors.New("usecases: the issue opened again before its docum
 // page that had not heard of the close can have written a block in between. An issue that opened
 // again stays as it is.
 func (a *Asks) SweepClosed(ctx context.Context, issue ClosedIssue, who model.Actor) error {
-	err := a.withDocuments(ctx, nil, func(joined context.Context, tx store.Tx, _ *docs.Ledger) error {
-		closed, err := issue.Hold(joined, tx)
-		if err != nil {
-			return err
-		}
+	_, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, a.sweepClosed(ctx, issue, who)
+	})
+	return err
+}
+
+func (a *Asks) sweepClosed(ctx context.Context, issue ClosedIssue, who model.Actor) error {
+	var closed bool
+	err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+		closed, err = issue.Hold(ctx, tx)
+		return err
+	}, nil, func(joined context.Context, tx store.Tx, _ *docs.Ledger) error {
 		if !closed {
 			return errOpenAgain
 		}
@@ -164,11 +172,11 @@ func (a *Asks) RestoreOfIssue(ctx context.Context, tx store.Tx, ledger *docs.Led
 	if err := a.Docs.WriteIssueAskStates(ctx, issue, questions, who, false); err != nil {
 		return Restoration{}, err
 	}
-	if err := a.Docs.MarkReopenOwedAskDocuments(ctx, issue, questionIDs); err != nil {
-		return Restoration{}, err
-	}
 	versions, err := a.Docs.ClosedIssueVersions(ctx, issue)
 	if err != nil {
+		return Restoration{}, err
+	}
+	if err := a.Docs.MarkReopenOwedAskDocuments(ctx, issue, questionIDs); err != nil {
 		return Restoration{}, err
 	}
 	var left []*asks.Event

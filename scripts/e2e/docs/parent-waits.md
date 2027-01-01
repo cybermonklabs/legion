@@ -16,7 +16,7 @@ The script compares `PARENT_WAITS_DECLARED_PARTS` from Bazel with its matrix and
 
 | Part | Case | What the driver asserts |
 | :--- | :--- | :--- |
-| `released-and-closed` | `TestParentWaitsLive` | The released child moves the parent to `awaiting_children` and releases its slot. The worker and architect receive notices. The ended phase's completion is refused and the parent stays in `awaiting_children`. |
+| `released-and-closed` | `TestParentWaitsLive` | The released child moves the parent to `awaiting_children` and releases its slot. The worker and architect receive notices. The implementer's completion after the release is refused (`HANDOFF_NO_RUN`: its claim serves no imported launch) and the parent stays in `awaiting_children` with no slot. |
 | `released-and-closed` | `TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive` | A person's move of a closed child that was a tree of its own to `in_progress` without a Legion label leaves the parent's work and durable outbox history undisturbed before and after the child's event. |
 | `held-boot` | `TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive` | An already-applied `todo` at the same sequence in the boot listing cannot replace the child's recorded close or disturb the parent's work. |
 

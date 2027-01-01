@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -48,23 +47,11 @@ func TestReviewChecksUseTheBoundHeadEvenAfterMerge(t *testing.T) {
 	placement := report.Placement{Repository: repo, PullRequest: 1, Revision: corrected}
 	record := func(id int, head, name, state, conclusion string) {
 		t.Helper()
-		if _, err := pool.Exec(t.Context(), `
-			insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id,
-				app_slug, check_suite_id, status, conclusion, html_url, first_stored_at,
-				last_message_at, stream_seq, stream_epoch, delivery)
-			values ($1, 1, $2, $3, $4, 1, 'actions', 0, $5, $6, '', now(), now(), $1, 1, 'fixture')
-			on conflict (check_run_id) do update set status = excluded.status, conclusion = excluded.conclusion
-		`, id, repo, head, name, state, conclusion); err != nil {
-			t.Fatal(err)
-		}
+		storeCheckRun(t, pool, id, repo, head, name, state, conclusion)
 	}
 	assert := func(label, reason string, held bool, names ...string) {
 		t.Helper()
-		reads, err := w.readReviewChecks(t.Context(), pool, &a, &placement, corrected,
-			func(ctx context.Context, q store.Queryer, repo, head string) (ReviewCIEvidence, error) {
-				evidence, err := cievents.Read(ctx, q, repo, head)
-				return ReviewCIEvidence{Known: evidence.Known, Runs: evidence.Runs, Statuses: evidence.Statuses}, err
-			})
+		reads, err := w.readReviewChecks(t.Context(), pool, &a, &placement, corrected, readReviewEvidence)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -569,7 +556,7 @@ func TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst(t *testing.T) {
 			return
 		}
 		defer second.Rollback(ctx)
-		backend <- second.Conn().PgConn().PID()
+		backend <- store.BackendPID(second)
 		if _, _, err := PutStep(ctx, second, end(ResultPassed, minute(2)), daemon, minute(2)); err != nil {
 			answered <- err
 			return
@@ -741,7 +728,7 @@ func TestTheFirstRunOrdersFractionalStartsInYearZero(t *testing.T) {
 	put(t, pool, startOf(later, second.Add(120*time.Millisecond)), minute(0))
 	put(t, pool, startOf(earlier, second.Add(100*time.Millisecond)), minute(1))
 
-	first, err := IssuesFirstStepReads(t.Context(), pool, []string{earlier.Issue}, nil, 1)
+	first, err := IssuesFirstStepReads(t.Context(), pool, []string{earlier.Issue}, nil, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -774,14 +761,14 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 			return err
 		}
 		defer old.Pool.Close()
-		return old.MigrateThrough(ctx, previous)
+		return storetest.MigrateThrough(ctx, old, previous)
 	})
 	pool := db.Pool
 	late := implementer("00000000-0000-4000-8000-000000000002")
 	first := implementer("00000000-0000-4000-8000-000000000001")
 	first.Task = new("other")
 	put(t, pool, endOf(late, ResultPassed, minute(5)), minute(0))
-	if err := db.MigrateThrough(ctx, orderVersion); err != nil {
+	if err := storetest.MigrateThrough(ctx, db, orderVersion); err != nil {
 		t.Fatal(err)
 	}
 	put(t, pool, startOf(first, minute(1)), minute(1))
@@ -790,7 +777,7 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 	}
 	want := func(count int, firstID string) {
 		t.Helper()
-		found, err := IssuesFirstStepReads(ctx, pool, []string{late.Issue}, nil, 1)
+		found, err := IssuesFirstStepReads(ctx, pool, []string{late.Issue}, nil, 1, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -800,7 +787,7 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 		}
 	}
 	want(2, late.ID)
-	if err := db.MigrateThrough(ctx, aggregateViewsVersion); err != nil {
+	if err := storetest.MigrateThrough(ctx, db, aggregateViewsVersion); err != nil {
 		t.Fatal(err)
 	}
 	want(2, late.ID)
@@ -817,6 +804,68 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 	want(0, "")
 	put(t, pool, startOf(late, minute(2)), minute(4))
 	want(1, late.ID)
+}
+
+func TestFirstStepReadFiltersOldWritersBeforeAndAfterBackfill(t *testing.T) {
+	const previous = 20261229230807
+	const writerProjects = 20261231110022
+	ctx := t.Context()
+	db := storetest.OpenFrom(t, "before workflow step writer projects", func(dsn string) error {
+		old, err := store.Open(ctx, dsn)
+		if err != nil {
+			return err
+		}
+		defer old.Pool.Close()
+		return storetest.MigrateThrough(ctx, old, previous)
+	})
+	private, public := implementer(uuid.NewString()), implementer(uuid.NewString())
+	seedIssues(t, db.Pool, "LEG", seededIssue{key: private.Issue, status: "triage"})
+	put(t, db.Pool, startOf(private, minute(1)), minute(1))
+	put(t, db.Pool, startOf(public, minute(2)), minute(2))
+	if _, err := db.Pool.Exec(ctx, `
+		update workflow_nodes set made_by = '{"kind":"session","id":"other-worker","act":{"session":"legion-daemon:HID"}}'
+		where kind = 'step' and id = $1`, private.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FillWorkflowStepOrder(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := storetest.MigrateThrough(ctx, db, writerProjects); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(t *testing.T, unfilled int) {
+		t.Helper()
+		var missing int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from workflow_step_order where issue = $1 and writer_projects is null`, private.Issue).Scan(&missing); err != nil {
+			t.Fatal(err)
+		}
+		if missing != unfilled {
+			t.Fatalf("the issue has %d unfilled steps, want %d", missing, unfilled)
+		}
+		for _, test := range []struct {
+			projects []string
+			count    int
+			first    string
+		}{
+			{[]string{"LEG"}, 1, public.ID},
+			{[]string{"LEG", "HID"}, 2, private.ID},
+		} {
+			read, err := IssuesFirstStepReads(ctx, db.Pool, []string{private.Issue}, nil, 1, nil, test.projects)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runs := read[private.Issue]
+			if runs.Runs != test.count || len(runs.Steps) != 1 || runs.Steps[0].ID != test.first || runs.Steps[0].Attempt != 1 {
+				t.Errorf("projects %v: got %+v, want %d runs and first attempt %s", test.projects, runs, test.count, test.first)
+			}
+		}
+	}
+	t.Run("before fill", func(t *testing.T) { check(t, 2) })
+	if err := db.FillWorkflowStepOrder(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("after fill", func(t *testing.T) { check(t, 0) })
 }
 
 func TestTheFirstRunReadCountsConcurrentWritesInItsSnapshot(t *testing.T) {
@@ -842,7 +891,7 @@ func TestTheFirstRunReadCountsConcurrentWritesInItsSnapshot(t *testing.T) {
 	defer func() { _ = reader.Rollback(ctx) }()
 	read := func(q store.Queryer, want int) {
 		t.Helper()
-		found, err := IssuesFirstStepReads(ctx, q, []string{first.Issue}, nil, 1)
+		found, err := IssuesFirstStepReads(ctx, q, []string{first.Issue}, nil, 1, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -910,7 +959,7 @@ func TestDistinctStepWritesOnOneIssueCommitIndependently(t *testing.T) {
 			}
 			wantFirst := func(stage string, limit, wantCount int, wantIDs ...string) {
 				t.Helper()
-				found, err := IssuesFirstStepReads(ctx, pool, []string{runA.Issue}, nil, limit)
+				found, err := IssuesFirstStepReads(ctx, pool, []string{runA.Issue}, nil, limit, nil, nil)
 				if err != nil {
 					t.Fatalf("%s: read with cap %d: %v", stage, limit, err)
 				}
@@ -1025,6 +1074,13 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 			// Reverse lookups of plans with qualified needs or child issues use this index.
 			wantIndexes = append(wantIndexes, "CREATE INDEX <table>_nodes_plan_dependencies ON public.<table>_nodes "+
 				"USING gin (attributes jsonb_path_ops) WHERE (kind = 'plan'::text)")
+		}
+		if pair.workflow == "workflow_tuples" {
+			at := slices.IndexFunc(workflow.indexes, func(index string) bool { return strings.Contains(index, " <table>_tuples_block_owner ") })
+			if at < 0 {
+				t.Fatalf("workflow_tuples carries no index of its block owners: %v", workflow.indexes)
+			}
+			workflow.indexes = slices.Delete(workflow.indexes, at, at+1)
 		}
 		if !slices.Equal(workflow.indexes, wantIndexes) {
 			t.Errorf("%s carries the indexes\n%v\nwant\n%v", pair.workflow, workflow.indexes, wantIndexes)

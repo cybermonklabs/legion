@@ -1,0 +1,14 @@
+# nats-mailrules-missing-old-topic-needs-no-verdict: a missing topic of the old path that nobody judged is told as one against which nothing speaks.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALaterListNeedsAVerdictForAMissingOldTopic
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -308,7 +308,7 @@
+ 		}
+ 		verdict := verdictOn[topic]
+ 		if verdict == nil {
+-			return false
++			verdict = &TopicVerdict{}
+ 		}
+ 		if !verdict.Omit {
+ 			out.Refused = append(out.Refused, TopicRefusal{topic, cmp.Or(verdict.Reason, "not_taken_over"), verdict.Instead})

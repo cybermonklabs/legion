@@ -96,8 +96,8 @@ function notFound(pointer: string): CtxResult {
 }
 
 export const dispatchGetStub: DispatchGet = async (path) => {
-  if (path === "/api/v1/projects") {
-    return { status: 200, body: { projects: [{ key: "ACME", default_repo: null }] } };
+  if (path.startsWith("/api/v2/projects?")) {
+    return { status: 200, body: { items: [{ key: "ACME" }], total: 1, limit: 200, offset: 0 } };
   }
   if (path.startsWith("/api/v1/asks/open?")) {
     const asOf = new URLSearchParams(path.split("?")[1]).get("as_of");

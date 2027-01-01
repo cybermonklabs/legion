@@ -4,15 +4,47 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// InboxProjectScope limits asks by project and question prefix.
+type InboxProjectScope struct {
+	Project               []string `query:"project"`
+	ExcludeProject        []string `query:"exclude_project"`
+	ExcludeQuestionPrefix string   `query:"exclude_question_prefix"`
+}
+
+// InboxProjectKeys trims project keys and drops empty query values.
+func InboxProjectKeys(values []string) []string {
+	keys := make([]string, 0, len(values))
+	for _, value := range values {
+		if key := strings.TrimSpace(value); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// InboxKind converts the public Inbox kind to the stored ask kind.
+func InboxKind(kind string) (string, error) {
+	switch kind {
+	case "", "approval":
+		return kind, nil
+	case "ask":
+		return "question", nil
+	default:
+		return "", apicode.Refuse(apicode.InvalidQuery, "kind must be approval or ask")
+	}
+}
 
 // WaitingFilter narrows the asks in the Inbox.
 type WaitingFilter struct {

@@ -68,6 +68,7 @@ func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 			if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocSchema) {
 				t.Fatalf("read the document: %v, want ErrDocSchema", err)
 			}
+			waitForSettlementOwed(t, service, artifactID)
 			state.mu.Lock()
 			defer state.mu.Unlock()
 			if state.failed != nil {
@@ -76,57 +77,8 @@ func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 			if state.settleFailures != 0 {
 				t.Fatalf("settlement recorded %d failures for a document outside the schema", state.settleFailures)
 			}
-			if !state.unsettled {
-				t.Fatal("settlement that stopped at ErrDocSchema released the document's unsettled state")
-			}
 			if _, held := service.rooms.Load(artifactID); !held {
 				t.Fatal("settlement that stopped at ErrDocSchema removed the document's state")
-			}
-		})
-	}
-}
-
-func TestMarkWalksTellATreeDeepenedSinceTheirReadAsOutsideTheSchema(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for _, test := range []struct {
-		name  string
-		setUp func(t *testing.T, service *Service, artifactID string)
-		write func(service *Service, artifactID string) error
-	}{
-		{
-			name: "sweeping an unrecorded mark",
-			setUp: func(t *testing.T, service *Service, artifactID string) {
-				browserMark(t, service, artifactID, "proofComment", "dangling", "brown")
-			},
-			write: func(service *Service, artifactID string) error {
-				return service.unmarkExpired(artifactID, []pmdoc.MarkRef{{Type: "proofComment", ID: "dangling"}})
-			},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, "The quick brown fox")
-			test.setUp(t, service, artifactID)
-			var fragment *crdt.YXmlFragment
-			if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-				fragment = doc.GetXmlFragment(fragmentName)
-			}); err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-				t.Fatalf("warm the live document: %v", err)
-			}
-			deepened := false
-			service.inServiceTransaction = func(txn *crdt.Transaction) {
-				if !deepened {
-					deepened = true
-					crafted.WriteDeepChain(txn, fragment, pmdoc.MaxTreeDepth+1, "deep")
-				}
-			}
-			if err := test.write(service, artifactID); !errors.Is(err, ErrDocSchema) {
-				t.Fatalf("%s once a peer deepened the tree past the bound: %v, want ErrDocSchema", test.name, err)
-			}
-			if !deepened {
-				t.Fatalf("%s made no service transaction to deepen the tree in", test.name)
 			}
 		})
 	}

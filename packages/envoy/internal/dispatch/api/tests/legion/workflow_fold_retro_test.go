@@ -13,7 +13,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -48,7 +50,7 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 			parentRig.Issue = parent
 			apitest.WantStatus(t, "the daemon publishes the parent's proven architect",
 				parentRig.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon, map[string]any{
-					"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}},
+					"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}},
 				}), http.StatusOK)
 			testserver.SetDefaultRepository(t, f.Handler, project, apitest.SettlementRepo)
 			apitest.SeedExec(t, f.Database, "attribute the source pull to the child", `update pull_request_heads set attribution_complete = true
@@ -99,7 +101,7 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 				apitest.WantStatus(t, "a person closes the child ordinarily", f.Call(t, http.MethodPatch, "", person,
 					map[string]any{"status": "done"}), http.StatusOK)
 			}
-			state := apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the actual close disposition",
+			state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the actual close disposition",
 				f.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
 			if state.State != "closed" || state.Disposition == nil || *state.Disposition != tc.disposition {
 				t.Fatalf("close receipt = %+v, want closed with disposition %s", state, tc.disposition)

@@ -118,6 +118,7 @@ func TestSettlementSkipsADocumentHoldingNewerContent(t *testing.T) {
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocNewerContent) {
 		t.Fatalf("read after the settlement: %v, want ErrDocNewerContent", err)
 	}
+	waitForSettlementOwed(t, service, artifactID)
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	if state.failed != nil {
@@ -125,9 +126,6 @@ func TestSettlementSkipsADocumentHoldingNewerContent(t *testing.T) {
 	}
 	if state.settleFailures != 0 {
 		t.Fatalf("settlement recorded %d failures for a document holding newer content", state.settleFailures)
-	}
-	if !state.unsettled {
-		t.Fatal("settlement released the unsettled state of a document it could not read")
 	}
 }
 

@@ -26,6 +26,57 @@ func TestTheReadsReturnPrerequisitesOnly(t *testing.T) {
 	}
 }
 
+func TestTheReadsJudgeTheFileThatTheHubsTemplateNames(t *testing.T) {
+	hooked := strings.Replace(releaseRender(t), "auth_callout", "auth_hook", 1)
+	for name, read := range both {
+		t.Run(name, func(t *testing.T) {
+			s := releaseStack(t)
+			own := s.mountOwnFile(releaseRender(t))
+			s.setAuthConf(hooked)
+			result, err := read(s)
+			requirePassed(t, result, err)
+
+			set(s.object("configmap", hubConfigMap), nil, "data", "auth.conf")
+			result, err = read(s)
+			requirePassed(t, result, err)
+
+			s.remove("configmap", own)
+			result, err = read(s)
+			requireRefused(t, result, err, Refusal{Rule: RuleUnreadable, Object: hubStatefulSet})
+			require.ErrorContains(t, err, own)
+
+			s.setAuthConf(releaseRender(t))
+			own = s.mountOwnFile(hooked)
+			result, err = read(s)
+			requireRefused(t, result, err, Refusal{Rule: RuleAuthConfInvalid, Object: own})
+		})
+	}
+}
+
+func TestARefusalNamesTheConfigMapThatTheHubMounts(t *testing.T) {
+	below := hubAuthorization(t)
+	below.LoginLevel = new(0)
+	for _, row := range []struct {
+		name, authConf string
+		want           Refusal
+	}{
+		{"a low level", render(t, below), Refusal{Rule: RuleAuthConfBelowLevel}},
+		{"no user", "authorization {\n  users: [\n  ]\n}\n", Refusal{Rule: RuleAuthConfNoUser}},
+		{"a user that can publish a barrier", handWritten(`{ allow: ["notifications.envoy.hold.>"] }`),
+			Refusal{Rule: RuleUserAdmitsRequiredDeny, Users: []AdmittingUser{{Name: "example-hand", Subjects: []string{holdBarrier}}}}},
+		{"a user that can publish a role-lease key", handWritten(`{ allow: ["$KV.envoy_role_leases.hold.*"] }`),
+			Refusal{Rule: RuleUserAdmitsRoleLeaseKey, Users: []AdmittingUser{{Name: "example-hand", Subjects: []string{roleLeaseKeys()[1]}}}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := releaseStack(t)
+			s.in.RoleLeaseKeys = true
+			row.want.Object = s.mountOwnFile(row.authConf)
+			result, err := s.read()
+			requireRefused(t, result, err, row.want)
+		})
+	}
+}
+
 func TestTheReadPassesOnADeniedStack(t *testing.T) {
 	for _, row := range []struct {
 		name            string
@@ -217,7 +268,7 @@ func TestTheReadRefusesWhenAReadFails(t *testing.T) {
 		name, read string
 		want       Refusal
 	}{
-		{"configmap", "configmap " + hubConfigMap, Refusal{Object: hubConfigMap}},
+		{"configmap", "configmap " + hubConfigMap, Refusal{Object: hubStatefulSet}},
 		{"statefulset", "statefulset " + hubStatefulSet, Refusal{Object: hubStatefulSet}},
 		{"controllerrevision", "controllerrevision " + updateRev, Refusal{Object: updateRev}},
 		{"pod", "pod example-nats-1", Refusal{Pods: []string{"example-nats-1"}}},
@@ -288,7 +339,7 @@ func TestTheReadsRefuseAnAuthHook(t *testing.T) {
 
 func TestTheReadRefusesAnAuthConfWithNoUser(t *testing.T) {
 	for _, row := range []struct{ name, authConf string }{
-		{"empty", ""}, {"empty-users-list", "authorization {\n  users: []\n}\n"}, {"callout-alone", calloutOnly}, {"account-without-users", "accounts {\n  CLIENTS {\n    jetstream: enabled\n  }\n}\n"},
+		{"empty", "# no user\n"}, {"empty-users-list", "authorization {\n  users: []\n}\n"}, {"callout-alone", calloutOnly}, {"account-without-users", "accounts {\n  CLIENTS {\n    jetstream: enabled\n  }\n}\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := newStack(t, row.authConf, mainRender(t))
@@ -430,7 +481,7 @@ func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 		level *int
 		pass  bool
 	}{
-		{"at-the-needed-level", new(1), true}, {"below-the-needed-level", new(0), false}, {"without-a-level", nil, false},
+		{"at-the-needed-level", new(hubLevel), true}, {"below-the-needed-level", new(hubLevel - 1), false}, {"without-a-level", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := releaseStack(t)

@@ -40,6 +40,7 @@ type doneRow struct {
 	WaitingOnPerson *string    `json:"waiting_on_person"`
 	Project         *string    `json:"project"`
 	Root            *string    `json:"root"`
+	AnswerEventID   *int64     `json:"answer_event_id"`
 	Answer          *struct {
 		At       time.Time       `json:"at"`
 		Selected []string        `json:"selected"`
@@ -105,27 +106,20 @@ func requireThroughToken(t *testing.T, what string, row doneRow, session, name s
 func requireV2DoneRows(t *testing.T, response *httptest.ResponseRecorder, v1 donePage) {
 	t.Helper()
 	v2 := apitest.DecodeBody[struct {
-		Items []map[string]json.RawMessage `json:"items"`
+		Items []doneRow `json:"items"`
 	}](t, response)
 	if len(v2.Items) != len(v1.Rows) {
 		t.Fatalf("/api/v2 lists %d answers and replies, want %d", len(v2.Items), len(v1.Rows))
 	}
-	for _, item := range v2.Items {
-		for _, property := range []string{"project", "root"} {
-			if _, carried := item[property]; carried {
-				t.Fatalf("an item of /api/v2's answers read carries %s: %s", property, response.Body)
-			}
-		}
-	}
-	typed := apitest.DecodeBody[struct {
-		Items []doneRow `json:"items"`
-	}](t, response)
-	v2Rows := donePage{Rows: typed.Items}
+	v2Rows := donePage{Rows: v2.Items}
 	for _, want := range v1.Rows {
 		got := doneRowOf(t, v2Rows, want.AskID, want.Kind)
 		if !reflect.DeepEqual(got.EventID, want.EventID) ||
+			!reflect.DeepEqual(got.AnswerEventID, want.EventID) ||
 			!reflect.DeepEqual(got.ThroughToken, want.ThroughToken) ||
-			!reflect.DeepEqual(got.WaitingOnPerson, want.WaitingOnPerson) {
+			!reflect.DeepEqual(got.WaitingOnPerson, want.WaitingOnPerson) ||
+			!reflect.DeepEqual(got.Project, want.Project) ||
+			!reflect.DeepEqual(got.Root, want.Root) {
 			t.Errorf("/api/v2 %s on ask %s differs from /api/v1: %s", want.Kind, want.AskID, response.Body)
 		}
 	}
@@ -133,11 +127,11 @@ func requireV2DoneRows(t *testing.T, response *httptest.ResponseRecorder, v1 don
 
 func browserAnswer(t *testing.T, handler http.Handler, askID, login, selected string, replaces *time.Time) {
 	t.Helper()
-	body := map[string]any{"selected": []string{selected}}
+	body := map[string]any{"state": "answered", "expected_edited_at": nil, "selected": []string{selected}}
 	if replaces != nil {
 		body["expected_answer_at"] = replaces.UTC().Format(time.RFC3339Nano)
 	}
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", body, login); answered.Code != http.StatusOK {
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", body, login); answered.Code != http.StatusOK {
 		t.Fatalf("%s answers ask %s in the browser: status=%d body=%s", login, askID, answered.Code, answered.Body.String())
 	}
 }
@@ -270,11 +264,14 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 			filteredRow.Project, filteredRow.Root, issue.Key)
 	}
 
-	v2 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers?limit=200", nil, "alice")
+	v2 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers?token_name=legacy", nil, "alice")
 	if v2.Code != http.StatusOK {
 		t.Fatalf("read alice's answers on /api/v2: status=%d body=%s", v2.Code, v2.Body.String())
 	}
-	requireV2DoneRows(t, v2, page)
+	requireV2DoneRows(t, v2, donePage{Rows: []doneRow{legacyRow}})
+	v2All := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers?limit=200", nil, "alice")
+	apitest.RequireTaken(t, "read alice's full v2 history", v2All, http.StatusOK)
+	requireV2DoneRows(t, v2All, page)
 }
 
 type markToken struct {
@@ -920,7 +917,7 @@ var myAnswersHeadFixture = filepath.Join("../../..", "..", "..", "..", "contract
 
 var myAnswersVarying = regexp.MustCompile(`([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})` +
 	`|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))` +
-	`|"event_id": (\d+)`)
+	`|"(?:answer_)?event_id": (\d+)`)
 
 func normalizeMyAnswers(t *testing.T, encoded []byte) []byte {
 	t.Helper()
@@ -1085,7 +1082,7 @@ func requireRecordedAnswersRead(t *testing.T, path string, got []byte) {
 		t.Logf("wrote %s", path)
 		return
 	}
-	const rewrite = "go test ./internal/dispatch/api -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -update"
+	const rewrite = "go test -tags testhooks ./internal/dispatch/api/tests/asks -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -count=1 -update"
 	want, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s (%s writes it): %v", path, rewrite, err)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -248,8 +249,8 @@ func requireUnwritten(f testserver.ApprovalCorrectionFixture, t *testing.T, body
 	}
 	response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, f.Path, body, login)
 	got, _ := testserver.RefusalOf(t, response)
-	if response.Code != status || got != code {
-		t.Fatalf("correction = %d %s, want %d %s", response.Code, response.Body.String(), status, code)
+	if response.Code != status || got != code || response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+		t.Fatalf("correction = %d %s %s, want a %d %s problem", response.Code, response.Header().Get("Content-Type"), response.Body.String(), status, code)
 	}
 	after := reviewEvents(t, f)
 	if !slices.Equal(before, after) {

@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -113,7 +115,16 @@ func recordParserInput(t *testing.T, ctx context.Context, database *store.Store)
 		   %s
 		 end $$`, entry.name, strings.Join(params, ", "), returns, strict, strings.Join(records, "\n\t\t   "), answer))
 	}
-	statements = append(statements, `set search_path = parser_input, public, pg_catalog`)
+	statements = append(statements, `do $$
+		declare
+		  pinned regprocedure;
+		begin
+		  for pinned in select p.oid from pg_proc p
+		    where p.pronamespace = 'public'::regnamespace and p.prokind = 'f' and p.proowner = current_user::regrole
+		      and exists (select from unnest(p.proconfig) setting where setting like 'search_path=%') loop
+		    execute format('alter function %s set search_path = parser_input, public, pg_catalog', pinned);
+		  end loop;
+		end $$`, `set search_path = parser_input, public, pg_catalog`)
 	for _, statement := range statements {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("record the parser's input: %s: %v", statement, err)
@@ -168,13 +179,13 @@ func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 		callers   []string
 	}{
 		{"a document version", insertVersion, []any{notesID, text}, []string{"artifact_versions_search"}},
-		{"a version of an issue's spec", insertVersion, []any{specID, text}, []string{"artifact_versions_search", "artifact_versions_issues_search"}},
+		{"a version of an issue's spec", insertVersion, []any{specID, text}, []string{"artifact_versions_search"}},
 		{"a retitle of an issue with that spec", `update issues set title = $1 where key = 'PARSE-1'`, []any{retitled}, []string{"issues_search"}},
 		{"a comment", `insert into comments (issue_key, author, body) values ('PARSE-1', '` + actor + `', $1)`, []any{text}, []string{"comments_search"}},
 		{"an ask", `insert into asks (issue_key, author, question) values ('PARSE-1', '` + actor + `', $1)`, []any{text}, []string{"asks_search"}},
 		{"a message", `insert into messages (issue_key, author, body) values ('PARSE-1', '{"kind":"session","id":"s1"}', $1)`, []any{text}, []string{"messages_search"}},
-		{"the related-item picker", core.RelatedTermsSQLForTest, []any{text, "Parser input"}, []string{"search_vector"}},
-		{"the duplicate check", core.DuplicateEqualLexemesQueryForTest, []any{"PARSE", retitled, text, []string{},
+		{"the related-item picker", searchkit.RelatedTermsSQLForTest, []any{text, "Parser input"}, []string{"search_vector"}},
+		{"the duplicate check", graphkit.DuplicateEqualLexemesQueryForTest, []any{"PARSE", retitled, text, []string{},
 			refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(apitest.EveryProjectViewer)}, []string{"search_vector"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

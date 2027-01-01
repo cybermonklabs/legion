@@ -2,14 +2,16 @@
 set -euo pipefail
 
 if (($# < 1 || $# > 2)); then
-  printf 'usage: DISPATCH_BENCH_DATABASE_URL=<copy> %s <base-checkout> [rounds]\n' "$0" >&2
+  printf 'usage: DISPATCH_BENCH_DATABASE_URL=<database> %s <base-checkout> [rounds]\n' "$0" >&2
   exit 2
 fi
-: "${DISPATCH_BENCH_DATABASE_URL:?DISPATCH_BENCH_DATABASE_URL must name a corpus copy (corpus-copy.sh)}"
+: "${DISPATCH_BENCH_DATABASE_URL:?DISPATCH_BENCH_DATABASE_URL must name a disposable corpus database restored from production data}"
 readonly base_envoy="$1/packages/envoy"
 readonly rounds="${2:-5}"
 head_envoy="$(cd "$(dirname "$0")/.." && pwd)"
 readonly head_envoy
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/nats-server.sh
+. "${head_envoy}/../../scripts/e2e/lib/nats-server.sh"
 readonly search_tests=internal/dispatch/api/tests/search
 base_mod=
 if [[ -d "${base_envoy}" ]]; then
@@ -25,8 +27,8 @@ command -v python3 >/dev/null || { printf 'python3 is required\n' >&2; exit 1; }
 
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
-(cd "$base_envoy" && go test -c -tags testhooks -o "${workdir}/base.test" "./${base_package}")
-(cd "$head_envoy" && go test -c -tags testhooks -o "${workdir}/head.test" "./${search_tests}")
+(cd "$base_envoy" && go test -c $(nats_server_stamp .) -tags testhooks -o "${workdir}/base.test" "./${base_package}")
+(cd "$head_envoy" && go test -c $(nats_server_stamp .) -tags testhooks -o "${workdir}/head.test" "./${search_tests}")
 
 readonly corpus_benchmark='^BenchmarkSearchLatencyOnRestoredCorpus$'
 base_selector=(-test.run '^TestSearchLatencyOnCorpus$')

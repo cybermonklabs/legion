@@ -19,9 +19,16 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 const CallTimeout = 5 * time.Second
+
+// LossesTimeout is TellLosses's own limit. The broker can wait for a lock before it ends anything, and a
+// request that is cut off starts from the beginning.
+const LossesTimeout = 20 * time.Second
 
 type Client struct {
 	URL      string
@@ -30,22 +37,12 @@ type Client struct {
 	metadata brokerMetadata
 }
 
-type Option func(*Client)
-
-func WithTimeout(timeout time.Duration) Option {
-	return func(c *Client) { c.HTTP.Timeout = timeout }
-}
-
-func New(baseURL, tokenFile string, options ...Option) *Client {
-	client := &Client{
+func New(baseURL, tokenFile string) *Client {
+	return &Client{
 		URL:     strings.TrimSuffix(baseURL, "/"),
 		Account: ciphertoken.NewAccountToken(TokenFileSetting, tokenFile),
 		HTTP:    &http.Client{Timeout: CallTimeout},
 	}
-	for _, option := range options {
-		option(client)
-	}
-	return client
 }
 
 const TokenFileSetting = "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
@@ -61,10 +58,10 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("agent-secrets: broker returned %d", e.Status)
 }
 
-// RefusalLogFields is the broker's status and, where it named one, its code, the fields a
-// refusal's log line holds of this error, and never the broker's body.
+// RefusalLogFields is the broker's status and its code when it has a code's shape, never
+// the broker's body or an unvalidated code string.
 func (e *Error) RefusalLogFields() []any {
-	if e.Code == "" {
+	if !apicode.IsValidCodeShape(e.Code) {
 		return []any{"upstream_status", e.Status}
 	}
 	return []any{"upstream_status", e.Status, "upstream_code", e.Code}
@@ -77,9 +74,14 @@ func (c *Client) do(ctx context.Context, method, path string, body json.RawMessa
 }
 
 func (c *Client) send(ctx context.Context, method, path string, body json.RawMessage, browser bool) (json.RawMessage, error) {
+	_, answer, err := c.exchange(ctx, method, path, body, browser)
+	return answer, err
+}
+
+func (c *Client) exchange(ctx context.Context, method, path string, body json.RawMessage, browser bool) (status int, answer json.RawMessage, err error) {
 	token, err := c.Account.Read()
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	var reader io.Reader
 	if body != nil {
@@ -87,7 +89,7 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	}
 	request, err := http.NewRequestWithContext(ctx, method, c.URL+path, reader)
 	if err != nil {
-		return nil, fmt.Errorf("agent-secrets: build %s %s request: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: build %s %s request: %w", method, path, err)
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -98,12 +100,12 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	}
 	response, err := c.HTTP.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("agent-secrets: %s %s: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: %s %s: %w", method, path, err)
 	}
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		brokerErr := &Error{Status: response.StatusCode, Body: responseBody, RetryAfter: response.Header.Get("Retry-After")}
@@ -113,9 +115,9 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 		if err := json.Unmarshal(responseBody, &decoded); err == nil {
 			brokerErr.Code = decoded.Code
 		}
-		return nil, brokerErr
+		return 0, nil, brokerErr
 	}
-	return json.RawMessage(responseBody), nil
+	return response.StatusCode, json.RawMessage(responseBody), nil
 }
 
 func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage, error) {
@@ -216,6 +218,22 @@ func (s signInRevoke) body() (json.RawMessage, error) {
 	return body, nil
 }
 
+// TellLosses tells the broker of losses. A nil error is the broker's yes to each of them, which is a 204
+// from the broker's own address alone: something else can answer any other success in its place, and a
+// redirect would take the losses and the account token there.
+func (c *Client) TellLosses(ctx context.Context, losses cipherwire.AccessLosses) error {
+	body, err := json.Marshal(losses)
+	if err != nil {
+		return fmt.Errorf("agent-secrets: encode the losses: %w", err)
+	}
+	patient := &Client{URL: c.URL, Account: c.Account, HTTP: redirects.Refused(&http.Client{Transport: c.HTTP.Transport, Timeout: LossesTimeout})}
+	status, _, err := patient.exchange(ctx, http.MethodPost, "/v1/access-losses", body, false)
+	if err == nil && status != http.StatusNoContent {
+		return &Error{Status: status}
+	}
+	return err
+}
+
 const metadataPath = "/.well-known/oauth-authorization-server"
 
 const deviceCodeGrant = "urn:ietf:params:oauth:grant-type:device_code"
@@ -256,7 +274,7 @@ func (c *Client) Capabilities(ctx context.Context) Capabilities {
 		if served, read := c.metadata.last(); read {
 			return served
 		}
-		slog.Warn("dispatch: the secrets broker's authorization server metadata could not be read", "error", err)
+		slog.Warn("dispatch: the secrets broker's authorization server metadata could not be read", apirefusal.LogFields(err)...)
 		return unreadCapabilities
 	}
 	return answer.(Capabilities)

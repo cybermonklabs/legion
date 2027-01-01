@@ -93,15 +93,15 @@ func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project Ne
 	if _, err := tx.Exec(ctx, `insert into project_rank_orders (project_key) values ($1) on conflict do nothing`, created.Key); err != nil {
 		return refused(fmt.Errorf("store the delivery-rank setting of project %s: %w", created.Key, err))
 	}
-	event, err := ev.Append(ctx, tx, model.Event{
-		ProjectKey: &created.Key, Type: "project.created", Actor: by,
-		Payload: model.ProjectCreatedPayload{Project: created.Project, Visibility: visibility},
-	})
+	event, err := ev.Append(ctx, tx, model.ProjectCreated.New(model.Event{ProjectKey: &created.Key}, by,
+		model.ProjectCreatedPayload{Project: created.Project, Visibility: visibility}))
 	if err != nil {
 		return refused(fmt.Errorf("append project.created: %w", err))
 	}
-	if payload, ok := event.Payload.(model.ProjectCreatedPayload); ok {
-		created.RankRevision = payload.RankRevision
+	payload, err := model.ProjectCreated.Payload(event)
+	if err != nil {
+		return refused(fmt.Errorf("read the appended project.created: %w", err))
 	}
+	created.RankRevision = payload.RankRevision
 	return created, event, nil
 }

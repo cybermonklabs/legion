@@ -107,6 +107,7 @@ const (
 	tryLater
 	tryDone
 	tryUnfoldable
+	tryElsewhere
 )
 
 type compactionAttempt struct {
@@ -136,6 +137,8 @@ func (s *Service) tryCompaction(ctx context.Context, room string, retrying bool)
 		return compactionAttempt{try: tryCompacted, check: check, deleted: result.deleted}
 	case compactDropped, compactBusy:
 		return compactionAttempt{try: tryLater, check: check}
+	case compactElsewhere:
+		return compactionAttempt{try: tryElsewhere, check: check}
 	case compactUnfoldable:
 		return compactionAttempt{try: tryUnfoldable, check: check, unfoldableRows: result.unfoldableRows, unfoldableBytes: result.unfoldableBytes}
 	default:
@@ -150,7 +153,7 @@ func (s *Service) compactionStep(ctx context.Context, room string, retrying bool
 		return compactionNext{kind: compactionAgain}
 	case tryLater:
 		return compactionNext{kind: compactionRetry}
-	case tryDone, tryUnfoldable:
+	case tryDone, tryUnfoldable, tryElsewhere:
 		return compactionNext{kind: compactionDone}
 	}
 	if attempt.check.later == 0 {
@@ -171,12 +174,11 @@ func (s *Service) warnCompaction(ctx context.Context, message, room string, err 
 }
 
 type compactionQueue struct {
-	step      func(ctx context.Context, room string, retrying bool) compactionNext
-	cancel    context.CancelFunc
-	clock     clock.Clock
-	wake      chan struct{}
-	done      chan struct{}
-	afterStep func(room string, retry time.Duration, next compactionNext)
+	step   func(ctx context.Context, room string, retrying bool) compactionNext
+	cancel context.CancelFunc
+	clock  clock.Clock
+	wake   chan struct{}
+	done   chan struct{}
 
 	mu      sync.Mutex
 	timing  compactionTiming
@@ -275,9 +277,7 @@ func (q *compactionQueue) run(ctx context.Context) {
 			continue
 		}
 		next := q.step(ctx, entry.room, entry.retry > 0)
-		if q.afterStep != nil {
-			q.afterStep(entry.room, entry.retry, next)
-		}
+		q.stepReturned(entry.room, entry.retry, next)
 		q.settle(entry, next)
 	}
 }
@@ -358,7 +358,6 @@ func (q *compactionQueue) awaitStopped(ctx context.Context) {
 	case <-q.done:
 	case <-ctx.Done():
 		q.cancel()
-		<-q.done
 	}
 }
 

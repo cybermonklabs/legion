@@ -22,11 +22,14 @@ type levelMarks struct {
 }
 
 func loginLevels() []levelMarks {
-	zero, one := 0, 1
+	zero, one, two, three, four := 0, 1, 2, 3, 4
 	return []levelMarks{
 		{name: "none", entry: "$SYS.REQ.USER.AUTH"},
 		{"0", "$SYS.REQ.USER.AUTH envoy-auth", "envoy-login-level-0", "0", &zero},
 		{"1", "$SYS.REQ.USER.AUTH envoy-auth-1", "envoy-login-level-1", "1", &one},
+		{"2", "$SYS.REQ.USER.AUTH envoy-auth-2", "envoy-login-level-2", "2", &two},
+		{"3", "$SYS.REQ.USER.AUTH envoy-auth-3", "envoy-login-level-3", "3", &three},
+		{"4", "$SYS.REQ.USER.AUTH envoy-auth-4", "envoy-login-level-4", "4", &four},
 	}
 }
 

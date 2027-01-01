@@ -1,8 +1,11 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -13,6 +16,7 @@ func TestAReplacementGenerationDoesNotReportStoredTextLost(t *testing.T) {
 	waitForLandedAppends(t, service, artifactID)
 	server := newTestServer(t, service)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", lostEditDocument)
+	setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 	runCatchUps(t, service)
 	awaitCatchUpLane(t, service)
 	resume := holdCatchUpLane(t, service)

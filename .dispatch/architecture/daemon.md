@@ -12,14 +12,18 @@ depends_on:
   daemon-supervision: build
   daemon-workflow: build
   dispatch-agent-conversations: build
+  dispatch-documents: build
+  dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
   dispatch-posts: build
+  dispatch-projects: build
   dispatch-web: build
   envoy: build
   envoy-ci-evidence: build
   envoy-client: build
   envoy-listener: build
+  envoy-role-service: runtime
   pi-envoy: build
   pi-legion: build
   pi-shared: build

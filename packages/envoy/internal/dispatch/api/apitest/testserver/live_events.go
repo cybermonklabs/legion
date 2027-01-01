@@ -9,9 +9,10 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,7 +52,7 @@ func SubscribeEvents(t *testing.T, client *SocketClient, sub string, since *int6
 	return EventsStartID(t, client, sub)
 }
 
-func SubscribeEventsStart(t *testing.T, client *SocketClient, sub string, since *int64) api.LiveEventsStart {
+func SubscribeEventsStart(t *testing.T, client *SocketClient, sub string, since *int64) access.LiveEventsStart {
 	t.Helper()
 	SendEventsSubscribe(t, client, sub, since)
 	return EventsStart(t, client, sub)
@@ -66,10 +67,10 @@ func SendEventsSubscribe(t *testing.T, client *SocketClient, sub string, since *
 	client.Send(t, LiveSubscribe(sub, EventsView(), resume))
 }
 
-func EventsStart(t *testing.T, client *SocketClient, sub string) api.LiveEventsStart {
+func EventsStart(t *testing.T, client *SocketClient, sub string) access.LiveEventsStart {
 	t.Helper()
 	frame := EventFeedFrame(t, client, "the events_start of "+sub)
-	start, ok := frame.(api.LiveEventsStart)
+	start, ok := frame.(access.LiveEventsStart)
 	if !ok || start.Sub != sub {
 		t.Fatalf("the first frame of %s = %+v, want its events_start", sub, frame)
 	}
@@ -107,7 +108,7 @@ func NextEventID(t *testing.T, client *SocketClient, sub string) int64 {
 
 func EventOfType(t *testing.T, client *SocketClient, sub, eventType string) (core.LiveEventFrame, apitest.FeedEvent) {
 	t.Helper()
-	for range api.MaxLiveReplayForTest {
+	for range access.MaxLiveReplayForTest {
 		frame, event := NextEvent(t, client, sub)
 		if event.Type == eventType {
 			return frame, event
@@ -124,7 +125,7 @@ func CreatePlainIssue(t *testing.T, handler http.Handler, project string) string
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": "Issue",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -182,5 +183,5 @@ func LiveFixtureEventFrame(t *testing.T) core.LiveEventFrame {
 	if err != nil {
 		t.Fatalf("encode the event frame: %v", err)
 	}
-	return api.LiveEventFrameForTest("events-1", core.RelayedEventForTest{Event: event, Encoded: encoded})
+	return access.LiveEventFrameForTest("events-1", events.RelayedEvent{Event: event, Encoded: encoded})
 }

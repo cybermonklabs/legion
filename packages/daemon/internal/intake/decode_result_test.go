@@ -35,8 +35,8 @@ func TestAResultEventIsAFactOfItsIssue(t *testing.T) {
 		want: DispatchResultChanged{CheckIssue: "LEGION-7", RecordingIssue: "LEGION-7", Key: "LEGION-7", Seq: 12, ResultID: "result-2", Check: "c-close", Commit: commit},
 	}, {
 		name: "a supersession of one measurement", eventType: "result.superseded", actor: tester,
-		payload: map[string]any{"result_id": "result-2", "supersedes": "result-1", "check_block_id": "c-close", "commit_sha": commit},
-		want:    DispatchResultChanged{Key: "LEGION-7", Seq: 12, ResultID: "result-2", Check: "c-close", Commit: commit},
+		payload: map[string]any{"result_id": "result-2", "supersedes": "result-1", "check_block_id": "c-close"},
+		want:    DispatchResultChanged{Key: "LEGION-7", Seq: 12, ResultID: "result-2", Check: "c-close"},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			live := decodeEvent(t, tc.eventType, tc.actor, tc.payload)

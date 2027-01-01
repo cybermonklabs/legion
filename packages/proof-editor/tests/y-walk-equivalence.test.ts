@@ -14,6 +14,7 @@ import {
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { createProofDoc } from "../src/proof-doc";
 import { EditorUndoManager } from "../src/shared-undo";
 import { pressKey, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
@@ -62,9 +63,9 @@ interface Watch {
 
 async function withReader(run: (reader: Reader) => void): Promise<void> {
   const { parseMarkdown } = await createHeadlessProof();
-  const peerDoc = new Y.Doc();
+  const peerDoc = createProofDoc();
   prosemirrorToYXmlFragment(parseMarkdown(DOCUMENT), peerDoc.getXmlFragment("prosemirror"));
-  const doc = new Y.Doc();
+  const doc = createProofDoc();
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(peerDoc), RELAY);
   const relayTo =
     (to: Y.Doc) =>
@@ -562,7 +563,7 @@ test("a deep observer ahead of the binding's that dispatches as a host's transac
   });
 });
 
-test("another reader's change to a text that holds a mark, whose formatting Yjs then cleans up in a transaction that changes nothing: the next change's walk starts at the caret's block, and each walk is upstream's", async () => {
+test("another reader's change to a text that holds a mark, then an update that holds nothing new, whose transaction changes nothing: the next change's walk starts at the caret's block, and each walk is upstream's", async () => {
   await withReader((reader) => {
     const { doc, peer, view } = reader;
     const binding = ySyncPluginKey.getState(view.state)?.binding as ProsemirrorBinding;
@@ -591,13 +592,15 @@ test("another reader's change to a text that holds a mark, whose formatting Yjs 
       proofAuthored: { by: "human:peer", id: null },
     });
     selections.push(where(view));
+    if (peer.doc === null) throw new Error("the peer's fragment belongs to no document");
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer.doc), RELAY);
     textOf(peer, SECOND).insert(SECOND.length, " One");
     selections.push(where(view));
     expectRow("formatted", seen, selections);
     expect(
       lookups,
-      "the top-level blocks the binding's walk looked up as each change began"
-    ).toEqual([1, 1]);
+      "the top-level blocks the binding's walk looked up as each update began"
+    ).toEqual([1, 1, 1]);
   });
 });
 

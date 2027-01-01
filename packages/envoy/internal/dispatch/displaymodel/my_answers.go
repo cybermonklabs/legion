@@ -16,7 +16,7 @@ type MyAnswerReply struct {
 	model.NamedDocument
 }
 
-type MyAnswerContent struct {
+type MyAnswerItem struct {
 	Kind         string             `json:"kind"`
 	At           time.Time          `json:"at"`
 	AskID        string             `json:"ask_id"`
@@ -24,7 +24,7 @@ type MyAnswerContent struct {
 	Question     string             `json:"question"`
 	QuestionTree DisplayTree        `json:"question_tree,omitempty"`
 	AskKind      string             `json:"ask_kind"`
-	AskState     string             `json:"ask_state"`
+	AskState     string             `json:"ask_state" closedset:"ask_state"`
 	EditedAt     *string            `json:"edited_at"`
 	Owner        model.OpenAskOwner `json:"owner"`
 	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
@@ -33,26 +33,19 @@ type MyAnswerContent struct {
 	model.NamedDocument
 }
 
-type MyAnswerDetails struct {
+type MyAnswerRow struct {
+	MyAnswerItem
+	Project         string               `json:"project,omitempty"`
+	Root            string               `json:"root,omitempty"`
 	EventID         *int64               `json:"event_id,omitempty"`
 	ThroughToken    *model.MyAnswerToken `json:"through_token,omitempty"`
 	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
 }
 
-type MyAnswerItem struct {
-	MyAnswerContent
-	MyAnswerDetails
-}
-
-type MyAnswerRow struct {
-	MyAnswerContent
-	Project string `json:"project,omitempty"`
-	Root    string `json:"root,omitempty"`
-	MyAnswerDetails
-}
-
-func (row MyAnswerRow) V2Item() MyAnswerItem {
-	return MyAnswerItem{MyAnswerContent: row.MyAnswerContent, MyAnswerDetails: row.MyAnswerDetails}
+// MyAnswerV2 is what a person said to an ask, as /api/v2 lists it.
+type MyAnswerV2 struct {
+	MyAnswerRow
+	AnswerEventID *int64 `json:"answer_event_id,omitempty"`
 }
 
 type MyAnswersResponse struct {

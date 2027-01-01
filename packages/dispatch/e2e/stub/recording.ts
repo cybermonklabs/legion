@@ -1,5 +1,7 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
-import type { Page } from "@playwright/test";
+import type { Page, Request } from "@playwright/test";
 
 import { recordedOrigin } from "./origin";
 
@@ -77,31 +79,35 @@ const secretHeaders: Record<string, true> = {
   "set-cookie": true,
 };
 
-// The answers that carry a credential in plaintext: a minted personal token's. A recording run
-// never captures one (`capturable`), the normaliser refuses one, and the contract test refuses a
-// recorded answer whose declared schema holds a minted token and holds this list to those routes.
-const CREDENTIAL_ANSWERS = /^\/api\/v[12]\/me\/agent-tokens$/;
+const SECRET_WRITES: readonly { readonly method: string; readonly path: RegExp }[] = [
+  { method: "POST", path: /^\/api\/v[12]\/me\/agent-tokens$/ },
+  { method: "POST", path: /^\/api\/v[12]\/me\/push-subscriptions$/ },
+  { method: "POST", path: /^\/api\/v1\/credential-requests\/machine-lookup$/ },
+  { method: "POST", path: /^\/api\/v1\/credential-requests\/[^/]+\/(approve|deny)$/ },
+  { method: "POST", path: /^\/api\/v2\/machine-login-lookups$/ },
+  { method: "PUT", path: /^\/api\/v2\/credential-requests\/[^/]+\/state$/ },
+  { method: "PUT", path: /^\/api\/v2\/issues\/[^/]+\/runs\/[^/]+\/reports$/ },
+  { method: "POST", path: /^\/api\/v2\/session-moves$/ },
+  { method: "POST", path: /^\/api\/v2\/rum\/forward$/ },
+];
 
-/** The URLs a row records and replays: every `/api/v1`, `/api/github` and `/auth/whoami` request,
- *  the Board's `/api/v2/projects/{key}/issues` and the project's documents,
- *  `/api/v2/projects/{key}/artifacts`. Playwright routes by URL alone, so `recordable` and
- *  `capturable` decide by method within them. */
-export const REPLAYED_ROUTES =
-  /\/(api\/v1\/|api\/v2\/projects\/[^/?]+\/(?:issues|artifacts)(?:\?|$)|api\/github\/|auth\/whoami)/;
+export const REPLAYED_ROUTES = /\/(api\/v1\/|api\/v2\/|api\/github\/|auth\/whoami)/;
 
-/** Whether a row records and replays this request: every request to the routes above but a write
- *  under `/api/v2`. */
-export function recordable(method: string, url: string): boolean {
-  return method === "GET" || !new URL(url).pathname.startsWith("/api/v2/");
+function decodedPath(url: string): string | undefined {
+  try {
+    return new URL(url).pathname
+      .split("/")
+      .map((segment) => decodeURIComponent(segment).replaceAll("/", "%2F"))
+      .join("/");
+  } catch {
+    return undefined;
+  }
 }
 
-/** Whether a recording run captures this request: what `recordable` takes but a token's mint,
- *  which shares its URL with the read of the token list. */
 export function capturable(method: string, url: string): boolean {
-  return (
-    recordable(method, url) &&
-    !(method === "POST" && CREDENTIAL_ANSWERS.test(new URL(url).pathname))
-  );
+  const path = decodedPath(url);
+  if (path === undefined) return false;
+  return !SECRET_WRITES.some((secret) => secret.method === method && secret.path.test(path));
 }
 
 const TEXTUAL = /json|text|javascript|xml/;
@@ -112,46 +118,88 @@ function harContent(body: Buffer, mimeType: string) {
     : { encoding: "base64", mimeType, size: body.length, text: body.toString("base64") };
 }
 
+const QUIET_MS = 1_500;
+const LONGEST_SETTLE_MS = 15_000;
+const SETTLE_READ_MS = 50;
+
+const named = (request: Request) => `${request.method()} ${request.url()}`;
+
+export interface CapturedReads {
+  readonly har: Har;
+  capture(page: Pick<Page, "route">): Promise<void>;
+  settled(): Promise<void>;
+}
+
 /**
  * Records a row's answers while it runs against the real harness. A request `capturable` takes is
  * sent on, its answer kept in memory, and the page answered with it; every other request goes to
- * the server and is kept nowhere, so a token's mint and a `/api/v2` write reach no file, raw or
+ * the server and is kept nowhere, so a write that carries a secret reaches no file, raw or
  * written. Playwright's own HAR recording filters on the URL alone and writes each request it
- * takes to a raw file before `normalise` reads it.
+ * takes to a raw file before `normalise` reads it. `settled` waits for the requests a row leaves
+ * out as it ends, such as the reads of the page its last click opened: a replay makes them too.
  */
-export async function captureReads(page: Pick<Page, "route">): Promise<Har> {
+export function capturedReads({
+  longestMs = LONGEST_SETTLE_MS,
+  quietMs = QUIET_MS,
+} = {}): CapturedReads {
   const har: Har = { log: { entries: [], version: "1.2" } };
-  await page.route(REPLAYED_ROUTES, async (route) => {
-    const request = route.request();
-    if (!capturable(request.method(), request.url())) {
-      return route.continue().catch(() => undefined);
+  const unanswered = new Set<Request>();
+  const lost: string[] = [];
+  let changedAt = performance.now();
+  const settled = async () => {
+    const end = performance.now() + longestMs;
+    for (;;) {
+      const now = performance.now();
+      const ended = now >= end;
+      if (unanswered.size === 0 && (ended || now >= changedAt + quietMs)) break;
+      if (ended) {
+        const late = [...unanswered].map(named).join(", ");
+        throw new Error(`no answer ${longestMs} ms after the row's end: ${late}`);
+      }
+      await sleep(Math.min(SETTLE_READ_MS, end - now));
     }
-    try {
-      const response = await route.fetch();
-      const body = await response.body();
-      const posted = request.postDataBuffer();
-      const postType = (await request.headerValue("content-type")) ?? "";
-      har.log.entries.push({
-        request: {
-          headers: await request.headersArray(),
-          method: request.method(),
-          url: request.url(),
-          ...(posted === null ? {} : { postData: harContent(posted, postType) }),
-        },
-        response: {
-          content: harContent(body, response.headers()["content-type"] ?? ""),
-          headers: response.headersArray(),
-          status: response.status(),
-          statusText: response.statusText(),
-        },
-      });
-      await route.fulfill({ body, response });
-    } catch {
-      // The row ended, or the server dropped the request: the page sees it fail.
-      await route.abort().catch(() => undefined);
-    }
-  });
-  return har;
+    if (lost.length > 0) throw new Error(`the server never answered: ${lost.join(", ")}`);
+  };
+  const capture = async (page: Pick<Page, "route">) => {
+    await page.route(REPLAYED_ROUTES, async (route) => {
+      const request = route.request();
+      if (!capturable(request.method(), request.url())) {
+        return route.continue().catch(() => undefined);
+      }
+      unanswered.add(request);
+      changedAt = performance.now();
+      let kept = false;
+      try {
+        const response = await route.fetch();
+        const body = await response.body();
+        const posted = request.postDataBuffer();
+        const postType = (await request.headerValue("content-type")) ?? "";
+        har.log.entries.push({
+          request: {
+            headers: await request.headersArray(),
+            method: request.method(),
+            url: request.url(),
+            ...(posted === null ? {} : { postData: harContent(posted, postType) }),
+          },
+          response: {
+            content: harContent(body, response.headers()["content-type"] ?? ""),
+            headers: response.headersArray(),
+            status: response.status(),
+            statusText: response.statusText(),
+          },
+        });
+        kept = true;
+        await route.fulfill({ body, response });
+      } catch {
+        if (!kept) lost.push(named(request));
+        await route.abort().catch(() => undefined);
+      } finally {
+        unanswered.delete(request);
+        changedAt = performance.now();
+      }
+    });
+  };
+  return { har, capture, settled };
 }
 
 function withoutFields<T extends Record<string, unknown>>(
@@ -169,9 +217,7 @@ export function bodyUnread({ response }: HarEntry): boolean {
   return response.status > 0 && response.content.size === -1 && response.content.text === undefined;
 }
 export function normalise(har: Har, from: string): Har {
-  const entries = har.log.entries
-    .filter(({ request }) => recordable(request.method, request.url))
-    .map((entry, index) => ({ entry, index }));
+  const entries = har.log.entries.map((entry, index) => ({ entry, index }));
   entries.sort((a, b) => {
     const method = a.entry.request.method.localeCompare(b.entry.request.method);
     if (method !== 0) return method;
@@ -251,24 +297,25 @@ function refuseACredential(har: Har): void {
         }
       }
     }
-    const { pathname } = new URL(entry.request.url);
-    if (
-      entry.request.method === "POST" &&
-      CREDENTIAL_ANSWERS.test(pathname) &&
-      entry.response.status >= 200 &&
-      entry.response.status < 300
-    ) {
+    if (!capturable(entry.request.method, entry.request.url)) {
+      const { pathname } = new URL(entry.request.url);
       throw new Error(
-        `This recording holds the answer to POST ${pathname}, which carries a minted token in ` +
-          "plaintext. A recording is committed to a public repository, so the normaliser " +
-          "refuses it: keep the row that mints a token on the real stack."
+        `This recording holds ${entry.request.method} ${pathname}, whose request or answer ` +
+          "carries a secret in plaintext. A recording is committed to a public repository, so " +
+          "the normaliser refuses it: keep the row that sends it on the real stack."
       );
     }
   }
 }
 
-export function retargeted(text: string, origin: string): string {
-  return text.replaceAll(recordedOrigin, origin);
+export function retargeted(text: string, origin: string): Har {
+  const har = JSON.parse(text) as Har;
+  for (const { request } of har.log.entries) {
+    if (!request.url.startsWith(recordedOrigin)) continue;
+    const suffix = request.url.slice(recordedOrigin.length);
+    if (suffix === "" || /^[/?#]/.test(suffix)) request.url = `${origin}${suffix}`;
+  }
+  return har;
 }
 
 export const READS_ROUTE = "/api/v1/reference-reads";

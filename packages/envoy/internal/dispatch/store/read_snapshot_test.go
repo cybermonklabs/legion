@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
@@ -139,6 +139,13 @@ func (s *sentTrips) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQu
 
 func (s *sentTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
+func (s *sentTrips) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	s.record("copy " + data.TableName.Sanitize())
+	return ctx
+}
+
+func (s *sentTrips) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
+
 const (
 	snapshotBegin  = "begin isolation level repeatable read read only"
 	snapshotScope  = "select 'scope'::text"
@@ -156,8 +163,7 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 	})
 	pool := database.Pool
 	failedSQL := func(err error) bool {
-		var refused *pgconn.PgError
-		return errors.As(err, &refused) && refused.Code == "22012"
+		return ReadSQLState(err).Is(pgerrcode.DivisionByZero)
 	}
 	fault := errors.New("the callback's own panic")
 	panicOnScan := func() { panic(fault) }
@@ -370,7 +376,7 @@ func TestAReadSnapshotOfTheRequestPoolReadsByTheGrantsOfItsOwnSnapshot(t *testin
 		return context.WithValue(ctx, transactionViewerTestKey{}, resolved.Add(1)), prepared, err
 	})
 	step := func(context.Context, pgx.Tx) error { committed.Add(1); return nil }
-	ctx := poolguard.WithTransactionTracking(WithBeforeRequestWriteCommit(WithBeforeCommit(revoked, step), step))
+	ctx := poolguard.WithTransactionTracking(WithBeforeRequestWriteCommit(WithBeforeCommit(WithFenceStep(revoked, step), step), step))
 
 	var first, last []int
 	snapshot, err := request.ReadSnapshot(ctx, queueProbe(&first))

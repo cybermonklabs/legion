@@ -48,6 +48,14 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		if err := m.put(ctx, tx, reading); err != nil {
 			return intake.Result{}, err
 		}
+	case intake.TreeLeave:
+		if fact.Issue.Parent == "" && !fact.Issue.ParentKnown {
+			break
+		}
+		reading := record.DispatchReading{Key: fact.Issue.Key, Project: m.project, Seq: fact.Issue.Seq, Parent: record.Carry(fact.Issue.Parent)}
+		if err := m.store.PutDispatchIssue(ctx, tx, reading); err != nil {
+			return intake.Result{}, fmt.Errorf("mirror the Dispatch parent of %s at %d: %w", fact.Issue.Key, fact.Issue.Seq, err)
+		}
 	case intake.DispatchClaim:
 		if err := m.store.PutDispatchClaim(ctx, tx, fact.Key, fact.ClaimedBy, fact.Seq); err != nil {
 			return intake.Result{}, err
@@ -74,11 +82,15 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 }
 
 func (m *Mirror) put(ctx context.Context, tx pgx.Tx, reading record.DispatchReading) error {
+	return m.store.PutDispatchIssue(ctx, tx, nativeAdmissionReading(ctx, reading))
+}
+
+func nativeAdmissionReading(ctx context.Context, reading record.DispatchReading) record.DispatchReading {
 	if native, _ := ctx.Value(nativeReadingKey{}).(func(context.Context, string) bool); native != nil && native(ctx, reading.Key) {
 		reading.Blockers = record.Carried[[]string]{}
 		reading.ClearBlockers = true
 	}
-	return m.store.PutDispatchIssue(ctx, tx, reading)
+	return reading
 }
 
 func readingOf(observed intake.IssueStatus) record.DispatchReading {
@@ -103,11 +115,20 @@ func Observed(project string, summary dispatch.IssueSummary) intake.IssueStatus 
 }
 
 func Reconcile(ctx context.Context, tx pgx.Tx, store record.Store, project string, summaries []dispatch.IssueSummary) error {
-	mirror := NewMirror(store, project)
-	for _, summary := range summaries {
-		if err := mirror.put(ctx, tx, readingOf(Observed(project, summary))); err != nil {
-			return fmt.Errorf("mirror the boot listing of %s: %w", summary.Key, err)
-		}
+	if err := store.PutDispatchIssues(ctx, tx, listingReadings(ctx, project, summaries)); err != nil {
+		return fmt.Errorf("mirror the Dispatch listing: %w", err)
 	}
 	return nil
+}
+
+func StageRecovery(ctx context.Context, tx pgx.Tx, store record.Store, generation int64, project string, summaries []dispatch.IssueSummary) error {
+	return store.StageDispatchRecovery(ctx, tx, generation, listingReadings(ctx, project, summaries))
+}
+
+func listingReadings(ctx context.Context, project string, summaries []dispatch.IssueSummary) []record.DispatchReading {
+	readings := make([]record.DispatchReading, 0, len(summaries))
+	for _, summary := range summaries {
+		readings = append(readings, nativeAdmissionReading(ctx, readingOf(Observed(project, summary))))
+	}
+	return readings
 }

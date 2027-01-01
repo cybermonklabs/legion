@@ -50,7 +50,7 @@ func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope
 	if err := r.db.QueryRow(ctx, `
 		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL(`$4`)+` as arg), mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
-				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
+				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind, a.turn
 			from `+source+ofScope+`
 		), subjects as (
 			-- The priority walk climbs from the issues of the asks listed below, once for them all.
@@ -67,7 +67,8 @@ func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope
 				greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint as age_seconds,
 				i.priority,
 				`+refs.IssuePriorityResolved+` as resolved_priority,
-				`+refs.IssuePrioritySource+` as priority_from,
+				case when `+access.ProjectClause(access.KeyProjectSQL(refs.IssuePrioritySource), `(select arg from ask_visibility)`)+`
+					then `+refs.IssuePrioritySource+` end as priority_from,
 				-- The issue's assignee need not be whom the ask waits on, which waiting_on_person is.
 				case
 					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))

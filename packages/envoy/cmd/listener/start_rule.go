@@ -297,7 +297,7 @@ func natsConnectionError(err error) bool {
 		io.EOF, io.ErrUnexpectedEOF, syscall.ECONNREFUSED, syscall.ECONNRESET, context.DeadlineExceeded,
 		nats.ErrNoServers, nats.ErrTimeout, nats.ErrNoResponders, nats.ErrNoStreamResponse,
 		nats.ErrConnectionClosed, nats.ErrDisconnected, nats.ErrConnectionReconnecting, nats.ErrStaleConnection,
-		bus.ErrReconnecting, bus.ErrRequestLostWithConnection, bus.ErrNotFromLeader, errAuthenticationTimeout,
+		bus.ErrReconnecting, bus.ErrRequestLostWithConnection, bus.ErrNotFromLeader, bus.ErrOtherAnswer, errAuthenticationTimeout,
 	} {
 		if errors.Is(err, transient) {
 			return true
@@ -568,7 +568,7 @@ func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, o
 		left := start.waitLeft()
 		if left <= 0 {
 			start.stepFailed(logger, listenerStateEndedLine, err, os.LookupEnv)
-			exitListener(1)
+			start.exit(1)
 		}
 		wait := min(backoff.take(classCredentialWait), left)
 		logger.Warn(listenerStateCredentialRefusedLine, bucket, slog.String("error", err.Error()), slog.String("retry_in", wait.String()))
@@ -589,7 +589,7 @@ func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, o
 		ends: func(err error) {
 			logger.Error("listener state bucket open failed", bucket, slog.String("error", err.Error()))
 			opened.close()
-			exitListener(1)
+			start.exit(1)
 		},
 		hooks: []startHook{notMade, withoutLease, credentialWait},
 	}
@@ -634,7 +634,7 @@ func startConnectionStep(logger *logging.Logger, start *natsStart, failedLine, e
 		ends: func(err error) {
 			start.refused(err)
 			start.stepFailed(logger, endedLine, err, os.LookupEnv)
-			exitListener(1)
+			start.exit(1)
 		},
 		hooks: []startHook{release},
 	}

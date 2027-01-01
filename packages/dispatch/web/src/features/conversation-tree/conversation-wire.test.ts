@@ -1,12 +1,34 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type {
+  NodeChangedBody,
+  NodeOperationsWritten,
+  RequirementHasChecksBody,
+  NodeOperation as WireOperation,
+} from "@legion/contracts/dispatch-api-v2";
 
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
+import { conversationTreeKey } from "./conversation-tree-key";
 import {
-  conversationTreeKey,
+  type CreateOperation,
+  hasChecksOf,
+  type NodeOperation,
+  type NodeOperationsAnswer,
+  nodeChangedOf,
   nodeOperationsRequest,
   readConversationPage,
+  sendNodeOperations,
 } from "./conversation-wire";
 import { samplePage } from "./tree-fixtures";
+
+type Same<Ours, Theirs> = [Ours] extends [Theirs]
+  ? [Theirs] extends [Ours]
+    ? true
+    : false
+  : false;
+
+const ANSWER_IS_THE_CONTRACTS: Same<NodeOperationsAnswer, NodeOperationsWritten> = true;
+const OPS_ARE_THE_CONTRACTS: Same<(NodeOperation | CreateOperation)["op"], WireOperation["op"]> =
+  true;
 
 let restore: (() => void) | undefined;
 
@@ -47,4 +69,75 @@ test("node operations are one POST to the issue's node-operations route, with th
     method: "POST",
     path: "/api/v2/issues/CORE%201%2Fx/node-operations",
   });
+});
+
+test("node operations go out under the press's idempotency key, as a plain keyed write with no invocation headers, and answer the contract's written nodes", async () => {
+  expect([ANSWER_IS_THE_CONTRACTS, OPS_ARE_THE_CONTRACTS]).toEqual([true, true]);
+  const written: NodeOperationsWritten = {
+    nodes: [{ address: "dispatch://requirement/r1", revision: "8", state: "settled" }],
+  };
+  const sent: { body: unknown; headers: Headers; method?: string; path: string }[] = [];
+  const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
+    input: string | URL | Request,
+    init?: RequestInit
+  ) => {
+    sent.push({
+      body: JSON.parse(String(init?.body)),
+      headers: new Headers(init?.headers),
+      method: init?.method,
+      path: new URL(String(input), "http://dispatch.test").pathname,
+    });
+    return Response.json(written);
+  }) as typeof fetch);
+  restore = () => fetched.mockRestore();
+  const ops: NodeOperation[] = [
+    { node: "dispatch://requirement/r1", op: "settle", revision: "7" },
+    { node: "dispatch://requirement/r1", op: "set", serves: [] },
+  ];
+  await expect(sendNodeOperations("CORE-1", ops, { key: "press-1" })).resolves.toEqual(written);
+  expect(
+    sent.map(({ body, headers, method, path }) => ({
+      body,
+      digest: headers.get("Dispatch-Invocation-Digest"),
+      invocation: headers.get("Dispatch-Invocation-Id"),
+      key: headers.get("Idempotency-Key"),
+      method,
+      path,
+    }))
+  ).toEqual([
+    {
+      body: { ops },
+      digest: null,
+      invocation: null,
+      key: "press-1",
+      method: "POST",
+      path: "/api/v2/issues/CORE-1/node-operations",
+    },
+  ]);
+});
+
+test("a NODE_CHANGED or REQUIREMENT_HAS_CHECKS refusal is read by the contract's body, and a member of the wrong shape is left out", () => {
+  const changed: NodeChangedBody = {
+    code: "NODE_CHANGED",
+    current_revision: "52",
+    error: "The node changed.",
+    node: "dispatch://requirement/r1",
+  };
+  const checked: RequirementHasChecksBody = {
+    checks: ["dispatch://check/c1"],
+    code: "REQUIREMENT_HAS_CHECKS",
+    error: "The requirement has checks.",
+  };
+  expect(nodeChangedOf(new ApiError(409, changed))).toEqual({
+    current_revision: "52",
+    node: "dispatch://requirement/r1",
+  });
+  expect(
+    nodeChangedOf(new ApiError(409, { ...changed, current_revision: 52, node: null } as never))
+  ).toEqual({});
+  expect(nodeChangedOf(new ApiError(409, checked))).toBeUndefined();
+  expect(nodeChangedOf(new Error("Failed to fetch"))).toBeUndefined();
+  expect(hasChecksOf(new ApiError(409, checked))).toEqual({ checks: ["dispatch://check/c1"] });
+  expect(hasChecksOf(new ApiError(409, { ...checked, checks: [3] } as never))).toEqual({});
+  expect(hasChecksOf(new ApiError(409, changed))).toBeUndefined();
 });

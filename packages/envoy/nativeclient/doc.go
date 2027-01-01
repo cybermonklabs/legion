@@ -40,10 +40,11 @@
 //     no word either, and End and Close wait for it. While
 //     Config.Presence does not return, no heartbeat goes out, and the session soon looks gone.
 //   - It forgets the number that answers gave it when it starts a new Session, which counts from 0.
-//   - It answers a gap that it has shown before with Handled.
-//   - It keeps the last word of each role itself. A Claim for a role that the session holds already brings
-//     no new one.
-//   - It gives End a deadline where its program has to be gone sooner than the session's own bound.
+//   - It answers a gap that it has shown before with Handled, and so a message that cannot be read.
+//   - It keeps the last word of each role itself. The last Claim of a role is answered with a word of its own, also
+//     where the session holds the role already, so a second WordHeld is no new hold: RoleStatus.HeldSince tells that.
+//   - It gives End the time at which its program has to be gone as a deadline. Without one the session
+//     takes its own bound.
 //   - Once it hears WordLost or WordNotAllowed it shows no more of the role's mail, and answers NotNow for
 //     what it has not shown.
 //   - It names the native path for an agent only in a build whose library carries both parts of session
@@ -54,9 +55,10 @@
 // The package's Bazel target names each package that may import it. A program enters that list only with a
 // build that carries the commit it is made from (buildversion.commit), since operators find a program by
 // the build in its connection's name. The step that releases it reads the stamp of what it built, as
-// release.yaml does for the listener with go version -m.
+// release.yaml does for the listener with go version -m, and the image's Dockerfile for the delivery probe.
 //
-// A program also enters that list only once the role service refuses, with a 403 at the send, every source
-// but "agent" or none from a session, a daemon and an operator. The library hands the source of a message on
-// as it came, and does not check who may state it.
+// A program that can take role mail, because it names a role in its Config or calls Claim, enters only once
+// main refuses every source but "agent" or none from a session, a daemon and an operator. The library hands
+// the source of a role's message on as it came, and does not check who may state it. roleMailPrograms in
+// internal/textcheck names each program that takes role mail, and a test there refuses any other that does.
 package nativeclient

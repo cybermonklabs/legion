@@ -19,12 +19,23 @@ func (r *UnansweredRelay) ShiftTimes(at func(time.Time) time.Time) {
 	r.shift = at
 }
 
+// AnswerAhead adds ahead to the time of each answer about a stream, and leaves the times of what is stored: the server's
+// clock has gone ahead since.
+func (r *UnansweredRelay) AnswerAhead(ahead time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.answersAhead = ahead
+}
+
 func (r *UnansweredRelay) shifted(line string, payload []byte) (string, []byte) {
 	r.mu.Lock()
-	at := r.shift
+	at, ahead := r.shift, r.answersAhead
 	r.mu.Unlock()
-	if at == nil {
+	if at == nil && ahead == 0 {
 		return line, payload
+	}
+	if at == nil {
+		at = func(written time.Time) time.Time { return written }
 	}
 	fields := strings.Fields(line)
 	header, sizes := 0, 1
@@ -36,7 +47,7 @@ func (r *UnansweredRelay) shifted(line string, payload []byte) (string, []byte) 
 		fields[3] = shiftDelivery(fields[3], at)
 	}
 	if data := payload[header : len(payload)-2]; answersOfStream(data) {
-		data = shiftAnswer(data, at)
+		data = shiftAnswer(data, at, ahead)
 		payload = slices.Concat(payload[:header], data, []byte("\r\n"))
 		fields[len(fields)-1] = strconv.Itoa(header + len(data))
 	}
@@ -71,13 +82,17 @@ func answersOfStream(data []byte) bool {
 
 var answeredTime = regexp.MustCompile(`"(time|first_ts|last_ts|ts)":"([^"]+)"`)
 
-func shiftAnswer(data []byte, at func(time.Time) time.Time) []byte {
+func shiftAnswer(data []byte, at func(time.Time) time.Time, ahead time.Duration) []byte {
 	return answeredTime.ReplaceAllFunc(data, func(found []byte) []byte {
 		field := answeredTime.FindSubmatch(found)
 		written, err := time.Parse(time.RFC3339Nano, string(field[2]))
 		if err != nil || written.IsZero() {
 			return found
 		}
-		return fmt.Appendf(nil, `"%s":"%s"`, field[1], at(written).UTC().Format(time.RFC3339Nano))
+		written = at(written)
+		if string(field[1]) == "ts" {
+			written = written.Add(ahead)
+		}
+		return fmt.Appendf(nil, `"%s":"%s"`, field[1], written.UTC().Format(time.RFC3339Nano))
 	})
 }

@@ -25,7 +25,11 @@ func CreateUnder(parent, title string) RuleWrite {
 	if parent != "" {
 		body["parent"] = parent
 	}
-	return RuleWrite{http.MethodPost, "/api/v1/issues", body}
+	return RuleWrite{http.MethodPost, "/api/v2/issues", body}
+}
+
+func PatchOf(key string, body map[string]any) RuleWrite {
+	return RuleWrite{http.MethodPatch, "/api/v2/issues/" + key, body}
 }
 
 func AwaitNoSettlementOwed(t *testing.T, database *store.Store) {

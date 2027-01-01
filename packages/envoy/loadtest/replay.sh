@@ -1,5 +1,52 @@
-# shellcheck shell=bash
+#!/usr/bin/env bash
 # shellcheck disable=SC2154
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case ${1:-} in
+    -h | --help)
+      cat <<'EOF'
+replay.sh: the LINUX replay's commands. stack.sh sources this file and runs each command as
+`stack.sh <command>`; `stack.sh --help` says more of each.
+
+  replay.sh -h | --help
+      Print this help.
+  stack.sh replay-seed-patch-check BUNDLE_DIR
+      Build Dispatch at the replay seed's commit with replay-seed-len16.patch and run the patch's
+      tests (TestLen16Seed) with every *.md under BUNDLE_DIR as the corpus.
+  stack.sh replay-seed --bundle DIR [--keys-file FILE] [--stock] [--resume] [--out DIR] [-- ARGS]
+      The seed of the bundle, made by Dispatch at 35efd326 on database dispatch_replay_build,
+      dumped into 24 MiB parts beside its seed.meta.json.
+        --bundle DIR      the bundle, loadgen replay-fetch's directory; required
+        --keys-file FILE  seed only the issues FILE lists; the others become placeholders
+        --stock           build Dispatch without replay-seed-len16.patch
+        --resume          keep dispatch_replay_build and go on from a killed seed
+        --out DIR         where the parts and seed.meta.json go (default $LOADTEST_ROOT/replay-seed)
+        -- ARGS           the arguments after -- go to loadgen replay-seed as given
+  stack.sh replay-manifest --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N] > MANIFEST
+      Print a replay manifest (schema 1).
+        --bundle-pack FILE  loadgen replay-pack's JSON; required
+        --bundle DIR        the bundle, for its bundle.meta.json; required
+        --seed-dir DIR      replay-seed's --out, for its seed.meta.json; without it "seed" is null
+        --part-version N    the version of every part (default 1)
+  stack.sh replay-get [--manifest FILE] [--from-dir DIR]
+      The manifest's parts under $LOADTEST_ROOT/replay/parts, each checked against its sha256, the
+      bundle unpacked and verified, and the seed dump restored once into the template
+      dispatch_replay_seed. LOADTEST_REPLAY_ISSUE names the issue the parts are file artifacts of.
+        --manifest FILE  the manifest (default replay-2026-10-26.json)
+        --from-dir DIR   copy each part from DIR instead of downloading it
+  stack.sh replay-prepare
+      This build's replay template dispatch_replay_<key>, made from dispatch_replay_seed.
+  stack.sh reset --replay [LOG]
+      Reset the stack from this build's replay template and start Dispatch, its log to LOG.
+EOF
+      exit 0
+      ;;
+    *)
+      echo "replay.sh: stack.sh runs these commands: stack.sh <command>; replay.sh --help lists them" >&2
+      exit 2
+      ;;
+  esac
+fi
 
 REPLAY_COMMIT=35efd326b66aea9ee2476396dabab7f7685fdbf3
 REPLAY_MIGRATION=114
@@ -133,8 +180,9 @@ cmd_replay_seed() {
   mkdir -p -- "$out"
   out=$(cd -- "$out" && pwd -P)
   need_stack
+  need_postgres
   local p
-  for p in postgres nats listener; do
+  for p in nats listener; do
     running "$p" || die "$p is not running; stack.sh start first"
   done
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh stop dispatch first"
@@ -375,7 +423,7 @@ cmd_replay_get() {
   local has_seed
   has_seed=$(jq '.seed != null' "$manifest")
   if [ "$has_seed" = true ]; then
-    running postgres || die "Postgres is not running; stack.sh start first (replay-get restores the seed into it)"
+    need_postgres
     local build_versions
     build_versions=$(stack_build_migration_versions) || exit 1
     seed_reuse_check "$build_versions" "$(jq -er .seed.migration "$manifest")" "manifest $manifest" manifest
@@ -423,7 +471,7 @@ prune_prepared() {
 cmd_replay_prepare() {
   [ $# -eq 0 ] || die "usage: stack.sh replay-prepare"
   need_stack
-  running postgres || die "Postgres is not running; stack.sh start first"
+  need_postgres
   build_key
   local restored=$REPLAY_DIR/seed-restored.json
   { [ -f "$restored" ] && db_exists "$REPLAY_SEED_DB"; } ||
@@ -548,7 +596,7 @@ block_index_owed() {
 cmd_reset_replay() {
   local log=${1:-$LOGS/dispatch.log}
   need_stack
-  running postgres || die "Postgres is not running; stack.sh start first"
+  need_postgres
   build_key
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json restored=$REPLAY_DIR/seed-restored.json
   { [ -f "$rec" ] && db_exists "$db"; } ||

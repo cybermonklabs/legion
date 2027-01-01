@@ -30,6 +30,8 @@ type Said struct {
 	Token   *model.MyAnswerToken
 	Reply   *SaidReply
 
+	tokenWithoutScopes string
+
 	AskID, Ref, Question, AskKind, State string
 	EditedAt                             *time.Time
 	// Person is whom the ask waits on, or "".
@@ -37,7 +39,8 @@ type Said struct {
 	Scope    model.TextScope
 	Issue    *SaidIssue
 	Document *model.OpenAskDocument
-	// Root is the topmost issue above the ask's, or "".
+	// Root is the topmost issue over the ask's that the viewer reaches through issues that they read,
+	// which is the ask's own where they reach none. It is "" for an ask of no issue.
 	Root string
 }
 
@@ -52,17 +55,13 @@ type SaidReply struct {
 // SaidIssue is the issue of an ask. Project is "" where the issue's row is gone.
 type SaidIssue struct{ Key, Title, Project string }
 
-var saidItem = rows.OwnRoute + ` as ref,
+func saidItem(topIssue func(issue string) string) string {
+	return rows.OwnRoute + ` as ref,
 			       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
 			       a.issue_key, a.issue_title, a.document_project, a.document_slug, a.document_name, a.person as waiting_on_person,
-			       a.project_key, ` + refs.TopIssueOf("coalesce(a.issue_key, a.document_issue)") + `,
+			       a.project_key, ` + topIssue("coalesce(a.issue_key, a.document_issue)") + `,
 			       ` + readerScope(`$4`) + `,
 			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
-
-const historyViewer = `(select arg from history_viewer)`
-
-func historyVisibility(credential string) string {
-	return `history_viewer as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
 }
 
 func historyAct(row string) string {
@@ -70,23 +69,32 @@ func historyAct(row string) string {
 		else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end`
 }
 
-// SaidBy reads a page of what the person said to visible asks and how many rows match. askID
-// restricts the history to one ask when supplied.
-func (r *Reads) SaidBy(ctx context.Context, who model.Actor, credential []byte, askID string, filters ownhistory.Filters, page Page) ([]Said, int, error) {
-	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who), string(credential)}
+// SaidBy reads a page of what who said to visible asks, newest first, and how many match.
+// It restricts the history to askID if supplied.
+func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, askID string, filters ownhistory.Filters, page Page) ([]Said, int, error) {
+	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
+	seen := ""
+	topIssue, under := refs.IssueWalks(viewer, "$5")
+	if !access.SeesEveryRow(viewer) {
+		args = append(args, access.VisibilityArgument(viewer))
+		seen = " and " + access.ProjectClause("mine.project_key", "$5")
+		if askID != "" {
+			seen = " and exists (select from " + rows.Sight("$5") + " seen where seen.id = mine.ask_id and seen.sees)"
+		}
+	}
 	mine := `
 			from person_answers mine
-			join ` + rows.SeenInOwnHistory(historyViewer, rows.ID) + ` a on a.id = mine.ask_id`
+	`
 	if filters.NamesAct() {
 		mine += `
 			left join events e on e.id = mine.event_id
 			left join comments c on c.id = mine.reply_id`
 	}
 	mine += `
-			where mine.login = $1` + filters.Where(&args, ownhistory.Columns{
+			where mine.login = $1` + seen + filters.Where(&args, ownhistory.Columns{
 		Project: "mine.project_key", Issue: "coalesce(mine.issue_key, mine.document_issue_key)",
 		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at", Act: "(" + historyAct("mine") + ")",
-	}, refs.IssuesUnder)
+	}, under)
 	if askID != "" {
 		args = append(args, askID)
 		mine += fmt.Sprintf(" and mine.ask_id = $%d::uuid", len(args))
@@ -100,7 +108,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, credential []byte, 
 			from matched mine`
 	}
 	found, err := r.db.Query(ctx, `
-		with `+historyVisibility("$5")+`, `+matched+`counted as (
+		with `+matched+`counted as (
 			select count(*) as total`+mine+`
 		), page as materialized (
 			select mine.at, mine.event_id, mine.reply_id`+mine+`
@@ -114,7 +122,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, credential []byte, 
 			       e.payload->'answer' as answer, m.reply_id, c.body, m.event_id, c.edited_at as reply_edited_at,
 			       c.deleted_at, c.deleted_by,
 			       `+historyAct("m")+` as act,
-			       `+saidItem+`
+			       `+saidItem(topIssue)+`
 			from page m
 			left join events e on e.id = m.event_id
 			left join comments c on c.id = m.reply_id
@@ -131,7 +139,6 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, credential []byte, 
 	defer found.Close()
 	var listed []Said
 	var total int
-	unscoped := map[int]string{}
 	for found.Next() {
 		if values := found.RawValues(); values[1] == nil {
 			dest := make([]any, len(values))
@@ -180,7 +187,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, credential []byte, 
 			if recorded != nil && recorded.TokenID != "" {
 				said.Token = &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes}
 				if len(said.Token.Scopes) == 0 {
-					unscoped[len(listed)] = recorded.TokenID
+					said.tokenWithoutScopes = recorded.TokenID
 				}
 			}
 		} else {
@@ -195,7 +202,10 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, credential []byte, 
 	if err := found.Err(); err != nil {
 		return nil, 0, fmt.Errorf("list what a person answered: %w", err)
 	}
-	return listed, total, r.scopeTokens(ctx, listed, unscoped)
+	if err := r.scopeTokens(ctx, who, listed); err != nil {
+		return nil, 0, err
+	}
+	return listed, total, nil
 }
 
 func readHistoryAct(act []byte) (*model.ActorAct, error) {
@@ -209,24 +219,28 @@ func readHistoryAct(act []byte) (*model.ActorAct, error) {
 	return recorded, nil
 }
 
-func (r *Reads) scopeTokens(ctx context.Context, listed []Said, unscoped map[int]string) error {
+func (r *Reads) scopeTokens(ctx context.Context, who model.Actor, listed []Said) error {
 	var ids []string
-	for index, id := range unscoped {
-		listed[index].Token.Scopes = []string{}
-		if parsed, err := uuid.Parse(id); err == nil {
-			unscoped[index] = parsed.String()
+	for index := range listed {
+		said := &listed[index]
+		if said.tokenWithoutScopes == "" {
+			continue
+		}
+		said.Token.Scopes = []string{}
+		if parsed, err := uuid.Parse(said.tokenWithoutScopes); err == nil {
+			said.tokenWithoutScopes = parsed.String()
 			ids = append(ids, parsed.String())
 		}
 	}
 	if len(ids) == 0 {
 		return nil
 	}
-	held, err := access.TokenScopes(ctx, r.db, ids)
+	held, err := access.TokenScopes(ctx, r.db, model.CanonicalLogin(who.ID), ids)
 	if err != nil {
 		return err
 	}
-	for index, id := range unscoped {
-		if scopes := held[id]; scopes != nil {
+	for index := range listed {
+		if scopes := held[listed[index].tokenWithoutScopes]; scopes != nil {
 			listed[index].Token.Scopes = scopes
 		}
 	}

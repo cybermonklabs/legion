@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -478,45 +479,68 @@ func failingMarks(reconciler *Reconciler) {
 
 func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	stamped := head(990)
-	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
-	h.post("check_run", webhookFor("check_run", atHead(gitHubRepository, stamped.sha, unfinished(checkRun(990, "build", "in_progress", "", otherApp, "2026-11-05T03:01:00Z"))), stamped.number), "gap-failed-1")
-	h.seedHead(gitHubRepository, stamped.number, stamped.sha, "open", longAgo)
-	p, advance := h.successorAt(h.ciClock.Now())
-	p.Pass(h.ctx)
-	if read := h.ciReadSHA(gitHubRepository, stamped.number); read != stamped.sha {
-		t.Fatalf("beside a listener that marks records P left the head whose marked record carries it at %q, want it stamped at %q", read, stamped.sha)
+	partly := func(once bool) func(*Reconciler) {
+		return func(p *Reconciler) {
+			open, reads := p.Open, new([]cirecord.MarksCursor)
+			p.Open = func() (Writer, error) {
+				writer, err := open()
+				return marksPartlyUnread{writer, reads, once}, err
+			}
+		}
 	}
+	for _, read := range []struct {
+		name      string
+		setup     func(*Reconciler)
+		thenReads bool
+	}{
+		{"no record read", failingMarks, false},
+		{"one record not read", partly(false), false},
+		{"one record not read by the first pass", partly(true), true},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			stamped := head(990)
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+			h.post("check_run", webhookFor("check_run", atHead(gitHubRepository, stamped.sha, unfinished(checkRun(990, "build", "in_progress", "", otherApp, "2026-11-05T03:01:00Z"))), stamped.number), "gap-failed-1")
+			h.seedHead(gitHubRepository, stamped.number, stamped.sha, "open", longAgo)
+			p, advance := h.successorAt(h.ciClock.Now())
+			p.Pass(h.ctx)
+			if read := h.ciReadSHA(gitHubRepository, stamped.number); read != stamped.sha {
+				t.Fatalf("beside a listener that marks records P left the head whose marked record carries it at %q, want it stamped at %q", read, stamped.sha)
+			}
 
-	h.listHead()
-	h.putOlderListenerRecord(cirecord.State{
-		Checks: map[string]cirecord.Check{
-			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
-		},
-		Suites:      map[string]cirecord.Suite{},
-		LastEventAt: h.ciClock.Now().UnixMilli(),
-	})
-	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
-	failingMarks(p)
+			h.listHead()
+			h.putOlderListenerRecord(cirecord.State{
+				Checks: map[string]cirecord.Check{
+					"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
+				},
+				Suites:      map[string]cirecord.Suite{},
+				LastEventAt: h.ciClock.Now().UnixMilli(),
+			})
+			h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
+			read.setup(p)
 
-	advance(time.Hour + 2*Interval)
-	for pass := 1; pass <= 2; pass++ {
-		p.Pass(h.ctx)
-		if asked := h.github.sincePath(0, checkRunsPath); len(asked) != pass {
-			t.Fatalf("P's pass %d after the gap read the held head's check runs %d times in all, want %d: "+
-				"the pass that listed every open pull request read every open head at each pass of its 5-minute Interval", pass, len(asked), pass)
-		}
-		if read := h.ciReadSHA(gitHubRepository, stamped.number); read != stamped.sha {
-			t.Fatalf("P's pass %d after the gap left the stamped head at %q, want it stamped at %q", pass, read, stamped.sha)
-		}
-		if asked := h.github.sincePath(0, runsOf(stamped)); len(asked) != 0 {
-			t.Fatalf("P's pass %d after the gap read the stamped head's check runs %d times, want none: a process that served no period of the last hour read a stamped head", pass, len(asked))
-		}
-		if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != false {
-			t.Fatalf("P's pass %d after the gap says %v, want listener_marks false and marks_read false", pass, line)
-		}
-		advance(Interval)
+			advance(time.Hour + 2*Interval)
+			for pass := 1; pass <= 2; pass++ {
+				p.Pass(h.ctx)
+				if asked := h.github.sincePath(0, checkRunsPath); len(asked) != pass {
+					t.Fatalf("P's pass %d after the gap read the held head's check runs %d times in all, want %d: "+
+						"the pass that listed every open pull request read every open head at each pass of its 5-minute Interval", pass, len(asked), pass)
+				}
+				if read := h.ciReadSHA(gitHubRepository, stamped.number); read != stamped.sha {
+					t.Fatalf("P's pass %d after the gap left the stamped head at %q, want it stamped at %q", pass, read, stamped.sha)
+				}
+				if asked := h.github.sincePath(0, runsOf(stamped)); len(asked) != 0 {
+					t.Fatalf("P's pass %d after the gap read the stamped head's check runs %d times, want none: a process that served no period of the last hour read a stamped head", pass, len(asked))
+				}
+				marksRead := read.thenReads && pass == 2
+				if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != marksRead {
+					t.Fatalf("P's pass %d after the gap says %v, want listener_marks false and marks_read %t", pass, line, marksRead)
+				}
+				advance(Interval)
+			}
+		})
 	}
 }
 
@@ -598,6 +622,55 @@ func (h *harness) stampedByAnotherProcessThenRolledBack(delivery string) (advanc
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
 	h.noSettlement(settlements, "beside the rolled-back listener, while the run's end is not in the record")
 	return advance, settlements
+}
+
+type marksPartlyUnread struct {
+	Writer
+	reads *[]cirecord.MarksCursor
+	once  bool
+}
+
+func (w marksPartlyUnread) ReadMarks(ctx context.Context, now, since time.Time, cursor cirecord.MarksCursor) (cirecord.Marks, error) {
+	marks, err := w.Writer.ReadMarks(ctx, now, since, cursor)
+	if err != nil {
+		return marks, err
+	}
+	first := len(*w.reads) == 0
+	*w.reads = append(*w.reads, cursor, marks.Cursor)
+	if w.once && !first {
+		return marks, nil
+	}
+	return marks, fmt.Errorf("one record's mark: %w", envoybustest.ErrUnreadableSubject)
+}
+
+// TestAPassGoesOnWithTheMarksItReadsBesideARecordTheLeaderCannotRead: one record whose block the stream's
+// leader cannot open costs the pass that record's mark alone, and a WARN.
+func TestAPassGoesOnWithTheMarksItReadsBesideARecordTheLeaderCannotRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	advance := h.clockAt(h.ciClock.Now())
+	marked := head(991)
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	h.post("check_run", webhookFor("check_run", atHead(gitHubRepository, marked.sha, unfinished(checkRun(991, "build", "in_progress", "", otherApp, "2026-11-05T03:01:00Z"))), marked.number), "partly-unread-marks-1")
+	var cursors []cirecord.MarksCursor
+	open := h.reconciler.Open
+	h.reconciler.Open = func() (Writer, error) {
+		writer, err := open()
+		return marksPartlyUnread{writer, &cursors, false}, err
+	}
+	for pass := 1; pass <= 2; pass++ {
+		h.pass()
+		if line := h.passLine(); line["listener_marks"] != true || line["marks_read"] != false {
+			t.Fatalf("pass %d says %v, want it beside the listener whose mark it read, with marks_read false", pass, line)
+		}
+		if warned := len(h.lines("ci reconcile did not read the webhook marks of the CI bucket")); warned != pass {
+			t.Fatalf("after pass %d %d lines named the record it did not read, want one for each pass", pass, warned)
+		}
+		advance(Interval)
+	}
+	if len(cursors) != 4 || cursors[1].Revision == 0 || cursors[2] != cursors[1] {
+		t.Fatalf("the passes read the marks past and up to %+v, want the second read to go on where the first ended", cursors)
+	}
 }
 
 func TestAfterALeaseMoveUnderAnHourThePassReadsAgainAHeadStampedBesideMarksTheOlderListenerOverwrote(t *testing.T) {

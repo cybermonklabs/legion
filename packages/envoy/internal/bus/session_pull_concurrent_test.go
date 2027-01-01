@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -25,6 +27,49 @@ func (c *detachContextEntry) Deadline() (time.Time, bool) {
 func (c *detachContextEntry) Done() <-chan struct{} {
 	c.once.Do(func() { c.entered <- "Done" })
 	return c.Context.Done()
+}
+
+func TestADetachThatLeavesItsDrainBehindAsksForNoConfirmation(t *testing.T) {
+	t.Parallel()
+	_, consumers := sessionConsumersOnStream(t)
+	const session = "ses_drain_left_behind"
+	if _, err := consumers.Ensure(testwait.Context(t), session, []string{contracts.LegacyAgentSubject(session)}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	pull := pullSession(t, consumers, session)
+	drainEntered, beginDrain := make(chan struct{}), make(chan struct{})
+	letDrainGo := sync.OnceFunc(func() { close(beginDrain) })
+	t.Cleanup(letDrainGo)
+	pull.drain = func() error {
+		close(drainEntered)
+		<-beginDrain
+		return pull.sub.Drain()
+	}
+	flushed := make(chan SessionPullFlushEnd, 2)
+	pull.flushEnded = func(end SessionPullFlushEnd) { flushed <- end }
+
+	leaving, leave := context.WithCancel(testwait.Context(t))
+	defer leave()
+	left := make(chan error, 1)
+	go func() { left <- pull.Detach(leaving) }()
+	testwait.Receive(t, "the first Detach to reach the held drain", drainEntered)
+	leave()
+	if err := testwait.Receive(t, "the first Detach to return its caller's cancel while its drain is held", left); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the first Detach answered %v, want its caller's cancel", err)
+	}
+	select {
+	case end := <-flushed:
+		t.Errorf("the first Detach flushed the connection (%v) before its drain was sent: an answer to that flush would confirm an end that the server never got", end)
+	default:
+	}
+
+	letDrainGo()
+	if err := pull.Detach(testwait.Context(t)); err != nil {
+		t.Errorf("a later Detach answered %v, want the end of the drain that the first one left behind", err)
+	}
+	if end := testwait.Receive(t, "control: the later Detach to flush the connection", flushed); end != SessionPullFlushAnswered {
+		t.Errorf("control: the later Detach's flush ended with %v, want the server's answer", end)
+	}
 }
 
 func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) {

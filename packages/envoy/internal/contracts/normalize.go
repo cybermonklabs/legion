@@ -32,7 +32,13 @@ func IsLegionDaemonSession(id string) bool {
 
 // GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
 // body decoded, and the ids its envelopes take. BodyProjection is the JSON text of GitHub's body the
-// listener keeps (githubbody.Project). Empty means that no envelope carries a github_body.
+// listener keeps whole (githubbody.Project), which the body copy of a pull request, review or push
+// carries; empty means that no envelope carries a github_body. SlimBody is the cut of it the
+// delivery's own envelopes carry (githubbody.ProjectSlim); empty, they carry BodyProjection too.
+// BodyOmitted, set where BodyProjection is empty, is why the listener keeps no body its readers
+// could take for whole (a body that lacks a field they need, githubbody.ErrIncomplete): the
+// delivery's own envelopes carry the github_body_omitted marker with that reason and BodyBytes, the
+// size of GitHub's body.
 type GithubEnvelopeInput struct {
 	Event          string
 	Delivery       string
@@ -40,6 +46,9 @@ type GithubEnvelopeInput struct {
 	EventID        string
 	TraceID        string
 	BodyProjection string
+	SlimBody       string
+	BodyOmitted    string
+	BodyBytes      int
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -130,31 +139,21 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 	return item, true
 }
 
-// The two workflow files whose runs Dispatch records the results of, as GitHub's path names each
-// (workflow_run.path): CIResultsPath is the reusable workflow whose jobs run the checks and upload
-// their reports, run on a schedule at main or called, and CIResultsPushPath is its caller on a push
-// of a branch, whose one job calls main's copy of it. GithubEnvelopes relays a run of either
-// whatever pull requests it names, and Dispatch's reader of such a run (package delivery's
-// CIResults) holds a run to these two paths.
-const (
-	CIResultsPath     = ".github/workflows/ci-results.yaml"
-	CIResultsPushPath = ".github/workflows/ci-results-push.yaml"
-)
-
 // GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
-// publishes them, and none for a delivery it publishes nowhere. A delivery whose envelopes carry
-// GitHub's body ends with one more: the copy of its own envelope on its repository's body subject
-// (GithubBodyKind).
+// publishes them, and none for a delivery it publishes nowhere. A pull request, review or push
+// whose envelopes carry GitHub's body ends with one more: the copy of its own envelope on its
+// repository's body subject (GithubBodyKind), which carries the whole body (BodyProjection) where
+// the others carry its cut (SlimBody). The other kinds that carry a body (an issue, an issue or
+// review comment, a sub-issue change) carry the whole projection, or its marker (BodyOmitted), on
+// each of their own envelopes, which ctx-memory reads: they have no copy, which would repeat them.
 //
-// Check settlements carry runs of pull requests. CI-results runs and runs on the repository's
-// own default branch also need the workflow envelope, even when GitHub associates an open
-// pull request with the run.
+// Check settlements carry runs of pull requests. Runs on the repository's own default branch
+// also need the workflow envelope, even when GitHub associates an open pull request with the run.
 func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	var defaultBranchEvent string
 	if input.Event == "workflow_run" {
 		defaultBranchEvent = githubDefaultBranchWorkflowEvent(input.Body)
 		if len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 &&
-			!IsCIResultsPath(nestedString(input.Body, "workflow_run", "path")) &&
 			(defaultBranchEvent == "" || defaultBranchEvent == "pull_request" || defaultBranchEvent == "pull_request_target") {
 			return nil
 		}
@@ -170,7 +169,9 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		return nil
 	}
 	if input.BodyProjection != "" {
-		item.GithubEvent, item.GithubBody = input.Event, input.BodyProjection
+		item.GithubEvent, item.GithubBody = input.Event, cmp.Or(input.SlimBody, input.BodyProjection)
+	} else if input.BodyOmitted != "" {
+		item = GithubBodyMarker(item, input, input.BodyBytes, input.BodyOmitted)
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item, defaultBranchEvent); ok {
 		return []Envelope{copied, item}
@@ -198,12 +199,28 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 }
 
 func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInput) []Envelope {
-	if item.GithubBody == "" {
+	if item.GithubBody == "" || !githubBodyCopied(input.Event) {
 		return items
 	}
 	owner, repo := githubRepo(input.Body)
 	item.Topic = GithubSubject(owner, repo, GithubBodyKind)
+	item.GithubBody = input.BodyProjection
 	return append(items, item)
+}
+
+// githubBodyCopied reports whether a delivery of event that carries its body ends with the body
+// copy: a pull request, a review and a push, whose own envelopes carry a cut of it, so that the
+// copy is where the whole body is read. A retry of a delivery with a copy reads the envelope the
+// stream holds for it (package webhook), which a retry of a delivery without one never does. The
+// events are those githubbody cuts (its slimProjections; githubbody imports this package, so this
+// one cannot read them): where the two part, the webhook's tests of the cut kinds
+// (TestTheRouteProjectsRecordedGitHubBodies) or of the kinds without a copy (ctxServe) fail.
+func githubBodyCopied(event string) bool {
+	switch event {
+	case "pull_request", "pull_request_review", "push":
+		return true
+	}
+	return false
 }
 
 func githubDefaultBranchWorkflowEvent(body map[string]any) string {
@@ -231,15 +248,6 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope, e
 	}
 	item.Topic = topic
 	return item, true
-}
-
-// IsCIResultsPath reports whether path, a workflow run's path as GitHub names it, is CIResultsPath or
-// CIResultsPushPath, compared exactly as GitHub names a path. GithubEnvelopes relays a run of such a
-// path whatever pull requests it names, and Dispatch's intake (package delivery's Intake) hands a
-// completed one to the reader of CI-results runs, so the runs the listener relays and the runs the
-// intake reads are told by one test.
-func IsCIResultsPath(path string) bool {
-	return path == CIResultsPath || path == CIResultsPushPath
 }
 
 // CIHead names one pull request head of the CI state aggregator: the identity a record's key is
@@ -461,7 +469,7 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 	if run {
 		obs.CheckRunID = githubPositiveUint64(object["id"])
 		if obs.CheckRunID == 0 {
-			log.Printf("github ci check run skipped: invalid id=%v", object["id"])
+			log.Printf("github ci check run skipped: its id is no positive integer repo=%s/%s", owner, repo)
 			return CIObservation{}, false
 		}
 		obs.CheckName = stringValue(object["name"])
@@ -899,15 +907,21 @@ func githubWorkflowFilename(body map[string]any) string {
 	return path
 }
 
+const notANumber = "not-a-number"
+
 func nestedNumberString(body map[string]any, keys ...string) string {
 	v := nested(body, keys...)
 	if v == nil {
 		return ""
 	}
-	if f, ok := v.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) {
+	if f, ok := v.(float64); ok {
 		return strconv.FormatFloat(f, 'f', -1, 64)
 	}
-	return fmt.Sprintf("%v", v)
+	text := fmt.Sprintf("%v", v)
+	if digits := strings.TrimPrefix(text, "-"); digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return notANumber
+	}
+	return text
 }
 
 func githubParentKind(event string, body map[string]any) string {
@@ -1055,10 +1069,7 @@ func githubNumber(event string, body map[string]any) string {
 	case "issues":
 		return GithubPRNumber(nested(body, "issue", "number"))
 	case "sub_issues":
-		if strings.HasPrefix(stringValue(body["action"]), "parent_issue_") {
-			return GithubPRNumber(nested(body, "sub_issue", "number"))
-		}
-		return GithubPRNumber(nested(body, "parent_issue", "number"))
+		return GithubPRNumber(nested(body, GithubSubIssueSide(body), "number"))
 	case "issue_comment":
 		return GithubPRNumber(nested(body, "issue", "number"))
 	case "check_run", "check_suite":

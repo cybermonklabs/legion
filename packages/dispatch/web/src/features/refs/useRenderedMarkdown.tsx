@@ -1,6 +1,7 @@
 import { drawCellLineWidths, type ProseMirrorNode } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import {
+  type ComponentType,
   type ReactNode,
   type RefObject,
   useContext,
@@ -13,6 +14,7 @@ import { createPortal } from "react-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
+import { focusLost } from "../../components/focus-place";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
@@ -20,12 +22,22 @@ import {
   askShellSlots,
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
+import { drawAgentTimestamps } from "./agent-timestamps";
 import { drawCodeHighlights } from "./code-highlighting";
 import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
-import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import {
+  collectPictureAnchors,
+  DispatchPicture,
+  FramedPicture,
+  PICTURE_CAPTION,
+  PICTURE_SOURCE,
+  type PictureAnchor,
+  pictureFrameClassName,
+} from "./DispatchPicture";
+import { focusCopy } from "./focus-copies";
 import { drawGitHubSnippets } from "./github-snippets";
-import { releaseHeldImages, useHeldMarkdown } from "./held-markdown";
+import { HELD_IMAGE_SOURCE, releaseHeldImages, useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
   type AnswerSlot,
@@ -57,7 +69,9 @@ import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./ref
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
+import { drawDateMentions } from "./time-link";
 import { sameDisplayTree } from "./tree-fragment";
+import { type HoldsTreeRow, useHoldsTreeRow } from "./tree-row-words";
 
 const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
@@ -114,12 +128,21 @@ export type PaintMarkdown = (
   beforeAttach?: BeforeMarkdownAttach
 ) => void;
 
+interface PortalledParts {
+  readonly asks: readonly AskBlockHost[];
+  readonly Card: ComponentType<{ host: AskBlockHost }> | undefined;
+  readonly pictures: readonly PictureAnchor[];
+  readonly pictureVariant: "block" | "framed" | "inline";
+  readonly preserving: boolean;
+  readonly references: readonly ReferenceAnchor[];
+}
+
 export interface RenderedMarkdown {
   drawnReferences: ReferenceLinking | undefined;
   isFallback: boolean;
   isPending: boolean;
   isSource: boolean;
-  portals: ReactNode;
+  portals: PortalledParts;
 }
 
 export type DecorateMarkdown = (element: HTMLElement) => void;
@@ -179,13 +202,30 @@ function paintSlice(
 function paintAcrossTasks(
   slices: Generator<SliceYield>,
   afterPageBatch: () => void,
-  onComplete: () => void
+  onComplete: () => void,
+  beforeSlice: () => void,
+  onFail: () => void
 ): () => void {
   let timer: number | undefined;
+  const fail = (): void => {
+    try {
+      slices.return(undefined);
+    } finally {
+      onFail();
+    }
+  };
   const nextSlice = (): void => {
-    if (paintSlice(slices, afterPageBatch)) {
-      onComplete();
-      return;
+    try {
+      beforeSlice();
+      if (paintSlice(slices, afterPageBatch)) {
+        onComplete();
+        return;
+      }
+    } catch (error) {
+      try {
+        fail();
+      } catch {}
+      throw error;
     }
     timer = window.setTimeout(nextSlice, 0);
   };
@@ -197,9 +237,10 @@ function paintAcrossTasks(
 }
 
 export type RenderedMarkdownOptions = {
-  pictures?: "block" | "inline";
+  pictures?: "block" | "framed" | "inline";
   decorate?: DecorateMarkdown;
   keepsPlace?: boolean;
+  localizeAgentTimestamps?: boolean;
   transformReferences?: TransformReferenceAnchors;
   onRendered?: (current: boolean) => void;
   onPaintFailed?: () => void;
@@ -265,22 +306,184 @@ function prepareDraftMarkdown(body: ParentNode): void {
   }
 }
 
+function framePictures(body: HTMLElement): void {
+  for (const anchor of body.querySelectorAll<HTMLElement>("[data-dispatch-picture]")) {
+    anchor.className = pictureFrameClassName;
+  }
+  for (const picture of body.querySelectorAll("img")) {
+    const src = picture.getAttribute("src") ?? picture.getAttribute(HELD_IMAGE_SOURCE);
+    if (src === null) continue;
+    const frame = picture.ownerDocument.createElement("span");
+    frame.className = pictureFrameClassName;
+    frame.setAttribute(PICTURE_SOURCE, src);
+    frame.setAttribute(PICTURE_CAPTION, picture.getAttribute("alt") ?? "");
+    picture.replaceWith(frame);
+  }
+}
+
+const referenceWords = new WeakMap<Element, string>();
+
+function wordsBeside(link: Element, picture: Element | null): string | null {
+  if (picture === null) return link.textContent;
+  let words = "";
+  const texts = link.ownerDocument.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+  for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+    if (!picture.contains(text)) words += text.nodeValue ?? "";
+  }
+  return words;
+}
+
+function focusKeys(node: Element): readonly string[] {
+  const picture = node.getAttribute("data-dispatch-picture");
+  const reference = node.getAttribute("data-dispatch-ref");
+  const kind = [node.tagName, node.getAttribute("data-dispatch-bare"), picture, reference];
+  const held = picture === null ? node.querySelector("[data-dispatch-picture], img") : null;
+  const shows =
+    held === null
+      ? []
+      : held.hasAttribute("data-dispatch-picture")
+        ? [held.getAttribute("data-dispatch-picture"), held.getAttribute("data-picture-caption")]
+        : [
+            held.getAttribute(HELD_IMAGE_SOURCE) ?? held.getAttribute("src"),
+            held.getAttribute("alt"),
+          ];
+  const plain = picture === null && reference === null;
+  const named = plain
+    ? [...kind, node.getAttribute("href"), node.getAttribute("type"), wordsBeside(node, held)]
+    : [
+        ...kind,
+        picture === null
+          ? (referenceWords.get(node) ?? node.textContent)
+          : node.getAttribute("data-picture-caption"),
+      ];
+  return [
+    JSON.stringify([...named, node.getAttribute("title"), ...shows]),
+    JSON.stringify([...named, ...shows]),
+    JSON.stringify(plain ? named : kind),
+  ];
+}
+
+function focusMatches(
+  element: HTMLElement,
+  tagName: string,
+  rank: number,
+  key: string
+): HTMLElement[] {
+  return Array.from(element.getElementsByTagName(tagName)).filter(
+    (node): node is HTMLElement => node instanceof HTMLElement && focusKeys(node)[rank] === key
+  );
+}
+
+interface FocusedNode {
+  readonly keys: readonly string[];
+  readonly node: HTMLElement;
+  readonly matches: readonly (readonly HTMLElement[])[];
+}
+
+function focusTwin(
+  element: HTMLElement,
+  { keys, node, matches }: FocusedNode
+): HTMLElement | undefined {
+  for (const [rank, key] of keys.entries()) {
+    const found = focusMatches(element, node.tagName, rank, key);
+    const was = matches[rank] ?? [];
+    if (found.length !== was.length || (rank > 0 && was.length !== 1)) continue;
+    const twin = found[was.indexOf(node)];
+    if (twin !== undefined) return twin;
+  }
+  return undefined;
+}
+
+interface FocusHold {
+  readonly focused: () => FocusedNode | undefined;
+  readonly release: () => void;
+  readonly restore: () => boolean;
+  readonly sample: () => void;
+}
+
+interface HeldFocus {
+  readonly hold: FocusHold;
+  readonly anchors?: PortalAnchors;
+  readonly asks?: readonly AskBlockHost[];
+}
+
+function focusedNode(element: HTMLElement, node: HTMLElement): FocusedNode {
+  const keys = focusKeys(node);
+  return {
+    keys,
+    matches: keys.map((key, rank) => focusMatches(element, node.tagName, rank, key)),
+    node,
+  };
+}
+
+function holdFocus(
+  element: HTMLElement,
+  carried: FocusedNode | undefined,
+  acrossTasks: boolean
+): FocusHold {
+  const page = element.ownerDocument;
+  let held = carried;
+  let released = false;
+  const drop = (): void => {
+    held = undefined;
+  };
+  const left = ({ target }: FocusEvent): void => {
+    if (target instanceof Node && (target === element || !element.contains(target))) drop();
+  };
+  const sample = (): void => {
+    if (released) return;
+    const now = page.activeElement;
+    if (now instanceof HTMLElement && now !== element && element.contains(now)) {
+      if (now !== held?.node) held = focusedNode(element, now);
+    } else if (held?.node.isConnected === true || !focusLost()) {
+      drop();
+    }
+  };
+  sample();
+  if (acrossTasks) {
+    page.addEventListener("pointerdown", drop, true);
+    page.addEventListener("focusin", left, true);
+  }
+  return {
+    focused: () => held,
+    release: () => {
+      released = true;
+      drop();
+      page.removeEventListener("pointerdown", drop, true);
+      page.removeEventListener("focusin", left, true);
+    },
+    restore: () => {
+      if (held === undefined) return false;
+      if (page.activeElement === held.node || !focusLost()) return false;
+      const match = element.contains(held.node) ? held.node : focusTwin(element, held);
+      if (match === undefined) return true;
+      focusCopy(match, held.node);
+      return false;
+    },
+    sample,
+  };
+}
+
 function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
+  framed: boolean,
   transformReferences: TransformReferenceAnchors | undefined,
   references: ReferenceLinking | undefined,
   host: ReferenceHost,
+  holdsTreeRow: HoldsTreeRow | undefined,
   extent?: TextExtent
 ): PortalAnchors {
   let found: readonly ReferenceAnchor[] = NO_ANCHORS;
   if (references !== undefined) {
     linkifyDispatchRefs(element, references, extent);
-    found = collectReferenceAnchors(element);
+    found = collectReferenceAnchors(element, holdsTreeRow);
   }
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
   const drawn = transformReferences?.(element, live) ?? live;
+  for (const { anchor, text } of drawn) referenceWords.set(anchor, text);
   decorate?.(element);
+  if (framed) framePictures(element);
   const placeholders = collectPictureAnchors(element);
   return {
     pictures: placeholders.length === 0 ? NO_PICTURES : placeholders,
@@ -298,12 +501,12 @@ function paintOutlets({
   asks,
 }: PreparedPaint): Map<HTMLElement, PaintOutlet> {
   const outlets = new Map<HTMLElement, PaintOutlet>();
-  for (const { anchor, host, route, text, marked, reads, address } of references) {
+  for (const { anchor, host, route, text, marked, reads, address, holdsPicture } of references) {
     outlets.set(anchor, {
-      opaque: anchor === host,
+      opaque: !holdsPicture && anchor === host,
       reference: {
         address: buildDispatchReference(route),
-        words: JSON.stringify([text, marked, reads, address]),
+        words: JSON.stringify([text, marked, reads, address, holdsPicture]),
       },
     });
     if (anchor !== host) outlets.set(host, { opaque: true });
@@ -475,6 +678,7 @@ export function useRenderedMarkdown(
     pictures = "block",
     decorate,
     keepsPlace = true,
+    localizeAgentTimestamps = false,
     onRendered,
     onPaintFailed,
     paintInSlices,
@@ -488,6 +692,7 @@ export function useRenderedMarkdown(
     transformReferences,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
+  const framed = pictures === "framed";
   const previousTree = useRef(incomingTree);
   const tree = useMemo(
     () =>
@@ -510,6 +715,7 @@ export function useRenderedMarkdown(
   tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
+  const holdsTreeRow = useHoldsTreeRow();
   const held = useContext(ReferenceReadsHeld);
   const heldForPaint = useRef(held);
   const startDecorations = useRef<(() => void) | undefined>(undefined);
@@ -540,14 +746,17 @@ export function useRenderedMarkdown(
 
   const renders = useRef(0);
   const readyRender = useRef(0);
-  const replacingPaint = useRef<(() => void) | undefined>(undefined);
+  const replacingPaint = useRef<(() => FocusedNode | undefined) | undefined>(undefined);
   const answerSlot = useRef<AnswerSlot>({});
   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
   const cellLines = useRef<CellLineWatch | undefined>(undefined);
+  const focusHold = useRef<HeldFocus | undefined>(undefined);
 
   useLayoutEffect(
     () => () => {
+      focusHold.current?.hold.release();
+      focusHold.current = undefined;
       replacingPaint.current?.();
       const active = preservingPaint.current;
       preservingPaint.current = undefined;
@@ -603,21 +812,57 @@ export function useRenderedMarkdown(
       setIsSource(shows);
     }
 
-    function showSource(): void {
+    function holdTheFocus(carried: FocusedNode | undefined, acrossTasks: boolean): FocusHold {
+      focusHold.current?.hold.release();
+      const hold = holdFocus(element, carried, acrossTasks);
+      focusHold.current = { hold };
+      return hold;
+    }
+
+    function settleFocus(
+      hold: FocusHold,
+      anchors: PortalAnchors,
+      asks: readonly AskBlockHost[]
+    ): void {
+      if (focusHold.current?.hold !== hold) return;
+      const portals = anchors.references.length + anchors.pictures.length + asks.length > 0;
+      if (hold.restore() && portals) {
+        focusHold.current = { anchors, asks, hold };
+        return;
+      }
+      hold.release();
+      focusHold.current = undefined;
+    }
+
+    function showSource(carried?: FocusedNode): void {
+      const hold = holdTheFocus(carried, false);
       element.replaceChildren(document.createTextNode(markdown));
       markSource(true);
       setAskHosts(NO_ASK_HOSTS);
-      setAnchors(
-        portalAnchors(element, decorate, transformReferences, references, host, { wholeText })
+      const anchors = portalAnchors(
+        element,
+        decorate,
+        framed,
+        transformReferences,
+        references,
+        host,
+        holdsTreeRow,
+        { wholeText }
       );
+      setAnchors(anchors);
+      settleFocus(hold, anchors, NO_ASK_HOSTS);
     }
 
-    function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
+    function applyPaint(
+      { engine, openMermaidFence, parsed }: MarkdownRendering,
+      carried?: FocusedNode
+    ): void {
       drawing.current?.();
       drawing.current = undefined;
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
       const first = painted.current !== markdown || !sameDisplayTree(paintedTree.current, tree);
+      let focus: FocusHold | undefined;
       let releaseTheirPlace: (() => void) | undefined;
       const releasePlace = (): void => {
         const release = releaseTheirPlace;
@@ -650,25 +895,38 @@ export function useRenderedMarkdown(
         blockPaint.current = undefined;
         setIsFallback(true);
         settlePending();
-        showSource();
+        showSource(carried);
         notifyRendered();
         return;
       }
       setIsFallback(false);
-      const beforeAttach = references === undefined ? prepareDraftMarkdown : undefined;
+      const beforeAttach = (body: ParentNode): void => {
+        if (localizeAgentTimestamps) drawAgentTimestamps(body);
+        drawDateMentions(body);
+        if (references === undefined) prepareDraftMarkdown(body);
+      };
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const paintHeld = heldForPaint.current;
       const paintEngine = paintHeld ? { ...engine, serializer: engine.heldSerializer } : engine;
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
         markSource(false);
         settlePending();
-        setAskHosts(
+        const asks =
           prepared?.asks ??
-            (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
-        );
-        setAnchors(
-          prepared ?? portalAnchors(element, decorate, transformReferences, references, host)
-        );
+          (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument));
+        const anchors =
+          prepared ??
+          portalAnchors(
+            element,
+            decorate,
+            framed,
+            transformReferences,
+            references,
+            host,
+            holdsTreeRow
+          );
+        setAskHosts(asks);
+        setAnchors(anchors);
         let stopDecorations: (() => void) | undefined;
         startDecorations.current = () => {
           if (stopDecorations !== undefined) return;
@@ -696,6 +954,7 @@ export function useRenderedMarkdown(
           startDecorations.current = undefined;
           stopDecorations?.();
         };
+        if (focus !== undefined) settleFocus(focus, anchors, asks);
         notifyRendered();
       };
       const layoutBatch = (): void => {
@@ -707,6 +966,8 @@ export function useRenderedMarkdown(
           first && paintInSlices !== undefined && paintsAcrossTasks(parsed)
             ? paintInSlices
             : undefined;
+        const hold = holdTheFocus(carried, replaceInSlices !== undefined);
+        focus = hold;
         if ((replacesPending || replaceInSlices !== undefined) && keepsTheirPlace.current) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
@@ -720,6 +981,20 @@ export function useRenderedMarkdown(
         setIsPending(true);
         const restoresSource = showsSource.current;
         let running = true;
+        const letGo = (): void => {
+          hold.release();
+          if (focusHold.current?.hold === hold) focusHold.current = undefined;
+        };
+        const fail = (): void => {
+          replacingPaint.current = undefined;
+          try {
+            hold.restore();
+            if (running) markSource(restoresSource);
+            if (!settlePending()) onPaintFailedRef.current?.();
+          } finally {
+            letGo();
+          }
+        };
         const stop = paintAcrossTasks(
           replaceInSlices(element, parsed, paintEngine, taskComments, beforeAttach),
           () => {
@@ -732,13 +1007,22 @@ export function useRenderedMarkdown(
             painted.current = markdown;
             paintedTree.current = tree;
             finish();
-          }
+          },
+          hold.sample,
+          fail
         );
         if (running) {
           replacingPaint.current = () => {
-            stop();
-            releasePlace();
-            markSource(restoresSource);
+            try {
+              hold.sample();
+              stop();
+              const unmatched = hold.restore() ? hold.focused() : undefined;
+              releasePlace();
+              markSource(restoresSource);
+              return unmatched;
+            } finally {
+              letGo();
+            }
           };
         }
         return;
@@ -765,7 +1049,15 @@ export function useRenderedMarkdown(
         beforeAttach?.(draft);
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
-          ...portalAnchors(draft, decorate, transformReferences, references, host),
+          ...portalAnchors(
+            draft,
+            decorate,
+            framed,
+            transformReferences,
+            references,
+            host,
+            holdsTreeRow
+          ),
         };
         const outlets = paintOutlets(prepared);
         yield;
@@ -837,9 +1129,9 @@ export function useRenderedMarkdown(
           return;
         }
         readyRender.current = render;
-        replacingPaint.current?.();
+        const carried = replacingPaint.current?.();
         replacingPaint.current = undefined;
-        if (runner === undefined) applyPaint(answer);
+        if (runner === undefined) applyPaint(answer, carried);
         else runner.accept(() => applyPaint(answer));
       },
       { keepAPostedParse: true, slot: answerSlot.current }
@@ -849,7 +1141,10 @@ export function useRenderedMarkdown(
     Card,
     buildInSlices,
     decorate,
+    framed,
+    holdsTreeRow,
     host,
+    localizeAgentTimestamps,
     markdown,
     paint,
     paintInSlices,
@@ -873,26 +1168,56 @@ export function useRenderedMarkdown(
 
   useLayoutEffect(() => {
     const element = root.current;
-    if (element === null || referenceAnchors.length === 0) {
-      return;
-    }
+    if (element === null) return;
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
 
-  const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
+  useLayoutEffect(() => {
+    const owed = focusHold.current;
+    if (
+      owed?.anchors?.references !== referenceAnchors ||
+      owed.anchors.pictures !== pictureAnchors ||
+      owed.asks !== askHosts
+    ) {
+      return;
+    }
+    focusHold.current = undefined;
+    owed.hold.restore();
+    owed.hold.release();
+  }, [askHosts, pictureAnchors, referenceAnchors]);
 
   return {
     drawnReferences,
     isFallback,
     isPending,
     isSource,
-    portals: [
-      ...portals.references.map(
-        ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
+    portals: {
+      ...useHeldMarkdown(referenceAnchors, pictureAnchors),
+      asks: askHosts,
+      Card,
+      pictureVariant: pictures,
+      preserving,
+    },
+  };
+}
+
+export function MarkdownPortals({
+  asks,
+  Card,
+  pictures,
+  pictureVariant,
+  preserving,
+  references,
+}: PortalledParts): ReactNode {
+  return (
+    <>
+      {references.map(
+        ({ address, anchor, host, holdsPicture, key, marked, reads, route, text, wordsKept }) =>
           createPortal(
             <RefLink
               address={address}
               anchor={anchor}
+              holdsPicture={holdsPicture}
               marked={marked}
               reads={reads}
               route={route}
@@ -902,19 +1227,34 @@ export function useRenderedMarkdown(
             host,
             preserving ? `ref-${portalKey(host)}` : key
           )
-      ),
-      ...portals.pictures.map(({ anchor, caption, key, route }) =>
+      )}
+      {pictures.map((picture) =>
         createPortal(
-          <DispatchPicture caption={caption} route={route} variant={pictures} />,
-          anchor,
-          preserving ? `picture-${portalKey(anchor)}` : key
+          picture.route === undefined ? (
+            <FramedPicture
+              caption={picture.caption}
+              linked={picture.linked}
+              linkRoute={picture.linkRoute}
+              src={picture.src}
+            />
+          ) : (
+            <DispatchPicture
+              caption={picture.caption}
+              linked={picture.linked}
+              linkRoute={picture.linkRoute}
+              route={picture.route}
+              variant={pictureVariant}
+            />
+          ),
+          picture.anchor,
+          preserving ? `picture-${portalKey(picture.anchor)}` : picture.key
         )
-      ),
-      ...(Card === undefined
-        ? []
-        : askHosts.map((host) => (
-            <Card host={host} key={`ask-${preserving ? portalKey(host.header) : host.key}`} />
-          ))),
-    ],
-  };
+      )}
+      {Card === undefined
+        ? null
+        : asks.map((host) => (
+            <Card host={host} key={preserving ? portalKey(host.header) : host.key} />
+          ))}
+    </>
+  );
 }

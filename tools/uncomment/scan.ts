@@ -25,6 +25,7 @@ function license(text: string): boolean {
 function directive(raw: string, text: string): boolean {
   return (
     raw.startsWith("/*!") ||
+    raw.startsWith("//carry:part ") ||
     text.includes("kept for one release: ") ||
     text.trimEnd() === "If this test fails because it is brittle, delete it." ||
     (raw.startsWith("///") &&

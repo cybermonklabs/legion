@@ -28,6 +28,7 @@ type commandBroker struct {
 	bodies    []string
 	values    map[string]string
 	leftOut   map[string]map[string][]string
+	ends      map[string]time.Time
 	targets   map[string][]string
 	confirms  bool
 	confirmed []string
@@ -111,6 +112,7 @@ func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 		b.mu.Lock()
 		value, named := b.values[name]
 		leftOut := b.leftOut
+		ends := b.ends
 		locations := b.targets[name]
 		if b.confirms {
 			locations = b.confirmed
@@ -122,6 +124,9 @@ func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 		answer := map[string]any{"values": map[string]string{name: value}, "expires_at": nil}
 		if leftOut != nil {
 			answer["github_left_out"] = leftOut
+		}
+		if ends != nil {
+			answer["value_expires_at"] = ends
 		}
 		if len(locations) > 0 {
 			answer["locations"] = locations
@@ -143,6 +148,12 @@ func (b *commandBroker) answers(values map[string]string, leftOut map[string]map
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.values, b.leftOut = values, leftOut
+}
+
+func (b *commandBroker) endsValues(ends map[string]time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ends = ends
 }
 
 func (b *commandBroker) confirmsTarget(locations []string) {
@@ -310,5 +321,31 @@ func TestLeftOutPermissionsAreNamedOnStderr(t *testing.T) {
 	stdout, stderr, exit = runAgentSecrets(t, binary, b.srv.URL, keyDir, nil, "APP", "--", "sh", "-c", `printf %s "$APP"`)
 	if exit != 0 || stdout != "APP-v1" || strings.Contains(stderr, "left out") {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want exit 0, the value, and no left-out line", exit, stdout, stderr)
+	}
+}
+
+func TestAMintedValuesEndIsNamedOnStderr(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	b := newCommandBroker(t, knowsEveryField)
+	keyDir := newKeyDir(t)
+	const token = "tskey-api-" + "neverPrinted0123"
+	b.answers(map[string]string{"TAILNET_READ": token}, nil)
+	b.endsValues(map[string]time.Time{"TAILNET_READ": time.Date(2100, 1, 1, 2, 30, 0, 0, time.FixedZone("", 2*60*60))})
+	run := func() string {
+		t.Helper()
+		stdout, stderr, exit := runAgentSecrets(t, binary, b.srv.URL, keyDir, nil, "TAILNET_READ", "--", "sh", "-c", `printf %s "$TAILNET_READ"`)
+		if exit != 0 || stdout != token || strings.Contains(stderr, token) {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 0 and the token in the child's variable alone", exit, stdout, stderr)
+		}
+		return stderr
+	}
+	if stderr := run(); !strings.Contains(stderr, "TAILNET_READ expires at 2100-01-01T00:30:00Z\n") {
+		t.Errorf("stderr = %q, want the value's own end named in UTC", stderr)
+	}
+
+	b.endsValues(nil)
+	if stderr := run(); strings.Contains(stderr, "expires at") {
+		t.Errorf("stderr = %q, want no end for a value whose end the broker does not name", stderr)
 	}
 }

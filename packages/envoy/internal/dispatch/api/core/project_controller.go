@@ -11,59 +11,52 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 type ProjectControllerInput struct {
-	Session       json.RawMessage `json:"session" required:"true"`
-	StatusSession json.RawMessage `json:"status_session"`
-	Revision      json.RawMessage `json:"revision"`
-	Actor         *model.Actor    `json:"actor"`
+	legionwire.ProjectControllerWrite
+	Actor *model.Actor `json:"actor"`
 }
 
 func (writer IssueWriter) ProvesProjectDaemon(project string) bool {
 	return writer.Actor.Proven && CredentialProvesSession(writer.Actor) &&
-		writer.Actor.ID == LegionDaemonSessionPrefix+project && writer.CallerProject == project &&
+		writer.Actor.ID == LegionDaemonSessionPrefix+project && writer.CallerProject.Is(project) &&
 		writer.Credential.Holds(model.ScopeLegionStatus) && writer.Credential.Session == writer.Actor.ID &&
 		!writer.Credential.Holds(model.ScopePerson)
 }
 
 const (
-	controllerStatusSessionSelect = `select 1 from project_controllers where project_key = $1 and status_session = $2`
-	controllerP0SessionSelect     = `select 1 from project_controllers where project_key = $1 and session = $2`
+	ControllerStatusSessionSelect = `select 1 from project_controllers where project_key = $1 and status_session = $2`
+	ControllerP0SessionSelect     = `select 1 from project_controllers where project_key = $1 and session = $2`
 )
 
-func projectStatusControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project string) (bool, error) {
-	return projectControllerMatches(ctx, q, writer, project, controllerStatusSessionSelect)
-}
-
-func lockProjectStatusControllerMatch(ctx context.Context, q Queryer, writer IssueWriter, project string) (bool, error) {
-	return projectControllerMatches(ctx, q, writer, project, controllerStatusSessionSelect+` for share`)
+func ProjectStatusControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project string) (bool, error) {
+	return ProjectControllerMatches(ctx, q, writer, project, ControllerStatusSessionSelect)
 }
 
 func projectP0ControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project string) (bool, error) {
-	return projectControllerMatches(ctx, q, writer, project, controllerP0SessionSelect)
+	defer AuthTimeOf(ctx).Span()()
+	return ProjectControllerMatches(ctx, q, writer, project, ControllerP0SessionSelect)
 }
 
 func LockProjectP0ControllerMatch(ctx context.Context, q Queryer, project, session string) (bool, error) {
-	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect+` for share`, project, session)
+	defer AuthTimeOf(ctx).Span()()
+	return QueryProjectControllerMatch(ctx, q, ControllerP0SessionSelect+` for share`, project, session)
 }
 
-func readProjectP0ControllerMatch(ctx context.Context, q Queryer, project, session string) (bool, error) {
-	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect, project, session)
-}
-
-func projectControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project, statement string) (bool, error) {
+func ProjectControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project, statement string) (bool, error) {
 	if !writer.Actor.Proven || !CredentialProvesSession(writer.Actor) ||
-		(writer.CallerProject != "" && writer.CallerProject != project) {
+		!writer.CallerProject.Allows(project) {
 		return false, nil
 	}
-	return queryProjectControllerMatch(ctx, q, statement, project, writer.Actor.ID)
+	return QueryProjectControllerMatch(ctx, q, statement, project, writer.Actor.ID)
 }
 
-func queryProjectControllerMatch(ctx context.Context, q Queryer, statement, project, session string) (bool, error) {
+func QueryProjectControllerMatch(ctx context.Context, q Queryer, statement, project, session string) (bool, error) {
 	var matched int
 	err := q.QueryRow(ctx, statement, project, session).Scan(&matched)
 	if errors.Is(err, pgx.ErrNoRows) {

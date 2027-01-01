@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
-import { armHeldClick } from "../../components/held-press";
+import { armHeldClick, refusedFor } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { successText } from "../../theme/classes";
 import { dangerText, inputClasses } from "../../theme/shell-classes";
@@ -81,7 +81,7 @@ export function SpecToolbar({
           toolbar.requestNamedVersion();
         }}
         pending={toolbar.isNamingVersion}
-        refused={nameRefusal}
+        {...refusedFor(nameRefusal)}
         variant="ghost"
       >
         {toolbar.isNamingVersion ? "Naming…" : "Name"}

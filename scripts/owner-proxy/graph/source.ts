@@ -14,6 +14,7 @@ import {
 } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { CTX_READ_TIMEOUT_MS, type CtxResult, type RunCtx } from "./ctx.ts";
 import { type GraphEntry, latestEntries, type Role } from "./entry.ts";
+import type { AskState } from "./listing.ts";
 
 export interface GraphOpenItem {
   path: string;
@@ -34,14 +35,6 @@ export interface GraphPrevious {
 type GraphItemsRead =
   | { ok: true; items: GraphOpenItem[]; owner: string[]; waiting_on: string[] }
   | { ok: false; reason: string };
-
-export interface AskState {
-  id: string;
-  open: boolean;
-  state: string;
-  selected: string[];
-  text: string | null;
-}
 
 type GraphAsksRead = { ok: true; asks: Map<string, AskState> } | { ok: false; reason: string };
 

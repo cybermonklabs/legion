@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -540,6 +541,14 @@ func TestAnOptionThatBuildAndTestDoNotShareIsReported(t *testing.T) {
 
 // This test checks what the candidate's option generator installs while pull-request CI
 // still uses the comparison base's setup-bazel. The canary checks what the sandbox mounts.
+// The fixture names no runner, so the sandbox must give each action a hostname that the fixture
+// maps to a loopback address in a row musl's resolver reads: musl takes the address from the
+// row's first byte and needs whitespace after the name, so a row that starts with a space maps
+// nothing, and a row that ends without a newline does not map its last name. This test asks
+// every row that names the hostname to end with a newline. Else, where git has no identity
+// configured, its lookup of the hostname goes to a nameserver that no action in a network
+// namespace reaches, and Bazel's musl git waits out a 5 s resolver timeout. Every line that names
+// the hostname option is compared, so a later negation of it fails the test.
 func TestSandboxRCInstallsPinnedHosts(t *testing.T) {
 	actionDir := filepath.Join("..", "..", filepath.FromSlash(setupBazel))
 	mountDir := t.TempDir()
@@ -551,10 +560,30 @@ func TestSandboxRCInstallsPinnedHosts(t *testing.T) {
 	if len(fixture) == 0 {
 		t.Fatal("hosts fixture is empty")
 	}
+	mapsLocalhost := false
+	for _, row := range strings.SplitAfter(string(fixture), "\n") {
+		line, _, _ := strings.Cut(row, "#")
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !slices.Contains(fields[1:], "localhost") {
+			continue
+		}
+		if !strings.HasPrefix(line, fields[0]) || !strings.HasSuffix(row, "\n") {
+			t.Fatalf("hosts fixture row %q starts with a space or ends without a newline, so musl's resolver may skip it", row)
+		}
+		if address, err := netip.ParseAddr(fields[0]); err != nil || !address.IsLoopback() {
+			t.Fatalf("hosts fixture maps localhost to %q, which is no loopback address", fields[0])
+		}
+		mapsLocalhost = true
+	}
+	if !mapsLocalhost {
+		t.Fatal("hosts fixture does not map localhost, the hostname --sandbox_fake_hostname gives each sandboxed action")
+	}
 	sum := sha256.Sum256(fixture)
 	digest := fmt.Sprintf("%x", sum[:6])
 	installed := filepath.Join(mountDir, "hosts-"+digest)
 	expectedLines := []string{
+		"build --sandbox_fake_hostname",
+		"build --test_env=LEGION_SANDBOX_HOSTNAME=localhost",
 		"build --sandbox_add_mount_pair=" + installed + ":/etc/hosts",
 		"build --test_env=LEGION_SANDBOX_HOSTS_DIGEST=" + digest,
 	}
@@ -564,12 +593,15 @@ func TestSandboxRCInstallsPinnedHosts(t *testing.T) {
 	}
 	var lines []string
 	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, "--sandbox_add_mount_pair=") || strings.Contains(line, "--test_env=LEGION_SANDBOX_HOSTS_DIGEST=") {
-			lines = append(lines, line)
+		for _, option := range []string{"sandbox_fake_hostname", "LEGION_SANDBOX_HOSTNAME", "--sandbox_add_mount_pair=", "--test_env=LEGION_SANDBOX_HOSTS_DIGEST="} {
+			if strings.Contains(line, option) {
+				lines = append(lines, line)
+				break
+			}
 		}
 	}
 	if !slices.Equal(lines, expectedLines) {
-		t.Fatalf("sandbox-rc.sh wrote hosts options %q, want %q", lines, expectedLines)
+		t.Fatalf("sandbox-rc.sh wrote hostname and hosts options %q, want %q", lines, expectedLines)
 	}
 	contents, err := os.ReadFile(installed)
 	if err != nil {

@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -44,6 +45,12 @@ type TourStep struct {
 	ReplayMoves       []string
 	RefusesUndeclared bool
 	UndeclaredCode    apicode.Code
+	Unowned           bool
+	File              string
+	Compared          bool
+	Outside           bool
+	Unserved          string
+	Refused           func(body []byte) string
 }
 
 type TourRequest struct {
@@ -209,50 +216,84 @@ func DeclaredQueryKeys(route core.ApiRouteForTest) []string {
 type TourContract struct {
 	Location string
 	Document map[string]any
+	mu       sync.Mutex
 	Compiler *jsonschema.Compiler
 	Compiled map[string]*jsonschema.Schema
 }
 
 func NewTourContract(t *testing.T) *TourContract {
 	t.Helper()
-	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(api.OpenAPIV2DocumentPath)))
+	return NewTourContractOf(t, core.ApiV2ForTest)
+}
+
+func NewTourContractOf(t *testing.T, version core.ApiVersionForTest) *TourContract {
+	t.Helper()
+	contract, err := loadTourContractAt(api.OpenAPIDocumentPathOfForTest(version))
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(CommittedOpenAPIOf(t, core.ApiV2ForTest)))
+	return contract
+}
+
+func loadTourContract() (*TourContract, error) { return loadTourContractAt(api.OpenAPIV2DocumentPath) }
+
+func loadTourContractAt(path string) (*TourContract, error) {
+	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
 	if err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+		return nil, err
+	}
+	document, err := committedOpenAPI[path]()
+	if err != nil {
+		return nil, fmt.Errorf("read the committed %s: %w", path, err)
+	}
+	return TourContractOf(location, document)
+}
+
+func TourContractOf(location string, encoded []byte) (*TourContract, error) {
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(encoded))
+	if err != nil {
+		return nil, fmt.Errorf("read the document %s: %w", location, err)
 	}
 	document, isObject := read.(map[string]any)
 	if !isObject {
-		t.Fatalf("the committed /api/v2 document is no JSON object")
+		return nil, fmt.Errorf("the document %s is no JSON object", location)
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	if err := compiler.AddResource(location, document); err != nil {
-		t.Fatalf("load the committed /api/v2 document: %v", err)
+		return nil, fmt.Errorf("load the document %s: %w", location, err)
 	}
-	return &TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}
+	return &TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}, nil
 }
 
 func (contract *TourContract) Hold(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder) {
 	t.Helper()
-	method, status := strings.ToLower(route.Method), strconv.Itoa(response.Code)
-	declared := apitest.OpenAPIAt(contract.Document, "paths", route.Pattern, method, "responses", status)
-	if declared == nil {
-		t.Fatalf("answered %s, a status the document declares no response of %s %s at", status, route.Method, route.Pattern)
+	if err := contract.answerHeld(route.Method, route.Pattern, response.Code, response.Header(), response.Body.Bytes(), false); err != nil {
+		t.Fatal(err)
 	}
-	body := response.Body.Bytes()
+}
+
+func (contract *TourContract) answerHeld(method, pattern string, status int, header http.Header, body []byte, refusal bool) error {
+	operation := apitest.OpenAPIAt(contract.Document, "paths", pattern, strings.ToLower(method))
+	at := strconv.Itoa(status)
+	declared := apitest.OpenAPIAt(operation, "responses", at)
+	if declared == nil && refusal {
+		at = "default"
+		declared = apitest.OpenAPIAt(operation, "responses", at)
+	}
+	if declared == nil {
+		return fmt.Errorf("%s %s answered %d, a status its operation in the document declares no response of", method, pattern, status)
+	}
 	content, _ := declared["content"].(map[string]any)
 	if content == nil {
 		if len(body) > 0 {
-			t.Fatalf("answered %s with the body %s, and the document declares none at that status", status, body)
+			return fmt.Errorf("%s %s answered %d with the body %s, and the document declares none at %s", method, pattern, status, body, at)
 		}
-		return
+		return nil
 	}
-	mediaType, _, err := mime.ParseMediaType(response.Header().Get("Content-Type"))
+	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
 	if err != nil {
-		t.Fatalf("answered %s under the content type %q, which is no media type: %v", status, response.Header().Get("Content-Type"), err)
+		return fmt.Errorf("%s %s answered %d under the content type %q, which is no media type: %w", method, pattern, status, header.Get("Content-Type"), err)
 	}
 	key := ""
 	for _, candidate := range []string{mediaType, strings.SplitN(mediaType, "/", 2)[0] + "/*", "*/*"} {
@@ -263,38 +304,43 @@ func (contract *TourContract) Hold(t *testing.T, route core.ApiRouteForTest, res
 	}
 	named, held := content[key].(map[string]any)
 	if !held {
-		t.Fatalf("answered %s as %s, and the document declares %v at that status", status, mediaType, slices.Sorted(maps.Keys(content)))
+		return fmt.Errorf("%s %s answered %d as %s, and the document declares %v at %s", method, pattern, status, mediaType, slices.Sorted(maps.Keys(content)), at)
 	}
 	if _, modelled := named["schema"]; !modelled {
-		return
+		return nil
 	}
-	schema := contract.SchemaAt(t, "paths", route.Pattern, method, "responses", status, "content", key, "schema")
+	schema, err := contract.CompileAt("paths", pattern, strings.ToLower(method), "responses", at, "content", key, "schema")
+	if err != nil {
+		return err
+	}
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(body))
 	if err != nil {
-		t.Fatalf("answered %s %s, which is no JSON: %v", status, body, err)
+		return fmt.Errorf("%s %s answered %d %s, which is no JSON: %w", method, pattern, status, body, err)
 	}
 	if err := schema.Validate(value); err != nil {
-		t.Errorf("the answer of %s %s at %s holds to no schema the document declares there:\n%v\nthe answer: %s",
-			route.Method, route.Pattern, status, err, body)
+		return fmt.Errorf("the answer of %s %s at %d holds to no schema the document declares at %s:\n%v\nthe answer: %s",
+			method, pattern, status, at, err, body)
 	}
+	return nil
 }
 
-func (contract *TourContract) SchemaAt(t *testing.T, path ...string) *jsonschema.Schema {
-	t.Helper()
+func (contract *TourContract) CompileAt(path ...string) (*jsonschema.Schema, error) {
 	var pointer strings.Builder
 	for _, token := range path {
 		pointer.WriteString("/" + url.PathEscape(strings.NewReplacer("~", "~0", "/", "~1").Replace(token)))
 	}
 	location := contract.Location + "#" + pointer.String()
+	contract.mu.Lock()
+	defer contract.mu.Unlock()
 	if schema, compiled := contract.Compiled[location]; compiled {
-		return schema
+		return schema, nil
 	}
 	schema, err := contract.Compiler.Compile(location)
 	if err != nil {
-		t.Fatalf("compile the document's schema at %s: %v", pointer.String(), err)
+		return nil, fmt.Errorf("compile the document's schema at %s: %w", pointer.String(), err)
 	}
 	contract.Compiled[location] = schema
-	return schema
+	return schema, nil
 }
 
 func AwaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {

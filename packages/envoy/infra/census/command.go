@@ -11,7 +11,7 @@ import (
 
 // Usage writes the census command's help, which the top-level help shows without a census envelope.
 func Usage(w io.Writer) {
-	_, _ = fmt.Fprint(w, censusUsage)
+	_, _ = fmt.Fprint(w, censusUsage, readersUsage)
 }
 
 const censusUsage = `usage: envoy-infra census read --kubeconfig <file> --hub-namespace <namespace> --census-namespace <namespace> --statefulset <name> --broker-url <url> --credentials-file <file> --reader-service-account <email> --broker-audience <audience> --run-id <id> --attempt <attempt> --commit <sha>
@@ -21,6 +21,9 @@ const censusUsage = `usage: envoy-infra census read --kubeconfig <file> --hub-na
 `
 
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "readers" {
+		return readers(ctx, args[1:], stdout, stderr)
+	}
 	var provenance Provenance
 	writeResult := func(result Result) int {
 		output, err := EncodeEnvelope(provenance, result)
@@ -54,7 +57,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if help {
 			return invalid("help requested; no census was read", true)
 		}
-		return invalid("the subcommand is read", false)
+		return invalid("the subcommand is read or readers", false)
 	}
 	flags := flag.NewFlagSet("envoy-infra census read", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)

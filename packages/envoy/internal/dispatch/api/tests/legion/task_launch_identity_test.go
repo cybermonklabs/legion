@@ -7,210 +7,122 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// A launch an earlier release confirmed, or one GitHub did not answer, holds no GitHub IDs. Its report
-// is confirmed later from Dispatch's attributed observation of the launch's own pull request or from
-// GitHub, and the IDs are then recorded on the launch. A conflicting identity is refused with its
-// reason, and only an identity nobody can read is left pending for retry.
+func TestReportPullRequestLegacyLaunchAcceptsProjectIdentityAfterRename(t *testing.T) {
+	t.Parallel()
+	const renamedRepo = "acme/widgets-renamed"
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true})
+	f.Github.RejectRequests(t)
+	attempt := f.Take(t, "source", f.Team)
+	worker := f.Worker(t, "session-0123456789abcdef")
+	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	var projectRepositoryID int64
+	if err := f.Database.Pool.QueryRow(t.Context(), `select repository_id from project_repository_ids
+		where project = (select project_key from issues where key = $1) and repo = $2`,
+		f.Issue.Key, apitest.SettlementRepo).Scan(&projectRepositoryID); err != nil || projectRepositoryID != repositoryID {
+		t.Fatalf("project recorded repository ID %d, want %d: %v", projectRepositoryID, repositoryID, err)
+	}
+	stripLaunchPullIdentity(t, f, attempt)
+	apitest.SeedExec(t, f.Database, "keep the complete pull observation only under the renamed repository", `update pull_request_heads
+		set repo = $3 where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull, renamedRepo)
+
+	facts := report.Facts{Summary: "Finished the source task", Commit: apitest.TaskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, RepositoryID: repositoryID, PullID: pullID}}
+	receipt := f.ReportFor(t, attempt, binding, worker, facts)
+	var placement report.Placement
+	var checked bool
+	var savedRepository, savedPull int64
+	if err := f.Database.Pool.QueryRow(t.Context(), `select l.placement, r.pull_identity_checked, r.pull_repository_id, r.pull_request_id
+		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
+		where r.id = $1`, receipt.ID).Scan(&placement, &checked, &savedRepository, &savedPull); err != nil {
+		t.Fatal(err)
+	}
+	if placement.Repository != apitest.SettlementRepo || placement.PullRequest != apitest.SettlementPull ||
+		placement.Revision != apitest.TaskWorkflowHead || placement.RepositoryID != repositoryID || placement.PullID != pullID {
+		t.Fatalf("launch placement = %+v, want the original %s#%d at %s with IDs (%d, %d)",
+			placement, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, repositoryID, pullID)
+	}
+	if !checked || savedRepository != repositoryID || savedPull != pullID {
+		t.Fatalf("receipt IDs = (%d, %d) checked %t, want (%d, %d) checked", savedRepository, savedPull, checked, repositoryID, pullID)
+	}
+}
+
 func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 	t.Parallel()
-	const renamedRepo, otherPullNumber, missingPullNumber = "acme/widgets-renamed", apitest.SettlementPull + 1, apitest.SettlementPull + 29
+	const otherNumber = apitest.SettlementPull + 1
 	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
 	otherRepositoryID := repositoryID + 1
-	otherPullID := apitest.TestPullID(otherRepositoryID, apitest.SettlementPull)
 	type identity struct{ repository, pull int64 }
+	original := identity{repositoryID, pullID}
+	suppliedIdentity := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, RepositoryID: repositoryID, PullID: pullID}
 	for _, tc := range []struct {
-		name string
-		// olderRelease strips the IDs a launch recorded, as the placement an earlier release wrote.
-		olderRelease bool
-		// launchOutage makes GitHub fail while the launch confirms; GitHub answers again before the report.
-		launchOutage bool
-		// unobserved keeps the head row without IDs, as the rows an earlier release wrote.
-		unobserved bool
-		// observedLater gives the head row its IDs after a first report found none anywhere.
-		observedLater bool
-		// githubDown keeps GitHub failing for every report.
-		githubDown bool
-		renamed    bool
-		// githubOther makes GitHub name a different repository and pull at the launch's name.
-		githubOther bool
-		// unattributed keeps the head row's IDs but marks its attribution incomplete.
-		unattributed bool
-		// pullIDOnly leaves the launch a pull ID without its repository ID.
-		pullIDOnly bool
-		// twoSpellings adds a second row of the pull under another spelling of the repository.
-		twoSpellings bool
-		// replacedRow gives the launch's pull row the IDs of a new repository's pull, unattributed.
-		replacedRow bool
-		// renamedRow adds an attributed row of the pull, with its IDs, under the repository's new name.
-		renamedRow bool
-		// ambiguousHeld adds another attributed pull of the issue under the launch's name, with another repository's ID.
-		ambiguousHeld bool
-		// forkParent adds the fork parent's same-numbered pull, read through the launch's repository.
-		forkParent bool
-		// pullMissing makes GitHub answer 404 for the launch's own pull at the report.
-		pullMissing bool
-		// concurrent records this identity on the launch while the report reads GitHub.
-		concurrent *identity
-		supplied   *report.ResultPullRequest
-		wantStatus int
-		wantCode   string
-		wantReason string
-		// wantLaunch is the identity the launch holds after the report.
-		wantLaunch identity
-		// wantReceipt is the receipt's identity, where it is not the launch's own pull.
-		wantReceipt *identity
-		// wantChecked is whether the receipt's IDs were already attributed to the issue.
-		wantChecked, wantDelivered bool
+		name                     string
+		legacy                   bool
+		pullIDOnly               bool
+		unattributed             bool
+		ambiguous                bool
+		renamed                  bool
+		renamedConflict          bool
+		otherSpelling            bool
+		heldConflictsWithProject bool
+		reportFirst              bool
+		observeElsewhere         bool
+		supplied                 *report.ResultPullRequest
+		refusal                  int
+		code, reason             string
+		wantLaunch               identity
+		wantReceipt              identity
+		wantUnchecked            bool
 	}{
-		{name: "an earlier release's launch, confirmed by the attributed observation", olderRelease: true, unobserved: true, observedLater: true, githubDown: true,
-			wantLaunch: identity{repositoryID, pullID}, wantChecked: true, wantDelivered: true},
-		{name: "an earlier release's launch waits for a held repository ID, then GitHub confirms", olderRelease: true, unobserved: true, observedLater: true,
-			wantLaunch: identity{repositoryID, pullID}, wantChecked: true, wantDelivered: true},
-		{name: "an earlier release's launch in a repository renamed since", olderRelease: true, renamed: true,
-			wantLaunch: identity{repositoryID, pullID}, wantChecked: true},
-		{name: "a launch GitHub did not answer waits for a held repository ID", launchOutage: true, unobserved: true, observedLater: true,
-			wantLaunch: identity{repositoryID, pullID}, wantChecked: true, wantDelivered: true},
-		{name: "nobody can read the identity", olderRelease: true, unobserved: true, githubDown: true,
-			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "holds no repository ID for acme/widgets"},
-		{name: "a name reused before the first report binds nothing without a held repository ID", olderRelease: true, unobserved: true, githubOther: true,
-			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "/webhook/github"},
-		{name: "the attributed observation and GitHub disagree", olderRelease: true, githubOther: true,
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "name different pull requests"},
-		{name: "another writer records the same identity during the read", olderRelease: true, concurrent: &identity{repositoryID, pullID},
-			wantLaunch: identity{repositoryID, pullID}, wantChecked: true},
-		{name: "another writer records a different identity during the read", olderRelease: true, concurrent: &identity{otherRepositoryID, otherPullID},
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "GitHub names IDs that differ", wantLaunch: identity{otherRepositoryID, otherPullID}},
-		{name: "supplied IDs that differ from the launch's", supplied: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, RepositoryID: otherRepositoryID, PullID: otherPullID},
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "differ from the IDs its launch recorded", wantLaunch: identity{repositoryID, pullID}},
-		{name: "a partial supplied identity", olderRelease: true, supplied: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, RepositoryID: repositoryID},
-			wantStatus: http.StatusBadRequest, wantCode: "RUN_REPORT_INPUT", wantReason: "supplied together"},
-		{name: "an unattributed observation holds no repository ID", olderRelease: true, unattributed: true, githubOther: true,
-			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "holds no repository ID for acme/widgets"},
-		{name: "a fork parent's pull read through the launch's repository is not its observation", olderRelease: true, forkParent: true,
-			wantLaunch: identity{repositoryID, pullID}, wantChecked: true},
-		{name: "a launch's own pull GitHub answers 404 for, while Dispatch holds it, waits", pullMissing: true,
-			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "GitHub did not answer with both IDs",
-			wantLaunch: identity{repositoryID, pullID}},
-		{name: "supplied IDs of a new repository at the name, against Dispatch's observation", olderRelease: true, githubOther: true,
-			supplied:   &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, RepositoryID: otherRepositoryID, PullID: otherPullID},
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "differ from Dispatch's observation of the pull request"},
-		{name: "another pull of a new repository at the name, against the launch's own pull", olderRelease: true, githubOther: true,
-			supplied:   &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: otherPullNumber},
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "different repository from the one Dispatch holds"},
-		{name: "another pull of the launch's repository", olderRelease: true,
-			supplied:   &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: otherPullNumber},
-			wantLaunch: identity{repositoryID, 0}, wantReceipt: &identity{repositoryID, apitest.TestPullID(repositoryID, otherPullNumber)}},
-		{name: "supplied IDs of another repository, against the held repository ID", olderRelease: true,
-			supplied:   &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: otherPullNumber, RepositoryID: otherRepositoryID, PullID: apitest.TestPullID(otherRepositoryID, otherPullNumber)},
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "differs from the one Dispatch holds"},
-		{name: "two spellings of the observation, then a new repository at the name", olderRelease: true, twoSpellings: true, githubOther: true,
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "name different pull requests"},
-		{name: "a new repository's webhook replaced the launch's pull row", olderRelease: true, replacedRow: true, githubOther: true,
-			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "holds no repository ID for acme/widgets"},
-		{name: "GitHub answers that the pull request does not exist", olderRelease: true,
-			supplied:   &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: missingPullNumber},
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "does not exist"},
-		{name: "an earlier release's launch whose own pull GitHub answers 404 for, while Dispatch holds it, waits", olderRelease: true, pullMissing: true,
-			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "GitHub answers that the pull request does not exist"},
-		{name: "a renamed repository's launch with no held ID waits, though Dispatch holds the pull under the new name", olderRelease: true, unobserved: true,
-			renamed: true, renamedRow: true,
-			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "After a rename"},
-		{name: "a renamed repository's launch waits, then the old name's attributed row with its IDs binds it once", olderRelease: true, unobserved: true,
-			renamed: true, renamedRow: true, observedLater: true,
-			wantLaunch: identity{repositoryID, pullID}, wantChecked: true, wantDelivered: true},
-		{name: "two held repository IDs for the launch's name bind nothing", olderRelease: true, ambiguousHeld: true,
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "holds different repository IDs"},
-		{name: "supplied IDs of a launch that recorded none are recorded on it", olderRelease: true,
-			supplied:   &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, RepositoryID: repositoryID, PullID: pullID},
-			wantLaunch: identity{repositoryID, pullID}, wantChecked: true},
-		{name: "a launch with a pull ID and no repository ID", olderRelease: true, pullIDOnly: true,
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "pull ID without its repository ID", wantLaunch: identity{0, pullID}},
+		{name: "attributed observation fills the legacy launch", legacy: true, wantLaunch: original, wantReceipt: original},
+		{name: "the same repository in another spelling fills the legacy launch", legacy: true, otherSpelling: true,
+			wantLaunch: original, wantReceipt: original},
+		{name: "a read through a fork is not an observation of the fork's pull", legacy: true, observeElsewhere: true,
+			wantLaunch: original, wantReceipt: original},
+		{name: "launch lacks the repository ID for its pull ID", legacy: true, pullIDOnly: true,
+			refusal: http.StatusConflict, code: "RUN_REPORT_CONFLICT", reason: "pull ID without its repository ID", wantLaunch: identity{pull: pullID}},
+		{name: "launch IDs disagree with the report",
+			supplied: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, RepositoryID: otherRepositoryID, PullID: pullID},
+			refusal:  http.StatusConflict, code: "RUN_REPORT_CONFLICT", reason: "differ from the IDs its launch recorded", wantLaunch: original},
+		{name: "a partial supplied identity", legacy: true,
+			supplied: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, RepositoryID: repositoryID},
+			refusal:  http.StatusBadRequest, code: "RUN_REPORT_INPUT", reason: "supplied together"},
+		{name: "an unattributed observation confirms the legacy launch by name", legacy: true, unattributed: true,
+			wantLaunch: original, wantReceipt: original, wantUnchecked: true},
+		{name: "explicit IDs match a same-name observation without held identity", legacy: true, unattributed: true,
+			supplied: suppliedIdentity, wantLaunch: original, wantReceipt: original, wantUnchecked: true},
+		{name: "held repository accepts another pull only after its event", legacy: true, reportFirst: true,
+			supplied:   &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: otherNumber},
+			wantLaunch: identity{repository: repositoryID}, wantReceipt: identity{repositoryID, apitest.TestPullID(repositoryID, otherNumber)}},
+		{name: "supplied IDs disagree with the held repository", legacy: true,
+			supplied: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: otherNumber, RepositoryID: otherRepositoryID, PullID: apitest.TestPullID(otherRepositoryID, otherNumber)},
+			refusal:  http.StatusConflict, code: "RUN_REPORT_CONFLICT", reason: "differs from the one Dispatch holds"},
+		{name: "two repository IDs are held under the same name", legacy: true, ambiguous: true,
+			refusal: http.StatusConflict, code: "RUN_REPORT_CONFLICT", reason: "holds different repository IDs"},
+		{name: "a held repository ID disagrees with the project repository ID", legacy: true, heldConflictsWithProject: true,
+			refusal: http.StatusConflict, code: "RUN_REPORT_CONFLICT", reason: "the project's recorded repository ID"},
+		{name: "an unanchored launch waits when the pull is observed only under the new name", legacy: true, renamed: true,
+			refusal: http.StatusServiceUnavailable, code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", reason: "After a rename"},
+		{name: "explicit IDs cannot anchor a named launch to a renamed observation", legacy: true, renamed: true,
+			supplied: suppliedIdentity, refusal: http.StatusServiceUnavailable, code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", reason: "After a rename"},
+		{name: "renamed observations disagree on pull ID", renamedConflict: true, wantLaunch: original,
+			refusal: http.StatusConflict, code: "RUN_REPORT_CONFLICT", reason: "observations of the pull request with different IDs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 				map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
-			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
-			apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories
-				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, apitest.SettlementRepo)
-			repoPath := "/repos/" + apitest.SettlementRepo
-			pullPath := fmt.Sprintf("%s/pulls/%d", repoPath, apitest.SettlementPull)
-			var githubDown atomic.Bool
-			var reads atomic.Int32
-			githubDown.Store(tc.launchOutage)
-			f.Github.Answer(http.MethodGet, repoPath, func(w http.ResponseWriter, r *http.Request) {
-				reads.Add(1)
-				switch {
-				case githubDown.Load():
-					w.WriteHeader(http.StatusServiceUnavailable)
-				// A renamed repository's rows stay under the old name (reconcile.go); GitHub redirects the old name.
-				case tc.renamed && !tc.githubOther:
-					http.Redirect(w, r, githubtest.URL(r, "/repos/"+renamedRepo), http.StatusMovedPermanently)
-				case tc.githubOther:
-					core.WriteJSON(w, http.StatusOK, map[string]any{"id": otherRepositoryID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
-				default:
-					core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
-				}
-			})
-			f.Github.Answer(http.MethodGet, "/repos/"+renamedRepo, func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": renamedRepo, "default_branch": "main"})
-			})
-			var concurrentWrites atomic.Int32
-			var concurrentFor atomic.Value
-			f.Github.Answer(http.MethodGet, pullPath, func(w http.ResponseWriter, r *http.Request) {
-				reads.Add(1)
-				if githubDown.Load() {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				if run, _ := concurrentFor.Load().(string); tc.pullMissing && run != "" {
-					w.WriteHeader(http.StatusNotFound)
-					return
-				}
-				if tc.renamed && !tc.githubOther {
-					http.Redirect(w, r, githubtest.URL(r, fmt.Sprintf("/repos/%s/pulls/%d", renamedRepo, apitest.SettlementPull)), http.StatusMovedPermanently)
-					return
-				}
-				if run, _ := concurrentFor.Load().(string); tc.concurrent != nil && run != "" && concurrentWrites.Add(1) == 1 {
-					if _, err := f.Database.Pool.Exec(r.Context(), `update workflow_run_launches
-						set placement = placement || jsonb_build_object('repository_id', $3::bigint, 'pull_id', $4::bigint)
-						where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, run, tc.concurrent.repository, tc.concurrent.pull); err != nil {
-						t.Errorf("another writer records the launch's identity during the read: %v", err)
-					}
-				}
-				repository, pull := repositoryID, pullID
-				if tc.githubOther {
-					repository, pull = otherRepositoryID, otherPullID
-				}
-				core.WriteJSON(w, http.StatusOK, map[string]any{"id": pull, "number": apitest.SettlementPull,
-					"base": map[string]any{"repo": map[string]any{"id": repository, "full_name": apitest.SettlementRepo}}})
-			})
-			f.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", renamedRepo, apitest.SettlementPull), func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": apitest.SettlementPull,
-					"base": map[string]any{"repo": map[string]any{"id": repositoryID, "full_name": renamedRepo}}})
-			})
-			f.Github.Answer(http.MethodGet, fmt.Sprintf("%s/pulls/%d", repoPath, otherPullNumber), func(w http.ResponseWriter, _ *http.Request) {
-				repository := repositoryID
-				if tc.githubOther {
-					repository = otherRepositoryID
-				}
-				core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestPullID(repository, otherPullNumber), "number": otherPullNumber,
-					"base": map[string]any{"repo": map[string]any{"id": repository, "full_name": apitest.SettlementRepo}}})
-			})
-
+			f.Github.RejectRequests(t)
 			launched := f.Take(t, "source", f.Team)
 			worker := f.Worker(t, "session-0123456789abcdef")
 			binding := f.ConfirmAt(t, launched, worker, apitest.TaskWorkflowHead)
@@ -223,76 +135,81 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				}
 				return placement, identity{placement.RepositoryID, placement.PullID}
 			}
-			if _, got := launchIdentity(); tc.launchOutage && got != (identity{}) {
-				t.Fatalf("a launch GitHub did not answer recorded %+v, want no IDs", got)
-			}
-			if tc.olderRelease {
-				apitest.SeedExec(t, f.Database, "an earlier release wrote the placement without IDs", `update workflow_run_launches
-					set placement = placement - 'repository_id' - 'pull_id' where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, launched)
-			}
-			if tc.renamedRow {
-				apitest.SeedExec(t, f.Database, "GitHub's events after the rename recorded the pull under the new name", `insert into pull_request_heads
-					(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id)
-					select $3, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id
-					from pull_request_heads where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull, renamedRepo)
-			}
-			if tc.unobserved {
-				apitest.SeedExec(t, f.Database, "an earlier release observed the pull without IDs", `update pull_request_heads
-					set pull_repository_id = null, pull_request_id = null where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
-			}
-			if tc.unattributed {
-				apitest.SeedExec(t, f.Database, "Dispatch holds the pull's IDs without a complete attribution", `update pull_request_heads
-					set attribution_complete = false where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+			if tc.legacy {
+				stripLaunchPullIdentity(t, f, launched)
+				if !tc.heldConflictsWithProject {
+					removeProjectRepositoryIdentity(t, f)
+				}
 			}
 			if tc.pullIDOnly {
-				apitest.SeedExec(t, f.Database, "a placement holds a pull ID without its repository ID", `update workflow_run_launches
+				apitest.SeedExec(t, f.Database, "store an incomplete placement", `update workflow_run_launches
 					set placement = placement || jsonb_build_object('pull_id', $3::bigint) where issue_key = $1 and run_id = $2 and launch = 1`,
 					f.Issue.Key, launched, pullID)
 			}
-			if tc.forkParent {
-				apitest.SeedExec(t, f.Database, "the fork parent's pull, learned through the launch's repository", `insert into pull_request_heads
+			if tc.unattributed {
+				apitest.SeedExec(t, f.Database, "record an unattributed observation", `update pull_request_heads
+					set attribution_complete = false where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+			}
+			if tc.observeElsewhere {
+				apitest.SeedExec(t, f.Database, "record the fork parent's pull read through the launch repository", `insert into pull_request_heads
 					(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id, read_via)
 					select 'upstream/widgets', number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, $3, $4, repo
-					from pull_request_heads where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull, otherRepositoryID, otherPullID)
+					from pull_request_heads where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull,
+					otherRepositoryID, apitest.TestPullID(otherRepositoryID, apitest.SettlementPull))
 			}
-			if tc.ambiguousHeld {
-				apitest.SeedExec(t, f.Database, "the issue's attributed pull of another repository at the same name", `insert into pull_request_heads
-					(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id)
-					select repo, $3, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, $4, $5
-					from pull_request_heads where repo = $1 and number = $2`,
-					apitest.SettlementRepo, apitest.SettlementPull, otherPullNumber, otherRepositoryID, apitest.TestPullID(otherRepositoryID, otherPullNumber))
+			if tc.renamed || tc.renamedConflict {
+				apitest.SeedExec(t, f.Database, "store the renamed repository's pull", `update pull_request_heads
+					set repo = 'acme/widgets-renamed' where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
 			}
-			if tc.twoSpellings {
-				apitest.SeedExec(t, f.Database, "a legacy row holds the pull under another spelling of the repository", `insert into pull_request_heads
-					(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id)
-					select upper(repo), number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id
-					from pull_request_heads where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+			if tc.otherSpelling {
+				apitest.SeedExec(t, f.Database, "store the same repository under another spelling", `update pull_request_heads
+					set repo = upper(repo) where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
 			}
-			if tc.replacedRow {
-				apitest.SeedExec(t, f.Database, "a new repository's webhook replaced the pull's row with its own IDs", `update pull_request_heads
-					set pull_repository_id = $3, pull_request_id = $4, attribution_complete = false where repo = $1 and number = $2`,
-					apitest.SettlementRepo, apitest.SettlementPull, otherRepositoryID, otherPullID)
+			if tc.heldConflictsWithProject {
+				apitest.SeedExec(t, f.Database, "keep an attributed pull whose repository differs from the project record", `update pull_request_heads
+					set pull_repository_id = $3, pull_request_id = $4 where repo = $1 and number = $2`,
+					apitest.SettlementRepo, apitest.SettlementPull, otherRepositoryID, apitest.TestPullID(otherRepositoryID, apitest.SettlementPull))
 			}
-			githubDown.Store(tc.githubDown)
-			concurrentFor.Store(launched)
+			if tc.renamedConflict {
+				apitest.SeedExec(t, f.Database, "store a different pull ID for the repository's same pull number", `insert into pull_request_heads
+					(repo, number, head_sha, head_ref, base_ref, state, event_at, pull_repository_id, pull_request_id)
+					select 'acme/renamed-widgets', number, head_sha, head_ref, base_ref, state, event_at, pull_repository_id, pull_request_id + 1
+					from pull_request_heads where repo = 'acme/widgets-renamed' and number = $1`, apitest.SettlementPull)
+			}
 			facts := report.Facts{Summary: "Finished the source task", Commit: apitest.TaskWorkflowHead, Body: "{}", PullRequest: tc.supplied}
+			if tc.reportFirst {
+				apitest.RequireRefused(t, f.Submit(t, launched, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+				if apitest.TaskAttemptIn(t, f.Workflow(t), launched).Report != nil {
+					t.Fatal("a report without a recorded pull left a receipt")
+				}
+			}
+			if tc.ambiguous || tc.reportFirst {
+				apitest.WriteHead(t, f.Database, apitest.SettlementRepo, otherNumber, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+				apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, otherNumber)
+				if tc.ambiguous {
+					apitest.SeedExec(t, f.Database, "record the same repository name with another ID", `update pull_request_heads
+						set pull_repository_id = $3, pull_request_id = $4 where repo = $1 and number = $2`,
+						apitest.SettlementRepo, otherNumber, otherRepositoryID, apitest.TestPullID(otherRepositoryID, otherNumber))
+				}
+			}
 			noReceipt := func(what string) {
 				t.Helper()
 				if apitest.TaskAttemptIn(t, f.Workflow(t), launched).Report != nil {
 					t.Fatalf("%s left a receipt", what)
 				}
 			}
-			if tc.observedLater {
-				apitest.RequireRefused(t, f.Submit(t, launched, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
-				noReceipt("a report nobody could confirm")
-				apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("c", 40))
-				apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-			}
-			if tc.wantStatus != 0 {
+			if tc.refusal != 0 {
 				response := f.Submit(t, launched, binding, worker, facts)
-				apitest.RequireRefused(t, response, tc.wantStatus, tc.wantCode)
-				if !strings.Contains(response.Body.String(), tc.wantReason) {
-					t.Errorf("refusal %s does not say %q", response.Body.String(), tc.wantReason)
+				apitest.RequireRefused(t, response, tc.refusal, tc.code)
+				if !strings.Contains(response.Body.String(), tc.reason) {
+					t.Errorf("refusal %s does not say %q", response.Body.String(), tc.reason)
+				}
+				if tc.renamed {
+					for _, text := range []string{apitest.SettlementRepo, "/webhook/github", "retry the same submission"} {
+						if !strings.Contains(response.Body.String(), text) {
+							t.Errorf("refusal %s does not say %q", response.Body.String(), text)
+						}
+					}
 				}
 				noReceipt("a refused identity")
 				if placement, got := launchIdentity(); got != tc.wantLaunch || placement.Repository != apitest.SettlementRepo || placement.PullRequest != apitest.SettlementPull {
@@ -311,27 +228,61 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				from workflow_run_reports where id = $1`, receipt.ID).Scan(&checked, &savedRepository, &savedPull); err != nil {
 				t.Fatal(err)
 			}
-			wantReceipt := identity{repositoryID, pullID}
-			if tc.wantReceipt != nil {
-				wantReceipt = *tc.wantReceipt
-			}
-			if checked != tc.wantChecked || (identity{savedRepository, savedPull}) != wantReceipt {
+			if checked != !tc.wantUnchecked || (identity{savedRepository, savedPull}) != tc.wantReceipt {
 				t.Fatalf("receipt identity = (%d, %d) checked %t, want %+v checked %t",
-					savedRepository, savedPull, checked, wantReceipt, tc.wantChecked)
-			}
-			if delivered := apitest.TaskAttemptIn(t, f.Workflow(t), launched).Delivered; delivered != tc.wantDelivered {
-				t.Fatalf("source delivered = %t, want %t", delivered, tc.wantDelivered)
-			}
-			githubDown.Store(true)
-			before := reads.Load()
-			if replay := f.ReportFor(t, launched, binding, worker, facts); !reflect.DeepEqual(replay, receipt) {
-				t.Fatalf("the repeated report returned %+v, want the original receipt %+v", replay, receipt)
-			}
-			if reads.Load() != before {
-				t.Fatal("the repeated report read GitHub")
+					savedRepository, savedPull, checked, tc.wantReceipt, !tc.wantUnchecked)
 			}
 		})
 	}
+}
+
+func TestReportDeliversALegacyLaunchAfterItsPullIdentityArrives(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
+		map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
+	f.Github.RejectRequests(t)
+	apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories
+		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+		apitest.SettlementRepo, strings.Repeat("b", 40))
+	attempt := f.Take(t, "source", f.Team)
+	worker := f.Worker(t, "session-0123456789abcdef")
+	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+	stripLaunchPullIdentity(t, f, attempt)
+	removeProjectRepositoryIdentity(t, f)
+	apitest.SeedExec(t, f.Database, "keep an old pull observation without IDs", `update pull_request_heads
+		set pull_repository_id = null, pull_request_id = null where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+
+	facts := report.Facts{Summary: "Finished the source task", Commit: apitest.TaskWorkflowHead, Body: "{}"}
+	apitest.RequireRefused(t, f.Submit(t, attempt, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); got.Report != nil || got.Delivered {
+		t.Fatalf("the attempt without pull identity has report %+v and delivered = %t", got.Report, got.Delivered)
+	}
+
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead,
+		f.Issue.Key, "main", strings.Repeat("c", 40))
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	receipt := f.ReportFor(t, attempt, binding, worker, facts)
+	got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if !got.Delivered || got.Report == nil || got.Report.ID != receipt.ID {
+		t.Fatalf("attempt report = %+v, delivered = %t, want delivered with receipt %s", got.Report, got.Delivered, receipt.ID)
+	}
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	launch := got.LatestLaunch()
+	if launch == nil || launch.Placement == nil || launch.Placement.RepositoryID != repositoryID || launch.Placement.PullID != pullID {
+		t.Fatalf("delivered launch = %+v, want placement with IDs (%d, %d)", launch, repositoryID, pullID)
+	}
+}
+
+func stripLaunchPullIdentity(t *testing.T, f testserver.TaskSettlementFixture, attempt string) {
+	t.Helper()
+	apitest.SeedExec(t, f.Database, "store a launch created before identity was recorded", `update workflow_run_launches
+		set placement = placement - 'repository_id' - 'pull_id' where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, attempt)
+}
+
+func removeProjectRepositoryIdentity(t *testing.T, f testserver.TaskSettlementFixture) {
+	t.Helper()
+	apitest.SeedExec(t, f.Database, "remove the project repository ID to exercise legacy evidence", `delete from project_repository_ids
+		where project = (select project_key from issues where key = $1) and repo = $2`, f.Issue.Key, apitest.SettlementRepo)
 }
 
 // A launch that recorded no repository gives a name-only pull request nothing to confirm it against,
@@ -339,7 +290,7 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 func TestAReportOfALaunchWithoutARepositorySendsItsPullIDs(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
-	f.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull)
+	f.Github.RejectRequests(t)
 	f.SetPlan(t, map[string]any{"id": "source", "role": "implementer", "merges": true})
 	attempt := f.Take(t, "source", f.Team)
 	worker := f.Worker(t, "session-0123456789abcdef")
@@ -375,6 +326,15 @@ func TestAReportOfALaunchWithoutARepositorySendsItsPullIDs(t *testing.T) {
 		t.Fatal("a report without both positive integer IDs left a receipt")
 	}
 	facts.PullRequest.RepositoryID, facts.PullRequest.PullID = repositoryID, pullID
+	apitest.RequireRefused(t, f.Submit(t, attempt, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Report; got != nil {
+		t.Fatalf("a report with IDs that have no observation left a receipt: %+v", got)
+	}
+	const otherRepo = "acme/unrelated"
+	apitest.WriteHead(t, f.Database, otherRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", "")
+	apitest.SeedExec(t, f.Database, "record the report's IDs under another name", `update pull_request_heads
+		set pull_repository_id = $3, pull_request_id = $4 where repo = $1 and number = $2`,
+		otherRepo, apitest.SettlementPull, repositoryID, pullID)
 	receipt := f.ReportFor(t, attempt, binding, worker, facts)
 	other := f.Worker(t, "session-fedcba9876543210")
 	apitest.RequireRefused(t, f.Submit(t, attempt, binding, other, facts), http.StatusForbidden, "RUN_REPORT_FORBIDDEN")

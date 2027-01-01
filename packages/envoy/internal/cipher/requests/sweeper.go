@@ -147,7 +147,7 @@ func (s *Sweeper) Tick(ctx context.Context) {
 			for update skip locked)`)
 	s.settle(ctx, sweepExpiredGoogleTokens, err)
 	if s.Machine.Wakes != nil {
-		s.settle(ctx, sweepOwedWakes, s.Machine.Wakes.SendOwed(ctx, now))
+		s.settle(ctx, sweepOwedWakes, s.Machine.Wakes.SendOwed(ctx, time.Now()))
 	}
 }
 

@@ -5,24 +5,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Agreement is the mark that a person puts on an answer. AnswerEvents holds its equivalent events
-// in chronological order, beginning with the original event. TokenID and Session name the agent
-// that put the mark on for the person, and are nil where the person did.
+// in chronological order, beginning with the original event. TokenID, TokenName and Session name
+// the agent that made the mark for the person, and are nil where the person did.
 type Agreement struct {
-	Login, AskID     string
-	AnswerEvents     []int64
-	AnsweredAt       time.Time
-	TokenID, Session *string
-	SessionProven    bool
+	Login, AskID                string
+	AnswerEvents                []int64
+	AnsweredAt                  time.Time
+	TokenID, TokenName, Session *string
+	SessionProven               bool
 }
 
 // Agreed is an agreement as it is stored, with the name of its token.
@@ -81,12 +84,13 @@ func Agree(ctx context.Context, tx pgx.Tx, mark Agreement) (Agreed, error) {
 			select agreed_at, token_id, session, proved_maker from answer_agreements where login = $1 and answer_event_id = $3
 			limit 1
 		)
-		select m.agreed_at, m.token_id, m.session, t.name, m.proved_maker is not null
-		from mark m
-		left join agent_tokens t on t.id::text = m.token_id
+		select agreed_at, token_id, session, proved_maker is not null from mark
 	`, mark.Login, mark.AskID, answerEvent, mark.AnsweredAt, mark.TokenID, mark.Session, mark.SessionProven).Scan(
-		&agreed.At, &agreed.TokenID, &agreed.Session, &agreed.TokenName, &agreed.SessionProven); err != nil {
+		&agreed.At, &agreed.TokenID, &agreed.Session, &agreed.SessionProven); err != nil {
 		return Agreed{}, fmt.Errorf("mark the answer event %d records: %w", answerEvent, err)
+	}
+	if agreed.TokenID != nil && mark.TokenID != nil && *agreed.TokenID == *mark.TokenID {
+		agreed.TokenName = mark.TokenName
 	}
 	return agreed, nil
 }
@@ -226,13 +230,19 @@ func HoldMarked(ctx context.Context, tx pgx.Tx, owner store.Owner, askID string,
 
 // Agreements reads the person's marks on visible asks, newest first, with the total before paging.
 // If ids is supplied, it restricts the list to those asks.
-func (r *Reads) Agreements(ctx context.Context, login string, credential []byte, ids []string, page Page) (marks []model.MyAgreementRow, total int, err error) {
+func (r *Reads) Agreements(ctx context.Context, login string, viewer model.Viewer, ids []string, page Page) (marks []model.MyAgreementRow, total int, err error) {
 	marks = []model.MyAgreementRow{}
-	found, err := r.db.Query(ctx, agreementsStatement, login, ids, page.Limit, page.Offset, string(credential))
+	statement, args := agreementsOf(""), []any{login, ids, page.Limit, page.Offset}
+	if !access.SeesEveryRow(viewer) {
+		statement = agreementsOf(` and exists (select from ` + rows.Sight("$5") + ` seen where seen.id = g.ask_id and seen.sees)`)
+		args = append(args, access.VisibilityArgument(viewer))
+	}
+	found, err := r.db.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list my agreements: %w", err)
 	}
 	defer found.Close()
+	made := map[int]string{}
 	for found.Next() {
 		var row model.MyAgreementRow
 		var markedAnswer, askAnswer, nodeAnswer, changedBy []byte
@@ -241,11 +251,14 @@ func (r *Reads) Agreements(ctx context.Context, login string, credential []byte,
 		var changeAt *time.Time
 		var agreed Agreed
 		if err := found.Scan(&row.AskID, &row.AnswerEventID, &row.AnswerAt, &row.AgreedAt, &markedAnswer,
-			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &agreed.TokenID, &agreed.Session, &agreed.TokenName,
+			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &agreed.TokenID, &agreed.Session,
 			&agreed.SessionProven, &total); err != nil {
 			return nil, 0, fmt.Errorf("scan my agreement: %w", err)
 		}
 		row.ThroughToken = agreed.Token()
+		if agreed.TokenID != nil {
+			made[len(marks)] = *agreed.TokenID
+		}
 		markedAt := row.AnswerAt
 		if markedAnswer != nil {
 			var marked model.AskAnswer
@@ -274,16 +287,29 @@ func (r *Reads) Agreements(ctx context.Context, login string, credential []byte,
 	if err := found.Err(); err != nil {
 		return nil, 0, fmt.Errorf("list my agreements: %w", err)
 	}
-	return marks, total, nil
+	return marks, total, r.nameTokens(ctx, login, marks, made)
 }
 
-var agreementsStatement = `
-	with ` + historyVisibility("$5") + `,
-	marks as materialized (
+func (r *Reads) nameTokens(ctx context.Context, login string, marks []model.MyAgreementRow, made map[int]string) error {
+	if len(made) == 0 {
+		return nil
+	}
+	names, err := access.TokenNames(ctx, r.db, login, slices.Collect(maps.Values(made)))
+	if err != nil {
+		return err
+	}
+	for index, id := range made {
+		marks[index].ThroughToken.TokenName = names[id]
+	}
+	return nil
+}
+
+func agreementsOf(seen string) string {
+	return `
+	with marks as materialized (
 		select g.*
 		from answer_agreements g
-		join ` + rows.SeenInOwnHistory(historyViewer, rows.ID) + ` a on a.id = g.ask_id
-		where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))
+		where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))` + seen + `
 	), lineage as (
 		` + agreementAnswerLineage(`e.payload->>'id' in (select ask_id::text from marks)`) + `
 	), canonical as (
@@ -302,9 +328,9 @@ var agreementsStatement = `
 	)
 	select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
 	       a.state, a.answer, ` + rows.NodeAnswerColumn("a") + `,
-	       g.change_id, g.change_at, g.change_actor, g.token_id, g.session, token.name, g.proved_maker is not null, g.total
+	       g.change_id, g.change_at, g.change_actor, g.token_id, g.session, g.proved_maker is not null, g.total
 	from page g
 	join asks a on a.id = g.ask_id
 	left join events marked on marked.id = g.answer_event_id
-	left join agent_tokens token on token.id::text = g.token_id
 	order by g.agreed_at desc, g.answer_event_id desc`
+}

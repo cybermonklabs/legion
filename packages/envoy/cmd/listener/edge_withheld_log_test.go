@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -29,7 +30,7 @@ type withheldFrameCase struct {
 func withheldFrameCases(t *testing.T) []withheldFrameCase {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(payloadSession)
-	pubEvent := routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", withheldPayloadMark+" PUB's comment")), own, "")
+	pubEvent := markedDispatchFrame(t, "withheld log: PUB's comment")
 	unplaced := []byte(payloadJSON(t, contracts.Envelope{EventID: "dispatch-45", Source: "dispatch", Topic: own, DedupeKey: "dispatch-45",
 		Payload: `{"type":"comment.created","actor":{"kind":"user","id":"alice"},"issue_key":null,"payload":{"body":"` + withheldPayloadMark + `"}}`}))
 	roleMarked := []byte(payloadJSON(t, contracts.Envelope{EventID: "agent-46", Source: "agent", Topic: own, DedupeKey: "agent.ses_v.k46",
@@ -41,6 +42,14 @@ func withheldFrameCases(t *testing.T) []withheldFrameCase {
 	}
 }
 
+func markedDispatchFrame(t *testing.T, name string) []byte {
+	t.Helper()
+	frame := dispatchFrame(t, name)
+	if !strings.Contains(string(frame), withheldPayloadMark) {
+		t.Fatalf("%s's frame %q carries no %s", dispatchFramesFile, name, withheldPayloadMark)
+	}
+	return frame
+}
 func withheldCount(t *testing.T, met *metrics.Registry, reason string) int64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -65,7 +74,7 @@ func requireWithheldLine(t *testing.T, logged, message, subject, reason string) 
 func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
-	control := routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", withheldPayloadMark+" PRIV's comment")), own, "")
+	control := markedDispatchFrame(t, "withheld log: PRIV's comment")
 
 	t.Run("the session relay", func(t *testing.T) {
 		for _, tc := range append(withheldFrameCases(t), withheldFrameCase{name: "a copy on another session's form", stored: "notifications.dispatch.agent.PRIV.ses_other", data: control, reason: withheldAnotherSessionForm}) {
@@ -75,17 +84,18 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 				m := &sessionRelays{delivery: &sessionDelivery{}, logger: logging.NewWithWriter("test", logs),
 					repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
 						newEdgeWithheldCounter(met), logging.NewWithWriter("test", logs))}
-				m.delivery.admissions.admit(payloadSession, []string{"PRIV"})
+				m.delivery.admissions.admitUnstored(payloadSession, []string{"PRIV"})()
 
-				if verdict := m.edgeWithholds(payloadSession, bus.SessionMessage{Subject: own, Data: control, SessionAcker: nakAcker{}}); verdict.action != framePass || verdict.projected != nil {
+				if verdict := m.edgeCheckedWithholds(payloadSession, bus.SessionMessage{Subject: own, Data: control, SessionAcker: nakAcker{}}, checkedStoredFrame(t, own, control)); verdict.action != framePass || verdict.projected != nil {
 					t.Fatalf("UNKNOWN: the control frame of the token's project = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
 				}
 				msg := bus.SessionMessage{Subject: stored, Data: tc.data, SessionAcker: nakAcker{}}
-				verdict := m.edgeWithholds(payloadSession, msg)
+				frame, _ := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+				verdict := m.edgeCheckedWithholds(payloadSession, msg, frame)
 				if verdict.action != frameDrop || verdict.reason != tc.reason {
-					t.Fatalf("UNKNOWN: edgeWithholds = {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, tc.reason)
+					t.Fatalf("UNKNOWN: edgeCheckedWithholds = {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, tc.reason)
 				}
-				m.acknowledgeWithheld(payloadSession, "stream-1", msg, verdict.reason)
+				m.acknowledgeWithheld(payloadSession, "stream-1", msg, verdict)
 
 				requireWithheldLine(t, logs.String(), "edge listener withheld a frame from a session", stored, tc.reason)
 				if got := withheldCount(t, met, tc.reason); got != 1 {

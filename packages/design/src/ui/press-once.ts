@@ -1,8 +1,8 @@
-import type { KeyboardEventHandler } from "react";
+import type { KeyboardEvent } from "react";
 
-export function pressOnce(
-  onKeyDown: KeyboardEventHandler<HTMLButtonElement> | undefined
-): KeyboardEventHandler<HTMLButtonElement> {
+export function pressOnce<Event extends KeyboardEvent>(
+  onKeyDown?: (event: Event) => void
+): (event: Event) => void {
   return (event) => {
     onKeyDown?.(event);
     if (event.repeat && event.key === "Enter") event.preventDefault();

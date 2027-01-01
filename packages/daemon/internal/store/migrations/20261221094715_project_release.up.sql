@@ -23,19 +23,16 @@
 -- and every row the check validates holds one of the values the old check took, 'controller'
 -- among them.
 --
--- The runbook is docs/kubernetes/the-ways-back-a-rollback-runs.md. Before the runbook's step 2
--- stops the daemons, with this release still running, let this release boot once after a project
--- release, before the earlier image is pinned. A project release stores each claim it stopped as
+-- A project release stores each claim it stopped as
 -- suspended by project_release, and only this release's boot starts those claims again. An earlier
 -- daemon reads project_release as a source it does not know. Its boot starts no such claim, and the
 -- first event its machine handles for one retires the task the release kept for it. A workflow
--- start, the controller keeper or an operator's legion claims resume still brings such a claim
+-- start, the controller keeper or a resume with the earlier release's CLI still brings such a claim
 -- back, without that task. So where legion claims list shows a claim suspended:project_release,
 -- boot this release once and let it start the claims, and roll back after that; that boot also
 -- finishes any queued update_ask rows the release left (including rows naming claim for a keyed
 -- agent, which an earlier release's strict decoder refuses). That boot needs this release's daemon
--- running, which is why it comes before the runbook's step 2. This migration asks for nothing in
--- the runbook's step 6, and nothing after its step 7 has started the earlier daemons.
+-- running.
 --
 -- It carries no way back of its own: an earlier daemon leaves project_releases and the expanded
 -- suspension-source check in place and needs no SQL change. Before pinning an earlier image, let
