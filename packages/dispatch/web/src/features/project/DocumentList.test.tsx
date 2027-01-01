@@ -8,6 +8,7 @@ import { disarm, pressArms } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { untilUploadRefused, uploadLostThenRefused } from "../../__tests__/refused-before-key";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -16,6 +17,7 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
 import type { Artifact, ArtifactUploadResponse, ArtifactV2, DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { DocumentList } from "./DocumentList";
 
 beforeAll(async () => {
@@ -681,33 +683,39 @@ test("a New document over a title Dispatch holds reads the blank write's refusal
 });
 
 // If this test fails because it is brittle, delete it.
-test("a New document the reader stopped says what pressing Create again does", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { listProjectArtifacts, queryClient, view } = renderList([]);
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    new NetworkError("/api/v1/projects/CORE/artifacts", new TypeError("Failed to fetch"))
-  );
-
-  try {
-    await tick(0);
-    await user.click(screen.getByRole("button", { name: "New document" }));
-    await user.click(screen.getByRole("textbox", { name: "Title" }));
-    await user.paste("Design notes");
-    await user.click(screen.getByRole("button", { name: "Create" }));
-    await stopTheLateWrite(queryClient);
-
-    expect(screen.getByRole("alert").textContent).toBe(
-      "Dispatch has not confirmed the document “Design notes”: it may have been made. Press Create again: if it was, Dispatch says that title is taken and the list shows the document."
+test.each(lateEndings)(
+  "a New document %s says what pressing Create again does",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { listProjectArtifacts, queryClient, view } = renderList([]);
+    const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+      new NetworkError("/api/v1/projects/CORE/artifacts", new TypeError("Failed to fetch"))
     );
-    expect(screen.getByRole("form", { name: "New document" })).toBeInTheDocument();
-  } finally {
-    view.unmount();
-    listProjectArtifacts.mockRestore();
-    uploadArtifact.mockRestore();
-    realClock();
+
+    try {
+      await tick(0);
+      await user.click(screen.getByRole("button", { name: "New document" }));
+      await user.click(screen.getByRole("textbox", { name: "Title" }));
+      await user.paste("Design notes");
+      await user.click(screen.getByRole("button", { name: "Create" }));
+      await end(queryClient, uploadArtifact);
+
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the document “Design notes”", "made", {
+          anew: "Press Create again: if it was, Dispatch says that title is taken and the list shows the document.",
+          stopped,
+        })
+      );
+      expect(screen.getByRole("form", { name: "New document" })).toBeInTheDocument();
+    } finally {
+      view.unmount();
+      listProjectArtifacts.mockRestore();
+      uploadArtifact.mockRestore();
+      realClock();
+    }
   }
-});
+);
 
 test("Create pressed again with the title a stopped create carried goes under a key of its own", async () => {
   jest.useFakeTimers();

@@ -77,9 +77,9 @@ Each concern goes through one module (paths under `web/src/`):
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too; `writeUnderKey` keeps that with the write.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
-  The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
+  The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes and each alert of a keyed write reads it through `endedWithoutVerdict`, and gives the last answer of Dispatch after the doubt.
   A row that names a conflict offers no Retry, so it reads `endedWithoutVerdict` alone: after a doubt it says the doubt and the last answer.
-  The alert of "Stop turn", the alert of a file's upload, the row of a broadcast, and each alert and each row of the Inbox's list that takes its words from `stoppedNote` or `keptNote` read it through `endedWithoutVerdict` too, and give the last answer of Dispatch after the doubt.
+  An alert takes the sentence from `doubtedNote` where it says in words of its own what the next press does, and from `stoppedNote` or `keptNote` where its Retry sends the same write.
   Where the handler gave that answer after a doubt, the alert and the row of Pending changes say the doubt and that answer, and the Retry goes by the answer as it does without a doubt.
   A Retry is offered unless Dispatch can never take the same request later without a change by the person: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is answered or was edited, a conflict (`isConflict`), and a version that is no longer the current one (`isPreconditionFailed`).
   A token whose projects are refused (`TOKEN_PROJECTS_INPUT`) is one of them, although the same request passes once the person can see the project again: the form then sends it as a new press.
@@ -90,7 +90,6 @@ Each concern goes through one module (paths under `web/src/`):
   The alert of an upload made on the open page still offers a Retry after such a refusal, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`).
   The row in Pending changes of any write that names a version which is no longer the current one (`isPreconditionFailed`), such as an upload or an edit of a comment, says so and offers no Retry, since the row can only send the same version again.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
-  The other alerts have words of their own, and go by the last answer and by whether the reader stopped the write.
 
 - A write that two places draw: the row of the store, which Pending changes and the page both read by the write's subject, so neither says less than the other.
   A refused row stays until the reader discards it or presses anew, or until a Retry lands, and each place that draws its subject says it, whichever place made the Retry.
