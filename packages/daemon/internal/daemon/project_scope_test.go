@@ -722,7 +722,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	merged := dispatch.WorkflowPull{Repository: liveRepo, Number: 1, RepositoryID: repositoryID, PullID: pullID, Head: head,
 		Merge: merge, State: "merged", Base: "main", BaseCommit: base, Protected: true}
 	tester := dispatch.WorkflowTask{ID: production, Role: "tester", Type: "production", Needs: []string{}, Repository: liveRepo, PullRequest: 1}
-	check := dispatch.WorkflowTaskSlot{ID: production, Key: production, Role: "tester", Serves: new("implement"),
+	legacySlot := dispatch.WorkflowTaskSlot{ID: production, Key: production, Role: "tester", Serves: new("implement"),
 		ReadinessRevision: readiness + 1, LaunchReady: true, Attempt: checking, TeamRun: team}
 	snapshot := dispatch.WorkflowSnapshot{
 		Issue: own, Project: r.cfg.Project, Revision: revision, Repository: new(liveRepo), Open: true, Labeled: true, Status: "in_progress",
@@ -733,7 +733,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		}}, PullRequests: []dispatch.WorkflowPull{merged},
 		Tasks: []dispatch.WorkflowTaskSlot{
 			{ID: "implement", Key: "implement", Role: "implementer", TeamRun: team, Attempt: implemented, ReadinessRevision: 2, DeliveryReady: new(true)},
-			check,
+			legacySlot,
 		},
 	}
 	r.board.showWorkflow(own, snapshot)

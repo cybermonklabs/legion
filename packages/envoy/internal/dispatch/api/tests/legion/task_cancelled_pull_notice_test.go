@@ -161,8 +161,8 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 			serveTaskArchiveTag(t, rig, apitest.DispositionRepo, tag, apitest.TaskWorkflowHead)
 			amendment := map[string]any{
 				"source": "owner", "generation": 1, "artifact_id": doc, "version": 2, "tasks": []map[string]any{keeper},
-				"cancellations": []map[string]string{{"task": "obsolete", "reason": reason}},
-				"archives":      []workflowstore.TaskArchive{{Task: slot.Key, Repository: apitest.DispositionRepo, Tag: tag, Commit: apitest.TaskWorkflowHead}},
+				"cancellations":         []map[string]string{{"task": "obsolete", "reason": reason}},
+				"archives":              []workflowstore.TaskArchive{{Task: slot.Key, Repository: apitest.DispositionRepo, Tag: tag, Commit: apitest.TaskWorkflowHead}},
 				"production_check_role": "tester",
 			}
 			first := apitest.WantStatus(t, "cancel the original work", rig.Call(t, http.MethodPut, plan, rig.Daemon, amendment), http.StatusOK).Body.String()

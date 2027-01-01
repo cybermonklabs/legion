@@ -178,7 +178,6 @@ func TestAnUnapprovedEditCannotRemoveTheRequiredPostMergeCheck(t *testing.T) {
 	requireVerifiedCloseOnce(t, close)
 }
 
-
 func TestProtectedDeliveryWithoutVerificationCloses(t *testing.T) {
 	t.Parallel()
 	f := deliverProductionInput(t, "")
@@ -227,7 +226,6 @@ func deliverProductionInput(t *testing.T, verification string, additionalTasks .
 	}
 	return f
 }
-
 
 func passAfterMerge(t *testing.T, f testserver.TaskSettlementFixture, check, commit string) {
 	t.Helper()

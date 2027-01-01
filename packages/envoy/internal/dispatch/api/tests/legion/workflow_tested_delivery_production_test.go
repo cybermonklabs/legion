@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const testedDeliveryAfterMergeCheck = ":::check{#k1 when=\"after_merge\"}\nThe merged change answers in production.\n:::\n"

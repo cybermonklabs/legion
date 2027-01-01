@@ -90,7 +90,7 @@ func TestVerifiedCloseUsesTheProtectedDeliveryForAfterMergeChecks(t *testing.T) 
 			productionSlots := func() []workflowstore.TaskSlot {
 				var slots []workflowstore.TaskSlot
 				for _, slot := range f.Workflow(t).Tasks {
-					if slot.Role == projectRole && slot.Serves != nil {
+					if strings.HasPrefix(slot.Key, "generated/production/") {
 						slots = append(slots, slot)
 					}
 				}

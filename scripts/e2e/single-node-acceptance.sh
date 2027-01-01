@@ -55,6 +55,7 @@ esac
 source_root=$(cd "$source_root" && pwd -P)
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+secrets=$(mktemp -d -p /dev/shm legion-sna.$$.XXXXXXXX)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-sna.$$.XXXXXXXX")
 evidence=${SINGLE_NODE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-sna-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs" "$evidence/transcripts" "$evidence/runs"
@@ -350,7 +351,7 @@ teardown() {
   local failed=0 attempt swept
   [ -z "$teardown_done" ] || return "$teardown_status"
   teardown_done=1
-  rm -f "$work/agent-model-key" "$work/agent-key-header" "$work/store-dsn"
+  rm -f "$secrets/agent-model-key" "$secrets/agent-key-header" "$work/store-dsn"
   rm -rf "$work/model-gateway-key"
   stop_agents || { failed=1; echo "teardown: the run's agents were not all stopped (above)" >&2; }
   stop_runner || { failed=1; echo "teardown: the runner the driver waited on was not stopped (above)" >&2; }
@@ -378,7 +379,7 @@ teardown() {
   remove_envoy || { failed=1; echo "teardown: compose project $compose_project was not all removed (above)" >&2; }
   remove_postgres || { failed=1; echo "teardown: the Postgres container was not removed (above)" >&2; }
   [ ! -d "$profile_agent/sessions" ] || cp -a "$profile_agent/sessions/." "$evidence/transcripts/" 2>/dev/null
-  rm -rf "$work/model-gateway-cache"
+  rm -rf "$secrets"
   release_nats_host
   teardown_status=$failed
   return "$failed"
@@ -1037,10 +1038,10 @@ refuse_leftovers legion-sna
 for tool in jq curl python3 tmux bun mise gh jj git docker agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 docker compose version >/dev/null 2>&1 || fail "docker compose is required"
 if [ "$model_route" = key-file ]; then
-  (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$work/agent-model-key")
-  [ -s "$work/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE holds no key"
-  model_key_preflight "$model_base_url" "$work/agent-model-key" "$work/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE"
-  rm -f "$work/agent-model-key"
+  (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$secrets/agent-model-key")
+  [ -s "$secrets/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE holds no key"
+  model_key_preflight "$model_base_url" "$secrets/agent-model-key" "$secrets/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE"
+  rm -f "$secrets/agent-model-key"
 fi
 write_role_apps
 bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
@@ -1082,7 +1083,7 @@ chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
 case "$model_route" in
   gateway)
-    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
+    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$secrets/model-gateway-cache") ||
       fail "the agents' model route through the Hawk model gateway could not be installed (above)"
     ;;
   key-file)

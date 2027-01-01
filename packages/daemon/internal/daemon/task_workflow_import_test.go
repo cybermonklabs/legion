@@ -674,7 +674,7 @@ func testTaskWorkflowImportRecoversBothLostReplies(t *testing.T, oldPayload bool
 			if err := json.Unmarshal(body, &batch); err != nil || batch.ID != importID || batch.Plan == nil ||
 				batch.Plan.ArtifactID == nil || *batch.Plan.ArtifactID != originalArtifact || batch.Plan.Version == nil || *batch.Plan.Version != 2 ||
 				len(batch.Plan.Tasks) != 1 || batch.Plan.Tasks[0].ID != "implementation" || batch.Plan.Tasks[0].Text != originalText ||
-				bytes.Contains(body, []byte(`"production_check_role"`)) || len(batch.Attempts) != 1 ||
+				bytes.Contains(body, []byte(`"production_check_role"`)) != (oldPayload && len(imports) != 0) || len(batch.Attempts) != 1 ||
 				batch.Attempts[0].ID != attempt || len(batch.Attempts[0].Launches) != 1 ||
 				batch.Attempts[0].TeamRun != committedTeam ||
 				batch.Attempts[0].Launches[0].Session != session || batch.Attempts[0].Launches[0].Number != 3 ||
@@ -807,7 +807,9 @@ func testTaskWorkflowImportRecoversBothLostReplies(t *testing.T, oldPayload bool
 	}
 	if oldPayload {
 		var same bool
-		err := st.Pool().QueryRow(t.Context(), `select $1::jsonb = $2::jsonb`, string(imports[0]), string(imports[1])).Scan(&same)
+		err := st.Pool().QueryRow(t.Context(), `
+			select jsonb_set($1::jsonb, '{plan,production_check_role}', '"tester"') = $2::jsonb
+		`, string(imports[0]), string(imports[1])).Scan(&same)
 		if err != nil || !same {
 			t.Fatalf("the pre-upgrade replay changed the import evidence: %v\nbefore: %s\nafter: %s", err, imports[0], imports[1])
 		}

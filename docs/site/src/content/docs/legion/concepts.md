@@ -69,9 +69,8 @@ repository a command names, and `git` reaches the same bundle through a credenti
 picks a directory the same way, so a command naming an owner the bundle holds no directory for is
 refused there, not merely discouraged. The one exception is a `gh` read the wrapper knows (a
 command such as `pr list` typed by its full name with each value its own word, a `gh api` GET,
-or a `gh api graphql -f query=…` in the one form
-[the deployment guide](https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#what-a-panes-gh-git-and-jj-are)
-lists, whose query holds neither the word `mutation` nor `subscription`, in any case) that names
+or a `gh api graphql -f query=…` in the one form,
+whose query holds neither the word `mutation` nor `subscription`, in any case) that names
 only such owners, names no repository a configured
 rename moves, and reads no `github.com` remote of the working directory: it runs with
 `GH_CONFIG_DIR`'s token, which GitHub lets read public data and the repositories that token names
