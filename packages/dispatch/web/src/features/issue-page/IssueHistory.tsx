@@ -97,9 +97,11 @@ function HistoryReadLine({
   if (!neverRead && !failed) return null;
   return (
     <DetailsErrorLine
+      error={read.error}
       failure={read.errorUpdateCount}
       message={neverRead ? unread : notRefreshed}
       onRetry={retryRead(read)}
+      read
       {...handOff}
       retrying={read.isFetching}
     />
@@ -530,6 +532,7 @@ export function IssueHistory({
         error={log.error}
         failure={pageFailure?.failure ?? log.errorUpdateCount}
         message={ANSWER_LINES.history_unreadable}
+        read
         onRetry={() => {
           const active = document.activeElement;
           if (

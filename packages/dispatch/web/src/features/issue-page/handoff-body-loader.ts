@@ -20,6 +20,7 @@ export function handoffBodyQuery(id: string) {
 }
 
 export interface HandoffBodyState {
+  readonly error?: unknown;
   readonly failures: number;
   readonly reading: boolean;
 }
@@ -39,7 +40,10 @@ export class HandoffBodyLoader {
   #closed = false;
   readonly #standing = new Map<string, Standing>();
   readonly #first = new Set<string>();
-  readonly #failed = new Map<string, { readonly count: number; readonly failure: number }>();
+  readonly #failed = new Map<
+    string,
+    { readonly count: number; readonly error: unknown; readonly failure: number }
+  >();
   #failures = 0;
   #out = false;
   #undrawn = false;
@@ -184,7 +188,7 @@ export class HandoffBodyLoader {
     this.#changed();
     api.getHandoffBodies(this.#issueKey, ids).then(
       (answer) => this.#answered(ids, answer),
-      () => this.#refused(ids)
+      (error: unknown) => this.#refused(ids, error)
     );
   }
 
@@ -213,20 +217,20 @@ export class HandoffBodyLoader {
     this.#send();
   }
 
-  #refused(ids: readonly string[]): void {
+  #refused(ids: readonly string[], error: unknown): void {
     this.#out = false;
     const failure = ++this.#failures;
     for (const id of ids) {
       this.#standing.delete(id);
-      this.#fail(id, failure);
+      this.#fail(id, failure, error);
     }
     this.#undrawn = true;
     this.#changed();
     this.#send();
   }
 
-  #fail(id: string, failure: number): void {
-    this.#failed.set(id, { count: (this.#failed.get(id)?.count ?? 0) + 1, failure });
+  #fail(id: string, failure: number, error?: unknown): void {
+    this.#failed.set(id, { count: (this.#failed.get(id)?.count ?? 0) + 1, error, failure });
   }
 
   #keep(body: HeldHandoffBody): void {
@@ -239,13 +243,15 @@ export class HandoffBodyLoader {
     const ids = new Set([...this.#states.keys(), ...this.#standing.keys(), ...this.#failed.keys()]);
     for (const id of ids) {
       const standing = this.#standing.get(id);
-      const failures = this.#failed.get(id)?.count ?? 0;
+      const failed = this.#failed.get(id);
+      const failures = failed?.count ?? 0;
       const reading =
         standing === "out" || ((standing === "queued" || standing === "requeued") && failures > 0);
       const held = this.#states.get(id) ?? IDLE;
-      if (held.failures === failures && held.reading === reading) continue;
+      if (held.failures === failures && held.reading === reading && held.error === failed?.error)
+        continue;
       if (failures === 0 && !reading) this.#states.delete(id);
-      else this.#states.set(id, { failures, reading });
+      else this.#states.set(id, { error: failed?.error, failures, reading });
     }
     for (const listener of [...this.#listeners]) listener();
   }

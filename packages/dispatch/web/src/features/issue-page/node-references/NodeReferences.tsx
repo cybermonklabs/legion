@@ -140,6 +140,7 @@ export function NodeReferences({
                 failure={query.errorUpdateCount}
                 message={ANSWER_LINES.references_unreadable}
                 onRetry={retryRead(query)}
+                read
                 {...retry}
                 retrying={query.isFetching}
               />

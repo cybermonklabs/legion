@@ -49,6 +49,7 @@ export function HistoryTasks({
           failure={runs.errorUpdateCount}
           message={ANSWER_LINES.steps_unreadable}
           onRetry={retryRead(runs)}
+          read
           {...runsRetry}
           retrying={runs.isFetching}
         />
@@ -59,6 +60,7 @@ export function HistoryTasks({
           failure={handoffs.errorUpdateCount}
           message={ANSWER_LINES.handoffs_unreadable}
           onRetry={retryRead(handoffs)}
+          read
           {...handoffsRetry}
           retrying={handoffs.isFetching}
         />

@@ -9,7 +9,12 @@ import {
   useState,
 } from "react";
 
-import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
+import {
+  AGENT_LIST_REFILLING,
+  canReadAgain,
+  isAgentListRefilling,
+  type WriteMethod,
+} from "../../api/client";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../theme/classes";
 import { pageQuietText, pressClearanceAround } from "../../theme/shell-classes";
@@ -21,6 +26,7 @@ export interface DetailsErrorLineProps {
   readonly failure?: number;
   readonly message: string;
   readonly onRetry?: () => void;
+  readonly read?: boolean;
   readonly refused?: string | undefined;
   readonly retryRef?: Ref<HTMLButtonElement>;
   readonly retried?: RefObject<boolean>;
@@ -32,11 +38,15 @@ export function DetailsErrorLine({
   failure,
   message,
   onRetry,
+  read = false,
   refused,
   retryRef,
   retried,
   retrying = false,
 }: DetailsErrorLineProps): ReactNode {
+  const helps = !read || canReadAgain(error);
+  const [helped, setHelped] = useState(helps);
+  if (!retrying && helped !== helps) setHelped(helps);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `failure` is the trigger, not a read
   useEffect(() => {
     if (retried !== undefined) retried.current = false;
@@ -52,7 +62,7 @@ export function DetailsErrorLine({
           {message}
         </p>
       )}
-      {onRetry === undefined ? null : (
+      {onRetry === undefined || !helped ? null : (
         <PageButton
           onClick={() => {
             if (retried !== undefined) retried.current = true;
