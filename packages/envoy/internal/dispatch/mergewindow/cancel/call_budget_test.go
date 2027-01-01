@@ -405,6 +405,7 @@ func projectionLine(t *testing.T, basis string, started, removed, startedOnInsta
 
 func TestCancelCallBudgetBoundaries(t *testing.T) {
 	t.Parallel()
+	storetest.SkipWithoutDatabase(t)
 	counted := make([]eventCalls, len(budgetBoundaries))
 	t.Run("boundary", func(t *testing.T) {
 		for i, boundary := range budgetBoundaries {
