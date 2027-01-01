@@ -165,7 +165,7 @@ func readListedNativeStepReportTimes(ctx context.Context, q store.Queryer, recei
 	}
 	rows, err := q.Query(ctx, `
 		select issue_key, payload->>'run', payload->>'receipt', min(created_at)
-		from events
+		from public.events
 		where issue_key = any($1) and type = '`+report.Event+`' and payload->>'receipt' = any($2::text[])
 		group by issue_key, payload->>'run', payload->>'receipt'
 	`, keys, ids)
