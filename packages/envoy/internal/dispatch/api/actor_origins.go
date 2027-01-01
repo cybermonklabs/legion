@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -27,6 +28,7 @@ func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) ht
 			return
 		}
 		r = core.RequestWithViewer(r, caller)
+		r = r.WithContext(access.WithReaders(r.Context()))
 		answer := &originWriter{ResponseWriter: w, ctx: r.Context(), stored: stored}
 		asked := r
 		if tagsCut {
@@ -70,17 +72,40 @@ func (s *server) withoutHiddenOrigins(ctx context.Context, header http.Header, b
 	if len(placed) == 0 {
 		return body, nil
 	}
-	viewer, unread := s.RequestViewer(ctx)
-	if access.SeesEveryRow(viewer) {
+	readers, unread := s.hidingReaders(ctx)
+	if len(readers) == 0 {
 		return body, nil
 	}
-	hides, unasked := s.HiddenAgents(ctx, viewer, placed)
-	if err := errors.Join(unread, unasked); err != nil {
+	failed := []error{unread}
+	hides := make([]func(contracts.DispatchWorkflowActor) bool, len(readers))
+	for index, reader := range readers {
+		hidden, unasked := s.HiddenAgents(ctx, reader, placed)
+		hides[index], failed = hidden, append(failed, unasked)
+	}
+	if err := errors.Join(failed...); err != nil {
 		s.WarnOriginsUnread(ctx, err)
 		header.Del("ETag")
 	}
 	header.Del("Content-Length")
-	return agents.HideOrigins(hides), nil
+	return agents.HideOrigins(func(agent contracts.DispatchWorkflowActor) bool {
+		return slices.ContainsFunc(hides, func(hidden func(contracts.DispatchWorkflowActor) bool) bool { return hidden(agent) })
+	}), nil
+}
+
+func (s *server) hidingReaders(ctx context.Context) ([]model.Viewer, error) {
+	gate, err := s.RequestViewer(ctx)
+	var hiding []model.Viewer
+	held := map[string]bool{}
+	for _, reader := range append([]model.Viewer{gate}, access.KeptReaders(ctx)...) {
+		if access.SeesEveryRow(reader) {
+			continue
+		}
+		if sight := string(access.VisibilityArgument(reader)); !held[sight] {
+			held[sight] = true
+			hiding = append(hiding, reader)
+		}
+	}
+	return hiding, err
 }
 
 type originWriter struct {
@@ -97,9 +122,10 @@ func (w *originWriter) decide(status int) {
 		return
 	}
 	w.status = status
-	viewer, read := core.ViewerFrom(w.ctx)
+	gate, read := core.ViewerFrom(w.ctx)
+	hides := func(reader model.Viewer) bool { return !access.SeesEveryRow(reader) }
 	switch {
-	case read && access.SeesEveryRow(viewer), !requestkit.CompressibleAnswer(w.Header()):
+	case read && !hides(gate) && !slices.ContainsFunc(access.KeptReaders(w.ctx), hides), !requestkit.CompressibleAnswer(w.Header()):
 		return
 	case (w.stored || w.passes) && status == http.StatusOK, w.Header().Get("Content-Disposition") != "":
 		return

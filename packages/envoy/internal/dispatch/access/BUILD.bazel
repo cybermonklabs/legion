@@ -20,6 +20,7 @@ go_library(
         "notice_origins.go",
         "own_sign_in.go",
         "privacy.go",
+        "readers.go",
         "recipient.go",
         "session_copies.go",
         "session_tie_testhooks.go",

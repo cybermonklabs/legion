@@ -2717,6 +2717,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Of a `check.state_changed` that does not say where its results were recorded (`result_sources`) it then keeps no result, and a `role.undelivered` without `event_projects` is withheld; an edge listener passes both whole.
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
 
+- The layer that shapes the agents of an answer (`hideAgentOrigins`) asks by the reader that the gate read and by each one that the request keeps (`access.KeepReader`).
+  Code that reads rows keeps the reader of their statement once.
+
 - Dispatch's event lists cut an event for their reader by the listener's projection (`cutEventPayloads`, `internal/dispatch/api/core/event_names.go`), agents included, and keep each event's authors.
   Legion's daemon starts or ends a child only where the event and the workflow answer give the same actor, so a list that hides an actor alone starts no child.
   The daemon also reads every revision of an issue's history, and refuses a gap and a retraction that names no result.

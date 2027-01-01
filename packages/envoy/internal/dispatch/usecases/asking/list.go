@@ -65,6 +65,7 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 			if err != nil {
 				return Shown{}, err
 			}
+			access.KeepReader(ctx, viewer)
 			if listed.Document, listed.Questions, err = a.questionsOf(ctx, tx, viewer, who, *source); err != nil {
 				return Shown{}, err
 			}

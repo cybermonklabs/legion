@@ -44,8 +44,12 @@ func RefuseUnreadDirectMessage(ctx context.Context, q Queryer, id string, hidden
 		return err
 	}
 	var reads bool
-	if err := q.QueryRow(ctx, directMessageReadableQuery, id, credential).Scan(&reads); err != nil {
+	var reader []byte
+	if err := q.QueryRow(ctx, directMessageReadableQuery, id, credential).Scan(&reads, &reader); err != nil {
 		return fmt.Errorf("read whether the caller may read direct message %s: %w", id, err)
+	}
+	if err := access.KeepArgument(ctx, reader); err != nil {
+		return err
 	}
 	if !reads {
 		return hidden
@@ -71,5 +75,5 @@ const ReplyVisibility = `(select arg from reply_visibility)`
 
 var directMessageReadableQuery = `
 	with reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
-	select not ` + access.ViewerFlag(ReplyVisibility, "private") + ` or ` + access.MessageClause("m", ReplyVisibility) + `
+	select not ` + access.ViewerFlag(ReplyVisibility, "private") + ` or ` + access.MessageClause("m", ReplyVisibility) + `, ` + ReplyVisibility + `
 	from messages m where m.id = $1`
