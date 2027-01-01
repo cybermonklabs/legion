@@ -78,20 +78,26 @@ func (h *pageStatementWrite) armed() bool {
 	return h.write != nil
 }
 
+type pageStatementWriteKey struct{}
+
 func (h *pageStatementWrite) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	h.mu.Lock()
-	var write func()
-	if h.write != nil && data.SQL == h.page {
-		write, h.write = h.write, nil
+	defer h.mu.Unlock()
+	return context.WithValue(ctx, pageStatementWriteKey{}, h.write != nil && data.SQL == h.page)
+}
+
+func (h *pageStatementWrite) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if page, _ := ctx.Value(pageStatementWriteKey{}).(bool); !page {
+		return
 	}
+	h.mu.Lock()
+	write := h.write
+	h.write = nil
 	h.mu.Unlock()
 	if write != nil {
 		write()
 	}
-	return ctx
 }
-
-func (h *pageStatementWrite) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func searchResultIDs(response displaymodel.SearchResponse) []string {
 	ids := make([]string, len(response.Results))
@@ -101,16 +107,16 @@ func searchResultIDs(response displaymodel.SearchResponse) []string {
 	return ids
 }
 
-// A search of the present reads its capped count and its page statement in one snapshot: its
+// A search of the present reads its page statement and its capped count in one snapshot: its
 // transaction is REPEATABLE READ (beginSearchScan), so a write committed in another connection
-// between the count statement and the page statement changes neither the total nor the page, which
-// both answer the snapshot's search, the one answered before the write. The write hides one of
-// SCOPE's comments, a hit of the search, as the page statement starts (pageStatementWrite). The
-// same steps the runner takes (readBM25, countBM25, the page statement) run once more in a
-// transaction of the test's own under REPEATABLE READ, which must agree, and under READ COMMITTED,
-// the control, where the page statement sees the write and the count did not: the total counts the
-// hidden comment and the page and its reach do not hold it. Each run hides another comment, and a
-// search after it no longer finds that comment, so each write committed.
+// after the page statement and before the count changes neither the page nor the total, which both
+// answer the snapshot's search, the one answered before the write. The write hides one of SCOPE's
+// comments, a hit of the search, as the page statement ends (pageStatementWrite). The steps
+// readBM25, the page statement and countBM25, in this order, run once more in a transaction of the
+// test's own under REPEATABLE READ, which must agree, and under READ COMMITTED, the control, where
+// the count sees the write and the page did not: the page and its reach hold the hidden comment and
+// the total does not count it. Each run hides another comment, and a search after it no longer finds
+// that comment, so each write committed.
 func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	t.Parallel()
 	hook := &pageStatementWrite{}
@@ -151,10 +157,9 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if err != nil {
 				t.Fatalf("run the bm25 read: %v", err)
 			}
-			if read, err = searchkit.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
-				t.Fatalf("run the capped count: %v", err)
-			}
-			rows, err := tx.Query(ctx, page, searchkit.SearchBM25StatementArgumentsForTest(searchkit.SearchQueryArgumentsForTest(ctx, parameters), read, true)...)
+			uncounted := read
+			*searchkit.SearchBM25ReadMatchedForTest(&uncounted) = new(int64)
+			rows, err := tx.Query(ctx, page, searchkit.SearchBM25StatementArgumentsForTest(searchkit.SearchQueryArgumentsForTest(ctx, parameters), uncounted, true)...)
 			if err != nil {
 				t.Fatalf("run the page statement: %v", err)
 			}
@@ -162,6 +167,10 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the page statement: %v", err)
 			}
+			if read, err = searchkit.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
+				t.Fatalf("run the capped count: %v", err)
+			}
+			response.Total += int(**searchkit.SearchBM25ReadMatchedForTest(&read))
 			return response
 		}
 	}
@@ -187,7 +196,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			})
 			got := run.search(t)
 			if hook.armed() {
-				t.Fatal("the page statement never started, so the write never ran")
+				t.Fatal("the page statement never ended, so the write never ran")
 			}
 			if written != nil {
 				t.Fatalf("hide %s: %v", hidden, written)
@@ -198,12 +207,12 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			same := got.Total == snapshot.Total && got.Reachable == snapshot.Reachable &&
 				slices.Equal(searchResultIDs(got), searchResultIDs(snapshot))
 			if run.agrees && !same {
-				t.Errorf("with %s hidden between the count and the page the search answers total %d, reach %d, %v; want the snapshot's total %d, reach %d, %v",
+				t.Errorf("with %s hidden as the page statement ends the search answers total %d, reach %d, %v; want the snapshot's total %d, reach %d, %v",
 					hidden, got.Total, got.Reachable, searchResultIDs(got), snapshot.Total, snapshot.Reachable, searchResultIDs(snapshot))
 			}
-			if !run.agrees && (got.Total != snapshot.Total || got.Reachable != snapshot.Reachable-1 || slices.Contains(searchResultIDs(got), hidden)) {
-				t.Errorf("under READ COMMITTED the search answers total %d, reach %d, %v; want the count's total %d beside a page and reach of %d without %s",
-					got.Total, got.Reachable, searchResultIDs(got), snapshot.Total, snapshot.Reachable-1, hidden)
+			if !run.agrees && (got.Total != snapshot.Total-1 || got.Reachable != snapshot.Reachable || !slices.Contains(searchResultIDs(got), hidden)) {
+				t.Errorf("under READ COMMITTED the search answers total %d, reach %d, %v; want the count's total %d beside a page and reach of %d with %s",
+					got.Total, got.Reachable, searchResultIDs(got), snapshot.Total-1, snapshot.Reachable, hidden)
 			}
 		})
 	}

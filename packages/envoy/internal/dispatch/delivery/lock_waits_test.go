@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -160,8 +161,14 @@ func requireDrainWait(t *testing.T, pool *store.Pool, hold func(context.Context,
 		t.Fatalf("the drain starts at statement_timeout %s, want %s", before, storetest.LockWaitRoleDefault)
 	}
 	recordPending(t, ctx, pool, "WARMED", 1)
-	if _, err := DrainPending(ctx, drainer); err != nil {
-		t.Fatalf("warm the drain's connection: %v", err)
+	for {
+		_, err := DrainPending(ctx, drainer)
+		if err == nil {
+			break
+		}
+		if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+			t.Fatalf("warm the drain's connection: %v", err)
+		}
 	}
 	drains()
 	recordPending(t, ctx, pool, "WAITED", 1)

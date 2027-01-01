@@ -33,7 +33,7 @@ export function dispatch_answer() {
         .string({ max: DISPATCH_EVENT_BODY_MAX })
         .describe(
           `Pass the person's words, with or instead of selected options. Limit: ${DISPATCH_EVENT_BODY_MAX} UTF-16 code units. ` +
-            "Valid dispatch://agent/<id> and dispatch://role/<name> links outside code notify those targets. Links in option labels do not."
+            "Valid dispatch://agent/<id> and dispatch://role/<name> links in authored prose notify those targets. Links in quotes, code, footnote definitions and option labels remain citations."
         )
         .optional(),
       edited_at: z
