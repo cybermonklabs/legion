@@ -286,7 +286,18 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 		}
 		rec.WorkerStart = &before.Unwritten
 	}
-	_ = decisions
+	if *decisions != "" {
+		step, _, err := readStepFile[decisionsStep](*decisions, "servers' decisions step", "replay-mix's record of it", false)
+		if err != nil {
+			return err
+		}
+		for i, s := range step.Servers {
+			if s.StartedAt != nil && s.FinishedAt != nil {
+				step.Servers[i].SinceStartS = new(s.FinishedAt.Sub(*s.StartedAt).Seconds())
+			}
+		}
+		rec.DecisionsStep = &step
+	}
 	dsn, err := readNeighbourDSN(*dsnFile)
 	if err != nil {
 		return err
