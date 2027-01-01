@@ -151,6 +151,57 @@ func TestAGapStaysWhereItsBlockOpensWhileAWalkIsPastIt(t *testing.T) {
 	b.requireGaps(t, "after later walks", blockedFirst)
 }
 
+func TestNoAnswerOfAFormerLeaderLeavesAWalkPastABlockThatNobodyNamesAnyMore(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		answers func(walks *keptWalks, leads, former bus.StreamLeader, block bus.KeptGap)
+	}{
+		{"it counts the kept messages", func(walks *keptWalks, leads, _ bus.StreamLeader, _ bus.KeptGap) {
+			walks.forgetFormer(leads)
+		}},
+		{"it says where they end, and the newest one cannot be read", func(walks *keptWalks, leads, former bus.StreamLeader, block bus.KeptGap) {
+			walks.closed(bus.KeptCount{Leader: former}, block.Through+1)
+			walks.forgetFormer(leads)
+		}},
+		{"it says that it leads, and a walk under it comes to the block", func(walks *keptWalks, _, former bus.StreamLeader, block bus.KeptGap) {
+			walks.noteUnread(former, block)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			b := newBlockedLanes(t, takesAll)
+			b.keep(t, blockedNone, "start")
+			block := bus.KeptGap{From: streamLastSeq(t, b.direct) + 1}
+			inside := b.keep(t, blockedFirst, "inside")
+			block.Through = streamLastSeq(t, b.direct)
+			behind := b.keep(t, blockedFirst, "behind")
+			b.hold(t, blockedFirst)
+			b.reads.Block(block)
+			sweep, walks := newKeptRoleSweep(), &b.cfg.roleKeepDrains.walks
+			walk, walked := walkKeptRoles(testwait.Context(t), b.cfg, sweep)
+			led := walks.view(keptLane{role: blockedFirst}, 0).led
+			if walk == nil || !slices.Equal(led.stretches, []bus.KeptGap{block}) {
+				t.Fatalf("UNKNOWN: the walk past the block noted %+v, want %+v", led.stretches, block)
+			}
+			former := led.leader
+			former.Since = former.Since.Add(time.Minute)
+
+			row.answers(walks, led.leader, former, block)
+			sweepWalkedRoles(testwait.Context(t), b.cfg, sweep, walk, walked)
+			sweepUntil(t, b.cfg, sweep, "the message behind the block to go out", func() bool { return b.cursor(t, blockedFirst).Kept > block.Through })
+
+			b.requireGaps(t, "with the block passed", blockedFirst, block)
+			if t.Failed() {
+				return
+			}
+			b.reads.Heal()
+			sweepUntil(t, b.cfg, sweep, "the gap to end", func() bool { return len(b.cursor(t, blockedFirst).Gaps) == 0 })
+			b.requireHanded(t, "once the block can be read", blockedFirst, behind, inside)
+		})
+	}
+}
+
 func TestARoleWhoseOnlyMessagesLieInTheBlockIsToldOfOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
