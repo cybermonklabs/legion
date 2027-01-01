@@ -268,12 +268,13 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 			}
 		}
 		var daemonWrites []string
-		for _, route := range apptest.ReadOnlyTable() {
-			if testserver.Toured(route) && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
-				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
+		for served, row := range testserver.ServedWithRows(apptest.ReadOnlyTable()) {
+			if testserver.Toured(served) && testserver.JudgesItsWriterByBody(row.Caller.Kind) && core.PatternNames(row.Pattern, "key") {
+				daemonWrites = append(daemonWrites, served.Method+" "+served.Pattern)
 			}
 		}
 		slices.Sort(daemonWrites)
+		daemonWrites = slices.Compact(daemonWrites)
 		if reached := slices.Sorted(maps.Keys(sent)); !slices.Equal(reached, daemonWrites) {
 			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every toured write of a Legion daemon's rule, %d:\n\t%s",
 				len(reached), strings.Join(reached, "\n\t"), len(daemonWrites), strings.Join(daemonWrites, "\n\t"))

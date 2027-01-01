@@ -58,7 +58,7 @@ func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
 	walk.asOf = testserver.DatabaseNow(t, tour.Database.Pool).UTC().Format(time.RFC3339Nano)
 
 	rooted := map[string]core.ApiRouteForTest{}
-	for _, route := range api.ServerRoutesForTest(tour.Served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(tour.Served)) {
 		name := route.Method + " " + route.Pattern
 		if route.IDs != nil && route.IDs.Kind == "comment" {
 			walk.kinded[name] = route

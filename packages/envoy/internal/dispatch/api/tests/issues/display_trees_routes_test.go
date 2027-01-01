@@ -545,8 +545,9 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	documents := readOpenAPIDocuments(t)
 
 	routes, reads := 0, 0
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		name := route.Method + " " + route.Pattern
+	table := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	for answering := range core.AnsweringRoutes(table) {
+		route, name := *answering, answering.Method+" "+answering.Pattern
 		if route.AtSecondAddress() || route.Method != http.MethodGet && name != apitest.RelatedRead && name != apitest.RelatedSearchesRead {
 			continue
 		}
@@ -564,12 +565,17 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 			}
 			read.target = drive.Target
 		}
-		targets := make([]string, 0, 1+len(read.also))
+		targets, body := make([]string, 0, 1+len(read.also)), read.body
 		for _, at := range append([]string{read.target}, read.also...) {
-			targets = append(targets, world.Fill(t, at))
+			asked := testserver.AtPublicAddress(t, table, route, at, read.body)
+			targets, body = append(targets, world.Fill(t, asked.Target)), asked.Body
 		}
-		t.Run(name, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
+		run := name
+		if method, pattern := route.CalledAddress(); method+" "+pattern != name {
+			run += " at " + method + " " + pattern
+		}
+		t.Run(run, func(t *testing.T) {
+			reads += world.DriveStoredText(t, route, targets, body, paths, documents[route.Version], cut)
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)

@@ -54,8 +54,8 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 		request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), length
 		return rig.Serve(request)
 	}
-	walked := 0
-	for _, route := range apptest.ReadOnlyTable() {
+	walked, table := 0, apptest.ReadOnlyTable()
+	for _, route := range core.RoutesAndEntries(table) {
 		if route.Version != core.ApiV2ForTest || route.Delegation == "" {
 			continue
 		}
@@ -79,23 +79,30 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 				members = map[string]any{}
 			}
 			members["unlisted"] = true
-			encoded, err := json.Marshal(members)
-			if err != nil {
-				t.Fatal(err)
+			encoded := func(body any) string {
+				t.Helper()
+				text, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(text)
 			}
-			whole := string(encoded)
+			asked := testserver.AtPublicAddress(t, table, route, operation.Path, members)
+			whole, sentWhole := encoded(members), encoded(asked.Body)
+			called := operation
+			called.Method, called.Path = asked.Method, asked.Target
 			before := delegationEffectSnapshot(t, rig)
-			requireDelegationRefusal(t, "the body alone", send(t, operation, whole, int64(len(whole))))
+			requireDelegationRefusal(t, "the body alone", send(t, called, sentWhole, int64(len(sentWhole))))
 			requireCheck("the body alone", whole, apitest.DelegationOnlyCode)
-			bodies := []apitest.JSONBodyTail{{Name: "no value"}, {Name: "a list", Text: "[]"}}
+			bodies := []struct{ Name, checked, sent string }{{Name: "no value"}, {"a list", "[]", "[]"}}
 			for _, tail := range apitest.JSONBodyTails() {
-				bodies = append(bodies, apitest.JSONBodyTail{Name: tail.Name, Text: whole + tail.Text})
+				bodies = append(bodies, struct{ Name, checked, sent string }{tail.Name, whole + tail.Text, sentWhole + tail.Text})
 			}
 			for _, row := range bodies {
-				body := row.Text
-				requireCheck(row.Name, body, "INVALID_JSON")
+				body := row.sent
+				requireCheck(row.Name, row.checked, "INVALID_JSON")
 				for _, length := range []int64{int64(len(body)), -1} {
-					response := send(t, operation, body, length)
+					response := send(t, called, body, length)
 					if refusal := apitest.GateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != "INVALID_JSON" {
 						t.Errorf("%s, content length %d = %d %s; want 400 INVALID_JSON", row.Name, length, response.Code, response.Body.String())
 					}

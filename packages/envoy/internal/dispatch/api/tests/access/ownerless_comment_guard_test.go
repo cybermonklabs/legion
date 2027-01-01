@@ -514,14 +514,16 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 	ownerless := testserver.SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+own.Issue+"/comments", map[string]any{"body": "A post to one session."})
 	apitest.SeedExec(t, rig.Database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	apitest.SeedExec(t, rig.Database, "the comment with no owner", `update comments set issue_key = null, artifact_id = null where id = $1`, ownerless)
+	table := api.ServerRoutesForTest(rig.Served)
 	send := func(route core.ApiRouteForTest, id string) *httptest.ResponseRecorder {
-		request := rig.Caller.Presenting(t, route.Method, strings.Replace(route.Pattern, "{id}", id, 1), rig.Token, nil)
+		asked := testserver.AtPublicAddress(t, table, route, strings.Replace(route.Pattern, "{id}", id, 1), nil)
+		request := rig.Caller.Presenting(t, asked.Method, asked.Target, rig.Token, nil)
 		request.Body, request.ContentLength = io.NopCloser(strings.NewReader("{")), 1
 		request.Header.Set("Content-Type", "application/json")
 		return rig.Serve(request)
 	}
 	gated := 0
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
+	for _, route := range core.RoutesAndEntries(table) {
 		if route.Delegation == "" || route.IDs == nil || route.IDs.Kind != "comment" {
 			continue
 		}

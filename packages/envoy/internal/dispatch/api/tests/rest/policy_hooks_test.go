@@ -118,9 +118,13 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 			hold(route, core.ApiRoutePolicyForTest(route), nil, core.RequestBodyForTest{}, declaration.Shape.Response)
 		}
 	}
-	for _, row := range api.ServerRouteRowsForTest(served) {
+	for _, row := range append(api.ServerRouteRowsForTest(served), testserver.MadeUpRows(served)...) {
+		entries := row.EntriesOfCases()
 		for _, route := range requestkit.MountRowForTest(row) {
 			hold(route, core.RouteRowPolicyForTest(row), row.Query, row.Body, row.Shape.Response)
+			for index, entry := range route.Entries {
+				hold(entry.Route, core.RouteRowPolicyForTest(entries[index]), entries[index].Query, entries[index].Body, entries[index].Shape.Response)
+			}
 		}
 	}
 	if walked == 0 {

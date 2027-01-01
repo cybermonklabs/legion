@@ -107,9 +107,10 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{TestHooks: true})
 	walked, listed, introspection := 0, 0, 0
 	walking := testserver.ReadOnlyWalkToken{Name: "the approve-only token", Token: rig.ApproveOnly}
-	for _, route := range dispatchapi.ServerRoutesForTest(rig.Served) {
+	table := dispatchapi.ServerRoutesForTest(rig.Served)
+	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
-		response := rig.Serve(walking.Probe(t, rig.Caller, route))
+		response := rig.Serve(walking.Probe(t, rig.Caller, table, route))
 		refused := refusedAsApproveOnly(response)
 		switch {
 		case route.CallerIntrospection:

@@ -58,8 +58,8 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 		}
 		return state
 	}
-	ruled, heldByTheRoute := 0, 0
-	for _, route := range apptest.ReadOnlyTable() {
+	ruled, heldByTheRoute, table := 0, 0, apptest.ReadOnlyTable()
+	for served, route := range testserver.ServedWithRows(table) {
 		if route.Version != core.ApiV2ForTest {
 			continue
 		}
@@ -89,20 +89,21 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 			} else {
 				t.Fatalf("%s %s: give the member %s a value here", route.Method, route.Pattern, rule.Where.Name)
 			}
-			encoded, err := json.Marshal(members)
+			path := strings.NewReplacer("/projects/{key}", "/projects/CORE", "/asks/{id}", "/asks/"+ask, "{id}", "00000000-0000-0000-0000-000000000001").Replace(route.Pattern)
+			asked := testserver.AtPublicAddress(t, table, route, path, members)
+			encoded, err := json.Marshal(asked.Body)
 			if err != nil {
 				t.Fatal(err)
 			}
-			path := strings.NewReplacer("/projects/{key}", "/projects/CORE", "/asks/{id}", "/asks/"+ask, "{id}", "00000000-0000-0000-0000-000000000001").Replace(route.Pattern)
 			what := fmt.Sprintf("%s %s, %s", route.Method, route.Pattern, rule)
 			before := snapshot()
 			send := func(body string) (*httptest.ResponseRecorder, core.ErrorBodyForTest) {
 				t.Helper()
-				request := apitest.RawJSONRequest(route.Method, path, body)
+				request := apitest.RawJSONRequest(asked.Method, asked.Target, body)
 				request.Header.Set("Authorization", "Bearer "+token)
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
-				contract.HoldStatusOrDefault(t, route, response)
+				contract.HoldStatusOrDefault(t, served, response)
 				return response, apitest.DecodeBody[core.ErrorBodyForTest](t, response)
 			}
 			if response, refusal := send(string(encoded)); response.Code != http.StatusForbidden || refusal.Code != "OAUTH_SCOPE_REQUIRED" {
@@ -154,7 +155,7 @@ func TestADelegatedRequestWithNoBodyIsRefusedWhereItsStateIsAskedFor(t *testing.
 func TestADelegatedListBodyIsNoStateRequest(t *testing.T) {
 	t.Parallel()
 	walked := 0
-	for _, route := range apptest.ReadOnlyTable() {
+	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
 		if route.Version != core.ApiV2ForTest || route.DelegationState == "" {
 			continue
 		}
