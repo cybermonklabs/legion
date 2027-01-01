@@ -113,6 +113,8 @@ const readGeneration = `
 // whose check fails rolls tx back.
 func CheckFence(ctx context.Context, tx pgx.Tx) error {
 	locker, locks := tx.(rowLocker)
+	var moved []heldFence
+	var refusal error
 	for _, fence := range fencesOf(ctx) {
 		var generation int64
 		args := []any{fence.name, strconv.FormatInt(fence.idle.Milliseconds(), 10)}
@@ -125,12 +127,15 @@ func CheckFence(ctx context.Context, tx pgx.Tx) error {
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read the generation of the lease %s: %w", fence.name, err)
 		}
-		if err != nil || generation != fence.generation {
-			fence.end(ErrFenced)
-			return fmt.Errorf("%w: %s is at %d, this holder's is %d", ErrFenced, fence.name, generation, fence.generation)
+		if (err != nil || generation != fence.generation) && refusal == nil {
+			moved = append(moved, fence)
+			refusal = fmt.Errorf("%w: %s is at %d, this holder's is %d", ErrFenced, fence.name, generation, fence.generation)
 		}
 	}
-	return nil
+	for _, fence := range moved {
+		fence.end(ErrFenced)
+	}
+	return refusal
 }
 
 // WriteFenced runs write in a transaction BeginFenced opens with options, and commits it where
