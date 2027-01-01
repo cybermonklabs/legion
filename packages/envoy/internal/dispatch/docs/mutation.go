@@ -348,10 +348,14 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	judge := func(previous, written renderedTree) ([]pmdoc.StoredMisread, error) {
 		return s.refuseWrittenTree(ctx, op.tx, write.artifactID, growth{before: previous.markdown, after: written.markdown, unchanged: previous.markdown == written.markdown, margin: margin, anchors: anchorWatch{before: previous.tree, after: written.tree}, serverState: func() bool {
 			return previous.tree != nil && written.tree.EqualOutsideServerState(previous.tree)
-		}}, written, opts.refuse)
+		}}, was, written, opts.refuse)
+	}
+	var runs []pmdoc.BlockRun
+	if opts.rendered != nil && layout == opts.rendered.layout {
+		runs = opts.rendered.runs
 	}
 	previous := renderedTree{tree: weighedFrom, markdown: beforeMarkdown}
-	written := renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, layout: layout}
+	written := renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, layout: layout, runs: runs}
 	if opts.rendered != nil {
 		written.droppedLinks = opts.rendered.droppedLinks
 	}
@@ -377,6 +381,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 			}
 		}
 	}
+	if opts.refuse != nil {
+		written.layout = written.layout.WithReading(opts.refuse.reading)
+	}
 	if opts.stamp != nil {
 		*opts.stamp = renderStampOf(s.logger, write.artifactID, written.tree)
 	}
@@ -398,15 +405,23 @@ type writtenOperation struct {
 	readTree       *pmdoc.Node
 }
 
-func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
+func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, before *pmdoc.RenderedDocument, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
+	judged := judge != nil && !g.unchanged
+	if judge != nil {
+		judge.reading = pmdoc.TextReading{}
+	}
+	if judged {
+		judge.reading = readChanges(before, written)
+		g.measured = func() pmdoc.DocumentSize { return judge.measure(written) }
+	}
 	if err := refuseGrowth(g); err != nil {
 		return nil, err
 	}
 	prior := g.anchors.before
 	var excused []pmdoc.StoredMisread
-	if judge != nil && !g.unchanged {
+	if judged {
 		var err error
-		excused, err = judge.judgeStored(prior != nil, g.before, written.tree, written.markdown)
+		excused, err = judge.judgeStored(prior != nil, g.before, written)
 		if err != nil {
 			return nil, err
 		}
@@ -514,7 +529,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				before: beforeMarkdown, after: markdown, unchanged: beforeMarkdown == markdown,
 				anchors:     anchorWatch{before: prior},
 				serverState: func() bool { return prior != nil && retry.valid.Node().EqualOutsideServerState(prior) },
-			}, renderedTree{tree: retry.valid.Node(), markdown: markdown, offsets: offsets}, &judge); checkErr != nil {
+			}, nil, renderedTree{tree: retry.valid.Node(), markdown: markdown, offsets: offsets}, &judge); checkErr != nil {
 				return checkErr
 			}
 			live, forkErr := fork()
@@ -2092,6 +2107,7 @@ type batchWrite struct {
 	valid        pmdoc.ValidDocument
 	written      renderedTree
 	outcome      EditOutcome
+	reading      pmdoc.TextReading
 	precondition *model.EditPrecondition
 	prevalidated *prevalidatedBatch
 	working      stillWorking
@@ -2113,7 +2129,27 @@ func (w *batchWrite) options() liveWriteOptions {
 	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit}
 }
 
-func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, error) {
+func (w *batchWrite) measure(written renderedTree) pmdoc.DocumentSize {
+	if w.reading.Known() {
+		return w.reading.Size(written.markdown)
+	}
+	if w.batch.kept == nil {
+		w.batch.kept = &pmdoc.WrittenReadBack{}
+	}
+	return pmdoc.MeasureRendering(written.tree, written.markdown, w.batch.kept)
+}
+
+func readChanges(before *pmdoc.RenderedDocument, written renderedTree) pmdoc.TextReading {
+	if before == nil || written.runs == nil {
+		return pmdoc.TextReading{}
+	}
+	return before.ReadChanges(written.tree, written.markdown, written.layout, written.runs)
+}
+
+func (w *batchWrite) judgeStored(beforeValid bool, previous string, written renderedTree) ([]pmdoc.StoredMisread, error) {
+	if w.reading.Known() {
+		return nil, nil
+	}
 	var before *pmdoc.Node
 	if beforeValid {
 		before = w.batch.beforeTree
@@ -2121,13 +2157,14 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc
 			before, _ = pmdoc.WithoutImageLinks(before)
 		}
 	}
-	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown, w.batch.kept)
+	verdict, err := pmdoc.RefuseMisreadStored(before, previous, written.tree, written.markdown, w.batch.kept)
 	if err != nil {
 		return nil, err
 	}
 	if verdict.Refusal != nil {
 		return nil, w.batch.storedRefusal(w.ops, w.valid, verdict)
 	}
+	w.reading = verdict.Reading
 	return verdict.Excused, nil
 }
 

@@ -224,9 +224,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	if !shown {
 		return response, login == caller.ID, nil
 	}
-	if s.BetweenPersonPageReads != nil {
-		s.BetweenPersonPageReads()
-	}
+	s.Hooks.beforePersonPageRows()
 	query := personNodesQuery
 	if !access.SeesEveryRow(*reader.Viewer) {
 		query = personNodesHidingQuery

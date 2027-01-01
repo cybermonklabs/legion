@@ -171,7 +171,7 @@ Read its header first, since a down file can delete data for good, and run it on
 
 **A SQL function runs wherever a trigger calls it, not only for the table in its name.**
 Before you say what a migration that replaces a function costs, search the migrations for the function's callers, up to the triggers and their tables.
-Then count its calls with `set track_functions = 'pl'`, as `internal/dispatch/api/tests/issues/issue_components_test.go` does.
+Then count its calls with `set track_functions = 'pl'`, as `internal/dispatch/api/tests/projects/issue_components_test.go` does.
 `comment_list_mark_scope`, for one, runs for the writes of asks, messages and documents and for some writes of graph nodes (`graph_nodes_scope_marks_*`) too, and twice for each document inserted (the trigger `artifacts_scope_marks`).
 
 **A rollback run by hand is one transaction.**
@@ -1152,6 +1152,10 @@ If the row is missing, the job logs an error and stops until the process restart
 The pause, the watch and the pace also hold the worker of the session tuple marks, below, while nobody is a limited member; a direct call of `Store.FillKeys`, which only tests make, reads none of them.
 A batch may take half of the server's `deadlock_timeout`, 500 ms by default, and one row of `search_items` that needs longer may take 5 seconds (`FillRowLimit` in `row_security_classes.go`, which says when a table may have one).
 
+Set `fastupdate = off` on each GIN index of a table that the fill writes, itself or by passing keys on (`TestNoGINIndexOfATableThatTheKeyFillWritesQueuesItsEntries`).
+With the default, new entries go into a queue, and the write that takes the queue past `gin_pending_list_limit` (4 MB) moves all of it into the index before it returns.
+On a copy of production that took from half a second to several seconds, which no transaction of the fill has, and a save that meets the full queue waits as long.
+
 The fill changes nothing but keys, and it checks that in each of its transactions before it commits (`key_fill_guard.go`).
 It locks its table and the tables that take keys from it in `ROW EXCLUSIVE`, so no trigger can be added to them until the transaction ends.
 A save takes the same mode, so it never waits for this lock; a migration that changes one of these tables waits until the batch ends.
@@ -1173,6 +1177,13 @@ Whoever wrote the batch pauses at least as long too, so a `duty` above 0.5 has n
 During the fill the runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
 While a person is a limited member, a session tuple worker takes neither turn nor key, because a mark that waits for a migration would show or hide its rows wrongly for that long.
 A private project alone changes nothing here, because the server's own checks hold what it answers and no answer reads these keys yet.
+
+`waits_for` has one line for each thing that the fill waits for.
+A program that watches the fill takes the column for a wait that ends by itself only while it is exactly `a migration`, so keep that text.
+Where the fill passes over a row that it cannot finish, a line names the row's table, its place, its primary key, the reason and the table that the fill leaves out.
+`dispatch_reader` reads the column, so the line leaves out each column of the key that this role may not read.
+The line stays there through batches of other tables, migrations and restarts, and goes once the fill has got through the row's whole block.
+A table that the fill leaves out for another reason, such as a deadlock, has no line there: the job's log names it.
 
 A transaction that fails the check of its rows is rolled back, and the whole fill stops: the server sets `paused` and writes the reason, with the table, into `stopped_because` and the log, and `store.KeyFillsDone` answers false.
 A step whose statement fails at three tries stops the fill in the same way, with the step and its SQLSTATE as the reason, unless the error can pass: a lock, a deadlock, a limit of time, memory or disk, a server that stops, or a broken connection.

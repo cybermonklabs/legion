@@ -116,10 +116,6 @@ func NewSearchStepClockForTest(f SearchStepClockFieldsForTest) *searchStepClock 
 	return &searchStepClock{name: f.Name, started: f.Started}
 }
 
-func NewSearchTraceForTest(f SearchTraceFieldsForTest) *SearchTrace {
-	return &SearchTrace{id: f.Id}
-}
-
 var NewSearchTraceForTest2 = NewSearchTrace
 
 func PastAnswerLeaveFuncForTest(v *PastAnswer) func(members []string) { return v.leave }
@@ -294,8 +290,6 @@ var SearchBM25ProductionDepthsForTest = searchBM25ProductionDepths
 const SearchBM25ProjectSharesForTest = searchBM25ProjectShares
 
 func SearchBM25ReadBroadenedForTest(v *searchBM25Read) bool { return v.broadened }
-
-func SearchBM25ReadDeadlineForTest(v *searchBM25Read) *time.Time { return &v.deadline }
 
 func SearchBM25ReadEngineForTest(v *searchBM25Read) searchEngine { return v.engine }
 
@@ -589,10 +583,6 @@ var ServerSearchAsksAtTheCutForTest = (*Server).searchAsksAtTheCut
 
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement
 
-type SearchTraceFieldsForTest struct {
-	Id string
-}
-
 func SearchTraceHttpStatusForTest(v *SearchTrace) **int { return &v.HttpStatus }
 
 var SearchTraceNoteShapeForTest = (*SearchTrace).noteShape
@@ -641,8 +631,6 @@ const ServiceLoginPrefixForTest = ServiceLoginPrefix
 const SuggestionOtherProjectCountForTest = suggestionOtherProjectCount
 
 var WindowItemUUIDForTest = windowItemUUID
-
-var WithSearchTraceForTest = WithSearchTrace
 
 const (
 	DropUnheldTermsForTest             = dropUnheldTerms

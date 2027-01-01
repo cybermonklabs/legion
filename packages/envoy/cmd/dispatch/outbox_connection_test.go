@@ -39,7 +39,7 @@ func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Gr
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := func(withRow bool) testnats.GrantedUser {
-		dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
+		dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch)
 		if !withRow {
 			dispatch.Subscribe = slices.DeleteFunc(slices.Clone(dispatch.Subscribe), func(entry string) bool {
 				return strings.HasPrefix(entry, natsgrant.ReplyRoot+".dispatch.")

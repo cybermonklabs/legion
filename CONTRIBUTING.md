@@ -15,6 +15,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
   It also selects the write-fence model, `formal_model_dispatch_fence`, for changes to its implementation, model or configuration.
+  A change in `packages/daemon/internal/core/agentsession` or a package below it also selects `step_agentsession_test` and `step_agentsession_fixed_seed_test` of `//packages/daemon/internal/core/agentsession/lean`, which compare the Go step with its Lean model.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
   A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
@@ -131,11 +132,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits.
   Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
   Test deadlines must fit those limits.
-  If committed checker files change, the comparison base's checker runs on both committed trees concurrently.
-  For comparisons from `2121ea967` that include `face9e6d2`, both replays use the latter commit's verified `bazel/slow_tests.py` for moved shards.
-  That rule charges each extra shard to a removed or shortened test.
+  If committed checker files other than `bazel/check-inventory.sh` change, the comparison base's checker runs on both committed trees concurrently.
+  In `Main cache`, whose base can be many merges old, the checker of the commit before the push takes its place.
   Neither replay reads the candidate's checker.
-  Before the candidate's checker starts, the comparison saves new findings from the base checker.
+  Before the candidate's checker starts, the comparison saves new findings from the other checker.
   A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
   Run `bazel/test-inventory.sh` without a base to check the current tree without comparing exceptions.

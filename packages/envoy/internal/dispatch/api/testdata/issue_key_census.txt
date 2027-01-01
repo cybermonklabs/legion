@@ -796,6 +796,7 @@ conversations.EditCommentInput base_revision none
 conversations.EditCommentInput blocks[].from none
 conversations.EditCommentInput blocks[].id none
 conversations.EditCommentInput body none
+conversations.EditCommentInput words_revision none
 conversations.EditMessageInput actor.act.agent none
 conversations.EditMessageInput actor.act.run none
 conversations.EditMessageInput actor.act.scopes[] none
@@ -1704,6 +1705,7 @@ issues.riskInput lens issue
 issues.riskInput prevented_by issue
 issues.riskInput prevention none
 issues.riskInput visibility none
+documents.roomLimitInput full none
 issues.runReportReturnInput reason none
 documents.safeDeleteSwitchesInput capability_check_off none
 documents.safeDeleteSwitchesInput delete_count_fence_off none
@@ -1719,6 +1721,7 @@ search.searchOpenedHitInput id issue
 search.searchOpenedHitInput kind none
 search.searchOpenedHitInput rank none
 access.sessionMoveAssignInput generation none
+access.sessionMoveAssignInput legacy_source_sandbox_uid none
 access.sessionMoveAssignInput person none
 access.sessionMoveAssignInput sandbox_uid none
 access.sessionMoveAssignInput session_id none
@@ -2366,6 +2369,7 @@ routes.EditAskV2Input options[].id none
 routes.EditAskV2Input options[].label none
 routes.EditAskV2Input question none
 routes.EditAskV2Input urgency none
+routes.EditAskV2Input words_revision none
 routes.ResolveAskInput actor.act.agent none
 routes.ResolveAskInput actor.act.run none
 routes.ResolveAskInput actor.act.scopes[] none

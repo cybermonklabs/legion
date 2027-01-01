@@ -13,7 +13,7 @@ The separate `/api/v1/search/results` path makes a build older than that route r
 
 The broadened read has all of the time that the first read left.
 Where it runs out of time, or an administrator cancels it, the search times out, because the first, empty answer would hide items that the search may hold.
-A search that runs on keywords alone then ends in a 503; one whose meaning half ran too runs its keyword fallback first, answers what that finds marked `degraded: meaning_timeout`, and ends in a 503 only where that finds nothing.
+A search that runs on keywords alone then ends in a 503; a full search runs its keyword fallback first, answers what that finds marked `degraded: meaning_timeout`, and ends in a 503 only where that finds nothing.
 A search by an author runs its capped count before each read, in the same time, and times out in the same way where a count runs out.
 
 Keep `searchPlanNeutral`'s null-test form where it wraps an access predicate: PostgreSQL prices a `coalesce` or a `case` there as passing half the rows, which can replace owner lookups by primary key with whole-table reads.
@@ -425,6 +425,7 @@ An address ending at a closing bracket, a `|` or a backtick gets a following spa
 For addresses left in text or code, white space, quotes, backticks, `<`, `>` and `|` end the address, as does a closing bracket that the address did not open.
 An item that has just lost the number loses the lead at once.
 A newly added plain-text occurrence leads immediately if the indexed text already matches the number, for example through an old `?run=` address; otherwise it waits until indexing supplies that match.
+A number that stands only in a document's name gives no lead: the search finds the document by it and ranks it like any other match.
 Visible link labels count as text, and a candidate found only by meaning receives the same lead.
 This classification reads only the finished candidates and shares the answering search's snapshot and deadline.
 The source read reuses the selected identities without reapplying request filters or indexed project labels, so a pending index update cannot withhold the lead from a candidate selected by its current fields.

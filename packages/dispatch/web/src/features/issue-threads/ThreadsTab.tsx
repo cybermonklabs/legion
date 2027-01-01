@@ -1079,9 +1079,12 @@ export default function ThreadsTab({
       {showMore === null ? null : <li className="[overflow-anchor:none]">{showMore}</li>}
     </ul>
   );
+  const loadingLine = <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>;
   const listRows = (
     <div data-issue-threads-list="" tabIndex={-1}>
-      {shown.length === 0 ? (
+      {shown.length === 0 && list.handoffsWaiting ? (
+        loadingLine
+      ) : shown.length === 0 ? (
         <div className="flex flex-col gap-3">
           <p
             className={`text-sm ${textMutedOnCanvas}`}
@@ -1098,7 +1101,7 @@ export default function ThreadsTab({
     </div>
   );
   const listBody = list.pending ? (
-    <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>
+    loadingLine
   ) : list.error ? (
     <QueryError
       message="Couldn't load this issue's threads."
