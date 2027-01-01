@@ -368,10 +368,7 @@ const SCOPED_BODY = [
     ]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/deploys"],
-      ["POST", "/api/v2/deploys"],
-    ]),
+    match: routes([["POST", "/api/v2/deploys"]]),
     fields: exclusions(
       [
         "config_fingerprint image_digest",
@@ -508,14 +505,6 @@ const SCOPED_BODY = [
     fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
   },
   {
-    match: routes([["POST", "/api/v2/me/capability-checks"]]),
-    fields: exclusions(["command", "the command a read-only capability check judges"]),
-    maps: exclusions([
-      "targets policy",
-      "the targets and arguments of the call a read-only capability check judges; it stores and shows nothing",
-    ]),
-  },
-  {
     match: routes([
       ["PUT", "/api/v1/settings/new-issue"],
       ["PUT", "/api/v2/settings/new-issue"],
@@ -616,6 +605,17 @@ const SCOPED_BODY = [
       ["action", "state or routing tags (join or end)"],
       ["subject", "references to other records (the obligation's subject)"]
     ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/check-in"]]),
+    fields: exclusions(
+      ["session_id", "attribution or recipients (the agent session that the check-in reminds)"],
+      ["thread_id", "references to other records (a comment of the thread the check-in takes)"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/check-in/reminders"]]),
+    fields: exclusions(["check_in_id", "references to other records (the check-in that is due)"]),
   },
   {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
@@ -785,9 +785,8 @@ export function dispatchTextExclusion(
     }
   }
   const mapValue = field.replace(/\.[^.]+$/, ".*");
-  for (const { match, fields, maps } of SCOPED_BODY) {
-    const reason =
-      fields.get(field) ?? fields.get(mapValue) ?? maps?.get(field.split(".", 1)[0] ?? field);
+  for (const { match, fields } of SCOPED_BODY) {
+    const reason = fields.get(field) ?? fields.get(mapValue);
     if (reason !== undefined && match(method, segments) !== undefined) return reason;
   }
 }

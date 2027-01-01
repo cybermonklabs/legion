@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/fanout/state/row.go
++++ b/packages/envoy/internal/fanout/state/row.go
+@@ -70,5 +70,6 @@
+ 	if row.List != nil && row.List.WriteID != list.WriteID {
+ 		row.PreviousList = row.List
+ 	}
++	list.FirstSeq = list.LogSeq
+ 	row.List, row.LogID = &list, list.LogID
+ }

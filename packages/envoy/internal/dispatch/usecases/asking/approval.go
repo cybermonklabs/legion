@@ -160,14 +160,6 @@ type renewal struct {
 	changed          bool
 }
 
-// RefuseRenewing refuses a request for approval that would rewrite the open one while the person asked
-// reads it: one with another summary, or with a document that the open one does not name. documents are
-// RequestedOver's, an empty summary keeps the one that stands, and waitsOn is "human" or "agent".
-func RefuseRenewing(open asks.Ask, documents []model.AskApprovalDocument, summary, waitsOn string) error {
-	_, err := renewalOf(open, documents, summary, waitsOn)
-	return err
-}
-
 func renewalOf(open asks.Ask, documents []model.AskApprovalDocument, summary, waitsOn string) (renewal, error) {
 	stands, err := asks.ApprovalSummary(open)
 	if err != nil {

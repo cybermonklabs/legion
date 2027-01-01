@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    An agent now gets the message about an approved version of its design in four cases where it did
+    not: the version was approved while the agent had a task that it had not taken yet, or while an
+    architect had failed; a person stopped the architect before the daemon had told it; or the
+    approval came just as the daemon finished an earlier message about the design. In each case the
+    message did not come until the daemon started again or a newer version was approved. Now the
+    daemon looks again when the agent takes its task and when a person starts it, and a message that
+    is already on its way no longer hides a newer approval. An approval no longer starts an agent
+    that a person stopped: the agent hears of the version when a person starts it again.
+time: 2027-01-01T08:31:24Z
+custom:
+    Issue: INFRA-8609

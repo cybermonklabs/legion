@@ -50,6 +50,11 @@ exports_files(
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
+exports_files(
+    ["change-base-archive.sh"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 filegroup(
     name = "change_base_staging_files",
     srcs = [
@@ -98,6 +103,26 @@ harness_test(
         "size_ratchet.py",
         "slow_tests.py",
         "slow_tests_test.py",
+    ],
+)
+
+harness_test(
+    name = "split_names_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "split_names_test",
+    ],
+    data = [
+        "bazel_patterns.py",
+        "ratchet_moves.py",
+        "size_ratchet.py",
+        "slow_tests.py",
+        "split_names_test.py",
+        "//bazel/casecap:go_census.py",
+        "//bazel/casecap:graph.py",
+        "//bazel/casecap:stale.py",
     ],
 )
 
