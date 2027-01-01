@@ -22,6 +22,7 @@ go_library(
         "document_as_of.go",
         "document_test_hooks.go",
         "issue_parent.go",
+        "markdown_round_trip.go",
         "plan_document_authority.go",
         "results.go",
         "results_as_of.go",

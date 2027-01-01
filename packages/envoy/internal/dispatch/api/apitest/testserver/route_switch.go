@@ -5,6 +5,7 @@ package testserver
 import (
 	"iter"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -86,6 +87,27 @@ func ServedWithRows(routes []core.ApiRouteForTest) iter.Seq2[core.ApiRouteForTes
 			}
 		}
 	}
+}
+
+// AddressOf is the address at which served answers a request for path, the address of row itself. For
+// the entry of a case that is the address of served, with what path names in its query.
+func AddressOf(served, row core.ApiRouteForTest, path string) string {
+	for _, entry := range served.Entries {
+		if entry.Route.Pattern != row.Pattern {
+			continue
+		}
+		query, values := url.Values{}, strings.Split(path, "/")
+		for index, segment := range strings.Split(row.Pattern, "/") {
+			if wildcard := strings.Trim(segment, "{}"); wildcard != segment {
+				query.Set(entry.Path[wildcard], values[index])
+			}
+		}
+		if entry.DryRun {
+			query.Set("dry_run", "true")
+		}
+		return served.Pattern + "?" + query.Encode()
+	}
+	return path
 }
 
 // RunningInstead is route with handler in place of its own, and of that of each entry of its cases.
