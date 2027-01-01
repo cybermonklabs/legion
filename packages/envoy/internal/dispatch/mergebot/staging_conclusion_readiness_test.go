@@ -196,6 +196,26 @@ func TestGitHubRunConclusionKeepsAPassingStagingWhenMainMoves(t *testing.T) {
 	}
 }
 
+func TestGitHubRunStartsLandingWithALaterConflictResultUnread(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	g := wireLandingGitHub(r)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	mergebot.SweptForTest(r.b, stagingRepo)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	w := waitingLandingOn(t, r, g)
+	w.noConflictResult(2)
+	r.g.jobs[100] = greenStagingJobs()
+
+	w.step(t)
+	w.step(t)
+	w.requireMerges(t, "at the conclusion of the run while #2 has no conflict result", "merge #1 head-1")
+	if got := w.first(t); got.ID != w.staging || got.Verdict != mergebot.StagingPassed || len(got.Pushes) != 1 || got.Pushes[0].Run != 100 {
+		t.Fatalf("the first merge did not use the original GitHub run: %+v", got)
+	}
+}
+
 func TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
