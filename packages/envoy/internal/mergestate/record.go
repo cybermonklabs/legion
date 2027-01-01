@@ -14,8 +14,21 @@ const (
 	ConfirmWait = time.Minute
 	LadderWait  = 30 * time.Second
 	// SettleWait is the wait after a first UNKNOWN answer, while GitHub computes the merge state. It
-	// doubles with each further one, up to LadderWait.
-	SettleWait      = 4 * time.Second
+	// doubles with each further one, up to LadderWait, for UnknownRereads reads.
+	SettleWait = 4 * time.Second
+	// UnknownRereads is how many reads follow an UNKNOWN answer for one head at the waits of
+	// SettleWait. After them a record that GitHub still answers UNKNOWN for at that head is read once
+	// every UnknownWait while a session's interest lasts, and once more on an event of its pull
+	// request or base, a new subscriber or a start of the reader, at the time the waits of
+	// SettleWait would have read it.
+	UnknownRereads = 6
+	UnknownWait    = 10 * time.Minute
+	// FailedMost is how many reads of a pull request, or resolutions of a topic, that fail in a row
+	// park its record. A parked record is tried once every FailedWait while a session's interest
+	// lasts, and once more on an event of its pull request, a new subscriber, a start of the reader,
+	// or the first answer after queries of its installation, or resolutions of topics, failed in a row.
+	FailedMost      = 6
+	FailedWait      = time.Hour
 	ClaimWait       = 30 * time.Second
 	ClosedRetention = 60 * 24 * time.Hour
 	TopicKind       = "merge_state"
@@ -74,6 +87,10 @@ type Record struct {
 	Resolved      bool                `json:"resolved,omitempty"`
 	NextReadAt    int64               `json:"next_read_at,omitempty"`
 	Unknown       int                 `json:"unknown,omitempty"`
+	Unsettled     int                 `json:"unsettled,omitempty"`
+	UnsettledHead string              `json:"unsettled_head,omitempty"`
+	Failed        int                 `json:"failed,omitempty"`
+	TriedAt       int64               `json:"tried_at,omitempty"`
 	First         *FirstRead          `json:"first,omitempty"`
 	Told          []string            `json:"told,omitempty"`
 	Pending       *Event              `json:"pending,omitempty"`
@@ -139,8 +156,54 @@ func IsKey(key string) bool {
 
 func ms(t time.Time) int64 { return t.UnixMilli() }
 
-func unknownWait(answers int) time.Duration {
+func settleStep(answers int) time.Duration {
+	if answers < 1 {
+		return LadderWait
+	}
 	return min(SettleWait<<min(answers-1, 3), LadderWait)
+}
+
+func (r Record) unknownWait() time.Duration {
+	if r.unsettled() {
+		return UnknownWait
+	}
+	return settleStep(r.Unknown)
+}
+
+func (r Record) parked() bool { return r.Failed >= FailedMost }
+
+func (r Record) unsettled() bool { return r.Unsettled > UnknownRereads }
+
+func (r Record) waits() bool { return r.parked() || r.unsettled() }
+
+func (r *Record) wake(now time.Time) {
+	switch {
+	case r.parked():
+		r.NextReadAt = min(r.NextReadAt, r.TriedAt+LadderWait.Milliseconds())
+	case r.unsettled():
+		r.NextReadAt = min(r.NextReadAt, r.settleReadAfter(now))
+	}
+}
+
+func (r Record) settleReadAfter(now time.Time) int64 {
+	t, at := ms(now), r.TriedAt
+	for n := r.Unknown; ; n++ {
+		step := settleStep(n).Milliseconds()
+		if step == LadderWait.Milliseconds() && t > at+step {
+			return at + (t-at+step-1)/step*step
+		}
+		if at += step; at >= t {
+			return at
+		}
+	}
+}
+
+func (r *Record) miss(now time.Time, seq uint64) {
+	r.Failed++
+	r.TriedAt = ms(now)
+	if r.parked() && r.OwedSeq == seq {
+		r.NextReadAt = ms(now.Add(FailedWait))
+	}
 }
 
 func (r Record) Due(now time.Time) bool {
@@ -187,6 +250,11 @@ func (r *Record) Owe(base string) {
 	}
 }
 
+func (r *Record) oweAt(base string, now time.Time) {
+	r.wake(now)
+	r.Owe(base)
+}
+
 func (r *Record) Take(now time.Time) Claim {
 	r.Claim = &Claim{Until: ms(now) + ClaimWait.Milliseconds(), Seq: r.OwedSeq}
 	return *r.Claim
@@ -196,6 +264,11 @@ func (r *Record) Take(now time.Time) Claim {
 func (r *Record) Fail(now time.Time, wait time.Duration) {
 	r.Claim, r.Unknown = nil, 0
 	r.NextReadAt = ms(now.Add(wait))
+}
+
+func (r *Record) unresolved(now time.Time) {
+	r.Fail(now, UnresolvedWait)
+	r.Failed = 0
 }
 
 // GiveBack ends a claim whose query told nothing of the record, which stays due.
@@ -208,7 +281,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 		return false
 	}
 	t := ms(now)
-	r.Claim = nil
+	r.Claim, r.Failed = nil, 0
 	if a.Seq != r.OwedSeq {
 		return false
 	}
@@ -229,11 +302,17 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 		r.Base = a.Base
 	}
 	if a.Mergeable != Mergeable && a.Mergeable != Conflicting {
+		if a.Head != r.UnsettledHead {
+			r.Unsettled, r.UnsettledHead = 0, a.Head
+		}
 		r.Unknown++
-		r.NextReadAt = ms(now.Add(unknownWait(r.Unknown)))
+		r.Unsettled++
+		r.TriedAt = t
+		r.NextReadAt = ms(now.Add(r.unknownWait()))
 		return false
 	}
-	r.Owed, r.NextReadAt, r.Unknown = false, 0, 0
+	r.Owed, r.NextReadAt, r.Unknown, r.TriedAt = false, 0, 0, 0
+	r.Unsettled, r.UnsettledHead = 0, ""
 	if a.Mergeable == Mergeable {
 		r.First = nil
 		return false

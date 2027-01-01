@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  Dispatch and the merge-state reader stop retrying failed GitHub and secrets broker calls without
+  end. At start, Dispatch stops after 10 unanswered secrets broker probes. It then starts with the
+  merge bot's and the merge window's label writes off for each repository whose needed profile is
+  not confirmed; reads go on. It tries the probe again on the next write for that repository (at
+  most one try every 2 minutes), every hour for 24 hours, after the broker answers again, and at a
+  restart. A refused profile still stops the start. The merge-state reader parks a pull request
+  after 6 failed reads, and a topic after 6 failed resolutions. It then tries once an hour while a
+  session subscribes, and once more on an event of the pull request, a new subscriber, an answer
+  after 3 or more failed queries in a row on its installation, or a reader start. After 6 fast
+  re-reads of an UNKNOWN merge state, the reader reads it again every 10 minutes while a session
+  subscribes, and at once on an event, a new subscriber or a reader start. Deploy the listener and
+  Dispatch together: until both run this version, a listener of an older version drops the new
+  record fields when it writes a record, and the reader then retries as before.
+time: 2027-01-01T00:48:18Z
+custom:
+    Issue: INFRA-3663

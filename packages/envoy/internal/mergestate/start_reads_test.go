@@ -168,6 +168,11 @@ func rewriteAsMain(t *testing.T, b Bucket, p PullRequest) []string {
 	return dropped
 }
 
+func dropsIncarnation(dropped []string) bool {
+	beyond := fieldsBeyondMain()
+	return slices.Contains(dropped, "incarnation") && !slices.ContainsFunc(dropped, func(name string) bool { return !slices.Contains(beyond, name) })
+}
+
 // returnedTopic runs a session's return as the round-12 review's B2 schedule has it, on main's
 // rules. s1 subscribes to the topic of canonical, whose record is clean, and the listener scans it;
 // s1 leaves until a scan removes the topic record; s1 comes back, and the scan that makes the topic
@@ -229,8 +234,8 @@ func TestAMainRewriteDuringDiscoveryCostsOneMoreDiscoveryAndRead(t *testing.T) {
 		return []PullRequest{canonical}
 	})
 	r.scansUntil(listener, r.at()+2*time.Minute)
-	if beyond := fieldsBeyondMain(); !slices.Equal(dropped, beyond) {
-		t.Fatalf("control: the rewrite during discovery dropped %v, want the fields this version adds to main's, %v", dropped, beyond)
+	if !dropsIncarnation(dropped) {
+		t.Fatalf("control: the rewrite during discovery dropped %v, want the incarnation among the fields this version adds to main's, %v", dropped, fieldsBeyondMain())
 	}
 	if got, found := queriesNaming(r, canonical)-reads, lookups-discoveries; got != 2 || found != 2 {
 		t.Errorf("after a main-version rewrite during discovery, %s/%s#%s was read %d times and its topic looked up %d times, want 2 and 2",

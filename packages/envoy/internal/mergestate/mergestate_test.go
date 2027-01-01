@@ -173,9 +173,9 @@ func TestTheRecordKeepsATriggerAndWaitsOnUnknown(t *testing.T) {
 			now = now.Add(wait)
 		}
 	}
-	ladder := []time.Duration{4 * time.Second, 8 * time.Second, 16 * time.Second, LadderWait, LadderWait}
+	ladder := []time.Duration{4 * time.Second, 8 * time.Second, 16 * time.Second, LadderWait, LadderWait, LadderWait}
 	for range 20 {
-		ladder = append(ladder, LadderWait)
+		ladder = append(ladder, UnknownWait)
 	}
 	r.Owe("main")
 	answerUnknown("a trigger", ladder...)

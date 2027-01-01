@@ -122,24 +122,37 @@ func (l *Listener) Observe(ctx context.Context, event string, body map[string]an
 
 func (l *Listener) headPushed(p PullRequest, base string) error {
 	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
-		r.Owe(base)
+		r.oweAt(base, l.now())
 		r.InterestUntil = l.leaseEnd(p)
 		r.PullRequest = p
 		r.ClosedAt, r.Merged = 0, false
 		return nil
 	})
-	return err
+	return errors.Join(err, l.wakeTopic(p))
 }
 
 func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
-		r.Owe(base)
+		r.oweAt(base, l.now())
 		r.PullRequest = p
 		r.Merged = r.Merged || merged
 		if r.ClosedAt == 0 {
 			r.ClosedAt = ms(l.now())
 		}
 		r.InterestUntil = l.leaseEnd(p)
+		return nil
+	})
+	return errors.Join(err, l.wakeTopic(p))
+}
+
+func (l *Listener) wakeTopic(p PullRequest) error {
+	p.TopicOnly = true
+	_, _, err := update(l.Bucket, p, false, func(r *Record) error {
+		before := r.NextReadAt
+		r.wake(l.now())
+		if r.NextReadAt == before {
+			return ErrUnchanged
+		}
 		return nil
 	})
 	return err
@@ -181,7 +194,7 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 func (l *Listener) oweEach(pulls []PullRequest) error {
 	return onEachKey(pulls, func(p PullRequest) error {
 		_, _, err := update(l.Bucket, p, false, func(r *Record) error {
-			r.Owe("")
+			r.oweAt("", l.now())
 			r.InterestUntil = l.leaseEnd(p)
 			return nil
 		})
@@ -362,6 +375,7 @@ func (l *Listener) scanOne(p PullRequest) error {
 			if !slices.Contains(r.Observed, session) {
 				fresh = true
 				r.Observed = append(r.Observed, session)
+				r.wake(l.now())
 			}
 		}
 		r.InterestUntil = ms(l.now().Add(3 * ScanInterval))
@@ -369,7 +383,7 @@ func (l *Listener) scanOne(p PullRequest) error {
 			if p.TopicOnly && r.OwedSeq == 0 {
 				r.Incarnation = id.New()
 			}
-			r.Owe("")
+			r.oweAt("", l.now())
 			r.Resolved = false
 			if p.TopicOnly {
 				r.NextReadAt = 0

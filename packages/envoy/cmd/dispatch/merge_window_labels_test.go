@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +17,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -94,7 +98,6 @@ func rigBroker(t *testing.T, rig *ciphertest.AccountSessionRig) *brokertokens.Cl
 // token of GITHUB_MERGE_WINDOW_LABEL, answers the labels GitHub holds after each write, and answers
 // a removal of a label the pull request does not hold as mergewindow.ErrHeldLabelAbsent.
 func TestMergeWindowLabelsWriteThroughTheLabelProfile(t *testing.T) {
-	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	_, stand, broker := labelRig(t)
 	labels, err := newMergeWindowLabels(t.Context(), broker, brokerApp(t), "https://api.github.test", []string{"acme/widgets"})
 	if err != nil {
@@ -123,7 +126,6 @@ func TestMergeWindowLabelsWriteThroughTheLabelProfile(t *testing.T) {
 // not. With no gated repository the start asks the broker nothing, and with no broker either there
 // is no writer.
 func TestMergeWindowLabelsNeedTheLabelProfileAtStart(t *testing.T) {
-	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	if _, err := newMergeWindowLabels(t.Context(), nil, brokerApp(t), "https://api.github.test", []string{"acme/widgets"}); err == nil ||
 		!strings.Contains(err.Error(), "DISPATCH_BROKER_URL") {
 		t.Fatalf("a gate with no broker = %v; want a refusal naming DISPATCH_BROKER_URL", err)
@@ -165,7 +167,6 @@ func TestMergeWindowLabelsNeedTheLabelProfileAtStart(t *testing.T) {
 // its context, the window's, and under the installation of App 5341240, whose token the profile
 // holds, as the merge bot's writes through the broker do.
 func TestMergeWindowLabelsCountAsTheWindowsGitHubCalls(t *testing.T) {
-	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	_, _, broker := labelRig(t)
 	var mu sync.Mutex
 	var calls []githubrate.Call
@@ -207,7 +208,6 @@ func TestMergeWindowLabelsCountAsTheWindowsGitHubCalls(t *testing.T) {
 // server error or an unreadable answer GitHub may have made it. The control: each error says a
 // credential was taken out of it, so the proxy's echo reached it.
 func TestMergeWindowLabelWriteErrorsCarryNoGrantCredential(t *testing.T) {
-	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	proxy := &echoingProxy{seen: map[string]bool{}}
 	server := httptest.NewServer(proxy)
@@ -279,4 +279,29 @@ func TestMergeWindowLabelWriteNotMadeIsARefusalOrAHeldLimit(t *testing.T) {
 			t.Errorf("labelWriteNotMade(%s) = %t; want %t", row.name, got, row.want)
 		}
 	}
+}
+
+func TestMergeBotAndLabelsShareTheStartProbeBudget(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		stand.grantStatus = func(int) int { return http.StatusServiceUnavailable }
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		broker := brokerOf(t, boot)
+		probes := newMergeBrokerProbes(broker, boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
+		startCtx, end := context.WithTimeout(ctx, 5*time.Minute)
+		defer end()
+		if _, err := openMergeBotWriterWith(startCtx, probes, boot, app, []string{brokerBotRepo}); err != nil {
+			t.Fatalf("merge bot writer blocked startup at the shared cap: %v", err)
+		}
+		labels, err := newMergeWindowLabelsWith(startCtx, probes, app, []string{brokerBotRepo, "acme/label-only"})
+		if err != nil {
+			t.Fatalf("label writer blocked startup after the shared budget: %v", err)
+		}
+		probes.startRecovery(ctx)
+		_, add := labels.AddHeld(ctx, brokerBotRepo, 7)
+		_, remove := labels.RemoveHeld(ctx, "acme/label-only", 7)
+		if !errors.Is(add, mergewindow.ErrHeldLabelNotWritten) || !errors.Is(remove, mergewindow.ErrHeldLabelNotWritten) || stand.grants != 10 {
+			t.Fatalf("parked labels = %v, %v after %d grant requests, want both not written and 10 requests", add, remove, stand.grants)
+		}
+	})
 }
