@@ -14,6 +14,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -1205,4 +1208,40 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 				memory.Len(), beforeFiles, memory.Puts.Load(), beforePuts)
 		}
 	})
+}
+
+// The repeat of an agent's upload reads its body for the actor, so it takes room as a first upload does.
+func TestTheLargeRepeatOfAnAgentsUploadTakesRoom(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	caller := testserver.NewBrokerCaller(t)
+	const token = "agent-upload-large-repeat"
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Session = apitest.AgentSession
+	rig.Broker.Says(token, answer)
+	target := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+	key := uuid.NewString()
+	apitest.HoldKeyInFlight(t, rig.Database, apitest.BrokerTestPerson, key, target, "the digest of another upload")
+	body := `{"name":"notes.md","content":"` + strings.Repeat("a", 2*core.LargeBodyBytes) + `"}`
+	repeat := func(t *testing.T) *httptest.ResponseRecorder {
+		t.Helper()
+		r := caller.Presenting(t, http.MethodPost, target, token, nil)
+		r.Body, r.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(r)
+	}
+	if judged := repeat(t); judged.Code != http.StatusUnprocessableEntity || apitest.RefusalCode(judged.Body.Bytes()) != contracts.IdempotencyKeyReused {
+		t.Fatalf("with room: answered %d %s, want 422 %s", judged.Code, judged.Body.String(), contracts.IdempotencyKeyReused)
+	}
+	bodies := api.ServerLargeBodiesForTest(rig.Served)
+	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leave()
+	bodies.Wait = time.Millisecond
+	if refused := repeat(t); refused.Code != http.StatusServiceUnavailable || apitest.RefusalCode(refused.Body.Bytes()) != "REQUEST_BODIES_BUSY" {
+		t.Errorf("with no room: answered %d %s, want 503 REQUEST_BODIES_BUSY", refused.Code, refused.Body.String())
+	}
 }

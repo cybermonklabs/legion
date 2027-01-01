@@ -57,8 +57,11 @@ var (
 	maskedBoundary = []byte("\x00boundary\x00")
 	// A line of a file can begin as a masked delimiter does. The digest then has notDelimiter after
 	// that beginning, which never follows a delimiter's.
-	markedLine   = append([]byte("\n--"), maskedBoundary...)
 	notDelimiter = []byte{1}
+	// A line that is no delimiter of its form can begin with the form's own boundary. The digest then
+	// has ownBoundary before it, so that another form that holds the same bytes, and has another
+	// boundary, has another digest.
+	ownBoundary = append(bytes.Clone(maskedBoundary), 2)
 )
 
 func keyedAnswerPost(stored []byte) string {
@@ -453,6 +456,10 @@ func (s *server) prepareKeyedBody(
 		writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
 		prepared.body, prepared.err = readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), mounted.BodyLimit.Bytes)
 		prepared.digest, prepared.size = hex.EncodeToString(digest.Sum(nil)), prepared.body.Size
+		if prepared.err != nil {
+			prepared.body.Close()
+			prepared.body = nil
+		}
 	}
 	if inspect == nil || prepared.err != nil || prepared.size > mounted.BodyLimit.Bytes {
 		return r, prepared, true
@@ -506,7 +513,9 @@ func (read *keyedDigestReader) Read(p []byte) (int, error) {
 func (s *server) discardKeyedRequest(
 	w http.ResponseWriter, r *http.Request, mounted *core.ApiRoute, wildcards []string, prepared *preparedKeyedRequest, inspect keyedRequestInspector,
 ) (established bool, refusal error) {
-	countsNoBody(r)
+	if inspect == nil {
+		countsNoBody(r)
+	}
 	digest := sha256.New()
 	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
 	target, flush := bodyDigest(digest, r.Header.Get("Content-Type"))
@@ -582,11 +591,10 @@ func bodyDigest(digest io.Writer, contentType string) (target io.Writer, flush f
 // counts.
 type boundaryMask struct {
 	w        io.Writer
-	boundary int
-	// delimiter is what a delimiter line begins with, its line break included. The break is a bare line
-	// feed until the first delimiter line, whose own end decides which one the others need: in a form
-	// with crlf, a line of a file can begin as a delimiter after a bare line feed.
-	delimiter, crlf []byte
+	boundary []byte
+	// crlf is whether the form's first delimiter line ends in crlf. Each later one then begins after
+	// crlf, and a line of a file can begin as a delimiter after a bare line feed.
+	crlf bool
 	// first is whether no delimiter line has ended yet, and ending whether pending is in the blanks at
 	// the end of what can be the first one.
 	first, ending bool
@@ -596,58 +604,72 @@ type boundaryMask struct {
 	unsent  int
 }
 
+var (
+	crlf      = []byte("\r\n")
+	lineStart = []byte("\n--")
+)
+
 func newBoundaryMask(w io.Writer, boundary string) *boundaryMask {
-	crlf := []byte("\r\n--" + boundary)
-	return &boundaryMask{w: w, boundary: len(boundary), delimiter: crlf[1:], crlf: crlf, first: true, pending: []byte("\n"), unsent: 1}
+	return &boundaryMask{w: w, boundary: []byte(boundary), first: true, pending: []byte("\n"), unsent: 1}
 }
 
 func (m *boundaryMask) Write(p []byte) (int, error) {
 	held := append(m.pending, p...)
 	m.pending = held
-	for m.passDelimiter() {
+	for m.passLine() {
 	}
 	m.pending = append(held[:0], m.pending...)
 	return len(p), nil
 }
 
-func (m *boundaryMask) passDelimiter() bool {
+func (m *boundaryMask) passLine() bool {
 	if m.ending {
 		rest := bytes.TrimLeft(m.pending, " \t")
 		m.send(len(m.pending) - len(rest))
-		if len(rest) == 0 {
+		if len(rest) == 0 || string(rest) == "\r" {
 			return false
 		}
 		m.ending = false
-		switch rest[0] {
-		case '\n':
-			m.first = false
-		case '\r':
-			m.first, m.delimiter = false, m.crlf
-		}
+		m.crlf = bytes.HasPrefix(rest, crlf)
+		m.first = !m.crlf && rest[0] != '\n'
 	}
-	at := bytes.Index(m.pending, m.delimiter)
-	if marked := bytes.Index(m.pending, markedLine); marked >= 0 && (at < 0 || marked < at) {
-		m.send(marked + len(markedLine))
-		m.w.Write(notDelimiter)
-		return true
-	}
+	at := bytes.Index(m.pending, lineStart)
 	if at < 0 {
-		m.send(max(len(m.pending)-max(len(m.delimiter), len(markedLine))+1, 0))
+		m.send(max(len(m.pending)-len(crlf)-1, 0))
 		return false
 	}
-	end := at + len(m.delimiter)
-	switch rest := m.pending[end:]; {
-	case len(rest) == 0 || string(rest) == "-":
-		m.send(at)
-		return false
-	case bytes.IndexByte([]byte(" \t\r\n"), rest[0]) >= 0 || bytes.HasPrefix(rest, []byte("--")):
-		m.send(end - m.boundary)
+	start := at + len(lineStart)
+	line := m.pending[start:]
+	rest, own := bytes.CutPrefix(line, m.boundary)
+	switch {
+	case own && endsDelimiter(rest) && (!m.crlf || at > 0 && m.pending[at-1] == '\r'):
+		m.send(start)
 		m.w.Write(maskedBoundary)
-		m.pending, m.ending = m.pending[m.boundary:], m.first
+		m.pending, m.ending = m.pending[len(m.boundary):], m.first
+	case own && endsDelimiter(rest):
+		m.send(start)
+		m.w.Write(ownBoundary)
+		m.send(len(m.boundary))
+	case own && (len(rest) == 0 || string(rest) == "-"), goesOn(line, m.boundary), goesOn(line, maskedBoundary):
+		m.send(max(at-1, 0))
+		return false
+	case bytes.HasPrefix(line, maskedBoundary):
+		m.send(start + len(maskedBoundary))
+		m.w.Write(notDelimiter)
 	default:
-		m.send(end)
+		m.send(start)
 	}
 	return true
+}
+
+// endsDelimiter is whether mime/multipart takes a boundary with rest after it for the end of a part.
+func endsDelimiter(rest []byte) bool {
+	return len(rest) > 0 && bytes.IndexByte([]byte(" \t\r\n"), rest[0]) >= 0 || bytes.HasPrefix(rest, []byte("--"))
+}
+
+// goesOn is whether the bytes that follow line can make it begin with whole.
+func goesOn(line, whole []byte) bool {
+	return len(line) < len(whole) && bytes.HasPrefix(whole, line)
 }
 
 func (m *boundaryMask) send(n int) {

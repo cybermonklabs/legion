@@ -65,12 +65,10 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			keep:       s.largeBodyKeep(r),
 			enter:      s.largeBodyEntry(r),
 			leave:      func() {},
+			giveBack:   s.LargeBodies.GiveBack,
 			end:        end,
 		}
-		defer func() {
-			body.leave()
-			s.LargeBodies.GiveBack(body.kept)
-		}()
+		defer body.release()
 		r.Body = body
 		writer := &drainingWriter{
 			ResponseWriter: w,
@@ -122,15 +120,17 @@ type drainedBody struct {
 	ask     func() error
 	readFor func() (lift func())
 	stopped func(size int64) error
-	keep    func(size int64) error
+	keep    func(more, read int64) error
 	kept    int64
 	enter   func(size int64) (leave func(), err error)
 	leave   func()
-	end     context.CancelCauseFunc
-	refusal error
-	read    int64
-	touched bool
-	ended   bool
+	// giveBack takes what keep counted.
+	giveBack func(size int64)
+	end      context.CancelCauseFunc
+	refusal  error
+	read     int64
+	touched  bool
+	ended    bool
 
 	uncounted bool
 }
@@ -138,7 +138,8 @@ type drainedBody struct {
 // Read counts a large body by all of its bytes, also those that a keyed body or a form's file has on
 // disk until its handler reads them, since the handler must not be refused for them so late. Each part
 // of a counted body has a minute to arrive, or a client that stops sending would keep what it sent
-// counted.
+// counted. A body that ends in an error waits for room too, since a form that is whole is used however
+// its body ends.
 func (b *drainedBody) Read(p []byte) (int, error) {
 	if b.refusal != nil {
 		return 0, core.RefusedBodyError{Refusal: b.refusal}
@@ -156,11 +157,11 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 		return b.refuse(b.stopped(b.read))
 	}
 	if b.read > core.LargeBodyBytes && !b.uncounted {
-		if refusal := b.keep(b.read - b.kept); refusal != nil {
+		if refusal := b.keep(b.read-b.kept, b.read); refusal != nil {
 			return b.refuse(refusal)
 		}
 		b.kept = b.read
-		if errors.Is(err, io.EOF) && !ended && b.read <= b.limit {
+		if err != nil && !ended && b.read <= b.limit {
 			leave, refusal := b.enter(b.read)
 			if refusal != nil {
 				return b.refuse(refusal)
@@ -180,7 +181,14 @@ func (b *drainedBody) refuse(refusal error) (int, error) {
 	b.refusal = refusal
 	refused := core.RefusedBodyError{Refusal: refusal}
 	b.end(refused)
+	b.release()
 	return 0, refused
+}
+
+func (b *drainedBody) release() {
+	b.leave()
+	b.giveBack(b.kept)
+	b.leave, b.kept = func() {}, 0
 }
 
 func (b *drainedBody) receive(p []byte) (int, error) {
@@ -197,12 +205,12 @@ type drainedRest struct{ *drainedBody }
 
 func (b drainedRest) Read(p []byte) (int, error) { return b.receive(p) }
 
-func (s *server) largeBodyKeep(r *http.Request) func(size int64) error {
-	return func(size int64) error {
-		err := s.LargeBodies.Keep(size)
+func (s *server) largeBodyKeep(r *http.Request) func(more, read int64) error {
+	return func(more, read int64) error {
+		err := s.LargeBodies.Keep(more)
 		if err != nil {
 			s.Log().Warn("dispatch: refuse a large request body, since the process keeps as many bytes of them as it may",
-				"operation", core.RouteName(r.Context()), "bytes", size, "kept", s.LargeBodies.Kept())
+				"operation", core.RouteName(r.Context()), "bytes", read, "kept", s.LargeBodies.Kept())
 		}
 		return err
 	}
