@@ -54,7 +54,7 @@ const (
 )
 
 // agentEndBound is how long the launcher waits, after an order to end the run, for the runner to send
-// its last ends and to return. The runner itself keeps to twelve seconds. A run whose program ended by
+// its last ends and to return. A program that gets time to end has that time on top. A run whose program ended by
 // itself has no such limit: its runner returns when each saved report has its final answer.
 const agentEndBound = 15 * time.Second
 
@@ -836,6 +836,16 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		}
 		// The answer to a stop and the launcher's own end wait for this start, and a slow disk can hold the
 		// start up. What the login or the installer left must not go on for as long.
+		m.mu.Lock()
+		started, grace := active.process != nil, min(m.cfg.StopGrace, active.ends)
+		m.mu.Unlock()
+		if started {
+			select {
+			case <-active.done:
+				return
+			case <-time.After(grace):
+			}
+		}
 		_ = m.endScope(command.Generation)
 	}()
 	running := false
