@@ -8,7 +8,9 @@ import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
 import { WriteBoundError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { plainWrite, Writes, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
+import { Writes } from "../writes/write-store";
 import { DEFINE_BOUND_MS, DefineFailedError, runningDefine } from "./define-write";
 
 const restores: { mockRestore: () => void }[] = [];

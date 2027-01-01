@@ -81,7 +81,7 @@ func finishRerankPage(ctx context.Context, r core.SearchReranking, params Search
 	outcome := "reranked"
 	ended := ctx.Err()
 	if ended != nil && !errors.Is(ended, context.DeadlineExceeded) {
-		step.end(SearchOutcomeCanceled)
+		step.end(core.SearchOutcomeCanceled)
 		return ended
 	}
 	deadline, _ := bound.Deadline()
@@ -92,9 +92,9 @@ func finishRerankPage(ctx context.Context, r core.SearchReranking, params Search
 			err = context.DeadlineExceeded
 		}
 	case err != nil:
-		outcome = SearchOutcomeFailed
+		outcome = core.SearchOutcomeFailed
 	case !applySearchRerank(page, positions):
-		outcome, err = SearchOutcomeFailed, errSearchRerankOrder
+		outcome, err = core.SearchOutcomeFailed, errSearchRerankOrder
 	}
 	if err != nil {
 		page.RerankFallback = outcome
@@ -240,7 +240,7 @@ func copyRerankPassage(issue *displaymodel.SearchResult, doc displaymodel.Search
 }
 
 func searchRerankFailure(search, outcome string, err error) []any {
-	reason, status := SearchOutcomeFailed, 0
+	reason, status := core.SearchOutcomeFailed, 0
 	var failed *azurefoundry.Error
 	switch {
 	case outcome == core.SearchOutcomeTimedOut:
