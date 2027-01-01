@@ -83,9 +83,17 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 				return 0, err
 			}
 		}
+		carry, err := goingCarryOf(ctx, tx, run.Continues, run.Words, login)
+		if err != nil {
+			return 0, err
+		}
 		var inserted bool
 		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, proposal, func() (goingplan.Plan, error) {
-			return goingplan.Build(ctx, run, proposal, backend)
+			built, err := goingplan.Build(ctx, run, proposal, backend)
+			if err == nil && !filing && carry.carries(proposal) {
+				err = goingplan.MarkCarried(&built, carry.plan, carry.from, carry.landings)
+			}
+			return built, err
 		})
 		if err != nil {
 			return 0, err

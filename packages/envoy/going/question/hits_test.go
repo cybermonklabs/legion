@@ -129,6 +129,50 @@ func TestADocumentOfAnotherIssueThatSearchFindsByTheQuestionsWordsIsRead(t *test
 	}
 }
 
+func TestTheHitsOfTheSubjectSearchTakeNoPlaceOfTheHitsOfTheQuestionsWords(t *testing.T) {
+	const words, answer = "what caused the outage on nov 3", "The deploy at 14:10 UTC doubled the retry rate."
+	var others []string
+	for n := 30; n < 35; n++ {
+		others = append(others, fmt.Sprintf(`{"kind":"issue","owner":{"kind":"issue","key":"FERRY-%d","title":"Harbour task %d","status":"todo"},"id":"FERRY-%d","snippet":"Harbour task %d"}`, n, n, n, n))
+	}
+	for _, c := range []struct {
+		name    string
+		subject bool
+	}{
+		{name: "with hits of the subject search", subject: true},
+		{name: "control: no hit of the subject search", subject: false},
+	} {
+		run := ferryRun("[A deploy](1).")
+		run.yes = map[string]bool{aspectRecords: true, aspectThis: true}
+		run.reads[searchFor(words)] = `{"items":[
+			{"kind":"document","owner":{"kind":"issue","key":"FERRY-8","title":"Follow-up: write the postmortem","status":"done"},"artifact":{"slug":"postmortem","name":"Postmortem"},"id":"p8","snippet":"A deploy at"},` +
+			strings.Join(others, ",") + `],"total":6}`
+		run.reads["/api/v2/artifacts/p8?include=text"] = `{"id":"p8","issue_key":"FERRY-8","project":"FERRY","slug":"postmortem","name":"Postmortem","kind":"doc","latest_version":1,` +
+			`"markdown":"# Postmortem\n\nA deploy at 14:10 UTC shipped a new worker. ` + answer + `"}`
+		if c.subject {
+			run.reads[searchFor("ferry timetable winter")] = `{"items":[
+				{"kind":"comment","owner":{"kind":"issue","key":"FERRY-20","title":"Winter: the timetable migration"},"id":"c20","snippet":"The <mark>timetable</mark> is at step 4 of 6."},
+				{"kind":"ask","owner":{"kind":"issue","key":"FERRY-21","title":"Winter ferry crews"},"id":"a21","snippet":"Who sails the winter <mark>ferry</mark>?"},
+				{"kind":"comment","owner":{"kind":"issue","key":"FERRY-22","title":"Ferry fares for winter"},"id":"c22","snippet":"The winter <mark>ferry</mark> fares hold."}],"total":3}`
+		}
+		if _, err := Answer(t.Context(), run, Request{Words: words, Issue: "FERRY-7", Path: "/issues/FERRY-7", Now: noon}); err != nil {
+			t.Fatal(err)
+		}
+		facts := factsOf(run)
+		if given := strings.Contains(facts, "The winter ferry fares hold."); given != c.subject {
+			t.Errorf("%s: the third hit of the subject search is given %t, want %t", c.name, given, c.subject)
+		}
+		if !strings.Contains(facts, answer) {
+			t.Errorf("%s: the postmortem that the question's words found first is not read whole:\n%.3000s", c.name, facts)
+		}
+		for n := 30; n < 35; n++ {
+			if title := fmt.Sprintf("Harbour task %d", n); !strings.Contains(facts, title) {
+				t.Errorf("%s: the hit %q of the question's words is not given", c.name, title)
+			}
+		}
+	}
+}
+
 func TestAFileThatSearchFindsIsReadAsAFile(t *testing.T) {
 	const words = "find the file with the 413 upload error"
 	run := ferryRun("[upload-error.txt](1) holds it.")

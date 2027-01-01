@@ -27,6 +27,8 @@ type lineRun struct {
 	limit   time.Duration
 	tries   int
 	workers int
+	now     time.Time
+	allAsk  bool
 }
 
 func lines(ctx context.Context, args []string, stdout io.Writer) error {
@@ -40,21 +42,32 @@ func lines(ctx context.Context, args []string, stdout io.Writer) error {
 	limit := flags.Duration("limit", 20*time.Second, "how long one reading may take")
 	extraPath := flags.String("extra", "", "a JSON object of questions to add to the asks batch, by id: the words of a noul, or a whole question")
 	out := flags.String("out", "", "the JSON lines file that gets each try")
+	control := flags.String("control", "", controlAllAsk+" gives every reading the line ask without the model, so the run shows the floor failing")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if *out == "" {
 		return errors.New("lines needs --out")
 	}
-	key, err := lineKey(*keyFile)
-	if err != nil {
-		return err
+	if *control != "" && *control != controlAllAsk {
+		return fmt.Errorf("lines takes --control %s or none, not %q", controlAllAsk, *control)
+	}
+	key := ""
+	if *control == "" {
+		var err error
+		if key, err = lineKey(*keyFile); err != nil {
+			return err
+		}
 	}
 	cases, err := eval.LoadLineCases()
 	if err != nil {
 		return err
 	}
-	run := lineRun{tries: *tries, workers: max(*workers, 1), limit: *limit, extra: map[string]agentloop.Question{},
+	seed, err := eval.LoadSeed(eval.Files)
+	if err != nil {
+		return err
+	}
+	run := lineRun{tries: *tries, workers: max(*workers, 1), limit: *limit, extra: map[string]agentloop.Question{}, now: seed.Now, allAsk: *control != "",
 		model: agentloop.Model{ID: *modelID, Endpoint: agentloop.Endpoint{Kind: agentloop.SystemOne, BaseURL: *endpoint,
 			Token: func(context.Context) (string, error) { return key, nil }}}}
 	if *extraPath != "" {
@@ -92,8 +105,11 @@ func lines(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	defer file.Close()
 	tried := run.all(ctx, cases, chosen, json.NewEncoder(file))
-	report := eval.ReportLines(cases, tried, float64(lineBound.Milliseconds()))
+	report := eval.ReportLines(cases, tried, eval.LineMillisFloor)
 	writeLineReport(stdout, report)
+	if misses := report.Misses(); len(misses) > 0 {
+		return fmt.Errorf("the run misses the line floors: %s", strings.Join(misses, "; "))
+	}
 	return nil
 }
 
@@ -119,7 +135,10 @@ func (r lineRun) all(ctx context.Context, cases []eval.LineCase, chosen []int, o
 			slots <- struct{}{}
 			wg.Go(func() {
 				defer func() { <-slots }()
-				got := r.read(ctx, cases[i])
+				got := eval.LineTry{Line: "ask", Served: "ask", Decided: true}
+				if !r.allAsk {
+					got = r.read(ctx, cases[i])
+				}
 				got.Case, got.Try = i, try
 				mu.Lock()
 				defer mu.Unlock()
@@ -167,7 +186,7 @@ func (r lineRun) read(ctx context.Context, c eval.LineCase) eval.LineTry {
 		}
 		return result.Answers, nil
 	}
-	request := changeplan.Request{Words: c.Words, Person: "robin@example.com", Now: time.Now(), Issue: c.Page.Issue, Project: c.Page.Project, Path: c.Page.Path}
+	request := changeplan.Request{Words: c.Words, Person: "robin@example.com", Now: r.now, Issue: c.Page.Issue, Project: c.Page.Project, Path: c.Page.Path}
 	reading, _ := changeplan.ReadLine(ctx, decide, request, func(doing, _ string, then func()) {
 		if recovered := recover(); recovered != nil {
 			mu.Lock()
