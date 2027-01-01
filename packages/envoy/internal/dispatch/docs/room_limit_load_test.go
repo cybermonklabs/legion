@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -75,6 +78,9 @@ func pageOutcome(t *testing.T, what string, page <-chan openedSocket) int {
 	t.Helper()
 	opened := testwait.Receive(t, what, page)
 	if opened.err != nil {
+		if strings.HasPrefix(opened.err.Error(), "503 ") {
+			return http.StatusServiceUnavailable
+		}
 		t.Fatalf("%s: %v", what, opened.err)
 	}
 	testcleanup.Add(t, func() { _ = opened.connection.Close() })
@@ -185,6 +191,73 @@ func TestAWaitForALoadEnds(t *testing.T) {
 			test.end(service, fake, leave)
 			if got := testwait.Receive(t, "the wait to end while the document still loads", ended); got.fits != test.fits || !errors.Is(got.err, test.want) {
 				t.Errorf("the wait ended with space %t and %v, want %t and %v", got.fits, got.err, test.fits, test.want)
+			}
+		})
+	}
+}
+
+func TestAPageThatWaitsForSpaceOutlastsTheBoundOfARead(t *testing.T) {
+	t.Parallel()
+	const admission = time.Second
+	for _, test := range []struct {
+		name        string
+		noTurn      bool
+		space, load time.Duration
+		closed      int
+	}{
+		{name: "no space comes", closed: contracts.DocumentBusyCloseCode},
+		{name: "the close of another document never ends", noTurn: true, closed: contracts.DocumentBusyCloseCode},
+		{name: "space comes near the end, and the load takes half its bound", space: loadWait - admission, load: admissionBound / 2},
+		{name: "space comes near the end, and the load takes its whole bound", space: loadWait - admission, load: admissionBound, closed: http.StatusServiceUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			logs, logger := testLogger(slog.LevelInfo)
+			service, server := newTestServiceInstanceOnClock(t, storetest.Open(t), logger, fake)
+			bounded := httptest.NewServer(httpanswer.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fake.Advance(admission)
+				service.ServeHTTP(w, r)
+			}), httpanswer.Options{Clock: fake}))
+			testcleanup.Add(t, bounded.Close)
+			first := holdFirstLoad(t, service, server.URL, func(string) {})
+			lowerLimit(service, first.beforeLoad+first.holding)
+			loading, end := make(chan struct{}, 1), make(chan struct{})
+			endLoad := sync.OnceFunc(func() { close(end) })
+			testcleanup.Add(t, endLoad)
+			service.afterLoadDeletesVerified = func(room string) {
+				if room == first.other {
+					signal(loading)
+					<-end
+				}
+			}
+			if test.noTurn {
+				service.limitTurn <- struct{}{}
+				testcleanup.Add(t, func() { <-service.limitTurn })
+			}
+
+			arrival := fake.Now()
+			second := dialSocketAsync(t, bounded.URL, first.other)
+			fake.AwaitArmedAt(t, "the second page's wait for space", arrival.Add(admission+loadWait))
+			if test.space == 0 {
+				fake.Advance(loadWait)
+			} else {
+				fake.Advance(test.space)
+				first.finish()
+				testwait.Receive(t, "the second page's document to load", loading)
+				fake.Advance(test.load)
+				endLoad()
+			}
+			if closed := pageOutcome(t, "the second page's answer", second); closed != test.closed {
+				t.Errorf("the second page's socket closed with %d, want %d (0 is an open document)", closed, test.closed)
+			}
+			want := 0
+			if test.closed == contracts.DocumentBusyCloseCode {
+				want = 1
+			}
+			logged := strings.Count(logs.String(), "pages are refused as busy; each connects by itself")
+			if refused := int(service.RoomFigures().RefusedPages); refused != want || logged != want {
+				t.Errorf("%d pages are counted as refused, and %d lines say so, want %d of each", refused, logged, want)
 			}
 		})
 	}

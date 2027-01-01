@@ -46,11 +46,13 @@ export function SpecToolbar({
       `Version ${item.number}${item.named && item.summary !== null ? ` — ${item.summary}` : ""}`,
     ])
   );
+  // The panel's pt-2 sets the controls 8 px below the tab row; mb-2 takes the place of the panel's
+  // 24 px between children, so the spec's first line stands below them as it did in the tab row.
   return (
     <div
-      className={`flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto ${CLEARANCE_FOR_28}`}
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 mb-2 ${CLEARANCE_FOR_28}`}
+      data-spec-toolbar=""
     >
-      {}
       <MultiSelect
         afterOptions={afterOptions}
         emptyMessage="No version matches that."

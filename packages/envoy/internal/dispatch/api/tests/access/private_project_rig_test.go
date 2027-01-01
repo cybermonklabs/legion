@@ -209,7 +209,7 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 func awaitEventsPublished(t *testing.T, database *store.Store, head int64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the outbox to record every event after %d as published (the count still unpublished)", head), func() (int64, bool) {
-		unpublished := apitest.CountRows(t, database, `select count(*) from events where id > $1 and published_at is null`, head)
+		unpublished := apitest.CountRows(t, database, `select count(*) from event_delivery where id > $1 and published_at is null`, head)
 		return unpublished, unpublished == 0
 	})
 }
@@ -284,6 +284,9 @@ func comparableEvent(t *testing.T, event string) string {
 		t.Fatalf("decode the event %s: %v", event, err)
 	}
 	payload, _ := members["payload"].(map[string]any)
+	if last, held := payload["last_seq"]; held && last != members["seq"] {
+		t.Errorf("the event has the sequence number %v, and its issue's last is %v: %s", members["seq"], last, event)
+	}
 	for _, given := range []struct {
 		object map[string]any
 		names  []string
@@ -321,7 +324,7 @@ func requireListenerFrame(t *testing.T, published contracts.Envelope, name strin
 		t.Fatalf("read the frame %q of %s: %v", name, listenerFrames, err)
 	}
 	if got, want := comparableEvent(t, renamed.Replace(published.Payload)), comparableEvent(t, frame.Payload); got != want {
-		t.Errorf("the copy on %s is not the event of the frame %q, which the listener's test of the same name reads:\n got %s\nwant %s",
+		t.Errorf("the copy on %s is not the event of the frame %q, which the listener's test of the same name reads:\n got %s\nwant %s\nIf Dispatch is right, correct the frame in listener_fixtures_test.go or listener_fixture_events_test.go of packages/envoy/internal/dispatch/envoy, and run that package's TestTheListenersDispatchFramesAreWhatDispatchWrites with -update.",
 			published.Topic, name, got, want)
 	}
 }
