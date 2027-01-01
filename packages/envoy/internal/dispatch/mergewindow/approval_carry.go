@@ -22,7 +22,7 @@ func (w *window) olderReviewOnly(p PullRequest) bool {
 
 func (w *window) approvalRank(p PullRequest, readiness Readiness) rankEligibility {
 	switch {
-	case queuedAndRead(p):
+	case queuedAndRead(&p):
 		return rankEligible
 	case p.IssueBacklog:
 		return rankExcluded

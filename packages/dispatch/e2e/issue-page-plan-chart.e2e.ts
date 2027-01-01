@@ -9,6 +9,7 @@ import {
   type ArrowMarks,
   axisFaults,
   chartArrows,
+  coveredTicks,
   DEFAULT_TASK,
   DUE_AT,
   forcedPaint,
@@ -202,24 +203,12 @@ test("in a browser font of 16, 20 and 32 px the chart's head row draws Due, Now 
         };
       });
     };
-    const covered = () =>
-      head.locator("[data-plan-tick]").evaluateAll((drawn) => {
-        const ticks = drawn
-          .map((one) => ({ box: one.getBoundingClientRect(), words: one.textContent }))
-          .sort((one, other) => one.box.left - other.box.left);
-        if (ticks.length < 2) return [`nothing read: the head row draws ${ticks.length} ticks`];
-        return ticks.slice(1).flatMap(({ box, words }, index) => {
-          const before = ticks[index];
-          const over = before === undefined ? 0 : before.box.right - box.left;
-          return over > 0.5 ? [`${words} covers ${over.toFixed(1)} px of ${before?.words}`] : [];
-        });
-      });
     for (const width of [DESKTOP.width, 900]) {
       await page.setViewportSize({ height: DESKTOP.height, width });
       for (const font of [16, 20, 32]) {
         await setDefaultFont(page, font);
         const at = `at ${width} px in a font of ${font} px`;
-        await expect.poll(covered, { message: `the ticks ${at}` }).toEqual([]);
+        await expect.poll(() => coveredTicks(page), { message: `the ticks ${at}` }).toEqual([]);
         const due = await edges("data-plan-due");
         const now = await edges("data-plan-now");
         const ticks = await edges("data-plan-tick");
@@ -228,6 +217,37 @@ test("in a browser font of 16, 20 and 32 px the chart's head row draws Due, Now 
       }
     }
   });
+});
+
+// SLOW(>=2s): one seeded plan loaded in two languages, each read at nine widths.
+test("where the reader's language writes long dates, no date of the chart's head row covers the hour before it", async ({
+  browser,
+}) => {
+  const seeded = await seedTimedPlan();
+  for (const [locale, date] of [
+    ["pt-BR", "25 de nov."],
+    ["de-DE", "25. Nov."],
+  ] as const) {
+    await inTheReadersZone(
+      browser,
+      Date.parse(PLAN_NOW),
+      DESKTOP,
+      async (page) => {
+        await openPlan(page, seeded.key, Date.parse(PLAN_NOW));
+        await expect(
+          planChart(page).locator("[data-plan-head] [data-plan-tick]").getByText(date),
+          `in ${locale} the head row writes other dates`
+        ).toBeVisible();
+        for (let width = 940; width >= 780; width -= 20) {
+          await page.setViewportSize({ height: DESKTOP.height, width });
+          const axis = await headAxis(page);
+          const at = `in ${locale} at ${width} px, on a column of ${Math.round(axis.width)} px`;
+          await expect.poll(() => coveredTicks(page), { message: `the ticks ${at}` }).toEqual([]);
+        }
+      },
+      locale
+    );
+  }
 });
 
 // v-plan's second row, the root's check k6, at now `PLAN_NOW`, `RUNS_AT` less 30 minutes. On the

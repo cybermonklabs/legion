@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -111,7 +112,7 @@ func TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectA
 	// The tester stays a holder, so the later results do not publish the set again without the
 	// daemon's proof of the architect.
 	apitest.WantStatus(t, "publish the child's architect", child.Serve(child.Request(t, holders, testserver.TourRequest{As: child.Daemon,
-		Body: map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect}, {Role: "tester", Session: "ses-tester"}}}}, "")), http.StatusOK)
+		Body: map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect}, {Role: "tester", Session: "ses-tester"}}}}, "")), http.StatusOK)
 	provenArchitect := func(t *testing.T) {
 		t.Helper()
 		var proven bool

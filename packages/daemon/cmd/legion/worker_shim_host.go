@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
@@ -470,7 +469,7 @@ func warmCodegraphPodRun(ctx context.Context, dir string) error {
 	if !filepath.IsAbs(dir) {
 		return fmt.Errorf("the working copy to build an index of is %q, which is no absolute path", dir)
 	}
-	workspace.WarmCodegraphIndex(ctx, procgroup.NoReaper, dir, time.Now())
+	workspace.WarmCodegraphIndexUnder(ctx, procgroup.NoReaper, dir, os.Getenv(shimwire.AgentRunEnv))
 	return nil
 }
 

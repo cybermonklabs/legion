@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -151,7 +152,7 @@ func TestMyReviewsFiltersOnV2(t *testing.T) {
 			t.Errorf("GET %s%s: %d %s", route, want.query, response.Code, response.Body)
 			continue
 		}
-		page := apitest.DecodeBody[core.PageForTest[core.MyReviewRead]](t, response)
+		page := apitest.DecodeBody[core.PageForTest[documents.MyReviewRead]](t, response)
 		var got, ids []string
 		for _, item := range page.Items {
 			got = append(got, item.ID)

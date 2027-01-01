@@ -440,6 +440,26 @@ test("the review's case: after a failed Retry the reducer asks for nothing until
   expect(typeof legacy === "object" ? legacy.invariant : legacy).toBe("I2");
 });
 
+test("a list whose next page failed offers no page once its cursor goes, and offers Retry once a cursor is back", () => {
+  const seen = (cursor: string | undefined): PagingEvent => ({
+    cursor,
+    drawn: true,
+    of: "A",
+    query: "idle",
+    replaced: false,
+    type: "observed",
+  });
+  let state = pagingStart(undefined, "A");
+  const after = (event: PagingEvent) => {
+    state = pagingStep(state, event).state;
+    return pagingShown(state);
+  };
+  expect(after(seen("1"))).toBe("loading");
+  expect(after({ cursor: "1", id: 1, of: "A", outcome: "failed", type: "settled" })).toBe("failed");
+  expect(after(seen(undefined))).toBe("end");
+  expect(after(seen("1"))).toBe("failed");
+});
+
 test("a load the live check skipped leaves its cursor askable at the next observation, where cc842b86 counted it as landed", () => {
   const events: PagingEvent[] = [
     { cursor: "1", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },

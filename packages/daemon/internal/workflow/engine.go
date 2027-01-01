@@ -176,6 +176,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.claimReady(ctx, tx, fact)
 	case intake.ClaimFailed:
 		return e.claimFailed(ctx, tx, fact)
+	case intake.ChildArchitectStopped:
+		return e.childArchitectStopped(ctx, tx, fact)
 	case intake.SessionLost:
 		return e.sessionLost(ctx, tx, fact)
 	case intake.SessionStoreFault:

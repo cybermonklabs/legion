@@ -12,7 +12,7 @@ type documentsTestHooks struct {
 	AdviceQueryHook func(context.Context, pgx.Tx, string) error `json:"-" dispatch:"private"`
 }
 
-func (h *documentsTestHooks) beforeAdviceQuery(ctx context.Context, tx pgx.Tx, query string) error {
+func (h *documentsTestHooks) BeforeAdviceQuery(ctx context.Context, tx pgx.Tx, query string) error {
 	if h.AdviceQueryHook == nil {
 		return nil
 	}

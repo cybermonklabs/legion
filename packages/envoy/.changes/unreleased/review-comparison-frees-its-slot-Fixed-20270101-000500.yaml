@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch's merge window worker frees the place of a review comparison before it answers. A caller that
+  asked again at once could be told that the comparison is not known, though the worker had room for it.
+time: 2027-01-01T00:05:00Z
+custom:
+  Issue: INFRA-8862

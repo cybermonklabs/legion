@@ -26,7 +26,7 @@ type probeStandIn struct {
 func (s *probeStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r.URL.Path == "/api/v1/whoami" {
+	if r.URL.Path == "/api/v2/me" {
 		if bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && bearer != "shared" && !s.knows(bearer) {
 			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
 			return
@@ -34,7 +34,7 @@ func (s *probeStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"kind":"user"}`)
 		return
 	}
-	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/text") {
+	if r.Method == http.MethodGet && r.URL.Query().Get("include") == "text" {
 		_ = json.NewEncoder(w).Encode(map[string]string{"markdown": "# Spec\n\n" + revisionToken(s.rev) + "\n", "token": "doc-token"})
 		return
 	}

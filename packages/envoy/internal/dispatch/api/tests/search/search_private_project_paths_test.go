@@ -392,22 +392,24 @@ func refusalWithout(t *testing.T, response *httptest.ResponseRecorder, search st
 
 // TestASearchRecordOfAPrivateProjectsHitsShowsAReaderNothingTheyMayNotRead: alice searches for the
 // word over every project, which answers VAULT's items, private and hers, and over OPEN alone, and
-// her agent whose token names OPEN and VAULT searches over every project. While VAULT is public,
-// bob, a full member, his agent, and alice's agent, whose token names OPEN alone, search over every
-// project, and bob and his agent open VAULT-1 at its rank in their own search; then VAULT is private
-// again, each outsider opens a hit of OPEN in their own search, alice opens VAULT-1 in hers, and the
-// agent that names VAULT opens VAULT-1 at its rank in its own. At v1 and v2, an opened hit of alice's
-// search of every project, which bob, his agent and her OPEN agent may not list, is refused in the
-// words of a search id no record has, and one of her search of OPEN alone as another caller's;
-// VAULT-1 sent at its rank, by bob and his agent in their own search and by the OPEN agent in the
-// search of the agent that names VAULT too, is refused as a wrong guess at that rank is, as no hit
-// they may see now; no refusal stores a hit. In the search
-// records bob reads at v1 and v2, alice's search of OPEN alone is listed, and neither her search of
-// every project nor that of her agent that names VAULT is; no result and no opened hit names VAULT;
-// where his or his agent's search showed an item of VAULT, a result holds its rank alone and an
-// opened hit its rank and the time it was opened, and every other one names its kind; the total
-// counts the records listed. His own record shows VAULT-1's result and opened hit so, and the hit of
-// OPEN he opened. alice reads VAULT-1 in the record of her search.
+// her agent whose token names OPEN and VAULT searches over every project. While VAULT is public, bob,
+// a full member, his agent, and alice's agent, whose token names OPEN alone, search over every
+// project, and so do an agent of his and one of hers that each have a session of their own; each of
+// them opens VAULT-1 at its rank in their own search; then VAULT is private again, each outsider
+// opens a hit of OPEN in their own search, alice opens VAULT-1 in hers, and the agent that names
+// VAULT opens VAULT-1 at its rank in its own. At v1 and v2, an opened hit of alice's search of every
+// project, which no outsider may list, is refused in the words of a search id no record has, and one
+// of her search of OPEN alone as another caller's; VAULT-1 sent at its rank, by each outsider in
+// their own search and by the OPEN agent in the search of the agent that names VAULT too, is refused
+// as a wrong guess at that rank is, as no hit they may see now; no refusal stores a hit. In the
+// search records that bob, his agent and both agents with a session of their own read at v1 and v2,
+// alice's search of OPEN alone is listed, and neither her search of every project nor that of her
+// agent that names VAULT is; no result and no opened hit names VAULT; where an outsider's search
+// showed an item of VAULT, a result holds its rank alone and an opened hit its rank and the time it
+// was opened, and every other one names its kind; the total counts the records listed. The reader's
+// own record, which a personal token isn't shown, shows VAULT-1's result and opened hit so, and the
+// hit of OPEN they opened. alice and her agent that names VAULT read VAULT-1 in the record of their
+// search.
 func TestASearchRecordOfAPrivateProjectsHitsShowsAReaderNothingTheyMayNotRead(t *testing.T) {
 	t.Parallel()
 	f := testserver.SeedProjectAccess(t, true)
@@ -416,19 +418,19 @@ func TestASearchRecordOfAPrivateProjectsHitsShowsAReaderNothingTheyMayNotRead(t 
 	open, _ := privateProjectSearch(t, f, "/api/v1/search?q="+word+"&project=OPEN", "alice")
 	wide, wideHits := privateProjectSearch(t, f, "/api/v1/search?q="+word, "agent-wide")
 	testserver.SetVaultVisibility(t, f, model.ProjectPublic)
+	outsiders := slices.Concat(privateProjectOutsiders, []string{"bob-session", "agent-apart"})
 	own := map[string]string{}
 	ownHits := map[string][]displaymodel.SearchResult{}
-	for _, reader := range privateProjectOutsiders {
+	for _, reader := range outsiders {
 		own[reader], ownHits[reader] = privateProjectSearch(t, f, "/api/v1/search?q="+word, reader)
 	}
 	api.ServerDetachedForTest(f.Served).Wait()
 	rankOf := func(hits []displaymodel.SearchResult) int {
 		return slices.IndexFunc(hits, func(hit displaymodel.SearchResult) bool { return hit.Kind == "issue" && hit.ID == "VAULT-1" }) + 1
 	}
-	seers := []string{"bob", "bob-agent"}
 	ranks := map[string]int{"alice": rankOf(everyHits), "agent-wide": rankOf(wideHits)}
 	vaultRanks := map[string][]string{}
-	for _, reader := range seers {
+	for _, reader := range outsiders {
 		ranks[reader] = rankOf(ownHits[reader])
 		for place, hit := range ownHits[reader] {
 			if ofProject(hit, "VAULT") || strings.HasPrefix(hit.ID, "VAULT-") {
@@ -441,14 +443,14 @@ func TestASearchRecordOfAPrivateProjectsHitsShowsAReaderNothingTheyMayNotRead(t 
 			t.Fatalf("%s's search over every project answered %v, want VAULT-1 among its hits", searcher, ranks)
 		}
 	}
-	for _, reader := range seers {
+	for _, reader := range outsiders {
 		if opened := openHitAs(t, f, "/api/v2", reader, own[reader], "issue", "VAULT-1", ranks[reader]); opened.Code != http.StatusCreated {
 			t.Fatalf("%s's hit VAULT-1 at rank %d of their own search, while VAULT is public, answered %d %s, want 201", reader, ranks[reader], opened.Code, opened.Body.String())
 		}
 	}
 	testserver.SetVaultVisibility(t, f, model.ProjectPrivate)
 	openedPublic := map[string]storedOpenedHit{}
-	for _, reader := range privateProjectOutsiders {
+	for _, reader := range outsiders {
 		place := slices.IndexFunc(ownHits[reader], func(hit displaymodel.SearchResult) bool { return ofProject(hit, "OPEN") })
 		if place < 0 {
 			t.Fatalf("%s's own search answered %v, want a hit of OPEN", reader, resultKinds(ownHits[reader]))
@@ -469,7 +471,7 @@ func TestASearchRecordOfAPrivateProjectsHitsShowsAReaderNothingTheyMayNotRead(t 
 	t.Run("opened hits", func(t *testing.T) {
 		for _, version := range searchRecordVersions {
 			missing := uuid.NewString()
-			for _, reader := range privateProjectOutsiders {
+			for _, reader := range outsiders {
 				hidden := openHitAs(t, f, version, reader, every, "issue", "VAULT-1", ranks["alice"])
 				requireOpenedHitRefused(t, version+" "+reader+"'s hit of alice's search over every project", hidden, apicode.SearchRecordNotFound)
 				none := openHitAs(t, f, version, reader, missing, "issue", "VAULT-1", ranks["alice"])
@@ -480,7 +482,7 @@ func TestASearchRecordOfAPrivateProjectsHitsShowsAReaderNothingTheyMayNotRead(t 
 				public := openHitAs(t, f, version, reader, open, "issue", "OPEN-1", 1)
 				requireOpenedHitRefused(t, version+" "+reader+"'s hit of alice's search of OPEN alone", public, apicode.SearchRecordNotYours)
 			}
-			for _, reader := range seers {
+			for _, reader := range outsiders {
 				hidden := openHitAs(t, f, version, reader, own[reader], "issue", "VAULT-1", ranks[reader])
 				wrong := openHitAs(t, f, version, reader, own[reader], "issue", "OPEN-404", ranks[reader])
 				requireOpenedHitRefused(t, version+" "+reader+"'s VAULT-1 at its rank in their own search, once VAULT is private", hidden, apicode.OpenedHitNotAtRank)
@@ -495,69 +497,76 @@ func TestASearchRecordOfAPrivateProjectsHitsShowsAReaderNothingTheyMayNotRead(t 
 				t.Errorf("%s the OPEN agent's VAULT-1 at its rank in the search of the agent that names VAULT is refused %s; a wrong guess at that rank %s", version, hidden.Body.String(), wrong.Body.String())
 			}
 		}
-		for _, reader := range seers {
+		for _, reader := range outsiders {
 			requireOpenedHits(t, f.Database, reader+"'s hits", own[reader], storedOpenedHit{Rank: ranks[reader], Kind: "issue", ItemID: "VAULT-1"}, openedPublic[reader])
 		}
-		requireOpenedHits(t, f.Database, "the OPEN agent's hits", own["agent"], openedPublic["agent"])
 		requireOpenedHits(t, f.Database, "the hits of the search of the agent that names VAULT", wide, storedOpenedHit{Rank: ranks["agent-wide"], Kind: "issue", ItemID: "VAULT-1"})
 		requireOpenedHits(t, f.Database, "the hits of alice's search", every, storedOpenedHit{Rank: ranks["alice"], Kind: "issue", ItemID: "VAULT-1"})
 	})
 
 	for _, version := range searchRecordVersions {
-		t.Run("the records bob reads at "+version, func(t *testing.T) {
-			alice := recordsOf(t, f, version, "alice")
-			if record, found := alice[every]; !found || !slices.ContainsFunc(record.Results, func(item map[string]json.RawMessage) bool {
+		for member, search := range map[string]string{"alice": every, "agent-wide": wide} {
+			record, found := recordsOf(t, f, version, member)[search]
+			if !found || !slices.ContainsFunc(record.Results, func(item map[string]json.RawMessage) bool {
 				return string(item["id"]) == `"VAULT-1"`
 			}) {
-				t.Errorf("alice reads her search %s as %s (listed %t), want VAULT-1 among its results", every, record.Results, found)
+				t.Errorf("%s reads its own search %s at %s as %s (listed %t), want VAULT-1 among its results", member, search, version, record.Results, found)
 			}
-			records := recordsOf(t, f, version, "bob")
-			listed := slices.Sorted(maps.Keys(records))
-			for _, hidden := range []string{every, wide} {
-				if _, found := records[hidden]; found {
-					t.Errorf("bob reads the search %s of alice (%s) or of her agent that names VAULT (%s), over every project, whose words and total count VAULT's items", hidden, every, wide)
+		}
+		// agent is left out: it shares the session of agent-wide, so it owns the searches of that one too.
+		for _, reader := range []string{"bob", "bob-agent", "bob-session", "agent-apart"} {
+			t.Run("the records "+reader+" reads at "+version, func(t *testing.T) {
+				records := recordsOf(t, f, version, reader)
+				listed := slices.Sorted(maps.Keys(records))
+				for _, hidden := range []string{every, wide} {
+					if _, found := records[hidden]; found {
+						t.Errorf("%s reads the search %s of alice (%s) or of her agent that names VAULT (%s), over every project, whose words and total count VAULT's items", reader, hidden, every, wide)
+					}
 				}
-			}
-			if _, found := records[open]; !found {
-				t.Errorf("bob reads the records %v, want alice's search of OPEN alone %s among them, so that a search of hers he does not read is one hidden from him", listed, open)
-			}
-			public := false
-			for id, record := range records {
-				for _, shown := range []struct {
-					items  []map[string]json.RawMessage
-					hidden []string
-				}{{record.Results, []string{"rank"}}, {record.OpenedHits, []string{"opened_at", "rank"}}} {
-					for _, item := range shown.items {
-						names := memberNames(item)
-						if atVault := slices.Contains(vaultRanks[id], string(item["rank"])); atVault && !slices.Equal(names, shown.hidden) || !atVault && !slices.Contains(names, "kind") {
-							t.Errorf("bob reads in record %s at rank %s the members %v; want the kind of an item he may read, and %v alone where his or his agent's search showed an item of VAULT (%v)",
-								id, item["rank"], names, shown.hidden, vaultRanks[id])
-						}
-						if strings.Contains(string(item["id"])+string(item["ref"])+string(item["owner"])+string(item["title"]), "VAULT") {
-							t.Errorf("bob reads a result of record %s that names VAULT: %s", id, item)
-						}
-						if strings.Contains(string(item["owner"]), `"OPEN"`) {
-							public = true
+				if _, found := records[open]; !found {
+					t.Errorf("%s reads the records %v, want alice's search of OPEN alone %s among them, so that a search of hers it does not read is one hidden from it", reader, listed, open)
+				}
+				public := false
+				for id, record := range records {
+					for _, shown := range []struct {
+						items  []map[string]json.RawMessage
+						hidden []string
+					}{{record.Results, []string{"rank"}}, {record.OpenedHits, []string{"opened_at", "rank"}}} {
+						for _, item := range shown.items {
+							names := memberNames(item)
+							if atVault := slices.Contains(vaultRanks[id], string(item["rank"])); atVault && !slices.Equal(names, shown.hidden) || !atVault && !slices.Contains(names, "kind") {
+								t.Errorf("%s reads in record %s at rank %s the members %v; want the kind of an item it may read, and %v alone where an outsider's search showed an item of VAULT (%v)",
+									reader, id, item["rank"], names, shown.hidden, vaultRanks[id])
+							}
+							if strings.Contains(string(item["id"])+string(item["ref"])+string(item["owner"])+string(item["title"]), "VAULT") {
+								t.Errorf("%s reads a result of record %s that names VAULT: %s", reader, id, item)
+							}
+							if strings.Contains(string(item["owner"]), `"OPEN"`) {
+								public = true
+							}
 						}
 					}
 				}
-			}
-			if !public {
-				t.Errorf("bob reads the records %v, want a result of OPEN among them", listed)
-			}
-			rank := strconv.Itoa(ranks["bob"])
-			shownAs := func(want ...string) func(map[string]json.RawMessage) bool {
-				return func(item map[string]json.RawMessage) bool {
-					return string(item["rank"]) == rank && slices.Equal(memberNames(item), want)
+				if !public {
+					t.Errorf("%s reads the records %v, want a result of OPEN among them", reader, listed)
 				}
-			}
-			record, found := records[own["bob"]]
-			if !found || !slices.ContainsFunc(record.Results, shownAs("rank")) || !slices.ContainsFunc(record.OpenedHits, shownAs("opened_at", "rank")) ||
-				!slices.ContainsFunc(record.OpenedHits, func(item map[string]json.RawMessage) bool { return strings.Contains(string(item["owner"]), `"OPEN"`) }) {
-				t.Errorf("bob reads the records %v, want his own search %s with VAULT-1's result at rank %s shown by its rank alone, its opened hit by its rank and the time it was opened, and the hit of OPEN he opened: %s; %s",
-					listed, own["bob"], rank, record.Results, record.OpenedHits)
-			}
-		})
+				if reader == "bob-agent" {
+					return // A personal token isn't shown its own searches.
+				}
+				rank := strconv.Itoa(ranks[reader])
+				shownAs := func(want ...string) func(map[string]json.RawMessage) bool {
+					return func(item map[string]json.RawMessage) bool {
+						return string(item["rank"]) == rank && slices.Equal(memberNames(item), want)
+					}
+				}
+				record, found := records[own[reader]]
+				if !found || !slices.ContainsFunc(record.Results, shownAs("rank")) || !slices.ContainsFunc(record.OpenedHits, shownAs("opened_at", "rank")) ||
+					!slices.ContainsFunc(record.OpenedHits, func(item map[string]json.RawMessage) bool { return strings.Contains(string(item["owner"]), `"OPEN"`) }) {
+					t.Errorf("%s reads the records %v, want its own search %s with VAULT-1's result at rank %s shown by its rank alone, its opened hit by its rank and the time it was opened, and the hit of OPEN it opened: %s; %s",
+						reader, listed, own[reader], rank, record.Results, record.OpenedHits)
+				}
+			})
+		}
 	}
 }
 
