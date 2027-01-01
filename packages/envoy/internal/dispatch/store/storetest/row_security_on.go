@@ -14,7 +14,10 @@ import (
 // TurnRowSecurityOn puts the requests of each later transaction under the row policies, whether or not what
 // store.TurnRowSecurityOn asks for holds. A transaction of the test that is open meanwhile counts as older than the
 // switch, and store.RequireRowSecurity refuses until it has ended. Where row security is on already, it keeps its times.
-func TurnRowSecurityOn(t testing.TB, database *store.Store) {
+func TurnRowSecurityOn(t interface {
+	Helper()
+	Fatalf(format string, args ...any)
+}, database *store.Store) {
 	t.Helper()
 	ctx := store.WithSystemWork(context.Background())
 	for _, step := range []string{
