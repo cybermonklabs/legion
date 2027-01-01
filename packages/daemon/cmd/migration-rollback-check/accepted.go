@@ -54,6 +54,20 @@ var acceptedMigrations = []acceptedMigration{{
 		"INFRA-8609 no longer changes this migration's file. " +
 		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20270101001601,
+	path:       daemon + "/internal/store/migrations/20270101001601_pull_request_link_versions.up.sql",
+	fileSHA256: "360aa4b3d0be1dfd7229722c3371a2d3341d46cce70105c17e494486e21f718c",
+	previous:   []string{"455f47731aee9c9fc04869f7570f4304b194dfd0", "2f7abf5fe083924b508b13a51b4e4392a1405da6"},
+	findings: []string{
+		"CREATE FUNCTION sha256:bba157ad4698058d44a7d923585aa48a4e5f11b644cc8b4117d277cd7e31a231",
+		"CREATE TRIGGER pull_request_link_version ON public.pull_request_links",
+		"INSERT sha256:b2bffe1f1acd5873507ae47284575a532d450b679a40a49592f9d12c14605791",
+	},
+	reason: "Legion v46.0.0 and v47.0.0 both enforce uniqueness on the normalized repository and pull request number. " +
+		"The backfill reads those unique keys and writes only the new table. The after-write trigger also writes only that table. " +
+		"It advances the changed keys on insert, transfer, rename or removal, including removal through the existing issue foreign key. " +
+		"It keeps the original rows, constraints, write results, settings and catalog types.",
 }}
 
 type recordMatch struct {
