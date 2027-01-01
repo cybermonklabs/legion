@@ -2339,6 +2339,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A number names nothing to a login that read the table before, because one counter for all projects gives it and each write makes a new row.
   `TestEachChannelCarriesOnlyWhatItsEntryAllows` (`internal/dispatch/pgchannels`) holds an entry for each channel, with the reason for each message that says more.
   `delivery_freshness` says more: two times and a fixed sentence.
+  `dispatch_event_commits` carries, for each event just committed, its number and the moments it was written and committed.
   `dispatch_doc_awareness` carries who has which document open while a server has lost NATS, under the seal of the room bus.
   A server drops a message there that has no seal.
   On the other channels it also takes the message that the build before sends, which can hold a key.
@@ -3071,7 +3072,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A hub move with a writer running: a restore whose snapshot lacks the copy leads the relay to treat the copy body as gone while only the source hub holds the copy; the move stops every writer first ([the same users](infra/docs/nats-hub.md#the-same-users)).
   The same-epoch paths: in the receipt race, a stale answer at the reference's own epoch with the sequence below its first counts as a gone body, and so does a stale GET that finds an older message at that sequence; both come from the same-epoch proof and the copy's own checks, not from the newer-epoch proof.
 
-- A write of Dispatch waits for the lock of an issue, a document or a project only in `store.Pool.BeginInTurn`, which opens the write's transaction and takes its locks, but for the functions that `outside_turn.txt` lists (below).
+- A write of Dispatch waits for the lock of an issue, a document, a project or the head of a pull request only in `store.Pool.BeginInTurn`, which opens the write's transaction and takes its locks, but for the functions that `outside_turn.txt` lists (below).
   The writers of one process wait for each other in memory, in the order in which they came and with no connection, so one busy issue cannot take the pool's connections from the rest of the process.
   A request pool and its system pool have one such order between them, so a request and the server's own work wait for each other in it.
   Writers that share a lock hold each other up only where one of them stands at that lock.
@@ -3095,6 +3096,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A stopped step saves nothing and its next try does the same work again, so with a limit the largest project would never get its partition of the meaning vectors: the attach reads the whole table that the vectors leave.
   It holds the project, once, and no issue.
   Its work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when it has kept its locks for more than 5 s.
+  The write of a head's CI records (`ci-head-records`) may keep the head of its pull request for 70 s: 10 s to check it, and a minute to send one record after another to NATS.
   A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
   The attach of a project's partition of the meaning vectors lets them go first for 1 s and waits for its turn for at most 5 s, since the same pass takes away the partition of a project that became private.
   The record of a graph's first try waits for at most 1 s, since its pass keeps the session that leads the builds of graphs, and a later pass builds the graph.
@@ -4180,6 +4182,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - What is in a role's mailbox is unread, also after its holder has read it: only a receipt, a refusal or its age takes a message out, and nothing records how far a reader got.
   So a new holder starts at the oldest message, and a message whose push was lost is still there for the next read.
 
+- A receipt, a refusal and the age of a message each write their end into the message's outcome before they act, and the first end written there stands.
+  An end names the copy that it was decided for, and it is written only while that copy is stored.
+  So a sender never hears that a message expired or was refused after its holder confirmed it, and the one that comes second only finishes the end that stands.
+  A late receipt of a copy that is gone decides nothing for a copy of the same message that a send stored after its outcome expired.
+  The call whose delete removes the copy counts its end, once, and a delete whose answer is lost counts nothing.
+  A read hands out no message that its age may end by another clock, 20 seconds before its 72 hours are over, and no message whose end stands.
+  It judges the age again as it answers, and a replica whose clock is more than 10 seconds from the store's hands out nothing.
+  So a read hands out a message only while no end stands for it, and 20 seconds before its 72 hours are over by the read's clock, before a pass on any clock within 10 seconds of the store's can end it.
+  A holder delivers a message before it sends its receipt, so the promise ends at the write of the end: a receipt that comes after the end of the age belongs to a message that was delivered and whose sender hears that it expired.
+  A sender that sends a confirmed message again within 72 hours of its end hears its first answer, or that it was stored where that answer was lost.
+  A copy that such a send stored after the end goes without a second notice.
+
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
   A leader can also name an older record of a group than the newest, or none.
@@ -4189,8 +4203,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One that starts while one of the two stores is silent cannot know of another record under the same number there.
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
-- Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the notice of an end before the outcome and the delete.
-  The next try of the caller, or the next pass, finishes what is missing, so a role message can come twice and never ends in silence.
+- Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the outcome of an end before its notice, its gap and the delete.
+  The next try of the caller, a repeat of the send, the first pass of a process and each pass in the last hour before a copy's 72 hours are over finish what is missing, so a role message can come twice and never ends in silence.
+  That rests on a pass in that hour, because the outcome, and with it the end, is kept for 72 hours after it was written.
+  A copy that cannot be deleted for 72 hours after its end is told again, under the same notice id, and notes a second gap.
+
+- Each release reads only outcomes with its own fields, and an outcome that another release wrote is unreadable to it.
+  A repeat of such a send hears that nobody can say, and the copy cannot end until the outcome is 72 hours old.
+  A read passes over that copy, since nobody can say how it ended, and hands out the other messages of the role.
+  So all replicas of the role service run releases with the same fields of the outcome.
+  A move to a release that changes them, or back over such a release, takes that stall for each message whose outcome is still kept.
 
 - The holder of a role reads the same text of an event as a session gets from a listener, by the rules of `internal/frameprojects`.
   While no project is private, both give the whole text, without the fields that a listener adds.

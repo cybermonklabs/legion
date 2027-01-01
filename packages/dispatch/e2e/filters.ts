@@ -202,7 +202,7 @@ export function displayChoice(menu: Locator, section: string, value: string): Lo
     .filter({ has: menu.page().locator(`input[type="radio"][value="${value}"]`) })
     .getByRole("radio");
   const option = displayField(menu, section).locator(
-    `xpath=id(concat(@aria-controls, "-${encodeURIComponent(value)}"))`
+    `xpath=id(concat(@aria-controls, "-option-${encodeURIComponent(value)}"))`
   );
   return radio.or(option);
 }
