@@ -119,6 +119,5 @@ func internalRows(t *testing.T, mux http.Handler) map[string]string {
 			calls[strings.ToUpper(method)+" "+path] = operation.Auth
 		}
 	}
-	delete(calls, api.RUMForward.Method+" "+api.RUMForward.Pattern)
 	return calls
 }
