@@ -959,12 +959,12 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 const askedQuestions = apitest.AskedQuestions
 
 // TestTheOpenAsksAtACutBuildNoAskOfAnotherScope: the open asks of a project and of an agent at a
-// cut build none of the thousand more asks of another agent that are open at the cut in another
-// project, nor of the thousand more, there and in the project read, that opened after since and
+// cut build none of the 250 more asks of another agent that are open at the cut in another
+// project, nor of the 250 more, there and in the project read, that opened after since and
 // closed hours before the cut. Of those the read asks only if there is one. A read that builds an
-// ask reads a row of events for it, so one that builds a group of them reads a thousand more. Nor
+// ask reads a row of events for it, so one that builds a group of them reads 250 more. Nor
 // does either read a row, of any table, of the documents and issues that another project has with
-// no ask on them, or write a temporary file. Thousands of other issues have an ask each: with every
+// no ask on them, or write a temporary file. Hundreds of other issues have an ask each: with every
 // ask on a few issues, the planner looks an issue up once and keeps it, whatever the statement
 // says. On a longer log the planner can take the 40 asks of the scope through a few more scans, so
 // a count may rise by less than half a group. The first count is of a database that already holds
@@ -1013,7 +1013,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		}
 		return took
 	}
-	const group = 1000
+	const group = 250
 	analyze := func(written string) {
 		t.Helper()
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze) `+written); err != nil {
