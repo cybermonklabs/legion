@@ -95,7 +95,6 @@ $$;
 
 create function public.search_text_versions_inserted() returns trigger
 language plpgsql
-set lock_timeout = '250ms'
 set search_path = pg_catalog
 as $$
 declare

@@ -161,9 +161,7 @@ func (r *runner) restBeforeEnds(held context.Context, rested time.Time, safe int
 		if !live {
 			return false, held.Err()
 		}
-		if event {
-			return true, nil
-		}
+		_ = event
 	}
 	if r.signalled(held, safe, until) {
 		return true, nil

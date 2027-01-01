@@ -309,7 +309,7 @@ const (
 	// one after the other: the second reads the cursor the first moved. It reads the rules
 	// version stored too, which a batch of a later rules version reads again from (rereadBatch),
 	// and the row's token, which each mark of the pass carries (lockedCursor).
-	lockCursorQuery = `select event_id, event_at, reach, rules, token from public.search_text_versions_fill where id = 1 for update`
+	lockCursorQuery = `select event_id, event_at, reach, rules, token from public.search_text_versions_fill where id = 1 and ends_written is not null for update`
 	// createCursorQuery creates the cursor row where none is: no event written, no reach, the
 	// holder $1 and this build's rules version $2. It names its columns, as an earlier build's
 	// does, so the row's token is the column's default, a new one.
