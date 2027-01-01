@@ -206,6 +206,7 @@ func (w *sightWalk) answers(writer sightCaller) {
 		pair("the hidden agent interrupted", post, v+"/agents/{session_id}/interrupts", v+"/agents/"+sightUUIDSession+"/interrupts", map[string]any{"turn_id": "turn-1"})
 		if !first {
 			pair("the model of the hidden agent changed", patch, v+"/agents/{session_id}", v+"/agents/"+sightUUIDSession, map[string]any{"model": "opus"})
+			pair("a message of the hidden agent taken back", patch, v+"/agents/{session_id}", v+"/agents/"+sightUUIDSession, map[string]any{"take_back_turn": map[string]any{"cursor": "before:1", "seq": 1}})
 		}
 		conversation := own
 		if writer.agent == nil {

@@ -111,10 +111,13 @@ const UPLOAD_FORM = exclusions(
 const SCOPED_BODY = [
   {
     match: routes([["PATCH", "/api/v2/agents/{session_id}"]]),
-    fields: exclusions([
-      "thinking",
-      "the agent's thinking level, one of the values its program lists, not person-written prose",
-    ]),
+    fields: exclusions(
+      [
+        "thinking",
+        "the agent's thinking level, one of the values its program lists, not person-written prose",
+      ],
+      ["take_back_turn.cursor take_back_turn.seq", "the place of a message in the live view"]
+    ),
   },
   {
     match: routes([
