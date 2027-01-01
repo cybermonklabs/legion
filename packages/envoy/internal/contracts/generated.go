@@ -521,6 +521,8 @@ var DispatchEventTypes = []string{
 	"block.invalid",
 	"block.repaired",
 	"check.state_changed",
+	"check_in.changed",
+	"check_in.reminded",
 	"child.added",
 	"child.removed",
 	"child.status",

@@ -1,8 +1,8 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
-import { caretLine } from "../conversation/textarea-edit";
+import { caretLine } from "../../lib/textarea-edit";
 import {
-  moveTheScroll,
+  moveTheScrollToShow,
   placeInView,
   placingRoom,
   scrollportHeight,
@@ -88,7 +88,7 @@ function comeOutFromSticky(list: HTMLElement, field: HTMLTextAreaElement): boole
   const { height } = list.getBoundingClientRect();
   const { from, room } = roomUnder(list, field, { bottom, top });
   limitTo(list, Math.max(height * LEAST_PART, room), height);
-  moveTheScroll(field, from - top);
+  moveTheScrollToShow(field, from - top);
   return true;
 }
 

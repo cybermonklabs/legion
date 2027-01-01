@@ -88,6 +88,7 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { useDocumentQuoteReply } from "../doc/document-quote";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -102,7 +103,6 @@ import { LOST_ACCEPT_WORDS } from "../margin/useCommentActionQueue";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
@@ -4238,6 +4238,40 @@ test("a comment-delivery retry disables when the target no longer advertises the
     await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a comment-delivery retry stays offered when the target is known by its record alone and lists no capabilities", async () => {
+  const stub = stubLists({
+    agents: [{ ...agent("worker-session", "Worker"), from_record: true, state: "unresponsive" }],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: `${NO_LIVE_SESSION} worker` })],
+        mentions: [
+          { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
+        ],
+      }),
+    ],
+  });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
+    await waitFor(() =>
+      expect(
+        queryClient.getQueriesData({ queryKey: ["agent-states"] }).map(([, rows]) => rows)
+      ).toContainEqual([
+        expect.objectContaining({ from_record: true, session_id: "worker-session" }),
+      ])
+    );
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/no longer supports Send/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
     stub.restore();
