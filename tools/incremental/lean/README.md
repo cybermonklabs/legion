@@ -4,22 +4,23 @@
 A module compiles again only when something that its last compile used is another one now.
 An edited proof, for example, compiles its own module again and not the modules that only use the theorem.
 
-It needs the Lean of [sjawhar/lean4](https://github.com/sjawhar/lean4), release r27.
-That `lean` writes two short records beside each `.olean`: what the module gives to others (`.qcontrib`), and which of that its compile used (`.qkeys`).
+It needs the Lean of [sjawhar/lean4](https://github.com/sjawhar/lean4), release r27 or r27.2.
+`lean --version` does not name the release, but `lean --help` has to name `--qkeys`.
+That `lean` writes two short records for each module: what it gives to others, and which of that its compile used.
 `leanplug` decides from these two, by the rule of that Lean's own Lake.
 The engine (`tools/incremental/engine`) is a library in it and keeps the results in a store.
 
 ## Build and run
 
 You need Linux, that Lean unpacked in a directory, Rust 1.98 or newer, and a C compiler as `cc`.
-Set the three paths first.
-`TOOLCHAIN` is the directory that holds `bin/lake`, and `STORE` is a directory for the results, outside the project and one for each project.
-`leanplug` makes it if it isn't there:
+Give `TOOLCHAIN` the directory that holds `bin/lake`, and `PROJECT` the one with the lakefile.
+`STORE` is a directory for the results, outside the project and one for each project; `leanplug` makes it if it isn't there.
+All three are whole paths, and every command below needs them:
 
 ```sh
 TOOLCHAIN=/path/to/lean
 PROJECT=/path/to/project
-STORE=$HOME/.cache/leanplug/project
+STORE=$HOME/.cache/leanplug/my-project
 ```
 
 Build the two programs once, in this directory:
@@ -37,19 +38,22 @@ LAKESIDE="$PWD/.lake/build/bin/lakeside" PATH="$TOOLCHAIN/bin:$PATH" \
 ```
 
 - Keep `STORE` the same each time: with another one everything compiles again.
-- Without the name of a module it builds all modules that `lake build` builds. `target/release/leanplug --help` names the options.
-- It prints one line for each module: `ran` with the reason, `kept`, `restored` (put back from the store) or `failed` with the error.
+- Without the name of a module it builds all modules that `lake build` builds. `target/release/leanplug` alone names the options.
+- It prints one line for each module, and for each file of native code: `ran` with the reason, `kept`, `restored` (put back from the store) or `failed` with the error.
+- It does not print warnings and other messages of a module that compiled well, such as what `#eval` gives. They are in `.lake/build/lib/lean`, in `NAME.log.json`.
+- `1 modules compile again whenever something below them changes` speaks of the modules of a library with `precompileModules`. They compile again also after an edit below them that changes no more than a proof.
 - It ends with 0 if every module has a result, with 1 if one has none, and with 2 if it could not do its work.
 
 ## After a build: `lake build`, programs and the editor
 
-What `leanplug` leaves has the same bytes as after `lake build`, but Lake finds no trace of its own work there.
+The `.olean`, `.ilean` and `.c` files and the shared libraries that `leanplug` leaves have the same bytes as after `lake build`, but Lake finds no trace of its own work there.
 
-- **Plain `lake build` is always right.** It compiles again each module that `leanplug` compiled, with the same result. `leanplug` keeps everything after that.
+- **Plain `lake build` is always right.** It makes each module that `leanplug` compiled once more, or takes it from Lake's own cache, with the same result. `leanplug` keeps everything after that.
 - **`lake build --old` compiles none of them.** Use it only right after `leanplug`: it goes by the times of the files, and after an edit that `leanplug` has not built it can leave the modules above that one old.
 - **Programs:** `leanplug` makes none. `lake build --old NAME` right after it compiles the C code of the modules and links it. That was tried up to the link, which fails with `lake build` too on the machine of the trial.
-- **The editor** needs `editor/lake` in the place of `lake`. Otherwise it shows "Imports are out of date and must be rebuilt" in each file, and "Restart File" has Lake compile again what the file imports.
+- **The editor** has to find the script `editor/lake` of this directory before Lean's own `lake`. Otherwise, once `leanplug` has compiled something, a file above it shows "Imports are out of date and must be rebuilt", and "Restart File" has Lake compile again what the file imports.
 
+So put `editor` first in its `PATH`; the script finds Lean's `lake` by `TOOLCHAIN`.
 Start the editor from this directory like this, here VS Code. Close it first if it is open already:
 
 ```sh
@@ -57,7 +61,7 @@ export TOOLCHAIN STORE
 PATH="$PWD/editor:$PATH" code "$PROJECT"
 ```
 
-- A file then opens without a compile of what it imports.
+- A file then opens without a compile of what it imports. Lake writes `.hash` files beside the outputs, which `leanplug` does not read.
 - After an edit in an imported module, "Restart File" has `leanplug` build the imports. An error in one of them is shown in the file.
 - This was tried with a program that sends the messages of an editor (`test/editor.py`), and not yet in VS Code or another editor. One that does not look for `lake` in `PATH` will not find it.
 - Arguments for the server that the lakefile names (`moreGlobalServerArgs`) are not passed on.
