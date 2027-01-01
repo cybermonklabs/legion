@@ -57,7 +57,23 @@ func awaitLayer(r *stagingRig, number int, head string) {
 	setStagingGitHubInputs(p, s.PullRequests[i-1].Head)
 	p.GitHubReadiness.Review = "NONE"
 	underHandTrunk(p, mergewindow.ReviewRules{Approvals: 1})
-	r.readiness.Evaluation.Admissions[i] = mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.NotJudged}
+	e := &r.readiness.Evaluation
+	e.Admissions = slices.DeleteFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == number })
+	e.Heads = slices.DeleteFunc(e.Heads, func(h mergewindow.HeadVerdict) bool {
+		return slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool { return v.Number == number })
+	})
+	e.Heads = append(e.Heads, mergewindow.HeadVerdict{Head: head, Conclusion: "action_required", PullRequests: []mergewindow.PullRequestVerdict{{
+		Number: number, Kind: mergewindow.NotJudged,
+		Line: fmt.Sprintf("Not judged: #%d waits for its review decision under %s's rules, which GitHub gives once #%d is a layer of a GitHub stack", number, botBranch, number)}}})
+}
+
+func admitLayer(r *stagingRig, number int, head string) {
+	e := &r.readiness.Evaluation
+	e.Heads = slices.DeleteFunc(e.Heads, func(h mergewindow.HeadVerdict) bool {
+		return slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool { return v.Number == number })
+	})
+	e.Admissions = slices.DeleteFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == number })
+	e.Admissions = append(e.Admissions, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free})
 }
 
 func (r *stagingRig) judge(t *testing.T) {
@@ -75,7 +91,7 @@ func readConvertedStack(t *testing.T, r *stagingRig, g *landingGitHub) {
 	for i := 1; i < len(r.readiness.Snapshot.PullRequests); i++ {
 		p := &r.readiness.Snapshot.PullRequests[i]
 		p.GitHubReadiness.Review = "APPROVED"
-		r.readiness.Evaluation.Admissions[i].Kind = mergewindow.Free
+		admitLayer(r, p.Number, p.Head)
 	}
 }
 
@@ -207,6 +223,9 @@ func TestMergeBotLandingStopsWhereAPersonUnstackedAChainTheBotMadeAStackOf(t *te
 	g.mu.Lock()
 	delete(g.stacks, 3)
 	g.mu.Unlock()
+	for _, n := range []int{2, 3} {
+		awaitLayer(r, n, fmt.Sprintf("head-%d", n))
+	}
 	g.pending = 1
 	r.landSteps(t, g, 6)
 	if failure := landingFailure(t, r); landed(t, r) || !strings.Contains(failure, "a person unstacked [1 2 3]") || len(g.merges()) != 0 || len(stackCalls(g)) != 1 {
@@ -282,7 +301,7 @@ func TestMergeBotAChainItMadeAGitHubStackOfStaysOneThatDoesNotMerge(t *testing.T
 			g.pulls[n].merged, g.pulls[n].closed = true, true
 		}
 		g.mu.Unlock()
-		r.readiness.Snapshot.PullRequests, r.readiness.Evaluation.Admissions = nil, nil
+		r.readiness.Snapshot.PullRequests, r.readiness.Evaluation.Admissions, r.readiness.Evaluation.Heads = nil, nil, nil
 		before := len(g.calls)
 		r.judge(t)
 		r.b.Step(t.Context())
@@ -334,7 +353,6 @@ func addAwaitingLayer(r *stagingRig, g *landingGitHub, number int) {
 	p := readyPull(number, 1)
 	p.Head, p.StackKnown, p.Rank.HasIssue = head, true, false
 	r.readiness.Snapshot.PullRequests = append(r.readiness.Snapshot.PullRequests, p)
-	r.readiness.Evaluation.Admissions = append(r.readiness.Evaluation.Admissions, mergewindow.Admission{Number: number, Head: head})
 	awaitLayer(r, number, head)
 }
 

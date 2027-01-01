@@ -153,8 +153,10 @@ func TestALayerThatWaitsForItsGitHubStackStaysForTheLandingAtTheConclusionOfItsT
 			b := &Bot{Modes: Modes{repo: mode}, Stagings: windowInputOnly{}}
 			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base",
 				PullRequests: []mergewindow.PullRequest{lower, upper}, GitHubReadinessCompleteAt: &at},
-				mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input", Admissions: []mergewindow.Admission{
-					{Number: 1, Head: "head-1", Kind: mergewindow.Free}, {Number: 2, Head: "head-2", Kind: mergewindow.NotJudged}}})
+				mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input",
+					Admissions: []mergewindow.Admission{{Number: 1, Head: "head-1", Kind: mergewindow.Free}},
+					Heads: []mergewindow.HeadVerdict{{Head: "head-2", Conclusion: "action_required", PullRequests: []mergewindow.PullRequestVerdict{{
+						Number: 2, Kind: mergewindow.NotJudged, Line: "Not judged: #2 waits for its review decision under main's rules, which GitHub gives once #2 is a layer of a GitHub stack"}}}}})
 			s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2", Lower: 1}}}
 			notReady, ready, judged, _ := b.notReadyAtConclusion(t.Context(), s, 7)
 			if mode == ModeLand && (!ready || !judged || len(notReady) != 0) {
