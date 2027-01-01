@@ -602,7 +602,7 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 }
 
 func issueBoardRootsArmV2(roots, viewer string) string {
-	return `(not ` + roots + `::boolean or i.parent_key is null or not ` + issueKeySeenV2(`i.parent_key`, viewer) + `)`
+	return `(not ` + roots + `::boolean or i.parent_key is null or (false and not ` + issueKeySeenV2(`i.parent_key`, viewer) + `))`
 }
 
 var issueBoardIndexArmsV2 = issueBoardWalkArmsV2("$3", "$4", "$5", "$6", "$7", "$8")
