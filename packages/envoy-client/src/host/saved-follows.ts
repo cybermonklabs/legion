@@ -94,7 +94,7 @@ export function withoutEmptyTopics<Saved extends object>(saved: Saved, leftOut: 
 function leaveTime(change: FollowPayload, topic: string, savedAt: number): number | undefined {
   if (change.operation === "change" || change.takenFrom === undefined) return savedAt;
   const forms = topicForms(normalizeSubscriptionTopic(topic));
-  return change.unfollowed?.some((left) => forms.includes(left)) ? savedAt : change.ended?.[topic];
+  return change.unfollowed?.some((left) => forms.includes(left)) ? savedAt : undefined;
 }
 
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {

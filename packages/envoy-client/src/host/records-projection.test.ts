@@ -713,7 +713,7 @@ test("a topic has the time of the line that left it last", () => {
     leftAt(follow, leave, follow, made()),
     leftAt(follow, made({ unfollowed: [T] })),
     leftAt(follow, made({ since: {}, ended: { [T]: T0 - HOUR } })),
-  ]).toEqual([undefined, T0 + 1, T0 + 3, T0 + 1, undefined, T0 + 1, T0 - HOUR]);
+  ]).toEqual([undefined, T0 + 1, T0 + 3, T0 + 1, undefined, T0 + 1, undefined]);
 });
 
 describe("the names that the agent asked for", () => {
