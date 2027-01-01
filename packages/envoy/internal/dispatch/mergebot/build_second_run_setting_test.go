@@ -28,6 +28,12 @@ func (r *buildRig) failureOf(label string) *FailedTargetsFile {
 			Records: []string{label + " failed"}}}}
 }
 
+func (r *buildRig) wholeFailureOf(label string) *FailedTargetsFile {
+	file := r.failureOf(label)
+	file.LegDefects = &[]string{}
+	return file
+}
+
 var rigBaseBuild = BuildRunRef{Staging: uuid.MustParse("01940000-0000-7000-8000-0000000000b1"), Push: 2}
 
 func (r *buildRig) baseFails(labels ...string) {
@@ -354,7 +360,7 @@ func TestBuildSecondRunReadsTheFirstRunsBase(t *testing.T) {
 			r.baseFails("//a:a_test")
 			failedA := func() map[string][]byte {
 				objects := r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})
-				objects[BuildFailedObject] = mustJSON(r.failureOf("//a:a_test"))
+				objects[BuildFailedObject] = mustJSON(r.wholeFailureOf("//a:a_test"))
 				return objects
 			}
 			parts := r.toParts(jobRun{})
@@ -428,7 +434,7 @@ func TestBuildSecondRunReadsTheBaseBuildThatTheFirstRunChose(t *testing.T) {
 		t.Fatalf("the second run's plan %+v holds no part of //b:b_test", r.plan())
 	}
 	failedB := r.partObjects(at+1, 3, map[string]string{"//b:b_test": "failed"})
-	failedB[BuildFailedObject] = mustJSON(r.failureOf("//b:b_test"))
+	failedB[BuildFailedObject] = mustJSON(r.wholeFailureOf("//b:b_test"))
 	if read := r.partsRun(map[int]jobRun{at + 1: {objects: failedB}}); read.State != BuildFailed {
 		t.Fatalf("second run: state %v (%s); want a failure", read.State, read.Reason)
 	}
