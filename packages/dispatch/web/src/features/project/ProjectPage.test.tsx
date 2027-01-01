@@ -17,7 +17,6 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { disarm } from "../../__tests__/armed-press";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
-import { tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";

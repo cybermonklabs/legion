@@ -127,7 +127,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       reading ||= state?.fetchStatus === "fetching";
       const old = states.get(hash);
       const data = state?.data;
-      const error = failureOf(query)?.error ?? null;
+      const error = (failureOf(query)?.error ?? null) as Error | null;
       if (old?.active === active && old.data === data && old.error === error) continue;
       changed = true;
       states.set(hash, { active, data, error });
