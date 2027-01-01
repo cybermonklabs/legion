@@ -271,7 +271,8 @@ Counts run even without an embedder because counted writes do not depend on embe
 Coverage deltas avoid making every write contend on the same counter row.
 The recount runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
 After such writes, the report can count too many or too few items until the next recount ends.
-That can take about a day once search upkeep is active, and longer where deploys replace the `worker` processes more often than once a day: the report then reads the upkeep's counts, which each `worker` process recounts at a random time in its first day and then once a day.
+That can take about a day once search upkeep is active, and longer where deploys replace the `worker` processes more often than once a day: the report then reads the upkeep's counts, which each `worker` process tries to recount at a random time in its first day and then once a day.
+When two processes try at the same time, one of them recounts and the other waits for its next day.
 Until then the report reads the older counts, recounted about every ten minutes while their triggers stand.
 Search upkeep becomes active only once its counts are filled from all of its source rows.
 No process embeds queued items until then, and a fill that is cut starts over, so each statement of the fill may take 30 minutes (`upkeep.WholeInputTimeout`), far above the time that it should need.
@@ -370,8 +371,11 @@ Such an owner keeps its old block IDs until ordinary indexing writes its windows
 
 A document whose latest version an older renderer wrote is not one of these where its content has not changed since that version.
 The two texts can then differ in blank space, and ordinary indexing, the window pass and the repair all take the live text for the latest version.
+Such a document is still refused when a live block has no ID, when its stored text does not parse or when its live text cannot be read.
 An earlier release refused such documents for one of three reasons, and the repair tries each owner with one of those three once more.
-While an open room in the repair's own process gives the text, nothing proves the document unchanged, so the owner stays listed without a reason until the room closes.
+While an open room in the worker's own process gives the text, nothing proves the document unchanged.
+Where the stored text then does not give every block, the window pass leaves the windows and their marker as they are and tries again in a later round.
+The repair leaves such an owner listed until the room closes, with no reason or with the one that the earlier release stored.
 Where that release had already ended the repair, `completed_at` is null again until those owners are decided.
 
 `20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
