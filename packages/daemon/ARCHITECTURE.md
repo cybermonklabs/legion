@@ -253,6 +253,32 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
+- A pass of admission gives a starting slot only to an issue that it has read at Dispatch.
+  Two passes read the waiting issues, the owed pass and the pass over a listing.
+  Each also reads the project's order there, last and right before its transaction (`readOrderForPass`), because the event that carries the order can come after the event that freed the slot.
+  So the order is never older than what the pass knows of the issues, and no transaction waits for Dispatch.
+  The pass over the listing at the daemon's start reads the order after its transaction, because that transaction marks the stored order as unread.
+  For a session's `todo` of a child, a pass reads the child's parent alone, and it can give the parent a slot by the order the daemon has.
+
+- A read of the order that fails or takes too long holds no slot back: the daemon writes a warning, and the pass goes by the order it has.
+  The owed pass waits for the order at most `owedPassOrderLimit`, and a listing at most `listingOrderLimit`.
+  The listing's limit is shorter, because an issue is in the line only after its listing and the listings run one after another.
+  No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
+  A Dispatch without the route has no order to give, so there the daemon writes no warning.
+
+- Three cases can cost an issue its place for one slot.
+  Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
+  A slot that comes free between the read of the order and the transaction goes by the order that was read.
+  An issue that goes to `todo` is not in the line until its listing has read the order, and the listing that runs before it: at most about two seconds, however many issues wait, because one listing takes all of them.
+  A slot that comes free in that time can go to an issue below it.
+  An issue that becomes ready after the owed pass has read the issues, by a person's answer or because its blocker ended, can be passed over by that pass.
+
+- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
+  The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+  Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
+
+- Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
+
 - When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
   The issue worker applies events with separate workflow effects.
 
@@ -716,6 +742,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The issue releases its admission slot only when every step that takes work has a standing wait.
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
   A release for declared waits writes its time on each of them, and that time on any run of the issue's current generation lets the slot come back without a free one.
+
+- A declared wait does not end while a person's stop holds the worker that declared it: neither its time nor the end of its blockers starts a stopped worker.
+  `legion claims retry` queues a start of the worker behind the stop.
+  From then on the stop keeps no wait: the same transaction ends a wait whose time came or whose blockers are done, and the worker hears of it once.
+  So the issue gets back the admission slot that it gave up for the wait, and the start of the retry, which lifts the stop, can need that slot.
+  The word of a wait that ended just before the stop stays in the outbox until then.
 
 - A turn is no work of the agent when it is a compaction or when its program asks the model nothing in it, such as `/context`, which Claude Code answers itself.
   The agent hears nothing of such a turn, so a declared wait stands and still wakes the agent, and the time since which the issue is quiet goes on.
