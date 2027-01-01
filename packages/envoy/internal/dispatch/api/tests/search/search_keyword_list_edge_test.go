@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -331,6 +332,98 @@ func listBesideTheBest(t *testing.T, database *store.Store, wide int) (list, bes
 	return list, best
 }
 
+func requireListRight(t *testing.T, database *store.Store, when string, right bool) {
+	t.Helper()
+	for _, wide := range []int{1, 0} {
+		if list, best := listBesideTheBest(t, database, wide); slices.Equal(list, best) != right {
+			t.Errorf("%s, wide from %d rows on: the keyword list is right: %t, want %t", when, wide, !right, right)
+		}
+	}
+}
+
+const changePlantedComments = `update search_items set planted = coalesce(planted, 0) + 1 where kind = 'comment' and id = any($1::text[])`
+
+func plantComments(t *testing.T, database *store.Store) (ids []string) {
+	t.Helper()
+	for _, statement := range []string{`alter table search_items add column planted bigint`, `create index planted on search_items (planted)`} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spillSearchIndexes(t, database)
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(id) from (select id from search_items where kind = 'comment' order by ctid limit 5) first`).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+// TestTheFirstPassOfAWorkerWritesOutTheRowsSavedBeforeTheNotes has comments in the memory of the indexes
+// with no note, as the migration of the notes finds the rows that were saved before it, and no key fill has
+// run. The list is wrong until the first pass of a worker with the one list, and a pass of a worker with
+// the lists of each kind before it changes nothing. That holds too for a worker that starts after another
+// one found the lease held and ended, and for two workers whose first passes run at once.
+//
+// Negative control: a migration that leaves search_items_moved where it starts keeps the list wrong.
+func TestTheFirstPassOfAWorkerWritesOutTheRowsSavedBeforeTheNotes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := newKeywordListWorld(t, edgeComments("HOME", []edgeRows{{7, 120}, {6, 80}, {5, 80}, {4, 80}, {2, 60}}, keywordRowsEpoch, rand.New(rand.NewPCG(100, 71))), "HOME")
+	apitest.DrainSearchItems(t, ctx, database)
+	ids := plantComments(t, database)
+	saveWithoutNotes := func() {
+		t.Helper()
+		for _, statement := range []struct {
+			text string
+			args []any
+		}{{changePlantedComments, []any{ids}}, {`delete from search_items_unwritten`, nil}} {
+			if tag, err := database.Pool.Exec(ctx, statement.text, statement.args...); err != nil || tag.RowsAffected() != int64(len(ids)) {
+				t.Fatalf("%s: %d rows (%v), want %d", statement.text, tag.RowsAffected(), err, len(ids))
+			}
+		}
+	}
+	firstPass := func() (ok bool) {
+		return search.SearchIndexWriteOutRunForTest(search.NewSearchIndexWriteOutForTest(clock.Real(), database), ctx)
+	}
+
+	saveWithoutNotes()
+	requireListRight(t, database, "before any pass", false)
+	if !search.SearchIndexWriteOutRunForTest(search.NewSearchIndexWriteOutOfKindsForTest(clock.Real(), database), ctx) {
+		t.Error("the first pass of a worker with the lists of each kind failed")
+	}
+	requireListRight(t, database, "after the first pass of a worker with the lists of each kind", false)
+	other, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Rollback(ctx)
+	if took, err := duty.TryTransactionLease(ctx, other, "search-index-write-out"); err != nil || !took {
+		t.Fatalf("take the lease as another process's write-out does: took %v, %v", took, err)
+	}
+	if !firstPass() {
+		t.Error("the first pass beside another process's write-out failed")
+	}
+	if err := other.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireListRight(t, database, "after a first pass that found the lease held", false)
+	if !firstPass() {
+		t.Error("the first pass of the worker that started next failed")
+	}
+	requireListRight(t, database, "after the first pass of the worker that started next", true)
+
+	saveWithoutNotes()
+	ended := make(chan bool, 2)
+	for range cap(ended) {
+		go func() { ended <- firstPass() }()
+	}
+	for range cap(ended) {
+		if !testwait.Receive(t, "a first pass beside another one", ended) {
+			t.Error("a first pass beside another one failed")
+		}
+	}
+	requireListRight(t, database, "after two first passes at once", true)
+}
+
 // TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass changes five comments of written segments in
 // batches of a key fill, and each change gives every index new entries. A batch leaves no note, and
 // the list is wrong until the next pass of the worker. The second batch belongs to a fill of another
@@ -338,7 +431,8 @@ func listBesideTheBest(t *testing.T, database *store.Store, wide int) (list, bes
 // is right with no further pass: a write-out writes the rows of an open transaction too. The third
 // stops inside its statement, with its rows in the indexes and the sequence not yet moved, while a pass
 // runs; the pass after it finds the sequence moved. The last is rolled back, which costs a write-out
-// and nothing else.
+// and nothing else. A pass before the first batch takes the move of the migration, so each later
+// write-out follows from a batch.
 //
 // Negative control: a worker that does not look at search_items_moved leaves the list wrong.
 func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
@@ -346,12 +440,9 @@ func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
 	ctx := t.Context()
 	database := newKeywordListWorld(t, edgeComments("HOME", []edgeRows{{7, 120}, {6, 80}, {5, 80}, {4, 80}, {2, 60}}, keywordRowsEpoch, rand.New(rand.NewPCG(100, 71))), "HOME")
 	apitest.DrainSearchItems(t, ctx, database)
-	const (
-		waits  = 73020
-		change = `update search_items set planted = coalesce(planted, 0) + 1 where kind = 'comment' and id = any($1::text[])`
-	)
+	ids := plantComments(t, database)
+	const waits = 73020
 	for _, statement := range []string{
-		`alter table search_items add column planted bigint`, `create index planted on search_items (planted)`,
 		fmt.Sprintf(`create function planted() returns trigger language plpgsql as $$ begin perform pg_advisory_xact_lock_shared(%d); return null; end $$`, waits),
 		`create trigger planted after update of planted on search_items for each row execute function planted()`,
 	} {
@@ -359,12 +450,7 @@ func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	spillSearchIndexes(t, database)
-	var ids []string
-	if err := database.Pool.QueryRow(ctx, `select array_agg(id) from (select id from search_items where kind = 'comment' order by ctid limit 5) first`).Scan(&ids); err != nil {
-		t.Fatal(err)
-	}
-	moved := int64(0)
+	var moved int64
 	batch := func(filled string, meanwhile func(), end func(pgx.Tx) error) {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
@@ -375,7 +461,7 @@ func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
 		if _, err := tx.Exec(ctx, `select set_config('dispatch.key_fill', $1, true)`, filled); err != nil {
 			t.Fatal(err)
 		}
-		if tag, err := tx.Exec(ctx, change, ids); err != nil || tag.RowsAffected() != int64(len(ids)) {
+		if tag, err := tx.Exec(ctx, changePlantedComments, ids); err != nil || tag.RowsAffected() != int64(len(ids)) {
 			t.Fatalf("a batch changes %d comments (%v), want %d", tag.RowsAffected(), err, len(ids))
 		}
 		before, notes := moved, 0
@@ -390,22 +476,27 @@ func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	worker := search.NewSearchIndexCompactionForTest(clock.Real(), database)
+	sequence := func() (stands int64) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select last_value from search_items_moved`).Scan(&stands); err != nil {
+			t.Fatal(err)
+		}
+		return stands
+	}
+	worker := search.NewSearchIndexWriteOutForTest(clock.Real(), database)
 	pass := func() {
 		t.Helper()
-		if !search.SearchIndexCompactionRunForTest(worker, ctx) {
+		if !search.SearchIndexWriteOutRunForTest(worker, ctx) {
 			t.Error("a pass of the worker failed")
 		}
 	}
 	requireRight := func(when string, right bool) {
 		t.Helper()
-		for _, wide := range []int{1, 0} {
-			if list, best := listBesideTheBest(t, database, wide); slices.Equal(list, best) != right {
-				t.Errorf("%s, wide from %d rows on: the keyword list is right: %t, want %t", when, wide, !right, right)
-			}
-		}
+		requireListRight(t, database, when, right)
 	}
 	commit := func(tx pgx.Tx) error { return tx.Commit(ctx) }
+	pass()
+	moved = sequence()
 	batch("search_items", func() {}, commit)
 	requireRight("after a batch and no pass", false)
 	pass()
@@ -426,15 +517,14 @@ func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
 		ended <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `set local dispatch.key_fill = 'search_items'`)
 			if err == nil {
-				_, err = tx.Exec(ctx, change, ids)
+				_, err = tx.Exec(ctx, changePlantedComments, ids)
 			}
 			return err
 		})
 	}()
 	apitest.AwaitLockWaiters(t, database, 1)
-	var stands int64
-	if err := database.Pool.QueryRow(ctx, `select last_value from search_items_moved`).Scan(&stands); err != nil || stands != moved {
-		t.Errorf("inside the batch's statement search_items_moved stands at %d (%v), want %d as before it", stands, err, moved)
+	if stands := sequence(); stands != moved {
+		t.Errorf("inside the batch's statement search_items_moved stands at %d, want %d as before it", stands, moved)
 	}
 	pass()
 	if err := holder.Rollback(ctx); err != nil {
