@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "controllerdeliverytest",
+    srcs = ["authority.go"],
+    importpath = "github.com/sjawhar/envoy/internal/bus/controllerdeliverytest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire",
+    ],
+)

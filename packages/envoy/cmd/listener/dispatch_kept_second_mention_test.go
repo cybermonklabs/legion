@@ -26,8 +26,7 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 		second = "ses_b_mentioned_second"
 	)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	database := migratedDispatchDatabase(t)
-	gate, reservations := keptRoleAdmission(t, harness.client, database, second)
+	gate, reservations := keptRoleAdmission(t, harness.client, second)
 	kept := dispatchKeptCopiesOf(t, 1)
 	item, firstKey, secondKey := kept.Copies[0], kept.Keys["first"], kept.Keys["second"]
 	if !strings.Contains(firstKey, first) || !strings.Contains(secondKey, second) ||

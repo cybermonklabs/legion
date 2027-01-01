@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -63,39 +54,6 @@ func (s *sendWatch) wrap(next http.Handler) http.Handler {
 		w.WriteHeader(recorder.Code)
 		_, _ = w.Write(recorder.Body.Bytes())
 	})
-}
-
-func roleRouteDispatchMux(
-	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, configure func(*dispatchapi.DepsInput),
-) http.Handler {
-	t.Helper()
-	tokens, err := auth.ParseSharedAgentTokens(rigAgentToken)
-	if err != nil {
-		t.Fatalf("parse the shared agent token: %v", err)
-	}
-	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
-	broker := events.NewBroker()
-	caller := identity.HeaderIdentity{People: people}
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: caller, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
-	t.Cleanup(func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
-			t.Errorf("shut the document service down: %v", err)
-		}
-	})
-	input := dispatchapi.DepsInput{
-		Store: database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
-		EnvoyURL: envoyURL, Docs: documents, Events: broker, AgentPublisher: publisher,
-	}
-	configure(&input)
-	deps, err := dispatchapi.NewDeps(input)
-	if err != nil {
-		t.Fatalf("new Dispatch API dependencies: %v", err)
-	}
-	mux := http.NewServeMux()
-	background := dispatchapi.Register(mux, t.Context(), deps)
-	t.Cleanup(background.Wait)
-	relayIntentsBeside(t, database, broker, background)
-	return mux
 }
 
 func roleRouteListener(t *testing.T, rig *listenerRig) (http.Handler, clusterIssuer, *ciphertokentest.StubBroker, *ciphertokentest.Caller) {

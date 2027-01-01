@@ -12,9 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/bus/controllerdeliverytest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,9 +51,9 @@ func testControllerClaimAuthorityRecovery(t *testing.T, renew bool) {
 	require.NoError(t, err)
 	require.NotZero(t, originalRevision)
 
-	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	gate := controllerdeliverytest.New()
 	require.NoError(t, gate.Initialize(ctx, map[string]string{role: oldHolder}))
-	serveKeptControllerDelivery(t, reader, gate)
+	serveControllerAuthority(t, reader, gate)
 	formerWriter := bustest.Client(t, uri, answeredClient(t)...)
 	beforeNew, err := formerWriter.ControllerDeliveryState(ctx, newHolder)
 	require.NoError(t, err)

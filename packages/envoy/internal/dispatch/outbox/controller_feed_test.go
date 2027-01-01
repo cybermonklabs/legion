@@ -797,6 +797,139 @@ func TestAControllerFeedExpiryReissuesOnlyWithoutAnExactReceipt(t *testing.T) {
 	}
 }
 
+func TestAnUnreadControllerFeedSurvivesNotificationStreamRetention(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	testnats.CreateStreamOn(t, rig.conn, natsgo.StreamConfig{
+		Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
+		MaxMsgsPerSubject: 1, Storage: natsgo.FileStorage, Replicas: 1,
+	})
+	seedProject(t, rig.database)
+	const previous = "ses_custody_feed_previous"
+	registered := roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer}
+	rig.claim(t, feedRole, previous, registered)
+	recv := rig.receiver(t, previous)
+	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
+	outbox := holding(t, rig.deps())
+	outbox.scan(ctx, unfenced{})
+	original := requireOneFeedForward(t, rig, recv, event)
+	held := storedOn(t, rig.client, recv.subject)
+	if len(held) != 1 {
+		t.Fatalf("the predecessor's subject stores %d copies, want the one unread feed", len(held))
+	}
+
+	rig.claimRegisteredAt(t, feedRole, previous, roleresolution.GoneHorizon+time.Minute)
+	rig.claim(t, feedRole, feedHolder, registered)
+	if err := rig.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(feedRole, previous, "feed-retention"), bus.TakeoverRecord{
+		Role: feedRole, Previous: previous, ClaimedAt: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatalf("write the takeover record the listener writes for the successor's claim: %v", err)
+	}
+	successor := contracts.LegacyAgentSubject(feedHolder)
+	custody := func() {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(ctx, `update outbox_controller_feeds set check_at = to_timestamp(1) where event_id = $1`, event.ID); err != nil {
+			t.Fatalf("make the retained feed due for the successor: %v", err)
+		}
+		outbox.passControllerFeedCustody(ctx, unfenced{})
+		var checked bool
+		if err := rig.database.Pool.QueryRow(ctx, `select check_at > now() from outbox_controller_feeds where event_id = $1`, event.ID).Scan(&checked); err != nil || !checked {
+			t.Fatalf("the successor's Dispatch worker did not check the original feed's durable debt %d (%v)", event.ID, err)
+		}
+	}
+	custody()
+	if copies := storedOn(t, rig.client, successor); len(copies) != 0 {
+		t.Fatalf("control: with the original feed still retained under an open takeover, custody stored %d copies on the successor, want none", len(copies))
+	}
+
+	if err := rig.client.JS().DeleteMsg(testnatsstream.NotificationsStream, held[0].Sequence); err != nil {
+		t.Fatalf("let the stream lose the unread feed at %d: %v", held[0].Sequence, err)
+	}
+	if publishedAt(t, rig.database, event.ID) == nil {
+		t.Fatalf("the source event %d lost its recorded publication while the broker expired its frame", event.ID)
+	}
+	custody()
+	copies := storedOn(t, rig.client, successor)
+	if len(copies) != 1 {
+		t.Fatalf("after a custody check, the successor has %d stored copies of expired feed %s, want one", len(copies), original.EventID)
+	}
+	recovered := envelopeOf(t, copies[0])
+	if recovered.EventID != original.EventID || recovered.IssuedAt != original.IssuedAt ||
+		recovered.Payload != original.Payload || recovered.PayloadSummary != original.PayloadSummary {
+		t.Fatalf("recovered feed %s changed payload bytes or summary: %+v", recovered.EventID, recovered)
+	}
+}
+
+func TestControllerTakeoverSkipsAnIndividuallyAcknowledgedFeedAboveTheFloor(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	testnats.CreateStreamOn(t, rig.conn, natsgo.StreamConfig{
+		Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
+		MaxMsgsPerSubject: 1, Storage: natsgo.FileStorage, Replicas: 1,
+	})
+	seedProject(t, rig.database)
+	const previous = "ses_custody_feed_previous"
+	registered := roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer}
+	rig.claim(t, feedRole, previous, registered)
+	recv := rig.receiver(t, previous)
+	outbox := holding(t, rig.deps())
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	feeds := []model.Event{appendFeedCopy(t, rig, actor), appendFeedCopy(t, rig, actor), appendFeedCopy(t, rig, actor)}
+	for range feeds {
+		outbox.scan(ctx, unfenced{})
+	}
+	for _, event := range feeds {
+		if publishedAt(t, rig.database, event.ID) == nil {
+			t.Fatalf("the first worker did not record the publication of feed %d", event.ID)
+		}
+	}
+	held := storedOn(t, rig.client, recv.subject)
+	if len(held) != len(feeds) {
+		t.Fatalf("the predecessor's subject stores %d feeds, want %d", len(held), len(feeds))
+	}
+	later := envelopeOf(t, held[1])
+	id, valid := bus.ControllerFeedOf(later)
+	if !valid {
+		t.Fatalf("the relay held no receipt identity for %s", later.EventID)
+	}
+	streamID, err := rig.client.StreamID(ctx)
+	if err != nil {
+		t.Fatalf("read the notification stream's identity: %v", err)
+	}
+	if err := rig.client.StoreControllerFeedReceipt(ctx, id, bus.ControllerFeedReceipt{
+		Recipient: previous, StreamID: streamID, Sequence: held[1].Sequence,
+	}); err != nil {
+		t.Fatalf("store the receipt the listener writes when the predecessor accepts %s: %v", later.EventID, err)
+	}
+
+	rig.claimRegisteredAt(t, feedRole, previous, roleresolution.GoneHorizon+time.Minute)
+	rig.claim(t, feedRole, feedHolder, registered)
+	if err := rig.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(feedRole, previous, "feed-skip"), bus.TakeoverRecord{
+		Role: feedRole, Previous: previous, ClaimedAt: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatalf("write the takeover record the listener writes for the successor's claim: %v", err)
+	}
+	ids := []int64{feeds[0].ID, feeds[1].ID, feeds[2].ID}
+	if _, err := rig.database.Pool.Exec(ctx, `update outbox_controller_feeds set check_at = to_timestamp(1) where event_id = any($1)`, ids); err != nil {
+		t.Fatalf("make the three feeds due for the successor: %v", err)
+	}
+	outbox.passControllerFeedCustody(ctx, unfenced{})
+	if copies := storedOn(t, rig.client, contracts.LegacyAgentSubject(feedHolder)); len(copies) != 0 {
+		t.Fatalf("custody stored %d copies on the successor, want none: the listener's takeover copies the unread feeds and skips the accepted one", len(copies))
+	}
+	for i, event := range feeds {
+		var accepted bool
+		if err := rig.database.Pool.QueryRow(ctx, `select accepted_at is not null from outbox_controller_feeds where event_id = $1`, event.ID).Scan(&accepted); err != nil {
+			t.Fatalf("read the custody of feed %d: %v", event.ID, err)
+		}
+		if accepted != (i == 1) {
+			t.Errorf("feed %d recorded as accepted = %t, want %t: only the individually acknowledged feed holds a receipt", event.ID, accepted, i == 1)
+		}
+	}
+}
+
 func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
