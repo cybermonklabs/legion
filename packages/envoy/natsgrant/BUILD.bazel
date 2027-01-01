@@ -114,6 +114,7 @@ go_test(
         "task_bucket_test.go",
         "transfer_reads_live_test.go",
         "waiting_items_live_test.go",
+        "wake_advisories_test.go",
         "webhook_ci_stream_test.go",
     ],
     data = glob(["testdata/**"]) + [

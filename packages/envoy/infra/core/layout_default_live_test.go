@@ -77,7 +77,8 @@ func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
 // ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each
 // completing one operation: its first reviewed request succeeds on the stores it names, which a
 // test-only admin provides; the probe's own subject comes back to it; the audit reader receives the
-// event of a request in that account, and each audit drill's delete is answered; a session receives a
+// event of a request in that account, and each audit drill's delete is answered; the wake-advisories
+// subscriber hears a wake reader's term; a session receives a
 // delivery. The hold census user is placed in $SYS while the row is held, its CONNZ answered, and
 // refused released, so its grant never sits in the configured account. The connection-cut login is
 // placed in $SYS too, its CONNZ answered.
@@ -114,6 +115,8 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				require.NoError(t, err, "the probe's own subject did not come back")
 			case natsgrant.KindAuditRead:
 				hearsAnAuditEvent(t, store, c.Conn)
+			case natsgrant.KindWakeAdvisories:
+				hearsAWakeReadersTerm(t, store, c.Conn)
 			case natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl:
 				requireAPIError(t, c.Conn, auditDrillDelete, nil, natsserver.JSStreamNotFoundErr)
 			case natsgrant.KindConnectionCut:
