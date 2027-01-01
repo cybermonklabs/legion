@@ -153,59 +153,76 @@ func (r taskAdmissionRead) fromOlderWire() bool {
 
 // ReadTaskAdmission gets Dispatch's answers before the admission transaction takes its lock.
 func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) context.Context {
+	return a.ReadTaskAdmissionBy(ctx, ctx, keys)
+}
+
+// ReadTaskAdmissionBy gets Dispatch's answers as ReadTaskAdmission does, but makes the reads under by, which can end
+// before ctx does, and keeps the answers on ctx. Once by has ended while ctx has not, the read it cut and every key
+// after it keep no answer: the pass judges those issues as issues it has not read, and owes their reads.
+func (a *Admission) ReadTaskAdmissionBy(ctx, by context.Context, keys []string) context.Context {
 	if a.taskAdmission == nil {
 		return ctx
 	}
 	previous, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
 	readings := make(map[string]taskAdmissionRead, len(previous)+len(keys))
 	maps.Copy(readings, previous)
-	for _, key := range keys {
-		snapshot, err := a.taskAdmission(ctx, key)
-		if err == nil && (snapshot.Issue != key || snapshot.Project != a.project) {
-			err = fmt.Errorf("received workflow of %s in %s for %s in %s", snapshot.Issue, snapshot.Project, key, a.project)
+	for at, key := range keys {
+		read := a.readOneTaskAdmission(by, key)
+		if by.Err() != nil && ctx.Err() == nil {
+			a.log.Warn("the workflow reads of a pass ran past their bound; the pass judges the issues left unread as unread",
+				"read", at, "unread", len(keys)-at, "first_unread", key)
+			break
 		}
-		var parent, boundParent string
-		if err == nil && snapshot.Open && snapshot.Parent != nil && snapshot.Parent.TaskKey != "" {
-			boundParent = snapshot.Parent.Issue
-			if snapshot.Status == "todo" {
-				parent = boundParent
-			}
-		}
-		var readyTaskWork bool
-		if err == nil && snapshot.Open && snapshot.Labeled && snapshot.Admission.Eligible &&
-			inFlightStatus(snapshot.Status) && len(snapshot.Tasks) != 0 && a.taskWorkNeedsSlot != nil {
-			ready, readinessErr := a.taskWorkNeedsSlot(ctx, snapshot)
-			if readinessErr != nil {
-				a.log.Warn("could not read runnable task work for admission", "issue", key, "error", readinessErr)
-			} else {
-				readyTaskWork = ready
-			}
-		}
-		var ownsWait bool
-		waitKnown := err == nil && a.taskWaitOwned != nil
-		if waitKnown && len(snapshot.TaskWaits()) != 0 {
-			var waitErr error
-			ownsWait, waitErr = a.taskWaitOwned(ctx, snapshot)
-			if waitErr != nil {
-				waitKnown = false
-				a.log.Warn("could not read task wait ownership for admission", "issue", key, "error", waitErr)
-			}
-		}
-		positional, visible := snapshot.PositionalPlan(), snapshot.Admission.BlockedBy
-		if !positional {
-			snapshot.Admission.BlockedBy = nil
-		}
-		var entryPlan *dispatch.WorkflowPlan
-		if err == nil && positional && snapshot.Open && inFlightStatus(snapshot.Status) && snapshot.Plan.Generation > 0 &&
-			snapshot.Plan.ID == workflow.PlanID(key, uint64(snapshot.Plan.Generation)) {
-			entryPlan = snapshot.Plan
-		}
-		readings[key] = taskAdmissionRead{facts: snapshot.Admission, visibleBlockers: visible, revision: snapshot.Revision, status: snapshot.Status,
-			parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, entryPlan: entryPlan, err: err,
-			ownsStandingWait: ownsWait, waitKnown: waitKnown,
-			canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status)}
+		readings[key] = read
 	}
 	return context.WithValue(ctx, taskAdmissionReadKey{}, readings)
+}
+
+func (a *Admission) readOneTaskAdmission(ctx context.Context, key string) taskAdmissionRead {
+	snapshot, err := a.taskAdmission(ctx, key)
+	if err == nil && (snapshot.Issue != key || snapshot.Project != a.project) {
+		err = fmt.Errorf("received workflow of %s in %s for %s in %s", snapshot.Issue, snapshot.Project, key, a.project)
+	}
+	var parent, boundParent string
+	if err == nil && snapshot.Open && snapshot.Parent != nil && snapshot.Parent.TaskKey != "" {
+		boundParent = snapshot.Parent.Issue
+		if snapshot.Status == "todo" {
+			parent = boundParent
+		}
+	}
+	var readyTaskWork bool
+	if err == nil && snapshot.Open && snapshot.Labeled && snapshot.Admission.Eligible &&
+		inFlightStatus(snapshot.Status) && len(snapshot.Tasks) != 0 && a.taskWorkNeedsSlot != nil {
+		ready, readinessErr := a.taskWorkNeedsSlot(ctx, snapshot)
+		if readinessErr != nil {
+			a.log.Warn("could not read runnable task work for admission", "issue", key, "error", readinessErr)
+		} else {
+			readyTaskWork = ready
+		}
+	}
+	var ownsWait bool
+	waitKnown := err == nil && a.taskWaitOwned != nil
+	if waitKnown && len(snapshot.TaskWaits()) != 0 {
+		var waitErr error
+		ownsWait, waitErr = a.taskWaitOwned(ctx, snapshot)
+		if waitErr != nil {
+			waitKnown = false
+			a.log.Warn("could not read task wait ownership for admission", "issue", key, "error", waitErr)
+		}
+	}
+	positional, visible := snapshot.PositionalPlan(), snapshot.Admission.BlockedBy
+	if !positional {
+		snapshot.Admission.BlockedBy = nil
+	}
+	var entryPlan *dispatch.WorkflowPlan
+	if err == nil && positional && snapshot.Open && inFlightStatus(snapshot.Status) && snapshot.Plan.Generation > 0 &&
+		snapshot.Plan.ID == workflow.PlanID(key, uint64(snapshot.Plan.Generation)) {
+		entryPlan = snapshot.Plan
+	}
+	return taskAdmissionRead{facts: snapshot.Admission, visibleBlockers: visible, revision: snapshot.Revision, status: snapshot.Status,
+		parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, entryPlan: entryPlan, err: err,
+		ownsStandingWait: ownsWait, waitKnown: waitKnown,
+		canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status)}
 }
 
 func knownTaskAdmission(ctx context.Context, issue record.Issue) (taskAdmissionRead, bool) {

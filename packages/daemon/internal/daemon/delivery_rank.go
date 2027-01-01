@@ -18,6 +18,11 @@ import (
 
 const rankRetryBase = time.Second
 
+// rankWorkflowReadBound is the most time a rank pass gives its workflow reads, on the rank clock: as long as the
+// Dispatch client gives one request. The reads come before the rank request, so a slow Dispatch holds the request no
+// longer than this. The pass judges an issue it had no time to read as unread, and owes its read.
+const rankWorkflowReadBound = 10 * time.Second
+
 type heardProjects struct {
 	projects []string
 	unknown  bool
@@ -67,7 +72,7 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 			if ask, ok := w.admission.TakeRankAsk(); ok {
 				// A decision with hidden inputs expires a fixed time after its request, so the pass reads
 				// Dispatch's workflow answers before it asks for the rank: those reads take none of that time.
-				judged, err := w.readOwedTaskAdmission(ctx)
+				judged, err := w.readRankWorkflows(ctx)
 				read := err == nil
 				if !read {
 					w.log.Warn("read the workflow answers before the delivery rank; the pass reads them again", "error", err)
@@ -234,7 +239,7 @@ func (w *workflowRuntime) applyReadRankFact(ctx, judged context.Context, read bo
 	for failures := 1; ctx.Err() == nil; failures++ {
 		var err error
 		if !read {
-			judged, err = w.readOwedTaskAdmission(ctx)
+			judged, err = w.readRankWorkflows(ctx)
 		}
 		if err == nil {
 			_, err = w.applyAdmissionFact(judged, "delivery-rank", id, fact)
@@ -248,4 +253,11 @@ func (w *workflowRuntime) applyReadRankFact(ctx, judged context.Context, read bo
 			return
 		}
 	}
+}
+
+// readRankWorkflows reads Dispatch's workflow answers for a rank pass within rankWorkflowReadBound.
+func (w *workflowRuntime) readRankWorkflows(ctx context.Context) (context.Context, error) {
+	reads, cancel := w.rankReadClock().WithTimeout(ctx, rankWorkflowReadBound)
+	defer cancel()
+	return w.readOwedTaskAdmissionBy(ctx, reads)
 }

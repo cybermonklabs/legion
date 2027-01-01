@@ -341,6 +341,52 @@ func TestTheWorkflowReadsOfARankPassTakeNoTimeFromAHiddenAnswer(t *testing.T) {
 	}
 }
 
+// TestASlowWorkflowReadHoldsTheRankRequestOnlyForItsBound answers no workflow read: each one waits until its context
+// ends, as a read of a Dispatch that does not answer does. A rank pass reads the workflows before it asks for the rank,
+// so the reads must end rankWorkflowReadBound after they start, on the rank clock, and the rank request must follow
+// then. Without that bound the reads, and the rank request behind them, wait as long as the reader runs.
+func TestASlowWorkflowReadHoldsTheRankRequestOnlyForItsBound(t *testing.T) {
+	t.Parallel()
+	w := rankReaderAtBoot(t)
+	start := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	clock := clocktest.New(start)
+	w.rankClock = clock
+	w.admission.UseClock(clock.Now)
+	w.records, w.taskIssues = record.NewStore(), &taskIssueQueue{}
+	reading := make(chan string, 8)
+	w.admission.UseTaskAdmission(func(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		reading <- key
+		<-ctx.Done()
+		return dispatch.WorkflowSnapshot{}, ctx.Err()
+	}, func(string) {})
+	asked := make(chan time.Time, 8)
+	w.dispatch = rankReaderDispatch{read: func(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+		asked <- clock.Now()
+		return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
+	}}
+	w.useRankWake()
+	ctx, cancel := context.WithCancel(pg.Worker(t.Context(), pg.ClassSupervise))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.readDeliveryRank(ctx)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the rank reader to return", done)
+	}()
+	key := testwait.Receive(t, "the rank pass's first workflow read", reading)
+	bound := start.Add(rankWorkflowReadBound)
+	clock.AwaitArmedAt(t, "the end of the rank pass's workflow reads", bound)
+	if len(asked) != 0 {
+		t.Fatalf("the rank request went out while the workflow read of %s had not ended", key)
+	}
+	clock.Advance(rankWorkflowReadBound)
+	if at := testwait.Receive(t, "the rank request once the workflow reads end", asked); at.After(bound) {
+		t.Fatalf("the rank request went out at %s, want by %s, when the workflow reads end", at, bound)
+	}
+}
+
 func TestDeliveryRankStampsTheDecisionBeforeSendingTheRequest(t *testing.T) {
 	t.Parallel()
 	ask := intake.RankAsk{Project: "RANK", Starting: []string{"RANK-1"}, Holding: []string{"RANK-2"}, Waiting: []string{"RANK-1"}}

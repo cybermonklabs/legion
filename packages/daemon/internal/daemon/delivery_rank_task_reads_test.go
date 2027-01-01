@@ -89,6 +89,14 @@ func TestEachPassOutsideTheOwedPassKeepsTheWaitOfAStartedIssue(t *testing.T) {
 			}},
 			{"controller tick", func(t *testing.T, r *rankWaitRig) {
 				r.w.applyControllerTick(r.ctx, time.Now())
+				// applyControllerTick only logs a failure, so the pass shows its work by the fact it committed.
+				var committed int
+				if err := r.pool.QueryRow(t.Context(), `select count(*) from processed_events where source = 'controller' and starts_with(event_id, 'controller-tick:')`).Scan(&committed); err != nil {
+					t.Fatalf("read the controller tick's processed event: %v", err)
+				}
+				if committed != 1 {
+					t.Fatalf("the controller tick committed %d facts, want 1:\n%s", committed, r.logs.String())
+				}
 			}},
 			{"listing recovery", func(t *testing.T, r *rankWaitRig) {
 				r.useConsumers(t)
@@ -108,6 +116,49 @@ func TestEachPassOutsideTheOwedPassKeepsTheWaitOfAStartedIssue(t *testing.T) {
 				r.keepsTheWait(t, "the "+pass.name+" pass")
 			})
 		}
+	}
+}
+
+// TestAListingPassReadsTheWorkflowOfAnIssueOnlyItsListingShows lists an issue in todo with the legion label that
+// neither the records nor the mirror hold, as a repository recovery's staged listing can show one that the mirror
+// publishes only in the recovery's transaction. The listing pass must read that issue's workflow with the others,
+// before it judges the line, so it owes no read of it. The control is the read of the records and the mirror alone,
+// which must read other issues but not that one: only the listing shows it.
+func TestAListingPassReadsTheWorkflowOfAnIssueOnlyItsListingShows(t *testing.T) {
+	t.Parallel()
+	const listedOnly = rankWaitProject + "-9"
+	r := newRankWaitRig(t, rankWaitScenarios[0])
+	var mu sync.Mutex
+	var read []string
+	r.a.UseTaskAdmission(func(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		mu.Lock()
+		read = append(read, key)
+		mu.Unlock()
+		return r.workflowSnapshot(ctx, key)
+	}, r.oweRead)
+	takeRead := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		keys := read
+		read = nil
+		return keys
+	}
+	if _, err := r.w.readOwedTaskAdmission(r.ctx); err != nil {
+		t.Fatalf("read Dispatch's workflow answers for the records and the mirror: %v", err)
+	}
+	if keys := takeRead(); len(keys) == 0 || slices.Contains(keys, listedOnly) {
+		t.Fatalf("the read of the records and the mirror alone read the workflows of %v; want some, and not %s, which only the listing shows", keys, listedOnly)
+	}
+	r.useConsumers(t)
+	listing := []dispatch.IssueSummary{{Key: listedOnly, Title: listedOnly, Status: "todo", HandedOver: true, LastSeq: 1}}
+	if _, _, err := r.w.reconcileListing(r.ctx, listing, nil, false, nil); err != nil {
+		t.Fatalf("reconcile the listing of %s: %v", listedOnly, err)
+	}
+	if keys := takeRead(); !slices.Contains(keys, listedOnly) {
+		t.Fatalf("the listing pass read the workflows of %v, not of %s, which its listing shows:\n%s", keys, listedOnly, r.logs.String())
+	}
+	if owed := r.takeOwed(); slices.Contains(owed, listedOnly) {
+		t.Fatalf("the listing pass owes a read of %s (owed %v) after it read the listing's issues", listedOnly, owed)
 	}
 }
 

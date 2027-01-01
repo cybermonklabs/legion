@@ -564,8 +564,9 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	}
 	// The workflow reads come after the barrier, so they are at least as new as it. Each Dispatch
 	// read has its own bound, so they take no part of the time a recovery's publication has: that
-	// time starts again once they end.
-	read, err := w.readOwedTaskAdmission(parent)
+	// time starts again once they end. They take in the listing too, since a recovery's staged
+	// listing can show an issue the mirror publishes only in the transaction below.
+	read, err := w.readOwedTaskAdmission(parent, listed...)
 	if err != nil {
 		return nil, nil, err
 	}

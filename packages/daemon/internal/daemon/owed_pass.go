@@ -140,7 +140,15 @@ func (w *workflowRuntime) applyAdmissionFact(ctx context.Context, source, eventI
 	return result, err
 }
 
-func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Context, error) {
+// readOwedTaskAdmission reads Dispatch's workflow answers for each live issue, each issue the mirror binds to
+// admission and each of listed that admission binds, and keeps them on ctx for the pass.
+func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context, listed ...intake.DispatchIssue) (context.Context, error) {
+	return w.readOwedTaskAdmissionBy(ctx, ctx, listed...)
+}
+
+// readOwedTaskAdmissionBy reads as readOwedTaskAdmission does, but makes the workflow reads under by, which can end
+// before ctx does (admit.Admission.ReadTaskAdmissionBy).
+func (w *workflowRuntime) readOwedTaskAdmissionBy(ctx, by context.Context, listed ...intake.DispatchIssue) (context.Context, error) {
 	if w.taskIssues == nil {
 		return ctx, nil
 	}
@@ -149,7 +157,7 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 		if err != nil {
 			return nil, err
 		}
-		listed, err := w.records.DispatchIssues(ctx, tx, w.dispatchProject)
+		mirrored, err := w.records.DispatchIssues(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return nil, err
 		}
@@ -159,7 +167,7 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 				keys[issue.Key] = struct{}{}
 			}
 		}
-		for _, row := range listed {
+		for _, row := range mirrored {
 			fact := intake.DispatchIssue{
 				Key: row.Key, Status: row.Status, Parent: row.Parent, HandedOver: dispatch.CarriesLegionLabel(row.Labels),
 			}
@@ -167,12 +175,18 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 				keys[row.Key] = struct{}{}
 			}
 		}
+		// A listing can show an issue the mirror has not yet published, as a repository recovery's staged listing does.
+		for _, fact := range listed {
+			if fact.AdmissionBound() {
+				keys[fact.Key] = struct{}{}
+			}
+		}
 		return slices.Sorted(maps.Keys(keys)), nil
 	})
 	if err != nil {
 		return ctx, err
 	}
-	return w.admission.ReadTaskAdmission(ctx, keys), nil
+	return w.admission.ReadTaskAdmissionBy(ctx, by, keys), nil
 }
 
 func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {
