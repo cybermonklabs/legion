@@ -1194,6 +1194,7 @@ const TopologyInbox = ReplyRoot + "._topology"
 // Topology is the topology service's grant. It reads the stream info of KV_envoy_privacy_answer, which
 // topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
 // It updates the notification stream, whose session listener makes it, for the lanes that ENVOY_TOPOLOGY_ADD_LANES names.
+// It deletes topology.LeftoverStream, and no other stream.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1209,6 +1210,9 @@ func Topology() Permissions {
 	for _, reader := range topology.FanoutLogReaders() {
 		publish = append(publish, consumerMakingCalls(reader.Stream, reader.Consumer)...)
 	}
+	publish = append(publish,
+		jsAPI+"STREAM.INFO."+topology.LeftoverStream, jsAPI+"STREAM.DELETE."+topology.LeftoverStream,
+		jsAPI+"CONSUMER.INFO."+topology.LeftoverStream+"."+topology.LeftoverStreamReader)
 	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
 }
 
@@ -1284,11 +1288,12 @@ var streamConfigurationCalls = []string{
 // stream: a create or an update carries a configuration of the caller's choosing, and a source or a
 // republish in it reads every stream of the account, since nats-server checks a republish
 // destination only against the stream's own subjects. The topology service keeps Topology whole,
-// the create and update of each stream of topology.Declared by name, the update of the log and no delete, since the
-// topology Job makes those streams from that table and adds lanes to the log; so its account can read every stream that way,
-// and a deployment runs it only in that Job. The operator's grant holds stream calls only while the
-// writer hold is held (Operator), and every other start beside the auth service reads its streams
-// and makes none (bus.StreamsOperatorMadeEnvVar).
+// the create and update of each stream of topology.Declared by name, the update of the log and the
+// delete of topology.LeftoverStream, since the topology Job makes the first from that table and adds
+// lanes to the log, and no other login could remove the last outside a hold; so its account can read
+// every stream that way, and a deployment runs it only in that Job. The operator's grant holds stream
+// calls only while the writer hold is held (Operator), and every other start beside the auth service
+// reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
 //
 // A bucket's writer (KVWrite) keeps its stream info, its direct and stream gets, its key writes,
 // its watchers' consumer calls and their flow-control replies; the listener's grant keeps the
