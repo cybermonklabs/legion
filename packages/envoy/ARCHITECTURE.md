@@ -1996,7 +1996,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A child subject confers no subscription to siblings or to a parent that did not register it.
 
 - The two readers of the kept lanes, `NextKeptMessage` and `NewestKeptPosition`, answer by the rule of the notification stream's end readers: not found or zero only where the leader lists no such message, and `bus.ErrUnreadableSubject` for a listed one that cannot be read twice.
-  `NextKeptMessage` steps from one kept message of any role to the next, because a search by one role's subject holds the stream's publishes back for as long as the gap between two of its messages.
+  `NextKeptMessage` steps from one kept message of any role to the next (`NextKeptOfAnyRole`), because a search by one role's subject holds the stream's publishes back for as long as the gap between two of its messages.
+  The session listener sends one such search at a time (`WithKeptSearchesInTurn`), and its drains take what the walks of the process's one loop find, whether or not its sweep runs, since a listener that stands by for the lease serves claims too; Dispatch must not take turns, because the handovers of one role in a batch share a limit of five seconds.
 
 - The listener's drain of a kept lane takes the next copy that the listener's last sweep walk found on the lane (`nextKeptCopyOn`, `cmd/listener/role_keep_sweep.go`).
   A walked copy of the lane that the server cannot read fails the pass, so no later copy goes before it.
