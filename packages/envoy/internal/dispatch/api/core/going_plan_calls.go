@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -80,11 +78,6 @@ func goingDispatchWrite(tool string, arguments json.RawMessage) bool {
 	}
 	call, err := goingapi.ParseCall(arguments)
 	return err != nil || call.Method != http.MethodGet
-}
-
-func goingCallRequestKey(run string, plan int, row goingplan.Row) string {
-	digest := sha256.Sum256(row.Arguments)
-	return fmt.Sprintf("going.%s.%d.%d.%s", run, plan, row.Number, hex.EncodeToString(digest[:8]))
 }
 
 func (s *Server) ServeGoingCall(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, time.Duration) {
@@ -223,7 +216,7 @@ func (a *AgentListener) carryOutCall(
 	if guard != nil {
 		serving = store.WithBeforeCommit(ctx, guard.check)
 	}
-	answer, code, wait := a.S.ServeGoingCall(serving, caller, call, goingCallRequestKey(request.Run, plan, row), a.S.goingApprovalAtCommit(request.Run, plan, caller.Actor.ID))
+	answer, code, wait := a.S.ServeGoingCall(serving, caller, call, goingplan.CallKey(request.Run, plan, row), a.S.goingApprovalAtCommit(request.Run, plan, caller.Actor.ID))
 	if guard != nil && guard.lost.Load() {
 		if guard.passed.Load() {
 			return a.finishUnknownCall(ctx, request, landing)
