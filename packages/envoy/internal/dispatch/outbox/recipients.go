@@ -180,25 +180,39 @@ func reachedAddressee(subjects []string, dest destination) bool {
 	})
 }
 
-// unrecordedRole is a role's subject that a batch reached and its record leaves out of
-// published_destinations, with why the event goes to the role.
-type unrecordedRole struct {
-	subject, reason string
+func insertRecipientRows(rowsOfEvents string) string {
+	return `insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
+		select e.id, r.kind, r.addressee, r.reason, r.place, ` + model.PersonWordsSQL("e") + `, false, e.created_at, r.follows_thread
+		from ` + rowsOfEvents + `
+		order by e.id, r.kind, r.addressee
+		on conflict (event_id, addressee_kind, md5(addressee)) do nothing`
 }
 
-// unrecordedRoles is each role subject this batch reached that model.MaxRoleSubjectBytes keeps out
-// of the event's published_destinations, as that constant's doc says.
-func unrecordedRoles(event *batchEvent) []unrecordedRole {
+type unrecordedCopy struct {
+	kind, subject, reason, copied string
+}
+
+func unrecordedCopies(event *batchEvent) []unrecordedCopy {
 	if !model.PersonWordsEvent(event.event.Actor.Kind, event.event.Type) {
 		return nil
 	}
-	var roles []unrecordedRole
+	var copies []unrecordedCopy
 	for _, dest := range event.destinationsOf {
-		if dest.role != "" && len(dest.subject) > model.MaxRoleSubjectBytes && slices.Contains(event.outcome.reached, dest.subject) {
-			roles = append(roles, unrecordedRole{subject: dest.subject, reason: dest.reason})
+		if len(dest.subject) <= model.MaxRecordedSubjectBytes || !slices.Contains(event.outcome.reached, dest.subject) {
+			continue
 		}
+		left := unrecordedCopy{kind: model.RecipientKindSession, subject: dest.subject, reason: dest.reason, copied: "sent"}
+		if dest.role != "" {
+			left.kind = model.RecipientKindRole
+		}
+		if dest.forward != nil && dest.forward.skip != "" {
+			left.copied = "not sent: " + dest.forward.skip
+		} else if dest.forward != nil && dest.forward.keptFor != "" {
+			left.copied = "kept for the role's next holder"
+		}
+		copies = append(copies, left)
 	}
-	return roles
+	return copies
 }
 
 // Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.

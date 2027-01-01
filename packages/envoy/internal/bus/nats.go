@@ -427,6 +427,7 @@ type Client struct {
 
 	heard                      heardErrors
 	deniedPublishes            map[string][]publishViolation
+	readDenials                []publishViolation
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
 	hasBucketRefusalLog        atomic.Bool

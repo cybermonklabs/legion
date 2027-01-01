@@ -48,6 +48,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		personsOld  = "a person's event published before the window"
 		agentsOld   = "an agent's event published before the window"
 		unpublished = "an agent's event still unpublished, created before the window"
+		publishing  = "an agent's event created before the window and published while the pass runs"
 		recent      = "an agent's event published inside the window"
 		late        = "an agent's event created before the window and published inside it"
 	)
@@ -57,6 +58,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		agentsOld:   event(agentsOld, agent, old, soon(old)),
 		unpublished: event(unpublished, agent, old, nil),
 		late:        event(late, agent, old, &inside),
+		publishing:  event(publishing, agent, old, nil),
 		recent:      event(recent, agent, inside, soon(inside)),
 	}
 	written := []deletionRow{
@@ -68,6 +70,8 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		{late, "session", "session-reader"},
 		{unpublished, "role", "reviewer"},
 		{unpublished, "session", "session-reader"},
+		{publishing, "role", "reviewer"},
+		{publishing, "session", "session-reader"},
 		{recent, "role", "reviewer"},
 		{recent, "session", "session-reader"},
 	}
@@ -89,7 +93,28 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	if deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool { return true }); err != nil || deleted != 0 {
 		t.Fatalf("a pass stopped before its first statement deleted %d rows and answered %v; want none and no error", deleted, err)
 	}
-	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool { return false })
+	stops := 0
+	if _, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool { stops++; return stops > 1 }); err != nil {
+		t.Fatalf("run a pass that stops before its second statement: %v", err)
+	}
+	var bare int
+	if err := store.Pool.QueryRow(ctx, `
+		select count(*) from event_recipients_written w
+		where not exists (select from event_recipients r where r.event_id = w.event_id)`).Scan(&bare); err != nil {
+		t.Fatalf("read the marks that have no row: %v", err)
+	}
+	if bare != 0 {
+		t.Errorf("the pass that stopped before its second statement left %d marks without a row; such an event reads as one that goes to nobody", bare)
+	}
+	statements := 0
+	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool {
+		if statements++; statements == 2 {
+			if _, err := store.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, events[publishing]); err != nil {
+				t.Errorf("publish an event between the pass's two statements: %v", err)
+			}
+		}
+		return false
+	})
 	if err != nil {
 		t.Fatalf("run the deletion pass for the events created before %s: %v", before, err)
 	}
@@ -100,9 +125,12 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		{late, "role", "reviewer"}:                 true,
 		{unpublished, "role", "reviewer"}:          true,
 		{unpublished, "session", "session-reader"}: true,
+		{publishing, "role", "reviewer"}:           true,
+		{publishing, "session", "session-reader"}:  true,
 		{recent, "role", "reviewer"}:               true,
 		{recent, "session", "session-reader"}:      true,
 		{unpublished, "", ""}:                      true,
+		{publishing, "", ""}:                       true,
 		{recent, "", ""}:                           true,
 	}
 	rows, err := store.Pool.Query(ctx, `
