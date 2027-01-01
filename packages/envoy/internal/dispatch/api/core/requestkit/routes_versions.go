@@ -52,7 +52,7 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 	}
 	row.RefuseKey = declaration.RefuseKey
 	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
-		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 			return authorize(s, w, r, stored)
 		}
 	}

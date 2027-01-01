@@ -85,73 +85,48 @@ func (s *Server) reviewedRunStands(ctx context.Context, id string, person model.
 	return err
 }
 
-func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request, body []byte) bool {
+func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request, body []byte) ([]byte, bool) {
 	id, reader, err := s.goingReplayReader(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return nil, false
 	}
 	var plan goingplan.Plan
 	if err := json.Unmarshal(body, &plan); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return nil, false
 	}
 	if plan.Run != id || plan.Number < 1 || len(plan.Rows) == 0 {
 		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-		return false
+		return nil, false
 	}
+	ctx := r.Context()
 	for _, row := range plan.Rows {
-		err := reader.CheckRowTarget(r.Context(), row)
+		err := reader.CheckRowTarget(ctx, row)
 		var hidden goingplan.Refusal
 		switch {
 		case errors.As(err, &hidden):
 			core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-			return false
+			return nil, false
 		case err != nil:
 			s.WriteHandlerError(w, r, err)
-			return false
+			return nil, false
 		}
 	}
-	return true
+	answer, err := keptReviewFor(ctx, reader, body, plan)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
+	}
+	return answer, true
 }
 
-// ProjectKeptReview is a kept review of a run's plan as a fresh read of the plan shows it to the request's person now:
-// each row's value before and after without an issue that they no longer see, the titles of the issues that they still
-// see, and the refused words for a reason that names one they don't. Only those members change, each in its stored
-// place. Where they don't see every row, it refuses the review where the route's judge (authorizeStoredGoingPlan)
-// refuses it, in the judge's order and with its answer: 404 GOING_RUN_NOT_FOUND for a run that they no longer see, 403
-// for a sign-in that no longer stands, and 404 GOING_PLAN_NOT_FOUND for a row whose target they no longer see. A fresh
-// read of the plan answers the first and the last as well.
-func (s *Server) ProjectKeptReview(r *http.Request, stored []byte) ([]byte, error) {
-	id, person, signIn, err := s.goingPersonOf(r)
-	if err != nil {
-		return nil, err
-	}
-	ctx := r.Context()
-	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, person)
-	switch {
-	case err != nil:
-		return nil, err
-	case reader.SeesEveryRow():
-		return stored, nil
-	}
-	if err := s.reviewedRunStands(ctx, id, person, signIn); err != nil {
-		return nil, err
-	}
-	var plan goingplan.Plan
-	if err := json.Unmarshal(stored, &plan); err != nil {
-		return nil, fmt.Errorf("decode a kept review: %w", err)
-	}
+func keptReviewFor(ctx context.Context, reader *PlanBackend, stored []byte, plan goingplan.Plan) ([]byte, error) {
 	cut := false
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
 		before, after := row.Before, row.After
-		err := reader.ReleaseRow(ctx, row)
-		var hidden goingplan.Refusal
-		switch {
-		case errors.As(err, &hidden):
-			return nil, core.Errorf(apicode.GoingPlanNotFound, "this run has proposed no plan")
-		case err != nil:
+		if err := row.FilterRelationships(ctx, reader.VisibleIssues); err != nil {
 			return nil, err
 		}
 		cut = cut || !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After)

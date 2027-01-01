@@ -56,7 +56,7 @@ type KeyedRoute struct {
 	Refuse                 func(*Server, http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
 	Reread                 keyedReread                                                               `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                         `json:"-" dispatch:"private"`
-	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
 }
 
@@ -381,10 +381,15 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
 	if held.Kept && !ended {
-		if route.JudgesStoredSuccess(held) && !route.authorizeStoredSuccess(w, r, held.Response) {
-			return
+		kept := held.Response
+		if route.JudgesStoredSuccess(held) {
+			judged, allowed := route.authorizeStoredSuccess(w, r, held.Response)
+			if !allowed {
+				return
+			}
+			kept = KeptCut(held.Response, judged)
 		}
-		body, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), *held.Status, held.Response, held.keptForm())
+		body, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), *held.Status, kept, held.keptForm())
 		if err == nil {
 			body, err = s.projectKeptRefusal(r.Context(), *held.Status, body)
 		}
@@ -450,6 +455,16 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
 	}
 	s.RefuseAnswerNotKept(w, r, route, held, cause)
+}
+
+// KeptCut is the answer that a repeat gives where a cut of the kept answer stored gives cut: cut, and then what stored
+// holds behind its last brace, which the encoder of a cut leaves out, so that the repeat's end does not tell that it was
+// cut.
+func KeptCut(stored, cut []byte) []byte {
+	if bytes.Equal(cut, stored) {
+		return cut
+	}
+	return slices.Concat(cut, stored[bytes.LastIndexByte(stored, '}')+1:])
 }
 
 // RefuseAnswerNotKept answers a repeat whose first answer isn't given back, for cause, and says whether the request

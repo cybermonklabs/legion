@@ -19,7 +19,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).updateAgentTokenScopes(arg0, arg1)
 	},
-	AuthorizeStoredSuccess: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 []byte) bool {
+	AuthorizeStoredSuccess: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 []byte) ([]byte, bool) {
 		return (&Server{Server: apiMoveServer}).authorizeStoredAgentTokenV1(arg0, arg1, arg2)
 	},
 	GoingExempt:       core.GoingWriteNoToolYet,

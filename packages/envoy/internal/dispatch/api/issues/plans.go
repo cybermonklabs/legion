@@ -34,23 +34,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	input := core.V2Body[core.PlanRecordInput](r)
 	if input.PreviousVersion == nil {
-		return true
+		return stored, true
 	}
 	writer, _, err := s.ResolveRequestWriter(r, input.Actor)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
-		return false
+		return nil, false
 	}
 	key, tasks := r.PathValue("key"), input.StoreTasks()
 	_, taskForm := input.PlanForm(tasks)
 	if err := core.RequireTaskPlanVersion(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return nil, false
 	}
-	return true
+	return stored, true
 }
 
 func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked []string) ([]model.Event, error) {

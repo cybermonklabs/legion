@@ -263,22 +263,22 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 // The kept answer of a stop holds the run's plan, with the titles of the items that it changes. A stopped run doesn't
 // change any more, so a repeat reads it anew once a row can be hidden, and the read leaves out a plan that its owner no
 // longer sees.
-func (s *Server) rereadStoppedGoingRun(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+func (s *Server) rereadStoppedGoingRun(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
-		return false
+		return nil, false
 	}
 	_, hides, err := s.ViewerHidingRows(r, s.RequestReader(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return nil, false
 	}
 	if !hides {
-		return true
+		return stored, true
 	}
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	s.writeGoingRun(w, r, id, caller)
-	return false
+	return nil, false
 }
 
 func (s *Server) ownGoingRun(ctx context.Context, id string, caller model.Actor) error {

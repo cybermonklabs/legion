@@ -129,7 +129,9 @@ type RouteDecl struct {
 	Reread            keyedReread
 	AnswerHoldsSecret bool
 
-	AuthorizeStoredSuccess func(*Server, http.ResponseWriter, *http.Request, []byte) bool
+	// AuthorizeStoredSuccess judges a repeat of a kept success and returns the answer that its caller gets, which
+	// ReplayStoredAnswer writes as it writes every repeat, or writes the refusal and returns false.
+	AuthorizeStoredSuccess func(*Server, http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
 
 	StatusChangeForm   bool
 	RefusesClosedOwner bool

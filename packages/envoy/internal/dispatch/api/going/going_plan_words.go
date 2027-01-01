@@ -84,9 +84,6 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 // backend's person now: the title of each issue that they no longer see, and the words of a reason that names one. It
 // says whether it took anything out.
 func (b *PlanBackend) TellKeptForAPI(ctx context.Context, plan *goingplan.Plan) (bool, error) {
-	if access.SeesEveryRow(b.viewer) {
-		return false, nil
-	}
 	keys := slices.Collect(maps.Keys(plan.Titles))
 	for _, row := range plan.Rows {
 		keys = append(keys, core.IssueKeyInText.FindAllString(row.Reason, -1)...)

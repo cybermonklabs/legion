@@ -88,11 +88,6 @@ func (s *Server) GoingPlanReader(ctx context.Context, q core.Queryer, person mod
 	return b, nil
 }
 
-// SeesEveryRow says that the backend's person sees every row, so that a plan names nothing that is hidden from them.
-func (b *PlanBackend) SeesEveryRow() bool {
-	return access.SeesEveryRow(b.viewer)
-}
-
 func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
 	ctx = core.WithHeldViewer(ctx, b.viewer)
 	var args struct {

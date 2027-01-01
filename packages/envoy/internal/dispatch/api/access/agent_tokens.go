@@ -135,8 +135,8 @@ func (s *Server) authorizeStoredAgentToken(w http.ResponseWriter, r *http.Reques
 	return held
 }
 
-func (s *Server) authorizeStoredAgentTokenV1(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeStoredAgentToken(w, r, core.Errorf(apicode.NotFound, "not found"))
+func (s *Server) authorizeStoredAgentTokenV1(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return stored, s.authorizeStoredAgentToken(w, r, core.Errorf(apicode.NotFound, "not found"))
 }
 
 // listAgentTokens is GET /api/v1/me/agent-tokens: the caller's tokens of both tables that the
