@@ -158,6 +158,10 @@ type Bot struct {
 	// the tester of each new staging: TesterBuild from the cutover, else the GitHub tester.
 	BuildTester      *BuildTester
 	NewStagingTester string
+	// Reruns runs the failed jobs of the Actions run behind each failed check of a GitHub-tested
+	// group's list once more before the bot judges a cause (spec R5). Where it is nil, second runs
+	// are off (DISPATCH_MERGE_BOT_SECOND_RUN), and the bot judges a failed GitHub run at once.
+	Reruns StagingReruns
 	// Rules reads the rules GitHub applies to a repository's default branch now. The bot reads them
 	// before it starts a staging, and again at each guard of a landing (before each post and each
 	// merge), and acts only where they are the rules the window judged under (Version). After a read

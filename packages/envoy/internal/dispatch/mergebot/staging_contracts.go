@@ -31,6 +31,18 @@ type StagingReads interface {
 	ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks []int64) ([]GroupRun, error)
 }
 
+// StagingReruns runs the failed jobs of a GitHub Actions run once more at the same commit, the
+// second run of a GitHub-tested group's failed checks (spec R5). It uses no workflow or job name.
+type StagingReruns interface {
+	// ActionsRun reads run of repo at the newest attempt GitHub holds: its attempt, its commit
+	// (HeadSHA), whether that attempt completed, its conclusion and when it completed.
+	ActionsRun(ctx context.Context, repo string, run int64) (GroupRun, error)
+	// RerunFailedJobs asks GitHub to run the failed jobs of run of repo once more, as its next
+	// attempt (POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs). GitHub's call
+	// names no attempt: it reruns the run's newest one.
+	RerunFailedJobs(ctx context.Context, repo string, run int64) error
+}
+
 // StagingStore is the staging loop's conditional transitions and selection reads.
 type StagingStore interface {
 	StagingSelectionReader

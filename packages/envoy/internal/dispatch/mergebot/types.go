@@ -415,6 +415,9 @@ type StagingCooldown struct {
 // targets of a named-test run, which tests only them at the staging commit; it is nil for a run of
 // the full list. NamedOf is the push whose failed tests a second run runs once more, for a second
 // run of the full list too, and for each push that repeats a second run with no result.
+// Attempt is the attempt of Run whose end the bot read, 0 before it read one. Reruns is each
+// Actions run whose failed jobs the bot ran once more after this push's checks failed (spec R5),
+// in order of run.
 type StagingPush struct {
 	N            int
 	Ref          string
@@ -423,6 +426,8 @@ type StagingPush struct {
 	SentAt       time.Time
 	CompletedAt  time.Time
 	Run          int64
+	Attempt      int
+	Reruns       []StagingRerun
 	HasRetry     bool
 	Retry        []RetryPair
 	BaseRuns     []BaseRun
@@ -432,6 +437,24 @@ type StagingPush struct {
 	CancelNamed  []int
 	Named        []string
 	NamedOf      int
+}
+
+// StagingRerun is one Actions run whose failed jobs a GitHub-tested staging ran once more at its
+// commit (spec R5), as the bot journals it before it asks GitHub. Attempt is the attempt behind the
+// failed check, whose failed jobs run again, and Commit the staging commit both attempts test.
+// RequestedAt is when GitHub took the bot's rerun, zero where it did not ask. RerunAttempt is the
+// newer attempt the bot read: the one its rerun started, or, where GitHub already held a newer
+// attempt when the bot read the run again (Advanced), that one, which the bot reads and does not
+// rerun. CompletedAt is when the bot read that attempt's end.
+type StagingRerun struct {
+	Run          int64
+	Attempt      int
+	Commit       string
+	IntendedAt   time.Time
+	RequestedAt  time.Time
+	RerunAttempt int
+	Advanced     bool
+	CompletedAt  time.Time
 }
 
 func (p StagingPush) isKeyedRetry() bool {

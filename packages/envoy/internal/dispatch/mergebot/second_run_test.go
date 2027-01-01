@@ -422,6 +422,33 @@ func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 			t.Fatalf("staging pushes = %+v, sent %v; want no second run for a failure the base already has", s.Pushes, r.builder.sent)
 		}
 	})
+
+	t.Run("github_failed_checks_only", func(t *testing.T) {
+		// A GitHub-tested group failed ci-ok in its push run 100; run 900, another Actions run at the
+		// staging commit, failed a job that no listed check is. The bot reruns the failed jobs of
+		// run 100's attempt 1 alone, journaled first with the commit, and judges nothing before the
+		// rerun ends. The rerun passes: the test was flaky, and the whole group merges at that
+		// staging commit.
+		r, g, f := gitHubRerunRig(t, mergebot.ModeLand)
+		r.g.jobs[900] = []mergebot.RunJob{{Name: "lint", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1}}
+		f.runs = []int64{100, 900}
+		r.landSteps(t, g, 4)
+		s := requireRerunPending(t, r, f, mergebot.StagingRerun{Run: 100, Attempt: 1})
+		if got := f.reranRuns(); !slices.Equal(got, []int64{100}) || s.Pushes[0].Run != 100 || s.Pushes[0].Attempt != 1 || len(g.merges()) != 0 {
+			t.Fatalf("reran %v, push %+v, merges %v; want run 100 alone rerun, the push at the attempt it judged, 1, and no merge yet", got, s.Pushes[0], g.merges())
+		}
+		f.finish(100, greenStagingJobs())
+		r.landSteps(t, g, 6)
+		requireDepartures(t, r, mergebot.StagingPassed)
+		if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) {
+			t.Fatalf("merges = %v; want the whole group merged at its staging commit after the rerun passed; %s", merges, r.logs.String())
+		}
+		s = r.first(t)
+		requireReranAfterItsEnd(t, s, 0, map[int64]int{100: 2})
+		if got := f.reranRuns(); !slices.Equal(got, []int64{100}) || len(s.Pushes) != 1 || s.Pushes[0].Attempt != 2 || len(r.builder.sent) != 1 {
+			t.Fatalf("reran %v, pushes %+v, sent %d; want run 100 rerun once, no other push, and the push at its rerun's attempt, 2", got, s.Pushes, len(r.builder.sent))
+		}
+	})
 }
 
 func TestBuildRecoveryRecordsTheFinalCauseBeforeLanding(t *testing.T) {
