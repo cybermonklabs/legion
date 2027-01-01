@@ -49,13 +49,9 @@ func groupRead(group roles.Group, said ...roles.GroupSaid) rolestore.GroupRead {
 	return read
 }
 
-func nobodyRead(said ...roles.GroupSaid) rolestore.GroupRead {
-	return groupRead(roles.Group{Side: roles.GroupMoving}, said...)
-}
-
-func contradictingRead() rolestore.GroupRead {
-	read := nobodyRead(roles.GroupGood, roles.GroupGood)
-	read.Contradict = true
+func nobodyRead(stop roles.GroupStop, said ...roles.GroupSaid) rolestore.GroupRead {
+	read := groupRead(roles.Group{}, said...)
+	read.Stop = stop
 	return read
 }
 
@@ -133,8 +129,8 @@ func TestTheSmallGroupNamesItsOwnRoles(t *testing.T) {
 
 func TestWhatTheHubHasDecidesWhoServesARole(t *testing.T) {
 	t.Parallel()
-	missing := keyAnswer{read: nobodyRead(roles.GroupAbsent, roles.GroupAbsent)}
-	none := keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
+	missing := keyAnswer{read: nobodyRead(roles.StopMissing, roles.GroupAbsent, roles.GroupAbsent)}
+	none := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
 	for _, row := range []struct {
 		name        string
 		small, rest keyAnswer
@@ -146,9 +142,9 @@ func TestWhatTheHubHasDecidesWhoServesARole(t *testing.T) {
 		{"stores of the service without the two of the groups", none, none, true, roleSide{side: roles.GroupMoving, away: roleStoresLost}, roleSide{side: roles.GroupMoving, away: roleStoresLost}},
 		{"the small group's record is missing", missing, onSide(roles.GroupListener, 1), false, roleSide{side: roles.GroupMoving, away: roleKeyMissing}, roleSide{side: roles.GroupMoving, away: roleKeyMissing}},
 		{"the other group's record is missing", onSide(roles.GroupListener, 1, sidesSmall), missing, false, roleSide{side: roles.GroupListener}, roleSide{side: roles.GroupMoving, away: roleKeyMissing}},
-		{"a value of a newer version in one store", onSide(roles.GroupListener, 1, sidesSmall), keyAnswer{read: nobodyRead(roles.GroupGood, roles.GroupNewer)}, false, roleSide{side: roles.GroupListener}, roleSide{side: roles.GroupMoving, away: roleKeyNewer}},
-		{"two good values that contradict each other", onSide(roles.GroupListener, 1, sidesSmall), keyAnswer{read: contradictingRead()}, false, roleSide{side: roles.GroupListener}, roleSide{side: roles.GroupMoving, away: roleKeysDiffer}},
-		{"an older value in both stores", onSide(roles.GroupListener, 1, sidesSmall), keyAnswer{read: nobodyRead(roles.GroupOlder, roles.GroupOlder)}, false, roleSide{side: roles.GroupListener}, roleSide{side: roles.GroupMoving, away: roleKeyOlder}},
+		{"a value of a newer version in one store", onSide(roles.GroupListener, 1, sidesSmall), keyAnswer{read: nobodyRead(roles.StopNewer, roles.GroupGood, roles.GroupNewer)}, false, roleSide{side: roles.GroupListener}, roleSide{side: roles.GroupMoving, away: roleKeyNewer}},
+		{"two good values that contradict each other", onSide(roles.GroupListener, 1, sidesSmall), keyAnswer{read: nobodyRead(roles.StopContradicted)}, false, roleSide{side: roles.GroupListener}, roleSide{side: roles.GroupMoving, away: roleKeysDiffer}},
+		{"an older value in both stores", onSide(roles.GroupListener, 1, sidesSmall), keyAnswer{read: nobodyRead(roles.StopOlder, roles.GroupOlder, roles.GroupOlder)}, false, roleSide{side: roles.GroupListener}, roleSide{side: roles.GroupMoving, away: roleKeyOlder}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -165,7 +161,7 @@ func TestAListenerThatHasReadARecordNeverAgainTakesTheHubForOneWithoutARoleServi
 	t.Parallel()
 	rig := newRouterRig(t, onSide(roles.GroupListener, 1), onSide(roles.GroupListener, 1))
 	rig.lookAll(t)
-	gone := keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: errors.New("neither store has the record")}
+	gone := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: errors.New("neither store has the record")}
 	gone.read.Stores[0].Why, gone.read.Stores[1].Why = natsgo.ErrBucketNotFound, natsgo.ErrStreamNotFound
 	rig.answers = map[string]keyAnswer{bus.RoleGroupSmall: gone, bus.RoleGroupRest: gone}
 	rig.clock.Advance(roleKeyServes)
@@ -175,7 +171,7 @@ func TestAListenerThatHasReadARecordNeverAgainTakesTheHubForOneWithoutARoleServi
 
 func TestAnInstallationThatIsNotFinishedIsNoRoleServiceYet(t *testing.T) {
 	t.Parallel()
-	unwritten := keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
+	unwritten := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
 	unwritten.read.Stores[0].Why = fmt.Errorf("the first store: %w", rolestore.ErrGroupsUnwritten)
 	rig := newRouterRig(t, unwritten, unwritten)
 	rig.others = true
@@ -188,7 +184,7 @@ func TestAnInstallationThatIsNotFinishedIsNoRoleServiceYet(t *testing.T) {
 
 func TestStoresThatCannotBeAskedForAreNotAbsent(t *testing.T) {
 	t.Parallel()
-	gone := keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
+	gone := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
 	rig := newRouterRig(t, gone, gone)
 	rig.roleSides.others = func(context.Context) (bool, error) { return false, errors.New("no answer") }
 	rig.lookAll(t)
@@ -206,7 +202,7 @@ func TestTheReadOfARecordGoesOnAtThePaceThatItsStateWants(t *testing.T) {
 		{"a group at rest", onSide(roles.GroupListener, 1), roleKeyPause},
 		{"a group that moves", keyAnswer{read: groupRead(roles.Group{Side: roles.GroupMoving, From: roles.GroupListener, Number: 2})}, roleKeyPauseMoving},
 		{"a record that names the start of a move", keyAnswer{read: groupRead(started)}, roleKeyPauseMoving},
-		{"no role service", keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}, roleKeyPauseNone},
+		{"no role service", keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}, roleKeyPauseNone},
 	} {
 		rig := newRouterRig(t, row.answer, row.answer)
 		rig.lookAll(t)
@@ -221,7 +217,7 @@ func TestTheReadOfARecordGoesOnAtThePaceThatItsStateWants(t *testing.T) {
 
 func TestOneFailedReadStopsNoRoleOnAHubWithoutARoleService(t *testing.T) {
 	t.Parallel()
-	gone, silent := keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}, keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: errors.New("no answer")}
+	gone, silent := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}, keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: errors.New("no answer")}
 	rig := newRouterRig(t, gone, gone)
 	rig.lookAll(t)
 	next := func(when string, answer keyAnswer, takes time.Duration) {
@@ -274,24 +270,17 @@ func TestTheHigherNumberOfTwoReadsAtOnceStands(t *testing.T) {
 		want  uint64
 	}{
 		{"the later question finds an older record", roles.Group{Side: roles.GroupListener, Number: 4}, 5},
-		{"the later question finds a loss under a lower number", roles.Group{Side: roles.GroupListener, Number: 3, LeasesLostAt: noted}, 3},
-		{"the later question finds a restore under a lower number", roles.Group{Side: roles.GroupListener, Number: 3, RestoredAt: noted}, 3},
+		{"the later question finds a loss under a lower number", roles.Group{Side: roles.GroupListener, Number: 3, LeasesLostAt: noted}, 5},
+		{"the later question finds a loss under a higher number", roles.Group{Side: roles.GroupListener, Number: 6, LeasesLostAt: noted}, 6},
 	} {
 		for _, order := range [][]int{{0, 1}, {1, 0}} {
 			t.Run(fmt.Sprintf("%s, answered in the order %v", row.name, order), func(t *testing.T) {
 				t.Parallel()
 				rig := newRouterRig(t, onSide(roles.GroupListener, 1), onSide(roles.GroupListener, 1))
 				rig.lookAll(t)
-				var memory roles.GroupMemory
 				found := []roles.Group{{Side: roles.GroupService, Number: 5}, row.later}
-				reads := []func(first, second roles.GroupAnswer) roles.JoinedGroup{memory.Join(bus.RoleGroupRest), memory.Join(bus.RoleGroupRest)}
 				for _, i := range order {
-					answer := roles.GroupAnswer{Said: roles.GroupGood, Revision: found[i].Number, Group: found[i]}
-					joined := reads[i](answer, answer).Group
-					if joined.Number != found[i].Number {
-						t.Fatalf("UNKNOWN: the reader answers %+v where both stores hold %+v", joined, found[i])
-					}
-					rig.note(bus.RoleGroupRest, roleKey{group: joined, asked: rig.clock.Now().Add(time.Duration(i+1) * time.Second), answer: true, stores: groupRead(joined).Stores}, nil)
+					rig.note(bus.RoleGroupRest, roleKey{group: found[i], asked: rig.clock.Now().Add(time.Duration(i+1) * time.Second), answer: true, stores: groupRead(found[i]).Stores}, nil)
 				}
 				if now := rig.now().rest; now.group.Number != row.want || now.why != "" {
 					t.Errorf("after both answers the group goes by the record %d (%q), want %d", now.group.Number, now.why, row.want)
@@ -357,11 +346,11 @@ func TestTheErrorLineSaysWhetherTheLastGoodRecordStillServes(t *testing.T) {
 		answer keyAnswer
 		want   bool
 	}{
-		{"no answer after a good record", true, keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: errors.New("no answer")}, true},
-		{"no answer from the start", false, keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: errors.New("no answer")}, false},
-		{"older in both stores", true, keyAnswer{read: nobodyRead(roles.GroupOlder, roles.GroupOlder)}, true},
-		{"a newer version", true, keyAnswer{read: nobodyRead(roles.GroupGood, roles.GroupNewer)}, false},
-		{"two that contradict", true, keyAnswer{read: contradictingRead()}, false},
+		{"no answer after a good record", true, keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: errors.New("no answer")}, true},
+		{"no answer from the start", false, keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: errors.New("no answer")}, false},
+		{"older in both stores", true, keyAnswer{read: nobodyRead(roles.StopOlder, roles.GroupOlder, roles.GroupOlder)}, true},
+		{"a newer version", true, keyAnswer{read: nobodyRead(roles.StopNewer, roles.GroupGood, roles.GroupNewer)}, false},
+		{"two that contradict", true, keyAnswer{read: nobodyRead(roles.StopContradicted)}, false},
 	} {
 		rig := newRouterRig(t, onSide(roles.GroupListener, 4), onSide(roles.GroupListener, 4))
 		if row.read {
@@ -378,12 +367,12 @@ func TestTheErrorLineSaysWhetherTheLastGoodRecordStillServes(t *testing.T) {
 
 func TestARefusedRightEndsTheStartAndAnOutageDoesNot(t *testing.T) {
 	t.Parallel()
-	denied := keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrGroupsDenied}
+	denied := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrGroupsDenied}
 	rig := newRouterRig(t, denied, denied)
 	if err := rig.start(t.Context()); !errors.Is(err, rolestore.ErrGroupsDenied) {
 		t.Errorf("the start without the right to read answered %v, want it refused", err)
 	}
-	silent := keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: errors.New("no answer")}
+	silent := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: errors.New("no answer")}
 	rig = newRouterRig(t, silent, silent)
 	started := make(chan error, 1)
 	go func() { started <- rig.start(t.Context()) }()
@@ -422,19 +411,18 @@ func TestAnOlderOrMissingValueLeavesTheLastGoodOneItsTenSeconds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		said roles.GroupSaid
+		stop roles.GroupStop
 		away roleAway
 	}{
-		{"older in both stores", roles.GroupOlder, roleKeyOlder},
-		{"good in both stores, with a number below the last one", roles.GroupGood, roleKeyOlder},
-		{"missing in both stores", roles.GroupAbsent, roleKeyMissing},
+		{"older in both stores", roles.StopOlder, roleKeyOlder},
+		{"missing in both stores", roles.StopMissing, roleKeyMissing},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newRouterRig(t, onSide(roles.GroupListener, 4), onSide(roles.GroupService, 4))
 			rig.lookAll(t)
 			rig.clock.Advance(time.Second)
-			gone := keyAnswer{read: nobodyRead(row.said, row.said)}
+			gone := keyAnswer{read: nobodyRead(row.stop)}
 			rig.answers = map[string]keyAnswer{bus.RoleGroupSmall: gone, bus.RoleGroupRest: gone}
 			rig.lookAll(t)
 			rig.require(t, "right after such a value", sidesRole, roles.GroupService, roleAtService)
@@ -448,7 +436,7 @@ func TestAValueThatOnlyALaterReleaseCanReadCountsAsAMoveAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRouterRig(t, onSide(roles.GroupListener, 4), onSide(roles.GroupListener, 4))
 	rig.lookAll(t)
-	rig.answers[bus.RoleGroupRest] = keyAnswer{read: nobodyRead(roles.GroupGood, roles.GroupNewer)}
+	rig.answers[bus.RoleGroupRest] = keyAnswer{read: nobodyRead(roles.StopNewer, roles.GroupGood, roles.GroupNewer)}
 	rig.lookAll(t)
 	rig.require(t, "right after it", sidesRole, roles.GroupMoving, roleKeyNewer)
 }

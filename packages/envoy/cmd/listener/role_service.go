@@ -29,7 +29,7 @@ import (
 
 var (
 	errRoleServiceAbsent  = errors.New("no role service took the call, so nothing was done")
-	errRoleServiceSilent  = errors.New("the role service gave no answer that can be read, so nobody can say what became of the call")
+	errRoleServiceSilent  = errors.New("the role service gave no answer that can be read")
 	errRoleCallTooLarge   = errors.New("the call is larger than the role service's hub takes")
 	errRoleNotAllowed     = errors.New("the role service does not let this caller act on the role")
 	errRoleSessionUnknown = errors.New("session is not registered")

@@ -321,13 +321,10 @@ func TestAnOlderRecordInBothStoresGivesNoRoleBackAlsoRightAfterAChangeOfTheConne
 			putRest(t, rig.admin, numbered(onListener(), 9))
 			staysAway("with an older record in both stores", 10)
 
-			noted := numbered(onService(), 5)
+			noted := numbered(onListener(), 5)
 			row.note(&noted, time.Now().Truncate(time.Millisecond))
 			putRest(t, rig.admin, noted)
-			rig.looksAgain(t, bus.RoleGroupRest)
-			sideIs("after "+row.name+" under a lower number", roles.GroupService, 5)
-
-			putRest(t, rig.admin, numbered(onListener(), 4))
+			staysAway("with "+row.name+" under a lower number", 10)
 			before := rig.harness.client.Connection()
 			before.Close()
 			testwait.Eventually(t, "the listener to have another connection", func() bool {
@@ -336,13 +333,13 @@ func TestAnOlderRecordInBothStoresGivesNoRoleBackAlsoRightAfterAChangeOfTheConne
 			})
 			rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Connection(), time.Now)
 			rig.deps.delivery.known = rig.deps.known
-			staysAway("on the next connection", 5)
+			staysAway("on the next connection", 10)
 
 			back := noted
-			back.Side, back.Number = roles.GroupListener, 6
+			back.Number = 11
 			putRest(t, rig.admin, back)
 			rig.looksAgain(t, bus.RoleGroupRest)
-			sideIs("with a later record", roles.GroupListener, 6)
+			sideIs("with "+row.name+" under a higher number", roles.GroupListener, 11)
 		})
 	}
 }
@@ -440,6 +437,13 @@ func TestEachCauseOfTryAgainIsCountedUnderItsOwnName(t *testing.T) {
 			want := []string{fmt.Sprintf("envoy_listener_role_try_again_total{cause=%q} %d", row.cause, len(acts))}
 			if counted := rig.triedAgain(); !slices.Equal(counted, want) {
 				t.Errorf("the metrics count %v, want %v", counted, want)
+			}
+			stopped := 1
+			if row.cause == roleMoves || row.cause == roleServiceMutes {
+				stopped = 0
+			}
+			if got := counterValue(t, rig.metrics(), fmt.Sprintf("envoy_listener_role_group_stopped{group=%q}", bus.RoleGroupRest)); got != int64(stopped) {
+				t.Errorf("the metrics say %d for a group that is stopped, want %d", got, stopped)
 			}
 		})
 	}
