@@ -85,8 +85,8 @@ import {
   piRetryKilledAtTheRow,
 } from "./host-records-retry-in-the-other-mode";
 import { piBeginsOnNative, piClearsAgainOnNative, piClearsOnNative, piClearsWhileItsRecordsAreSilent, piClearsRegisteredLate, piKilledOnNative, piMovesToNative } from "./host-records-pi-real-native";
-import { piGoesBackToTheRelay, piStopsAfterTheWayBack } from "./host-records-pi-way-back";
-import { piEndsWithUnreadMail, piGapsOnNative, piOriginOnNative, piLosesAProject, piMovesThereAndBack } from "./host-records-pi-native-checks";
+import { piGoesBackToTheRelay } from "./host-records-pi-way-back";
+import { piEndsWithUnreadMail, piGapsOnNative, piOriginOnNative, piLosesAProject, piMovesThereAndBack, piStopsOnNative } from "./host-records-pi-native-checks";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
@@ -270,7 +270,9 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "follows", name: "native-gaps", placement: ["local"], run: piGapsOnNative },
   { case: "follows", name: "native-goes-back", placement: ["local"], run: piGoesBackToTheRelay },
   { case: "follows", name: "native-loses-a-project", placement: ["local"], run: piLosesAProject },
-  { case: "follows", name: "native-stops-after-the-way-back", placement: ["local"], run: piStopsAfterTheWayBack },
+  { case: "follows", name: "native-stop-after-the-way-back", placement: ["local"], run: piStopsOnNative(true, false) },
+  { case: "follows", name: "native-stop-after-a-second-send", placement: ["local"], run: piStopsOnNative(false, true) },
+  { case: "follows", name: "native-stop-after-both", placement: ["local"], run: piStopsOnNative(true, true) },
   { case: "follows", name: "native-ends-unread", placement: ["local"], run: piEndsWithUnreadMail },
   { case: "follows", name: "native-origin", placement: ["local"], run: piOriginOnNative },
   { case: "follows", name: "native-there-and-back", placement: ["local"], run: piMovesThereAndBack },

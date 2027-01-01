@@ -7,7 +7,7 @@ import { claudeProcess } from "./host-records-claude-stop";
 import { inspect } from "./host-records-codex-process";
 import type { Host } from "./host-records-host";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
-import { losesAProject, movesThereAndBack } from "./host-records-native-moves";
+import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
 import { heldNotes, type Json, hostRecords, jsonl, matching, Refusal, rowText, until } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
@@ -139,3 +139,4 @@ export const claudeEndsWithUnreadMail = (scenarios: Scenarios, dir: string): Pro
 export const claudeOriginOnNative = (scenarios: Scenarios, dir: string): Promise<void> => originOnNative(claudeNative(scenarios, dir));
 export const claudeMovesThereAndBack = (scenarios: Scenarios, dir: string): Promise<void> => movesThereAndBack(claudeNative(scenarios, dir));
 export const claudeLosesAProject = (scenarios: Scenarios, dir: string): Promise<void> => losesAProject(claudeNative(scenarios, dir));
+export const claudeStopsOnNative = (movesBack: boolean, sendsAgain: boolean) => (scenarios: Scenarios, dir: string): Promise<void> => stopsOnNative(claudeNative(scenarios, dir), { movesBack, sendsAgain });

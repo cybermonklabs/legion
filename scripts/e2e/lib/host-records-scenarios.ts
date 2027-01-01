@@ -160,7 +160,7 @@ import {
   silentRecords,
 } from "./host-records-unanswered-records";
 import { claudePacedOnNative } from "./host-records-real-native-pace";
-import { claudeEndsWithUnreadMail, claudeGapsOnNative, claudeOriginOnNative, claudeLosesAProject, claudeMovesThereAndBack } from "./host-records-claude-native-checks";
+import { claudeEndsWithUnreadMail, claudeGapsOnNative, claudeOriginOnNative, claudeLosesAProject, claudeMovesThereAndBack, claudeStopsOnNative } from "./host-records-claude-native-checks";
 import { unreadLosses } from "./host-records-unread-losses";
 import {
   unsubscribeRefusedAtTheKill,
@@ -1191,7 +1191,7 @@ export class Scenarios {
       await this.inOwnSessions(() => claudePacedOnNative(this, dir));
       return;
     }
-    const onNative = { "native-gaps": claudeGapsOnNative, "native-ends-unread": claudeEndsWithUnreadMail, "native-origin": claudeOriginOnNative, "native-there-and-back": claudeMovesThereAndBack, "native-loses-a-project": claudeLosesAProject }[schedule.name as string];
+    const onNative = { "native-gaps": claudeGapsOnNative, "native-ends-unread": claudeEndsWithUnreadMail, "native-origin": claudeOriginOnNative, "native-there-and-back": claudeMovesThereAndBack, "native-loses-a-project": claudeLosesAProject, "native-stop-after-the-way-back": claudeStopsOnNative(true, false), "native-stop-after-a-second-send": claudeStopsOnNative(false, true), "native-stop-after-both": claudeStopsOnNative(true, true) }[schedule.name as string];
     if (onNative !== undefined) {
       await this.inOwnSessions(() => onNative(this, dir));
       return;

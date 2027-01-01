@@ -183,68 +183,6 @@ export async function piGoesBackToTheRelay(scenarios: PiScenarios, dir: string):
   assert((rows[during] ?? 0) <= 1, `A refused message shows ${rows[during]} times`);
 }
 
-/**
- * A person's message waits on native behind a running turn. The session goes back to the relay, and the person presses Stop while that
- * turn still runs. The message that the host had is taken back: Dispatch names it, and the agent never reads it.
- */
-export async function piStopsAfterTheWayBack(scenarios: PiScenarios, dir: string): Promise<void> {
-  const services = servicesOf(scenarios);
-  const { relay, model, door } = scenarios;
-  const host = scenarios.pi(dir, { environment: UNHURRIED });
-  const stores = await startNative(scenarios, host);
-  const first = marker("on-native");
-  let sentAt = Date.now();
-  await relay.publish(host.id, first);
-  await arrives(scenarios, host, stores, first, sentAt);
-
-  const unwatch = relay.watchTurns(host.id);
-  try {
-    const { busy, turnId } = await scenarios.busyTurn(host);
-    const taken = marker("the-person-takes-it-back");
-    const { id } = await relay.person(host.id, taken);
-    await until("the mailbox to hold the person's message", async () => ((await stores.copies(taken)).length > 0 ? true : undefined), 120_000);
-    await Bun.sleep(REACHES_MS);
-    const atTheStart = { rows: (await scenarios.rows(host, taken)).length, asked: door.requests(taken).length, attempts: (await scenarios.told(host, id)).attempts };
-    console.log(`native-waits-for-the-stop ${JSON.stringify(atTheStart)}`);
-    if (atTheStart.rows + atTheStart.asked > 0) throw new Refusal("The person's message does not wait behind the turn");
-    const tookMs = await ended(host, (await startsBack(host, services)).going);
-    const onTheRelay = marker("direct-after-the-way-back");
-    await relay.agent(host.id, onTheRelay);
-    const came = await until("the relay to bring a message", () => (byTheRelay(scenarios, host, onTheRelay) > 0 ? true : undefined), ON_THE_RELAY_MS, () => host.programLog().slice(-3_000)).catch(() => false);
-    const { frame } = await relay.heldTurn(host);
-    if (frame.turnId !== turnId) throw new Refusal(`The turn that the message waited behind has ended: ${turnId} and ${frame.turnId}`);
-    const beforeTheStop = { rows: (await scenarios.rows(host, taken)).length, asked: door.requests(taken).length };
-    if (beforeTheStop.rows + beforeTheStop.asked > 0) throw new Refusal(`The message left the queue before the Stop: ${JSON.stringify(beforeTheStop)}`);
-    const pressedAt = Date.now();
-    const stopped = await relay.interrupt(host.id, turnId);
-    model.release(busy);
-    console.log(`native-stop-after-the-way-back ${JSON.stringify({ tookMs, came, answeredMs: Date.now() - pressedAt, stopped })}`);
-    await Bun.sleep(LATE_COPY_MS);
-    await host.capture("after-the-stop");
-    await host.kill();
-    await host.start(true, undefined, false);
-    await (await host.promptStarted("HOST-RECORDS-START-2"))();
-    const late = marker("after-one-more-start");
-    sentAt = Date.now();
-    await relay.agent(host.id, late);
-    await byTheRelayAlone(scenarios, host, stores, late, sentAt);
-    await Bun.sleep(LATE_COPY_MS);
-    await host.capture("final-native");
-    const told = await scenarios.told(host, id);
-    const found = { stopped, came, rows: await rowsOf(scenarios, host, [first, taken, onTheRelay, late]), asked: door.requests(taken).length, told, personId: id };
-    record(join(host.dir, "stop-after-the-way-back.jsonl"), { at: Date.now(), ...found });
-    console.log(`native-stop-verdict ${JSON.stringify(found)}`);
-    assert.equal(stopped.outcome, "stopped", JSON.stringify(stopped));
-    assert.equal(came, true, "The relay brought nothing after the way back, so the Stop was not pressed on the relay");
-    assert.deepEqual(stopped.withdrawn, [id], "The Stop does not name exactly the person's waiting message as taken back");
-    assert.deepEqual(found.rows, { [first]: 1, [taken]: 0, [onTheRelay]: 1, [late]: 1 }, "The message that the person took back shows, or another one does not show once");
-    assert.equal(found.asked, 0, "The model read the message that the person took back");
-    assert(told.attempts.length > 0 && told.attempts.every(({ withdrawn }) => withdrawn === true), `Dispatch does not say that the message was taken back: ${JSON.stringify(told)}`);
-  } finally {
-    unwatch();
-  }
-}
-
 const PRIVATE = "PRIV";
 /** The broker's login of a session ends within minutes, and the next one brings the projects that the session has then. */
 const NEXT_LOGIN_MS = 25 * 60_000;

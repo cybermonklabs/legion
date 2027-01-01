@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
-import { losesAProject, movesThereAndBack } from "./host-records-native-moves";
+import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import type { PiHost } from "./host-records-pi-host";
 import { clearsAndRegisters, marker, servicesOf } from "./host-records-pi-real-native";
 import { piEntries, piRecords } from "./host-records-pi-rows";
@@ -119,3 +119,4 @@ export const piEndsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promi
 export const piOriginOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => originOnNative(piNative(scenarios, dir));
 export const piMovesThereAndBack = (scenarios: PiScenarios, dir: string): Promise<void> => movesThereAndBack(piNative(scenarios, dir, UNHURRIED));
 export const piLosesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => losesAProject(piNative(scenarios, dir, UNHURRIED));
+export const piStopsOnNative = (movesBack: boolean, sendsAgain: boolean) => (scenarios: PiScenarios, dir: string): Promise<void> => stopsOnNative(piNative(scenarios, dir, UNHURRIED), { movesBack, sendsAgain });

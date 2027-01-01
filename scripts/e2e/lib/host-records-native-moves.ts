@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { join } from "node:path";
-import { ANY_LOSS, asks, follows, inTheMailbox, lossesIn, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
+import { ANY_LOSS, arrives, asks, follows, inTheMailbox, lossesIn, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
 import { attempt, LATE_COPY_MS, LONGEST_MOVE_MS, marker, type Ran, ran, rolesTo, type Services, servicesOf } from "./host-records-pi-real-native";
 import { dispatchView, losesProject } from "./host-records-pi-way-back";
 import { claimedRole, type Role } from "./host-records-role";
@@ -287,4 +287,100 @@ export async function losesAProject(session: NativeSession): Promise<void> {
   assert.deepEqual(found.asked, { waits: 0, late: 0 }, "The model read a private message after the project was taken away");
   assert.equal(lines, 1, `The conversation says ${lines} times that the project is gone`);
   assert(found.lineIsRead, "No request to the model holds the line that the project is gone");
+}
+
+const attemptsOf = async (session: NativeSession, id: string): Promise<{ readonly attempts: readonly Json[]; readonly replies: readonly string[] }> => ({
+  attempts: (((await session.relay.messageThread(id)).message?.deliveries ?? []) as Json[]).map(({ attempt, delivery, state, error, accepted_at, withdrawn_at }) => ({ attempt, delivery, state, error, isAccepted: accepted_at != null, isWithdrawn: withdrawn_at != null })),
+  replies: await session.relay.repliesTo(id),
+});
+
+/**
+ * A person's message waits on native behind a running turn. Then the session goes back to the relay, or the person sends the message again in the
+ * other delivery mode, or both. The person presses Stop while that turn still runs. The Stop names the message only where the agent never gets it.
+ */
+export async function stopsOnNative(session: NativeSession, how: { readonly movesBack: boolean; readonly sendsAgain: boolean }): Promise<void> {
+  const services = servicesOf(session);
+  const { relay } = session;
+  await session.begin();
+  const first = marker("handled-before-the-stop");
+  await arrives(session, first);
+  const unwatch = relay.watchTurns(session.id());
+  let goesOn = (): void => undefined;
+  try {
+    const turnFrom = Date.now();
+    goesOn = await session.heldTurn();
+    const { turnId } = (await relay.heldTurn({ id: session.id(), launchedAt: turnFrom })).frame;
+    const words = marker("the-person-stops-it");
+    /** A line that says that the person took the message back quotes it, and is no showing of it. */
+    const shown = async (): Promise<number> => (await session.rows(session.id())).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(words) && !/^\s*The person withdrew /.test(card)).length;
+    const quoted = async (): Promise<number> => (await session.rows(session.id())).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(words) && /^\s*The person withdrew /.test(card)).length;
+    const seen = async (): Promise<{ readonly rows: number; readonly asked: number; readonly quoted: number }> => ({ rows: await shown(), asked: session.requests(words), quoted: await quoted() });
+    const waitsStill = async (when: string): Promise<void> => {
+      const now = await seen();
+      if (now.rows + now.asked > 0) throw new Refusal(`The person's message does not wait ${when}: ${JSON.stringify(now)}`);
+    };
+    const { id } = await relay.person(session.id(), words, "steer");
+    const stores = await storesOf(session);
+    await inTheMailbox(stores, words);
+    await Bun.sleep(REACHES_MS);
+    await waitsStill("behind the turn");
+    if (how.movesBack) {
+      const end = await (await moves(session, services, "legacy", false)).moving;
+      note(session, "native-moved-to-legacy", { ...end });
+      assert.equal(end.code, 0, `The way back did not end well: ${JSON.stringify(end).slice(0, 2_500)}`);
+      const probe = marker("by-the-relay-before-the-stop");
+      const floor = relay.deliveries.length;
+      await relay.agent(session.id(), probe);
+      const frame = await relay.delivery(session.id(), probe, floor, AFTER_A_MOVE_MS);
+      const answers = await until("the program to answer the relay", () => (relay.answers(frame).length > 0 ? relay.answers(frame).map(({ data }) => data) : undefined), 60_000).catch(() => []);
+      note(session, "native-on-the-relay-before-the-stop", { answers });
+      if (answers.length === 0) throw new Refusal("The program answered nothing on the relay, so the Stop would not come after its move");
+      await waitsStill("after the move");
+    }
+    if (how.sendsAgain) {
+      const floor = relay.deliveries.length;
+      const again = await relay.retryPerson(id, "aside");
+      if (again.duplicate === true || again.attempt !== 2) throw new Refusal(`Dispatch made no second attempt: ${JSON.stringify(again).slice(0, 600)}`);
+      if (how.movesBack) await until("the relay to bring the second attempt", () => (relay.deliveries.slice(floor).some((row) => row.session === session.id() && String(row.data).includes(words)) ? true : undefined), 120_000);
+      else await until("the mailbox to hold the second attempt", async () => ((await stores.copies(words).catch(() => [])).length > 1 ? true : undefined), 120_000);
+      await Bun.sleep(REACHES_MS);
+    }
+    const before = { ...(await seen()), ...(await attemptsOf(session, id)) };
+    const stopped = await relay.interrupt(session.id(), turnId);
+    goesOn();
+    note(session, "native-stop", { how, before, stopped });
+    await Bun.sleep(LATE_COPY_MS);
+    const after = { ...(await seen()), ...(await attemptsOf(session, id)) };
+    await session.capture("after-the-stop");
+    await session.kill();
+    await session.resume();
+    const late = marker("after-one-more-start");
+    await relay.agent(session.id(), late);
+    await shows(session, late, AFTER_A_MOVE_MS);
+    await Bun.sleep(LATE_COPY_MS);
+    await asks(session);
+    await session.capture("final-native");
+    const atTheEnd = { ...(await seen()), ...(await attemptsOf(session, id)) };
+    const isNamed = ((stopped.withdrawn ?? []) as string[]).includes(id);
+    const found = { how, id, isNamed, stopped, before, after, atTheEnd, first: await rowsWith(session, session.id(), first), late: await rowsWith(session, session.id(), late) };
+    note(session, "native-stop-verdict", found);
+    record(join(session.dir, "stop-verdict.jsonl"), { at: Date.now(), ...found });
+    if (relay.failure) throw relay.failure;
+    assert.equal(stopped.outcome, "stopped", JSON.stringify(stopped));
+    assert.deepEqual([found.first, found.late], [1, 1], "Another message does not show once");
+    const said = [...atTheEnd.attempts.map(({ error }) => String(error ?? "")), ...atTheEnd.replies].join("\n");
+    assert(!/could not (be )?save/i.test(said), `The person reads that the withdrawal was not saved: ${said}`);
+    assert(atTheEnd.rows <= 2, `The message shows ${atTheEnd.rows} times`);
+    if (isNamed) {
+      assert.equal(atTheEnd.rows, 0, "The Stop names a message as taken back that the conversation shows");
+      assert(atTheEnd.asked === 0 || atTheEnd.quoted > 0, "The Stop names a message as taken back that a request to the model holds");
+      assert.equal(atTheEnd.attempts.at(-1)?.isWithdrawn, true, `Dispatch does not say that the newest attempt was taken back: ${JSON.stringify(atTheEnd.attempts)}`);
+    } else {
+      assert(how.sendsAgain, "The Stop does not name the message that waited, although it was sent once");
+      assert(atTheEnd.rows > 0 || said.trim() !== "", "The Stop does not name the message, the agent never got it, and the person is not told");
+    }
+  } finally {
+    goesOn();
+    unwatch();
+  }
 }
