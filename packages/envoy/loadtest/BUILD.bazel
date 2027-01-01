@@ -970,6 +970,7 @@ go_test(
     ]),
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    tags = ["cpu:4"],
     tools = [
         "jq",
         "postgresql",
@@ -1704,6 +1705,7 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
@@ -1750,6 +1752,7 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
@@ -1970,6 +1973,7 @@ go_test(
     services = ["postgres"],
     shard_count = 4,
     shared_inner = True,
+    tags = ["cpu:4"],
     tools = ["postgresql"],
     deps = [
         "//packages/envoy/clock",
