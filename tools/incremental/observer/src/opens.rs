@@ -7,7 +7,7 @@
 //!
 //! A program that listens before its unit begins, or under another recorder, is not known here.
 
-use crate::answer;
+use crate::answer::{self, Born, born};
 use crate::looks::{Lost, UNASKED, lose};
 use crate::own::split;
 use libc::*;
@@ -25,9 +25,10 @@ pub const DIRECTORY: u64 = 1;
 
 #[derive(Clone)]
 enum Heard {
-    /// This file, or this directory and what is in it. The kernel listens to a file and not to a name.
+    /// This file, or this directory and what is in it. The kernel listens to a file and not to a name, and a file on an overlay can have
+    /// another number once it was written to.
     At {
-        number: Option<(dev_t, ino_t)>,
+        file: Option<Born>,
         path: Vec<u8>,
     },
     All,
@@ -80,15 +81,11 @@ pub fn pass(what: &'static str, path: &[u8]) -> Result<Pass, i32> {
 fn is_heard(path: &[u8], heard: &[(u64, Heard)]) -> bool {
     let path = end(path);
     let dir = split(&path).0;
-    let numbers = [number(&path), number(dir)];
+    let files = [born(&path), born(dir)];
     heard.iter().any(|(_, heard)| match heard {
         Heard::All => true,
-        Heard::At { number, path: at } => number.is_some() && numbers.contains(number) || *at == path || at == dir,
+        Heard::At { file, path: at } => file.is_some() && files.contains(file) || *at == path || at == dir,
     })
-}
-
-fn number(path: &[u8]) -> Option<(dev_t, ino_t)> {
-    answer::stat(path, true).ok().map(|there| (there.st_dev, there.st_ino))
 }
 
 /// The path itself, or where it leads if a link is there. The kernel tells who listens to a directory of what has its name there.
@@ -114,7 +111,7 @@ impl Opens {
     /// The work is about to listen to what is at this path. Comes back once nobody here has it open, so that it does not hear of that.
     pub fn are_heard_at(&self, path: &[u8]) {
         let path = end(path);
-        self.hears(Heard::At { number: number(&path), path });
+        self.hears(Heard::At { file: born(&path), path });
     }
 
     /// The same for all that there is.
