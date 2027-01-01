@@ -686,12 +686,12 @@ If the basis names a different branch or commit, Legion must prove that its merg
 The proof binds both merge commits, the repository and the base branch to that read.
 A missing or failed proof leaves the check unread.
 A `before_merge` check applies at the required pull request's final head. A result for a repair's different revision cannot stand for it.
-For a task plan with recorded delivery, each approved `after_merge` or `default_branch` check needs a pass at each exact merge that delivers work to which the check applies.
+For a task plan with recorded delivery, each approved `after_merge` or `default_branch` check needs a pass on a build that contains the applicable merge. One pass can cover multiple deliveries when the check applies to each one and the tested build contains all their merges.
 
 Legion asks Dispatch for verified close once the issue's workflow snapshot shows that the selected tasks have settled.
 Dispatch checks delivery and results against its own records. A required check without a standing pass keeps the issue open.
 When Dispatch refuses the close, Legion sends the architect a notice with the reason.
-For checks that still need a pass after delivery, the architect can run and record them or assign the checks to an explicit task in the plan that waits for delivery.
+The architect can run and record a missing check after delivery, or add a task with role `design` that waits for the delivery and records the check result.
 Legion asks Dispatch again when the workflow snapshot changes, such as when a check result arrives.
 
 ### The next change

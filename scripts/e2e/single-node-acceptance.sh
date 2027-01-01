@@ -1049,7 +1049,7 @@ two_merges_verification() {
 # Verification
 
 :::check{#files-on-main run="Read the files delivered by each merge at its default-branch merge commit." when="after_merge"}
-The architect runs and records `files-on-main` or adds a plan step to do both.
+The architect runs and records `files-on-main` or adds a task with role `design` to do both.
 At the left merge, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Use the left merge's first parent as the negative control: it does not contain the left file. Record `files-on-main` at the left merge's full commit SHA. The right file is only required after the right merge.
 
 At the right merge, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}` and `runs/{{ISSUE}}/right.txt` contains only `right {{ISSUE}}`. Record `files-on-main` at the right merge's full commit SHA. As the negative control, confirm that the two-file check at the preceding left merge rejects the missing right file.

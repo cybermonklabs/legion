@@ -36,6 +36,12 @@ func NewCloseRig(t *testing.T, project string) CloseRig {
 	return newCloseRig(t, project, closeRigOptions(t))
 }
 
+func NewCloseRigWithComparison(t *testing.T, project string, compare func(base, head string) (int, string)) CloseRig {
+	t.Helper()
+	options := ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", compare)
+	return newCloseRig(t, project, options)
+}
+
 // NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
 func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()

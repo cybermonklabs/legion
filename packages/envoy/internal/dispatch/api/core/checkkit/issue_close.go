@@ -1,34 +1,58 @@
 package checkkit
 
 import (
+	"cmp"
 	"context"
-
 	"fmt"
-
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func ClosePassAtMerge(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
-	check.Results = slices.DeleteFunc(slices.Clone(check.Results), func(result displaymodel.CheckResult) bool {
-		if result.CommitStands != nil && result.CommitStands.Basis != nil && result.CommitStands.Basis.MergeCommit != "" {
-			return result.CommitSHA != result.CommitStands.Basis.MergeCommit
+func (c *ComparisonReader) ReadCloseDeliveryCoverage(ctx context.Context, check displaymodel.CheckBlock, heads []core.CloseCheckHead) {
+	read := func(repository, commit string) {
+		if commit == "" {
+			return
 		}
-		return !slices.ContainsFunc(check.ComparedWith, func(basis model.CheckBasis) bool { return basis.MergeCommit == result.CommitSHA })
-	})
-	return passStandsOf(check, compared)
+		for _, head := range heads {
+			repo := cmp.Or(head.PullRepo, head.Repo)
+			if !head.Open && head.Merge != "" && head.Merge != commit && strings.EqualFold(repository, repo) {
+				c.holds(ctx, repo, commit, head.Merge)
+			}
+		}
+	}
+	if ReadsTheLiveDeploy(check) {
+		if deploy := check.PassStands.Deploy; deploy != nil {
+			read(cmp.Or(CiRepoScope(check), check.Repo), deploy.Commit)
+		}
+		return
+	}
+	for _, result := range check.Results {
+		if StandingCommit(result) != "" {
+			read(closeResultRepository(check, result), result.CommitSHA)
+		}
+	}
 }
 
-func ClosePassAtDelivery(check displaymodel.CheckBlock, repository, branch, commit string) displaymodel.CheckPassStands {
+func closeResultRepository(check displaymodel.CheckBlock, result displaymodel.CheckResult) string {
+	if result.CommitRepo != nil {
+		return *result.CommitRepo
+	}
+	return check.Repo
+}
+
+func ClosePassAtDelivery(check displaymodel.CheckBlock, repository, branch, merge string, holds map[[3]string]core.HoldRead) displaymodel.CheckPassStands {
+	covers := func(repo, commit string) bool {
+		return strings.EqualFold(repo, repository) && (commit == merge ||
+			holds[[3]string{strings.ToLower(repository), commit, merge}].Answer == delivery.Holds)
+	}
 	if ReadsTheLiveDeploy(check) {
-		if deploy := check.PassStands.Deploy; deploy != nil && deploy.Commit == commit {
+		if deploy := check.PassStands.Deploy; deploy != nil && covers(cmp.Or(CiRepoScope(check), check.Repo), deploy.Commit) {
 			return check.PassStands
 		}
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}
@@ -36,13 +60,9 @@ func ClosePassAtDelivery(check displaymodel.CheckBlock, repository, branch, comm
 	results := check.Results
 	check.Results = nil
 	for _, result := range results {
-		resultRepository := check.Repo
-		if result.CommitRepo != nil {
-			resultRepository = *result.CommitRepo
-		}
-		if result.CommitSHA == commit && strings.EqualFold(resultRepository, repository) {
-			// The task workflow already proved this exact commit delivered the work.
-			result.CommitStands = new(core.AtRecordedBase(repository, branch, commit))
+		if StandingCommit(result) != "" && covers(closeResultRepository(check, result), result.CommitSHA) {
+			// The comparison here is against this delivery, which may precede the check's branch basis.
+			result.CommitStands = new(core.AtRecordedBase(repository, branch, merge))
 			check.Results = append(check.Results, result)
 		}
 	}

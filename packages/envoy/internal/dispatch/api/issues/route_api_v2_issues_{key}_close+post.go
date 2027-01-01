@@ -36,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"recorded default branch. " +
 			"Without a qualifying merge, document-only work needs at least one eligible check. " +
 			"A check with a standing failure gives CLOSE_CHECK_FAILED. A check with no standing pass gives " +
-			"CLOSE_CHECK_PENDING. For a task plan, an after_merge or default_branch check must pass at the delivered merge commit. " +
+			"CLOSE_CHECK_PENDING. For a task plan, an after_merge or default_branch check must pass on a build that contains the applicable delivered merge. " +
 			"A defect gives CLOSE_DEFECT_OPEN until at least one task names it and every such task is delivered " +
 			"or cancelled with a recorded reason. An ask that is still open gives CLOSE_ASK_OPEN. " +
 			"A reason from a person or the current managing parent's proven architect permits cancellation when verification finds unfinished work and no direct child is open. " +

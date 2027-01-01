@@ -1,8 +1,8 @@
 kind: Changed
 body: >-
   A merge no longer starts a tester automatically. If a required check keeps the issue open,
-  the architect's close-refused notice explains how to record the result or assign the check
-  in the plan. A worker already holding an automatic check can finish and report.
+  the architect can run it and record the result or add a task with role design to do both.
+  A worker already holding an automatic check can finish and report.
 time: 2027-01-01T00:56:56Z
 custom:
   Issue: INFRA-3570

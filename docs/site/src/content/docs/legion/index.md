@@ -18,7 +18,7 @@ An issue can deliver in several pull requests.
 A merger follows the repository's branch protection when a planned merge has its required results.
 The retro can start alongside the merger and records what the work taught.
 Dispatch closes the issue once the required work has reached its protected bases, the applicable checks pass, its children have closed and no defect or request remains open.
-For checks due after delivery, the architect records the results at each applicable delivering merge or assigns the checks to a task in the plan.
+For checks due after delivery, the architect can test a build that contains the merge and record the result, or add a task with role `design` to do both.
 A defect found after delivery goes into a new task on the same issue.
 
 Agents report their exact attempts and revision evidence in Dispatch.

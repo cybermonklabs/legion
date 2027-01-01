@@ -216,8 +216,8 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 				t.Fatalf("session %s received %+v, want the architect's refusal naming %s", session, notice, tc.check)
 			}
 			if !strings.Contains(notice.Reason, "run the check and record its result yourself") ||
-				!strings.Contains(notice.Reason, "add a plan step for a worker to run the check and record its result") {
-				t.Errorf("session %s received %q, want both remedies: the architect runs and records the check or adds a plan step whose worker does both", session, notice.Reason)
+				!strings.Contains(notice.Reason, "add a task with role design that waits for delivery, runs the check and records its result") {
+				t.Errorf("session %s received %q, want both remedies: the architect runs and records the check or assigns a design task to do both", session, notice.Reason)
 			}
 		})
 	}

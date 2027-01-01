@@ -434,7 +434,7 @@ type verifiedCloseCheckRead struct {
 	exactCommits map[[3]string]delivery.BranchAnswer
 	confirmed    map[[3]string]bool
 	checks       []displaymodel.CheckBlock
-	atMerge      map[string]displaymodel.CheckPassStands
+	coverage     map[[3]string]core.HoldRead
 }
 
 func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (*verifiedCloseCheckRead, error) {
@@ -508,19 +508,15 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	}
 	for i := range checks {
 		check := &checks[i]
-		compared, err := reader.Answer(ctx, check)
-		if err != nil {
+		if _, err := reader.Answer(ctx, check); err != nil {
 			return nil, err
 		}
-		if (check.When == checkkit.CheckWhenAfterMerge || check.When == checkkit.CheckWhenDefaultBranch) &&
-			slices.ContainsFunc(check.ComparedWith, func(basis model.CheckBasis) bool { return basis.MergeCommit != "" }) {
-			if read.atMerge == nil {
-				read.atMerge = make(map[string]displaymodel.CheckPassStands)
-			}
-			read.atMerge[check.BlockID] = checkkit.ClosePassAtMerge(*check, compared)
+		if check.When == checkkit.CheckWhenAfterMerge || check.When == checkkit.CheckWhenDefaultBranch {
+			reader.ReadCloseDeliveryCoverage(ctx, *check, inputs.Basis.Heads)
 		}
 	}
 	read.checks = checks
+	read.coverage = reader.HoldAnswers
 	read.comparisons = closeCheckComparisonsOf(reader, checks)
 	read.exactCommits, read.confirmed = reader.ExactCommits, reader.ExactConfirmed
 	return read, nil
@@ -668,7 +664,9 @@ type closeCheckList struct {
 }
 
 func (list *closeCheckList) add(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands, delivery *IssueCloseCheckDelivery) {
-	list.keys = append(list.keys, check.BlockID)
+	if !slices.Contains(list.keys, check.BlockID) {
+		list.keys = append(list.keys, check.BlockID)
+	}
 	name := check.BlockID
 	if delivery != nil {
 		list.deliveries = append(list.deliveries, *delivery)
@@ -746,17 +744,13 @@ func closeCheckVerdicts(read *verifiedCloseCheckRead, workflow *workflowstore.Ta
 				subject := &IssueCloseCheckDelivery{
 					Check: check.BlockID, Repository: merge.repository, PullRequest: merge.pull, MergeCommit: merge.commit,
 				}
-				add(check, checkkit.ClosePassAtDelivery(check, merge.repository, merge.branch, merge.commit), subject)
+				add(check, checkkit.ClosePassAtDelivery(check, merge.repository, merge.branch, merge.commit, read.coverage), subject)
 			}
 		}
 		if compared {
 			continue
 		}
-		stands := check.PassStands
-		if exact, held := read.atMerge[check.BlockID]; workflow.Plan.TaskForm() && held {
-			stands = exact
-		}
-		add(check, stands, nil)
+		add(check, check.PassStands, nil)
 	}
 	return failed, pending
 }
