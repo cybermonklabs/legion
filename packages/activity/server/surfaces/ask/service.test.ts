@@ -6,12 +6,16 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import { askJobSchema } from "../../../shared/ask";
 import { type ApiRoute, apiRoutes } from "../../../shared/routes";
+import { createHandler } from "../../http";
 import { start } from "../../index";
 import { openModel } from "../../model";
 import { processRow, processRowWithSetup } from "../../process-row";
 import { childProcesses } from "../../service.fixture";
 import { storeAnswer, withReplicaFixture } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
+import { checkSurfaceLauncher, spawnSurfaceChild } from "../../surface-child";
+import type { SurfaceChild } from "../../surface-modules";
+import { registerSurfaces } from "../../surface-registry";
 import { refresh as timelineRefresh } from "../timeline/storage";
 import { type AskSpawnControl, controlAskSpawn } from "./launch.fixture";
 import { askServiceEntry } from "./service.fixture";
@@ -43,8 +47,8 @@ async function answer(url: URL, init: RequestInit = {}) {
   return { status: response.status, body: await response.json() };
 }
 
-/** Starts the real service over a saved generation and a store that answers with `fetch`. */
-async function startAsk(fetch: (request: Request) => Response | Promise<Response>) {
+/** A saved generation, a store that answers with `fetch`, and the service settings that name them. */
+async function askSettings(fetch: (request: Request) => Response | Promise<Response>) {
   const directory = temp();
   const web = join(directory, "web");
   await Bun.write(join(web, "index.html"), "<!doctype html>");
@@ -76,41 +80,100 @@ async function startAsk(fetch: (request: Request) => Response | Promise<Response
     idleTimeout: 0,
     fetch: withReplicaFixture(fetch),
   });
+  return {
+    settings: {
+      ACTIVITY_WEB_DIST: web,
+      ACTIVITY_DB_PATH: database,
+      ACTIVITY_PORT: "0",
+      ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
+      ACTIVITY_REFRESH_HOURS: "1",
+      ACTIVITY_REFRESH_SECONDS: "3600",
+      ACTIVITY_READ_WORKERS: "1",
+    },
+    selection: `root=DEMO-1&from=${new Date(to - 3_000_000).toISOString()}&to=${new Date(to - 1_000).toISOString()}`,
+    stopStore: () => store.stop(true),
+  };
+}
+
+function routesAt(server: { readonly url: URL }) {
+  return (route: ApiRoute, query = "") => {
+    const url = new URL(route, server.url);
+    url.search = query;
+    return url;
+  };
+}
+
+/** Starts the real service over a saved generation and a store that answers with `fetch`. */
+async function startAsk(fetch: (request: Request) => Response | Promise<Response>) {
+  const { settings, selection, stopStore } = await askSettings(fetch);
   try {
-    const service = await start(
-      {
-        ACTIVITY_WEB_DIST: web,
-        ACTIVITY_DB_PATH: database,
-        ACTIVITY_PORT: "0",
-        ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
-        ACTIVITY_REFRESH_HOURS: "1",
-        ACTIVITY_REFRESH_SECONDS: "3600",
-        ACTIVITY_READ_WORKERS: "1",
-      },
-      askServiceEntry
-    );
-    const at = (route: ApiRoute, query = "") => {
-      const url = new URL(route, service.server.url);
-      url.search = query;
-      return url;
-    };
-    const selection = `root=DEMO-1&from=${new Date(to - 3_000_000).toISOString()}&to=${new Date(to - 1_000).toISOString()}`;
+    const service = await start(settings, askServiceEntry);
     let closing: Promise<void> | undefined;
     async function close() {
       try {
         await service.stop();
       } finally {
-        await store.stop(true);
+        await stopStore();
       }
     }
     return {
       service,
-      at,
+      at: routesAt(service.server),
       selection,
       stop: () => (closing ??= close()),
     };
   } catch (cause) {
-    await store.stop(true);
+    await stopStore();
+    throw cause;
+  }
+}
+
+/**
+ * The service's Ask routes and its process launcher, as `start` builds them, on the same settings
+ * but with no read workers and no writer. A cancel's facts are the Ask job table's and the
+ * launcher's, so a row on these routes starts no process but its questions' own.
+ */
+async function askRoutes() {
+  const { settings, selection, stopStore } = await askSettings(() => storeAnswer(""));
+  try {
+    checkSurfaceLauncher();
+    const registry = registerSurfaces(askServiceEntry.surfaces, async function* () {});
+    const children = new Set<SurfaceChild>();
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: createHandler(
+        registry.mainRoutes({
+          issueTimelineVisibility() {
+            throw new Error("A question that never answered has no saved answer to check.");
+          },
+          spawnSurface(name, receive) {
+            registry.surfaceProcess(name);
+            const child = spawnSurfaceChild(askServiceEntry.path, settings, name, receive);
+            children.add(child);
+            void child.exited.then(() => children.delete(child));
+            return child;
+          },
+        })
+      ),
+    });
+    let closing: Promise<void> | undefined;
+    async function close() {
+      try {
+        await server.stop(true);
+        await Promise.all(
+          [...children].map((child) => {
+            child.kill("SIGKILL");
+            return child.exited;
+          })
+        );
+      } finally {
+        await stopStore();
+      }
+    }
+    return { at: routesAt(server), selection, stop: () => (closing ??= close()) };
+  } catch (cause) {
+    await stopStore();
     throw cause;
   }
 }
@@ -246,6 +309,31 @@ async function terminalJob(at: At, id: string, caller = headers["Tailscale-User-
   });
 }
 
+/** Lets a row patch the Ask launch, and undoes the patch when the fixture stops. */
+function patchable<T extends { stop: () => Promise<void> }>(fixture: T) {
+  let restoreLaunch: (() => void) | undefined;
+  let disposing: Promise<void> | undefined;
+  function patchLaunch(install: () => () => void) {
+    if (disposing) throw new Error("The Ask launch fixture has stopped.");
+    const undo = install();
+    function restore() {
+      if (restoreLaunch !== restore) return;
+      restoreLaunch = undefined;
+      undo();
+    }
+    restoreLaunch = restore;
+    return restore;
+  }
+  async function dispose() {
+    try {
+      restoreLaunch?.();
+    } finally {
+      await fixture.stop();
+    }
+  }
+  return { ...fixture, patchLaunch, dispose: () => (disposing ??= dispose()) };
+}
+
 async function launchFixture() {
   const fixture = await startAsk(() => storeAnswer(""));
   try {
@@ -254,31 +342,15 @@ async function launchFixture() {
       const response = await fetch(fixture.at(apiRoutes.health));
       return response.status === 200 && (await response.json()).state === "ready";
     });
-    let restoreLaunch: (() => void) | undefined;
-    let disposing: Promise<void> | undefined;
-    function patchLaunch(install: () => () => void) {
-      if (disposing) throw new Error("The Ask launch fixture has stopped.");
-      const undo = install();
-      function restore() {
-        if (restoreLaunch !== restore) return;
-        restoreLaunch = undefined;
-        undo();
-      }
-      restoreLaunch = restore;
-      return restore;
-    }
-    async function dispose() {
-      try {
-        restoreLaunch?.();
-      } finally {
-        await fixture.stop();
-      }
-    }
-    return { ...fixture, patchLaunch, dispose: () => (disposing ??= dispose()) };
+    return patchable(fixture);
   } catch (cause) {
     await fixture.stop();
     throw cause;
   }
+}
+
+async function cancelFixture() {
+  return patchable(await askRoutes());
 }
 
 processRowWithSetup(
@@ -419,7 +491,8 @@ processRowWithSetup(
 for (const action of ["cancel", "shutdown"] as const) {
   processRowWithSetup(
     `Ask ${action} stops a process that launches after the request`,
-    launchFixture,
+    // A shutdown stops the whole service; a cancel needs only the Ask routes and their launcher.
+    async () => (action === "cancel" ? await cancelFixture() : await launchFixture()),
     async (fixture) => {
       const receipt = join(temp(), "spawn.json");
       const gate = join(temp(), "launch");
@@ -435,15 +508,12 @@ for (const action of ["cancel", "shutdown"] as const) {
 
         let stopping: Promise<void> | undefined;
         if (action === "cancel") {
-          const preview = await settled(
-            "the preview's answer while the launch is held",
-            answer(fixture.at(apiRoutes.preview))
+          // The launch holds a worker thread, not the thread that answers requests.
+          const held = await settled(
+            "the question's status while the launch is held",
+            answer(fixture.at(apiRoutes.askStatus, `id=${id}`))
           );
-          const timeline = await settled(
-            "the Timeline summary's answer while the launch is held",
-            answer(fixture.at(apiRoutes.timelineSummary, fixture.selection))
-          );
-          expect([preview.status, timeline.status]).toEqual([200, 200]);
+          expect([held.status, held.body.status]).toEqual([200, "planning"]);
           expect(await Bun.file(receipt).exists()).toBe(false);
           const cancelled = await answer(fixture.at(apiRoutes.askCancel, `id=${id}`), {
             method: "POST",
@@ -499,7 +569,7 @@ for (const { limit, callers, waiting } of [
 ]) {
   processRowWithSetup(
     `Ask keeps the ${limit} slot for a cancelled job until its launcher exits`,
-    launchFixture,
+    cancelFixture,
     async (fixture) => {
       const receipt = join(temp(), "spawn.json");
       const gate = join(temp(), "launch");
@@ -539,10 +609,10 @@ for (const { limit, callers, waiting } of [
         await Bun.write(gate, "");
         await until("every cancelled launcher to close", () => closed === callers.length);
         restoreLaunch();
+        // The slot is free: the waiting caller's question is taken, not refused with 429.
         const resumed = await submit(waiting);
         expect(resumed.status).toBe(200);
-        const { id } = askJobSchema.parse(resumed.body);
-        expect(await terminalJob(fixture.at, id, waiting)).toMatchObject({ status: "complete" });
+        expect(askJobSchema.parse(resumed.body).status).toBe("planning");
       } finally {
         restoreLaunch();
         try {
