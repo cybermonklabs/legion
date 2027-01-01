@@ -2001,14 +2001,22 @@ The four share one module, which pins their dependency versions, and one image; 
   A write that changes anything else a check state is computed from calls `check_states_owe`: under a CI mark, the published state could stay as it was.
 
 - The check states settler commits a settle in transactions of at most 50 events, since the live stream and the other readers that read up to the safe horizon wait for the oldest open event write.
-  The settle of an issue with a task workflow is one transaction, whatever its size.
   Each transaction begins under the fence of the settler's lease and then takes the issue's owner lock, so a settler that takes the lease later waits at the lease's row for that commit before it reads what is published.
-  A transaction ends only where another event follows, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
+  Without a task workflow, a transaction ends only where another event follows, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
   After each transaction the stored rows say what readers were last told, since a settle publishes only what differs from them, whatever changed after an earlier one stopped.
   So a transaction that ends inside a head whose list of checks changed, or was in no event yet, also stores the list that its events named, and storing a head's list deletes the rows of the checks that it does not name.
   Every transaction but the last leaves the issue's Verification stamp different from its serial, so a settle that stopped is owed whatever had owed it.
-  Only the last transaction deletes the rows of heads that left the issue.
-  Only it deletes the issue's marks and clears the issue's own owed stamps, since a settle that starts again reads from those what is still to do.
+  Only the last transaction deletes the issue's `check_states_owed` marks and clears the issue's own owed stamps, since a settle that starts again reads from those what is still to do.
+  Without a task workflow, only it deletes the rows of heads that left the issue.
+
+- On an issue with a task workflow, only the last transaction of a settle decides tasks and reviews, since a decision can rest on every head of the issue.
+  It decides what rests on the heads that the settle told, or on every head where the issue's stamp was behind its serial, as after a settle that stopped.
+  The changed states of one head commit together, so no task reads a head that is told in part.
+  So a transaction holds more than 50 events only where one head has more, or where the notices, the decisions or the GitHub readiness wakes need more room than was kept for them.
+  Each earlier transaction sends the notices that its own states cause, against the tasks as they stood when it began, so a settle that stops loses none.
+  A protected delivery's tests stand on the rows of their merged head only while a scope mark does, and after that on the evidence that was saved.
+  So the first transaction deletes the scope marks, saves that evidence and deletes the rows of heads that left, all together.
+  With the marks gone, a head that is still to be told under the new scope is one whose set has no Verification stamp, so a settle that starts again tells those heads and no other.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
   The listener client asks each relay whether its send limit has passed after authorization before every HTTP try; the relay judges the limit on the clock that set it.
