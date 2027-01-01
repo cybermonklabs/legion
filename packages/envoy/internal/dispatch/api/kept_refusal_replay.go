@@ -20,8 +20,7 @@ func (s *server) mountBrokerReplays(routes []core.ApiRoute) map[string]bool {
 			brokerRoutes[route.Method+" "+route.Pattern] = true
 		}
 	}
-	for index := range routes {
-		route := &routes[index]
+	for route := range core.AnsweringRoutes(routes) {
 		successorCodes, successorRelays := declared[route.Successor.Method+" "+route.Successor.Pattern]
 		if !brokerRoutes[route.Method+" "+route.Pattern] && !(route.Version == core.ApiV1 && successorRelays) {
 			continue

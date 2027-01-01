@@ -283,6 +283,10 @@ type RouteRow struct {
 	Freshness              Freshness
 	Deadline               Deadline
 	GoingExempt            string
+
+	By     CaseChoice
+	Cases  Cases
+	DryRun Cases
 }
 
 func (row RouteRow) BodyLimitForAPI() RouteBodyLimit {
@@ -297,10 +301,12 @@ func (row RouteRow) BodyLimitForAPI() RouteBodyLimit {
 }
 
 type ApiRoute struct {
-	RouteRow      `dispatch:"private"`
-	Version       ApiVersion
-	Successor     Successor
-	TestHook      TestHookMark
+	RouteRow  `dispatch:"private"`
+	Version   ApiVersion
+	Successor Successor
+	TestHook  TestHookMark
+	Entries   []CaseEntry `json:"-" dispatch:"private"`
+
 	StoresNothing bool       `json:"-" dispatch:"private"`
 	Columns       bool       `json:"-" dispatch:"private"`
 	Ref           RouteRef   `json:"-" dispatch:"private"`

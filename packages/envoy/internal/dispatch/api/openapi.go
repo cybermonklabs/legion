@@ -791,7 +791,11 @@ func (e *openAPIEmitter) operation(route core.ApiRoute) (*openapi31.Operation, e
 	operation.WithID(OperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
 	facts := routeFactsOf(route)
-	operation.WithMapOfAnything(Extensions(mountedPolicy(route), facts))
+	extensions := Extensions(mountedPolicy(route), facts)
+	if route.HasCases() {
+		extensions = caseExtensions(route, extensions)
+	}
+	operation.WithMapOfAnything(extensions)
 
 	parameters, err := e.parameters(route, shape)
 	if err != nil {
@@ -914,8 +918,12 @@ func CallerCodes() []apicode.Code {
 }
 
 func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
+	return codeStatuses(operationCodes(p, facts))
+}
+
+func codeStatuses(codes []apicode.Code) map[string]any {
 	named := map[string]any{}
-	for _, code := range operationCodes(p, facts) {
+	for _, code := range codes {
 		named[code.Name()] = CodeStatus(code)
 	}
 	return named
