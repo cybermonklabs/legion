@@ -1409,17 +1409,21 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 			askedResumed = asked && len(changed) != 0
 		}
-		if err != nil {
-			return err
-		}
-		if issue, ok := settled.(intake.DispatchIssue); ok && len(issue.ReopenedAncestors) != 0 {
-			return q.work.admission.ApplyReopenedAncestors(ctx, tx, issue)
-		}
-		return nil
+		return err
 	})
 	// Apply the issue fact in the same transaction as its stop marker so
 	// the mirror and admission see the status even after a restart.
-	handlers := append([]intake.Handler{write}, q.lifecycleHandlers...)
+	handlers := []intake.Handler{write}
+	if len(fact.ReopenedAncestors) != 0 {
+		handlers = append(handlers, taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) error {
+			issue, ok := settled.(intake.DispatchIssue)
+			if !ok {
+				return nil
+			}
+			return q.work.admission.ApplyReopenedAncestors(ctx, tx, issue)
+		}))
+	}
+	handlers = append(handlers, q.lifecycleHandlers...)
 	applyCtx := ctx
 	if stop {
 		// The workflow's stop releases the legacy claims of the issues this custody write marked.

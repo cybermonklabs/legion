@@ -266,10 +266,11 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			}
 
 			if tc.readFailure {
-				testwait.Eventually(t, "the failed root row read", rootReadFailed.Load)
-				if testwait.Holds(2*time.Second, 100*time.Millisecond, func() bool {
-					return readIssue(t, r.st.Pool(), child).Tree == child
-				}) {
+				separateTree := func() bool { return readIssue(t, r.st.Pool(), child).Tree == child }
+				testwait.Eventually(t, "the child todo's decision during the root read failure", func() bool {
+					return rootReadFailed.Load() || separateTree()
+				})
+				if separateTree() || testwait.Holds(2*time.Second, 100*time.Millisecond, separateTree) {
 					t.Fatalf("child became a separate tree while the root row read failed\n%s", r.logs.String())
 				}
 				failRootRead.Store(false)
@@ -442,6 +443,18 @@ func checkKeyedReopenListing(t *testing.T, ancestors []string, leaf string) {
 	w.dispatch = heldReopenListing{heldChildLog{board}, ancestorRequested, releaseAncestors}
 	snapshot := dispatch.WorkflowSnapshot{Issue: leaf, Project: project, Status: "todo", Open: true, Revision: 3, Labeled: true,
 		Parent: &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/child"}}
+	w.admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		row, ok := board.issues[key]
+		if !ok {
+			return dispatch.WorkflowSnapshot{}, fmt.Errorf("the Dispatch fixture has no workflow for %s", key)
+		}
+		view := dispatch.WorkflowSnapshot{Issue: key, Project: project, Status: row.Status, Open: true, Revision: row.LastSeq, Labeled: true,
+			Admission: dispatch.WorkflowAdmission{Eligible: true}}
+		if row.Parent != nil {
+			view.Parent = &dispatch.WorkflowTaskReference{Issue: *row.Parent, TaskKey: "default/child"}
+		}
+		return view, nil
+	}, func(string) {})
 	queue, err := newTaskIssueQueue(w, &heldChildSnapshots{snapshot: snapshot}, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
