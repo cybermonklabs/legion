@@ -347,6 +347,10 @@ var ServerKeepGoingReviewForTest = func(s *server, arg0 apicontext.Context, arg1
 	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
 }
 
+func ServerKeptSuccessWithheldForTest(v *server) *func(*http.Request) {
+	return &v.Hooks.KeptSuccessWithheld
+}
+
 var ServerKeyedWritesForTest = func(s *server, mounted apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
 	return apiusecases.Of(s.Server).KeyedWrites(mounted, handler)
 }
@@ -536,6 +540,8 @@ var ServerSettleRelayIntentForTest = func(s *server, arg0 apicontext.Context, ar
 var ServerSettleRequestKeyForTest = func(s *server, ctx apicontext.Context, r *apihttp.Request, claim apicore.RequestKeyClaim, answer *apicore.KeyedAnswer, settlement apicore.KeySettlement) {
 	apirequestkit.Of(s.Server).SettleRequestKey(ctx, r, claim, answer, settlement)
 }
+
+func ServerLargeBodiesForTest(v *server) *core.LargeBodies { return &v.LargeBodies }
 
 var ServerSinceHorizonForTest = (*server).SinceHorizon
 
