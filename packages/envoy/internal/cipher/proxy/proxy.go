@@ -1092,7 +1092,12 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 		},
 	}
 	answerOf(w).carry()
-	proxy.ServeHTTP(plainWriter{w}, out)
+	proxy.ServeHTTP(plainWriter{
+		ResponseWriter: w,
+		maySendHint: func() bool {
+			return r.Context().Err() == nil && s.startCarriedAnswer(joined, nil) == nil
+		},
+	}, out)
 	return again
 }
 
@@ -1106,15 +1111,19 @@ func plainHTTPRefused(host string) string {
 // it logs, as cutMessage is for a call to a bound host.
 const plainCutMessage = "airlock proxy: a plain forward its grant no longer carries"
 
-// plainWriter is the writer a plain request's answer is carried through: an informational
-// answer (1xx, but 101, which ends the exchange) goes on without Cipher-Proxy-Values-Removed.
-// ReverseProxy copies a 1xx answer's headers to the command as the service sent them, and
-// ModifyResponse sees only the final answer. It unwraps, so record's answerWriter and every
-// http.ResponseController call reach the writer under it.
-type plainWriter struct{ http.ResponseWriter }
+// ReverseProxy writes informational answers directly, before ModifyResponse sees the final answer.
+// Check the cut before each hint and remove the service's value-removal header. The final answer
+// still has to start separately so the proxy can send a refusal if the watch cuts the call.
+type plainWriter struct {
+	http.ResponseWriter
+	maySendHint func() bool
+}
 
 func (w plainWriter) WriteHeader(status int) {
 	if informational(status) {
+		if !w.maySendHint() {
+			return
+		}
 		w.Header().Del(valuesRemovedHeader)
 	}
 	w.ResponseWriter.WriteHeader(status)

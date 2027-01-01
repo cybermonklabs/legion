@@ -20,7 +20,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/netip"
+	"net/textproto"
 	"slices"
 	"strings"
 	"sync"
@@ -689,6 +691,61 @@ func TestAnOvertakenPlainForwardAfterTheCommandLeavesIsAnUpstreamFailure(t *test
 	}
 	if got := sent.Load(); got != 0 {
 		t.Errorf("the plain service read %d requests; want 0", got)
+	}
+}
+
+func TestAPlainForwardDoesNotRelayHintsAfterItsPolicyCut(t *testing.T) {
+	const plainHost = "plain.example.net"
+	r := newRig(t, Options{})
+	sent, sendHints := make(chan struct{}), make(chan struct{})
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		close(sent)
+		select {
+		case <-sendHints:
+		case <-request.Context().Done():
+			return
+		}
+		w.Header().Set("Link", "</style.css>; rel=preload")
+		w.WriteHeader(http.StatusEarlyHints)
+	}))
+	t.Cleanup(service.Close)
+	r.addresses[plainHost] = []netip.Addr{netip.MustParseAddr("93.184.216.61")}
+	r.dialTo[net.JoinHostPort(plainHost, "80")] = service.Listener.Addr().String()
+
+	ending, logEnd := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(logEnd) })
+	r.logs.hold = func(record slog.Record) {
+		if record.Message == unreadEndedMessage {
+			close(ending)
+			<-logEnd
+		}
+	}
+	var hints atomic.Int64
+	trace := &httptrace.ClientTrace{Got1xxResponse: func(status int, _ textproto.MIMEHeader) error {
+		if status == http.StatusEarlyHints {
+			hints.Add(1)
+		}
+		return nil
+	}}
+	ctx := httptrace.WithClientTrace(testwait.Context(t), trace)
+	request, err := newRequest(ctx, http.MethodGet, "http://"+plainHost+"/status", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := sendInBackground(r.client(workerPlaceholder), request)
+	testwait.Receive(t, "the forward to reach the service", sent)
+	r.grants.activate(rulesOn(boundHost, plainHost))
+	testwait.Receive(t, "the watcher to record the policy cut before canceling the forward", ending)
+	close(sendHints)
+	got := testwait.Receive(t, "the final answer after the service sends hints", answers)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if got.answer.StatusCode != http.StatusForbidden || got.answer.Header.Get(codeHeader) != codePlainHTTP {
+		t.Errorf("the cut forward = %d %s (%s); want 403 %s", got.answer.StatusCode, got.answer.Header.Get(codeHeader), got.body, codePlainHTTP)
+	}
+	if count := hints.Load(); count != 0 {
+		t.Errorf("the command received %d early hints after the policy cut; want none", count)
 	}
 }
 
