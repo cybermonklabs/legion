@@ -1047,8 +1047,8 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 			}
 			checked = nil
 		case got := <-answered:
-			if got.err == nil || errors.Is(got.err, nats.ErrNoResponders) {
-				return got.answer, got.err
+			if got.err == nil {
+				return got.answer, nil
 			}
 			if checked != nil {
 				select {
