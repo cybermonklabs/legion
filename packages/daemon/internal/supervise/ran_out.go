@@ -31,6 +31,11 @@ func BudgetRanOut(failure string) bool {
 	return false
 }
 
+// endsOnBudget answers whether the claim ends when one of its failure budgets runs out. The project's controller
+// does not (holdPastBudget): nothing is told of its failed claim, and under controller: operator nothing starts it
+// again.
+func (c Claim) endsOnBudget() bool { return c.Role != claim.RoleController }
+
 // SessionConflicted answers whether a claim's recorded failure is a session name it does not hold. A relaunch that
 // resumed that session is refused at every try, so the claim starts again only in a fresh session.
 func SessionConflicted(failure string) bool {
