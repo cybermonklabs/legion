@@ -241,7 +241,7 @@ func (k *claudeKeeper) newWorkspace(parent context.Context, env []string, log io
 	if !found {
 		return time.Time{}, nil
 	}
-	return workspaceMadeAfter(written, env, k.transcript.path, log), nil
+	return workspaceMadeAfter(written.AddDate(-100, 0, 0), env, k.transcript.path, log), nil
 }
 
 func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string, log io.Writer) (*claudeKeeper, error) {
