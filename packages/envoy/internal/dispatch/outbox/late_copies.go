@@ -22,9 +22,10 @@ type lateCopyKey struct {
 }
 
 type lateCopy struct {
-	subject   string
-	recipient *eventRecipient
-	delivered []graphstore.Tuple
+	subject    string
+	unrecorded bool
+	recipient  *eventRecipient
+	delivered  []graphstore.Tuple
 }
 
 type lateCopies struct {
@@ -55,6 +56,7 @@ func (l *lateCopies) keep(events []*batchEvent, holds bool, updated []int64) {
 				continue
 			}
 			late := lateCopy{subject: subject}
+			late.unrecorded = slices.ContainsFunc(event.outcome.unrecorded, func(left unrecordedCopy) bool { return left.subject == subject })
 			for _, row := range event.outcome.recipients {
 				if row.Kind == model.RecipientKindSession && row.Addressee == session {
 					late.recipient = &row
@@ -154,14 +156,16 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 			if recorded.has(late.subject) {
 				continue
 			}
-			named, subjects = append(named, event), append(subjects, late.subject)
+			if !late.unrecorded {
+				named, subjects = append(named, event), append(subjects, late.subject)
+			}
 			delivered = append(delivered, late.delivered...)
 		}
 		return nil
 	}); err != nil {
 		return nil, err
 	}
-	if len(named)+len(listed) == 0 {
+	if len(named)+len(listed)+len(delivered) == 0 {
 		return settled, nil
 	}
 	if _, err := tx.Exec(ctx, `
@@ -172,15 +176,12 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 	`, named, subjects); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
-		select e.id, $1, r.session, r.reason, r.place, true, false, e.created_at, r.follows_thread
-		from unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::boolean[]) as r(event, session, reason, place, follows_thread)
-		join events e on e.id = r.event
-		where `+model.PersonWordsSQL("e")+`
-		order by e.id, r.session
-		on conflict (event_id, addressee_kind, md5(addressee)) do nothing
-	`, model.RecipientKindSession, listed, sessions, reasons, places, follows); err != nil {
+	if _, err := tx.Exec(ctx, insertRecipientRows(`(
+			select $1::text as kind, named.*
+			from unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::boolean[]) as named(id, addressee, reason, place, follows_thread)
+		) r
+		join events e on e.id = r.id
+		where `+model.PersonWordsSQL("e")), model.RecipientKindSession, listed, sessions, reasons, places, follows); err != nil {
 		return nil, err
 	}
 	if len(delivered) != 0 {
