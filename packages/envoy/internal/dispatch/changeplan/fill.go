@@ -120,7 +120,10 @@ type filler struct {
 	shown         map[string]string
 	more          []map[string]any
 	row           string
+	placed        map[string]recordPlace
 }
+
+type recordPlace struct{ kind, of string }
 
 func fillOperation(ctx context.Context, source Source, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request) (agentwire.PlanChange, string, error) {
 	changes, said, err := fillOperations(ctx, source, catalogue, operation, request)
@@ -1040,7 +1043,10 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 			f.showAs(s.name, chosen.shown())
 		}
 		if label, labelled := strings.CutPrefix(s.options[f.path[s.name]], f.path[s.name]+": "); labelled && s.named && !s.member {
-			f.showAs(s.name, recordCalled(s.noun, label))
+			if _, placed := f.placed[f.path[s.name]]; !placed {
+				label = recordCalled(s.noun, label)
+			}
+			f.showAs(s.name, label)
 		}
 	}
 	return nil
@@ -1102,6 +1108,12 @@ func (f *filler) records(s slot) (map[string]string, map[string]string, []string
 		labels = append(labels, "title", "name", "label", "slug", "question", "body")
 	}
 	options, records := map[string]string{}, map[string]string{}
+	called := map[string]string{}
+	for _, item := range items {
+		if value := firstText(item, keys); f.placed[value].kind != "" {
+			called[value] = recordCalled(f.placed[value].kind, goingapi.Cut(firstText(item, labels), recordRunes))
+		}
+	}
 	var open []string
 	for _, item := range items {
 		value := firstText(item, keys)
@@ -1112,6 +1124,12 @@ func (f *filler) records(s slot) (map[string]string, map[string]string, []string
 			continue
 		}
 		label := goingapi.Cut(firstText(item, labels), recordRunes)
+		if place, placed := f.placed[value]; placed {
+			label = called[value]
+			if parent := called[place.of]; parent != "" {
+				label += " of " + parent
+			}
+		}
 		options[value] = strings.TrimSuffix(value+": "+label, ": ")
 		if whole, err := json.Marshal(item); err == nil {
 			records[value] = goingapi.Cut(string(whole), recordTextRunes)
@@ -1195,7 +1213,14 @@ func (f *filler) listedRecords(path string, list goingapi.Operation, query url.V
 			query.Set("limit", strconv.Itoa(recordsRead))
 		}
 		raw, found, err := f.source.Read(f.ctx, path, query)
-		records = recordsOf(raw)
+		var places map[string]recordPlace
+		records, places = recordsOf(raw)
+		for address, place := range places {
+			if f.placed == nil {
+				f.placed = map[string]recordPlace{}
+			}
+			f.placed[address] = place
+		}
 		return records, found, !takes("limit") || len(records) < recordsRead, err
 	}
 	read := readInto(f.source.Read)
@@ -1212,41 +1237,58 @@ func recordKey(record map[string]any) string {
 	return string(raw)
 }
 
-func recordsOf(raw json.RawMessage) []map[string]any {
+func recordsOf(raw json.RawMessage) ([]map[string]any, map[string]recordPlace) {
 	var page struct {
 		Items []map[string]any `json:"items"`
 	}
 	if json.Unmarshal(raw, &page) == nil && page.Items != nil {
-		return page.Items
+		return page.Items, nil
 	}
 	var bare []map[string]any
 	if json.Unmarshal(raw, &bare) == nil {
-		return bare
+		return bare, nil
 	}
 	var whole any
 	if json.Unmarshal(raw, &whole) != nil {
-		return nil
+		return nil, nil
 	}
 	var addressed []map[string]any
-	var walk func(value any, listed bool)
-	walk = func(value any, listed bool) {
+	places := map[string]recordPlace{}
+	var walk func(value any, list, parent string)
+	walk = func(value any, list, parent string) {
 		switch typed := value.(type) {
 		case map[string]any:
-			if address, held := typed["address"].(string); listed && held && address != "" &&
-				!slices.ContainsFunc(addressed, func(record map[string]any) bool { return record["address"] == address }) {
-				addressed = append(addressed, typed)
+			if address, held := typed["address"].(string); list != "" && held && address != "" {
+				if _, seen := places[address]; !seen {
+					addressed = append(addressed, typed)
+					places[address] = recordPlace{kind: recordKind(address, list), of: parent}
+				}
+				parent = address
 			}
 			for _, key := range slices.Sorted(maps.Keys(typed)) {
-				walk(typed[key], false)
+				if _, listed := typed[key].([]any); listed {
+					walk(typed[key], key, parent)
+				} else {
+					walk(typed[key], "", parent)
+				}
 			}
 		case []any:
 			for _, item := range typed {
-				walk(item, true)
+				walk(item, list, parent)
 			}
 		}
 	}
-	walk(whole, false)
-	return addressed
+	walk(whole, "", "")
+	return addressed, places
+}
+
+func recordKind(address, list string) string {
+	if rest, held := strings.CutPrefix(address, "dispatch://"); held && !strings.Contains(rest, "#") {
+		if kind, _, nested := strings.Cut(rest, "/"); nested && kind == strings.ToLower(kind) {
+			return kind
+		}
+	}
+	return singular(list)
 }
 
 func (f *filler) itemSchema(answer json.RawMessage) map[string]any {
