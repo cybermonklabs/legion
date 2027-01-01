@@ -2,7 +2,7 @@ import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { ApiError, isRefusal } from "../../../api/client";
-import { goingCapabilityQuery } from "../../../api/queries";
+import { goingCapabilityQuery, inboxKey, myInboxKey } from "../../../api/queries";
 import { askSignInAgain } from "../../../api/query-client";
 import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
@@ -644,6 +644,12 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     keepEndedPress(forId, undefined);
   };
 
+  const planAnswered = () => {
+    void queryClient.invalidateQueries({ queryKey: myInboxKey });
+    void queryClient.invalidateQueries({ queryKey: inboxKey });
+    reread();
+  };
+
   const reviewFailed = (forId: string, sent: ChangePlan, refusal: Refusal) => (error: unknown) => {
     if (signInLost(error) || !planMovedOn(error)) {
       failedWith(forId, refusal)(error);
@@ -698,7 +704,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
           );
         }
         patchOf(id, () => ({ busy: undefined }));
-        reread();
+        planAnswered();
       },
       reviewFailed(id, shownPlan, APPROVAL)
     );
@@ -706,11 +712,13 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
 
   const stop = () => {
     if (id === undefined || phase.ended || local.busy === "stop") return;
+    const waited = plan?.state === "waiting";
     patchOf(id, () => ({ busy: "stop", note: undefined }));
     stopChangeRun(id, login).then(
       () => {
         patchOf(id, () => ({ busy: undefined }));
-        reread();
+        if (waited) planAnswered();
+        else reread();
       },
       (error: unknown) => {
         patchOf(id, () => ({
@@ -734,7 +742,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     }).then(
       () => {
         patchOf(id, () => ({ busy: undefined }));
-        reread();
+        planAnswered();
       },
       reviewFailed(id, shownPlan, REJECTION)
     );

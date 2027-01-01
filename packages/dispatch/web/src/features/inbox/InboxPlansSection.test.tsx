@@ -533,6 +533,46 @@ test("the Inbox number counts each waiting plan once, as the Inbox counts give i
   }
 });
 
+test("an approved plan leaves the Inbox number at once: the answer reads the number again", async () => {
+  let waiting = () => 1;
+  const counted = spyOn(api, "getMyInbox").mockImplementation(async (query) => {
+    const read = await answerMyInbox(query);
+    const counts = read.answer.counts;
+    const plans = waiting();
+    return {
+      ...read,
+      answer: {
+        ...read.answer,
+        counts: { ...counts, needs_you: counts.needs_you + plans, plans_waiting: plans },
+      },
+    };
+  });
+  const page = openSection(
+    [waitingPlan("run-1")],
+    <>
+      <InboxNumber />
+      <InboxPlansSection />
+    </>
+  );
+  waiting = () => page.plans.size;
+  const user = userOnFakeClock();
+  try {
+    await flush();
+    expect(screen.getByTestId("inbox-number").textContent).toBe("1");
+    await user.click(within(item("run-1")).getByRole("button", { name: "Review" }));
+    await flush();
+    await planSeen();
+    const card = within(item("run-1")).getByTestId("plan-run");
+    await user.click(within(card).getByRole("button", { name: /^Approve/u }));
+    await flush();
+    expect(reviews(page, "run-1")).toEqual([expect.objectContaining({ decision: "approve" })]);
+    expect(screen.getByTestId("inbox-number").textContent).toBe("0");
+  } finally {
+    page.restore();
+    counted.mockRestore();
+  }
+});
+
 test("the waiting plans are read past one page of the list, each plan once", async () => {
   const many = Array.from({ length: 201 }, (_, index) => waitingPlan(`run-${index + 1}`));
   const page = openSection(many, null);
