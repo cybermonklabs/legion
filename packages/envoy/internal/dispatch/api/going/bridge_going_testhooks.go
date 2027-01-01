@@ -124,8 +124,6 @@ type GoingCapabilityForTest = goingCapability
 
 const GoingClaimWaitForTest = goingClaimWait
 
-type GoingContextInputForTest = goingContextInput
-
 type GoingConversationForTest = goingConversation
 
 type GoingConversationReadForTest = goingConversationRead

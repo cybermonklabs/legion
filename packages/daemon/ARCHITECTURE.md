@@ -47,6 +47,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher sends a saved report or wait to Dispatch itself, with the login of the run that saved it and with the bytes and the key of its file, again and again until it has a final answer.
   The daemon has no part in that, so both also arrive while no daemon is up, or when no agent starts any more.
   `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
+  The hello of a launcher that sends them itself says `sendsReports` (`launcherconn.Session.TakesAgentRun`).
+  A launcher from v41.31.0 to v49.2.0 gives each saved report to the daemon in a `launcher_saved_report` instead, if an agent ran through ACP under its role.
+  The daemon answers that frame with an error and logs which report it is: the launcher keeps the file on its disk and sends it again, and the connection stays open.
+  An unknown frame would end the connection, and with it each stop and start that waits for the launcher's answer.
 
 - The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
   `launcher_admission` names only the generation: it closes or opens the runner's turn admission, or reads it, before and after a suspend of the actor.
@@ -139,6 +143,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Before the launcher says that a message is saved, it syncs the program's conversation file, once for all messages that came into it since the last time (`rows.Disk`).
   When it cannot find the row, or cannot sync it, it says so only for a message whose own turn ended well, for a command that the program lists, once its own turn ended, and for a note of its own (a job that a stop ended, a workspace that was made anew), once a turn that had the note ended well.
   The journal also keeps what an agent still has to hear of a workspace that was made anew, until the conversation shows the message that had it or a turn that had it ends well, because the program writes lines of its own before the first prompt, and a later start then cannot see that the workspace is the newer one.
+  A note of its own that went with a prompt whose turn failed or was stopped goes with the next prompt again, also while the launcher still looks for it, unless the conversation shows it when that prompt goes out.
 
 - No program writes a command, such as `/compact`, into the conversation in the words of the message (Claude Code writes a row of its own form under the ID), and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.

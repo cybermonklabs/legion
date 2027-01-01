@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestATaskImportChecksTheIssuesItsTasksName(t *testing.T) {
@@ -66,6 +67,10 @@ func TestATaskImportChecksTheIssuesItsTasksName(t *testing.T) {
 			answer := tour.Send(t, tour.MountedRoute(t, "PUT /api/v2/issues/{key}/workflow/import"), request, "")
 			if test.refuse == nil {
 				apitest.WantStatus(t, "import the task of the issue's own child", answer, http.StatusOK)
+				plan, err := workflowstore.NewestPlan(t.Context(), tour.Database.Pool, parent)
+				if err != nil || plan == nil || len(plan.Tasks) != 1 || plan.Tasks[0].ChildIssue != child {
+					t.Fatalf("the imported plan is %+v (%v), want its one task bound to child %s", plan, err, child)
+				}
 				return
 			}
 			apitest.RequireRefused(t, answer, http.StatusBadRequest, "PLAN_INPUT")

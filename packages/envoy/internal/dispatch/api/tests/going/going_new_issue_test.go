@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -287,10 +288,7 @@ func TestAFilingSentAgainUnderItsKeyPastTheRepeatWindowIsTheSameRun(t *testing.T
 	first := keyed("the first Enter")
 	one := apitest.DecodeBody[struct{ ID string }](t, first).ID
 	w.Reaches(t, apitest.CommandBarRuns+"/"+one, "done")
-	if _, err := w.Db.Pool.Exec(context.Background(),
-		`update going_runs set created_at = created_at - interval '1 minute' where id = $1`, one); err != nil {
-		t.Fatalf("move the first run past the repeat window: %v", err)
-	}
+	facts.Exec(t, w.Db.Pool, `update going_runs set created_at = created_at - interval '1 minute' where id = $1`, one)
 
 	again := keyed("Try again under the same key")
 	if two := apitest.DecodeBody[struct{ ID string }](t, again).ID; two != one || !apitest.Replayed(again) {
@@ -599,11 +597,12 @@ func TestAFilingFilesNothingOfARecordThePersonLosesWhileItIsWritten(t *testing.T
 
 	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
-	run := w.Ends(t, path)
+	state, reason := w.StoredEnd(t, path)
 	want, _ := apiMoveGoing.GoingEndReason(apiMoveGoing.GoingGrantSourceLostForTest, "")
-	if run.State != "stopped" || run.StopReason == nil || *run.StopReason != want {
-		t.Fatalf("the run is %s %v, want it stopped with %q", run.State, run.StopReason, want)
+	if state != "stopped" || reason != want {
+		t.Fatalf("the stored run is %s %q, want it stopped with %q", state, reason, want)
 	}
+	requireRunGoneTo(t, w.Alice, path, true, "alice lost VAULT, which the filing was given a paragraph of", "violet-tide")
 	w.Unchanged(t, before)
 }
 
@@ -638,16 +637,14 @@ func TestAFilingCreatesNothingOfARecordThePersonLosesBeforeItsCreate(t *testing.
 
 	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
-	run := w.Ends(t, path)
+	state, reason := w.StoredEnd(t, path)
 	if !revoked.Load() {
-		t.Fatalf("control: the run reached no create to lose its record before: %s %v", run.State, run.StopReason)
+		t.Fatalf("control: the run reached no create to lose its record before: %s %q", state, reason)
 	}
-	if run.Plan == nil || len(run.Plan.Rows) != 1 {
-		t.Fatalf("the run's plan is %+v, want its one create", run.Plan)
+	if rows := w.StoredRowStates(t, path); !slices.Equal(rows, []string{"skipped"}) {
+		t.Fatalf("the run's stored plan rows are %v, want its one create skipped for the record alice lost", rows)
 	}
-	if row := run.Plan.Rows[0]; row.State != "skipped" || row.Reason != apiMoveGoing.GoingWordsHidden {
-		t.Fatalf("the create row is %s with %q, want it skipped for the record alice lost", row.State, row.Reason)
-	}
+	requireRunGoneTo(t, w.Alice, path, true, "alice lost VAULT, which the filing was given a paragraph of", "violet-tide")
 	w.Unchanged(t, before)
 }
 

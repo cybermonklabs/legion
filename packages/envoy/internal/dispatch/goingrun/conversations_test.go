@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestConversationsListTheOwnersNewestFirst(t *testing.T) {
@@ -31,9 +32,9 @@ func TestConversationsListTheOwnersNewestFirst(t *testing.T) {
 	}
 	other := createTestRun(t, pool, "alice")
 	createTestRun(t, pool, "bob")
-	execTest(t, pool, `update going_runs set created_at = now() - interval '3 hours', finished_at = now() - interval '3 hours' where id = $1`, first.ID)
-	execTest(t, pool, `update going_runs set created_at = now() - interval '2 hours' where id = $1`, other.ID)
-	execTest(t, pool, `update going_runs set created_at = now() - interval '1 hour' where id = $1`, followUp.ID)
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '3 hours', finished_at = now() - interval '3 hours' where id = $1`, first.ID)
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '2 hours' where id = $1`, other.ID)
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '1 hour' where id = $1`, followUp.ID)
 
 	listed, total, err := ConversationsOf(ctx, pool, atSignIn("alice"), false, 10, 0)
 	if err != nil {
@@ -92,7 +93,7 @@ func TestTheWaitingConversationsAreOneForEachWaitingPlanAndReadInTwoStatements(t
 	alone := createTestRun(t, pool, "alice")
 	wait(alone, "GAMMA-1")
 	wait(createTestRun(t, pool, "bob"), "DELTA-1")
-	execTest(t, pool, `update going_runs set created_at = now() - interval '1 hour' where id = $1`, alone.ID)
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '1 hour' where id = $1`, alone.ID)
 
 	recorder := &storetest.StatementRecorder{}
 	traced := storetest.Traced(t, pool, recorder, nil)
@@ -143,7 +144,7 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 		t.Fatal(err)
 	}
-	execTest(t, pool, `update going_runs set created_at = now() - interval '8 days', finished_at = now() - interval '6 days' where id = $1`, run.ID)
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '8 days', finished_at = now() - interval '6 days' where id = $1`, run.ID)
 	if _, err := Read(ctx, pool, run.ID, atSignIn("alice")); err != nil {
 		t.Fatalf("read a run whose result was saved six days ago: %v", err)
 	}
@@ -198,7 +199,7 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	if err := Stop(ctx, pool, next.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 		t.Fatal(err)
 	}
-	execTest(t, pool, `update going_runs set words = $2, created_at = now() - interval '9 days', finished_at = now() - interval '8 days' where id = $1`,
+	facts.Exec(t, pool, `update going_runs set words = $2, created_at = now() - interval '9 days', finished_at = now() - interval '8 days' where id = $1`,
 		younger.ID, "the ferry berths at the "+marker)
 	if err := Sweep(ctx, pool); err != nil {
 		t.Fatal(err)

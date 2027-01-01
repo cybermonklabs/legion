@@ -505,12 +505,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			plan.Rows[i].Delivered = delivered[plan.Rows[i].Number]
 		}
 		if reason, refused := reasons[plan.Rows[i].Number]; refused && (plan.Rows[i].State != "done" || told[plan.Rows[i].Number]) {
-			plan.Rows[i].Reason = reason
-			for _, key := range core.IssueKeyInText.FindAllString(reason, -1) {
-				if _, visible := plan.Titles[key]; !visible {
-					plan.Rows[i].Reason = goingRowRefusedWords
-				}
-			}
+			plan.Rows[i].Reason = toldReason(reason, plan.Titles)
 		}
 		plan.Rows[i].Unchanged = plan.Rows[i].State == "done" && unchanged[plan.Rows[i].Number]
 		plan.Rows[i].Retry = plan.Rows[i].State == "failed" && retries[plan.Rows[i].Number]
@@ -665,6 +660,42 @@ func GoingRowWords(rows []goingplan.Row) ([]GoingSaid, error) {
 		}
 	}
 	return words, nil
+}
+
+// TellKeptForAPI takes out of a plan that a kept answer holds what TellForAPI leaves out of a fresh read for the
+// backend's person now: the title of each issue that they no longer see, and the words of a reason that names one. It
+// says whether it took anything out.
+func (b *PlanBackend) TellKeptForAPI(ctx context.Context, plan *goingplan.Plan) (bool, error) {
+	keys := slices.Collect(maps.Keys(plan.Titles))
+	for _, row := range plan.Rows {
+		keys = append(keys, core.IssueKeyInText.FindAllString(row.Reason, -1)...)
+	}
+	visible, err := b.VisibleTitles(ctx, keys)
+	if err != nil {
+		return false, err
+	}
+	told := false
+	for key := range plan.Titles {
+		if _, seen := visible[key]; !seen {
+			delete(plan.Titles, key)
+			told = true
+		}
+	}
+	for i := range plan.Rows {
+		if reason := toldReason(plan.Rows[i].Reason, visible); reason != plan.Rows[i].Reason {
+			plan.Rows[i].Reason, told = reason, true
+		}
+	}
+	return told, nil
+}
+
+func toldReason(reason string, titles map[string]string) string {
+	for _, key := range core.IssueKeyInText.FindAllString(reason, -1) {
+		if _, visible := titles[key]; !visible {
+			return goingRowRefusedWords
+		}
+	}
+	return reason
 }
 
 func (b *PlanBackend) VisibleTitles(ctx context.Context, keys []string) (map[string]string, error) {

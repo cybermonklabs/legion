@@ -521,7 +521,7 @@ func TestCommandBarEndsItsTriesOfAWriteOnTheServersClock(t *testing.T) {
 	served.AwaitArmedAt(t, "the pause after the first refused write", served.Now().Add(500*time.Millisecond))
 	served.Advance(time.Minute)
 	testwait.Receive(t, "the planner to make its final try once the write's minute is over", written)
-	w.RequireClosedOnce(t, path, issue) // a write that never came to its final try ends unwritten with the run's own limit
+	w.RequireClosedOnce(t, path, issue)
 }
 
 func TestThePlannerPausesOnTheServersClockBeforeItTriesAgain(t *testing.T) {
@@ -856,6 +856,17 @@ func runTells(t *testing.T, w testserver.CommandWitness, path string, ended bool
 	return plan.Code, said
 }
 
+func requireRunGoneTo(t *testing.T, reader http.Handler, path string, ended bool, what string, lost ...string) {
+	t.Helper()
+	reads := []string{path, path + "/plan"}
+	if ended {
+		reads = append(reads, path+"/events")
+	}
+	for _, read := range reads {
+		requireRunNotFoundWithout(t, what+": GET "+read, apitest.DispatchRequest(t, reader, http.MethodGet, read, nil, ""), lost...)
+	}
+}
+
 func endPlanned(t *testing.T, planner *going.AgentListener, run agentwire.ClaimedRun, state string) {
 	t.Helper()
 	if _, refusal := going.AgentListenerEndForTest(planner, t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state}); refusal != nil {
@@ -961,10 +972,13 @@ func TestARunThatReadANameItsReaderNeverSawStillTellsHerItsWords(t *testing.T) {
 	proposeFrom(t, planner, run, proposer, apitest.E4Rename(t, renamed, title))
 	check := func(lost bool) {
 		for _, run := range runs {
-			_, said := runTells(t, w, run.path, true)
-			if shown := strings.Contains(said, run.words); shown != !(lost && run.vault) {
-				t.Errorf("with VAULT lost %t, a run that read %s (and VAULT-1 %t) tells alice %s; want %q shown %t",
-					lost, naming, run.vault, said, run.words, !(lost && run.vault))
+			if lost && run.vault {
+				requireRunGoneTo(t, w.Alice, run.path, true, fmt.Sprintf("with VAULT lost, a run that read %s and %s", naming, private), run.words, "VAULT")
+				continue
+			}
+			if _, said := runTells(t, w, run.path, true); !strings.Contains(said, run.words) {
+				t.Errorf("with VAULT lost %t, a run that read %s (and %s %t) tells alice %s; want %q shown",
+					lost, naming, private, run.vault, said, run.words)
 			}
 		}
 		if code, said := runTells(t, w, proposed, false); code != http.StatusOK || !strings.Contains(said, title) {
@@ -1051,9 +1065,7 @@ func TestWhatThePlannerWroteFromAProjectsLabelsReachesOnlyAReaderWhoStillSeesIt(
 		t.Fatalf("control: the run tells %s, want its reply", said)
 	}
 	w.LeaveVault(t, private)
-	if _, said := runTells(t, w, path, true); strings.Contains(said, label) {
-		t.Errorf("after alice lost VAULT the run whose planner read the labels of VAULT tells %s", said)
-	}
+	requireRunGoneTo(t, w.Alice, path, true, "after alice lost VAULT, the run whose planner read the labels of VAULT", label, "VAULT")
 }
 
 func TestARunMayRepeatANameThatStoodInTextItsReaderMayRead(t *testing.T) {
@@ -1091,33 +1103,37 @@ func TestARunMayRepeatANameThatStoodInTextItsReaderMayRead(t *testing.T) {
 	}
 	type told struct {
 		name, path, words string
-		readable          bool
+		readable, read    bool
 	}
 	runs := []told{
-		{"the planner repeats the title it read", replied(title), title, true},
-		{"a worker's step repeats the title it read", worked(readStep(t, source, "step 1, call 1: status 200\n"+read.Body.String()), "Read "+title), "Read " + title, false},
-		{"the planner names an issue that stood in nothing it read", replied("Read " + never), "Read " + never, false},
+		{"the planner repeats the title it read", replied(title), title, true, true},
+		{"a worker's step repeats the title it read", worked(readStep(t, source, "step 1, call 1: status 200\n"+read.Body.String()), "Read "+title), "Read " + title, false, false},
+		{"the planner names an issue that stood in nothing it read", replied("Read " + never), "Read " + never, false, true},
 		{"a worker's model step claims to have read about an issue", worked(agentwire.StepRequest{Kind: agentwire.StepModel, Note: "Read the report",
-			Body: apitest.CommandJSON(t, map[string]any{"read": "", "mentioned": never})}, "Read "+never), "Read " + never, false},
+			Body: apitest.CommandJSON(t, map[string]any{"read": "", "mentioned": never})}, "Read "+never), "Read " + never, false, false},
 		{"a worker's tool step claims to have read about an issue", worked(agentwire.StepRequest{Kind: agentwire.StepTool, Note: "Read the report",
 			Body: apitest.CommandJSON(t, map[string]any{
 				"call":   map[string]any{"tool": agentwire.ToolDispatch, "arguments": map[string]string{"method": http.MethodGet, "path": "/api/v2/issues/" + renamed}},
-				"result": "step 1, call 1: status 200\nnothing", "mentioned": never})}, "Read "+never), "Read " + never, false},
+				"result": "step 1, call 1: status 200\nnothing", "mentioned": never})}, "Read "+never), "Read " + never, false, false},
 	}
 	proposed, run, proposer := planned("rename the ferry work after the report")
 	proposeFrom(t, planner, run, proposer, apitest.E4Rename(t, renamed, title))
 	check := func(lost bool) {
 		for _, run := range runs {
+			if lost && run.read {
+				requireRunGoneTo(t, w.Alice, run.path, true, "after alice lost VAULT, "+run.name+" from "+source, run.words, title, "VAULT")
+				continue
+			}
 			want := run.readable && !lost
 			if _, said := runTells(t, w, run.path, true); strings.Contains(said, run.words) != want {
 				t.Errorf("with VAULT lost %t, %s: the run tells %s; want %q shown %t", lost, run.name, said, run.words, want)
 			}
 		}
-		code, said := runTells(t, w, proposed, false)
-		if lost && (code != http.StatusOK || strings.Contains(said, title)) {
-			t.Errorf("after alice lost VAULT the plan made from the report answers HTTP %d and the run tells %s, want the plan without %q", code, said, title)
+		if lost {
+			requireRunGoneTo(t, w.Alice, proposed, false, "after alice lost VAULT, the plan made from the report "+source, title, "VAULT")
+			return
 		}
-		if !lost && (code != http.StatusOK || !strings.Contains(said, title)) {
+		if code, said := runTells(t, w, proposed, false); code != http.StatusOK || !strings.Contains(said, title) {
 			t.Errorf("the plan that renames %s to the report's title answers HTTP %d and the run tells %s, want the plan with %q", renamed, code, said, title)
 		}
 	}
@@ -1330,16 +1346,18 @@ func TestANameThePlannerReadIsReadByWhereItStoodAndWhenItsReaderSawIt(t *testing
 				t.Fatal(err)
 			}
 			endPlanned(t, planner, run, agentwire.StateDone)
-			shown := row.seenAfter || !row.seenBefore && !row.seenDuring
+			if row.seenBefore && !row.seenAfter {
+				requireRunGoneTo(t, w.Alice, path, true, fmt.Sprintf("the run read %s while alice saw it and she lost it before the record", private), words, secret)
+				return
+			}
+			shown := row.seenAfter || !row.seenDuring
 			if _, said := runTells(t, w, path, true); strings.Contains(said, words) != shown {
 				t.Errorf("seen before the read %t, during it %t, after it %t: the run tells alice %s; want %q shown %t",
 					row.seenBefore, row.seenDuring, row.seenAfter, said, words, shown)
 			}
 			if row.seenAfter {
 				w.LeaveVault(t, private)
-				if _, said := runTells(t, w, path, true); strings.Contains(said, words) {
-					t.Errorf("once alice loses VAULT the run that read %s while she gained it tells her %s; want %q withheld", private, said, words)
-				}
+				requireRunGoneTo(t, w.Alice, path, true, fmt.Sprintf("once alice loses VAULT, the run that read %s while she gained it", private), words, secret)
 			}
 		})
 	}
@@ -1401,13 +1419,15 @@ func TestABlockerOrAListedProjectItsReaderCouldSeeNeitherBeforeNorAfterTheReadIs
 			endPlanned(t, planner, run, agentwire.StateDone)
 			if seen {
 				w.LeaveVault(t, private)
+				requireRunGoneTo(t, w.Alice, path, true, fmt.Sprintf("a run that read %s and %s while alice saw their blocker and parent %s, after she lost it", waiting, under, private),
+					named, private)
+				return
 			}
 			_, said := runTells(t, w, path, true)
 			if strings.Contains(said, named) {
-				t.Errorf("a run that read %s and %s, whose blocker and parent %s alice could see while it read them %t, tells her %s; want %q withheld",
-					waiting, under, private, seen, said, named)
+				t.Errorf("a run that read %s and %s, whose blocker and parent %s alice never saw, tells her %s; want %q withheld", waiting, under, private, said, named)
 			}
-			if !seen && !strings.Contains(said, plain) {
+			if !strings.Contains(said, plain) {
 				t.Errorf("a run that read %s and %s, whose blocker and parent %s alice never saw, tells her %s; want %q shown",
 					waiting, under, private, said, plain)
 			}
