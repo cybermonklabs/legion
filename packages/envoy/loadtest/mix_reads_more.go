@@ -92,24 +92,30 @@ func loadMixReadItems(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSe
 		if read := mixItemReads[mount]; read != nil {
 			queries, ok := made[read]
 			if !ok {
+				done := s.listing("the queries of " + mount)
 				var err error
 				if queries, err = read.load(ctx, conn, s); err != nil {
 					return fmt.Errorf("%s for %s: %w", read.names, mount, err)
 				}
+				done(len(queries))
 				made[read] = queries
 			}
 			p.itemQueries[mount] = queries
 		}
 		var err error
 		if entryCorrelationOf(e.Method, e.Route) == correlateForwardMerge && p.forwardMerges == nil {
+			done := s.listing("the forward merges")
 			if p.forwardMerges, err = loadMixForwardMerges(ctx, conn); err != nil {
 				return fmt.Errorf("the approved and later heads of pull requests: %w", err)
 			}
+			done(len(p.forwardMerges))
 		}
 		if namesALogin(e) && p.commenters == nil {
-			if p.commenters, err = loadMixCommenters(ctx, conn); err != nil {
+			done := s.listing("the people with a comment")
+			if p.commenters, err = loadMixCommenters(ctx, conn, s); err != nil {
 				return fmt.Errorf("the people with a comment: %w", err)
 			}
+			done(len(p.commenters))
 		}
 	}
 	return nil
@@ -197,7 +203,7 @@ func (s *mixSetup) drawForwardMerge(r *rand.Rand) (vals, srcs map[string]string)
 }
 
 func mixVisibleDocument(alias string) string {
-	return liveDocumentSQL(alias) + ` and ` + alias + `.session_id is null and ` + access.DocumentClause(alias, mixSharedTokenViewer) +
+	return liveDocumentSQL(alias) + ` and ` + alias + `.session_id is null and ` + alias + `.project_key in ` + mixReadable +
 		` and ` + outsideProbeProjects(alias+".project_key")
 }
 
@@ -206,18 +212,17 @@ func mixDocumentAddress(alias string) string {
 		when ` + alias + `.issue_key is not null and ` + alias + `.slug = 'spec' then '/spec' else '/artifact/' || ` + alias + `.slug end`
 }
 
-func loadMixBlockLinks(ctx context.Context, conn *pgx.Conn, _ *mixSetup) ([]string, error) {
-	pairs, err := loadMixPairs(ctx, conn, `with links as materialized (
+func loadMixBlockLinks(ctx context.Context, conn *pgx.Conn, s *mixSetup) ([]string, error) {
+	pairs, err := loadMixPairs(ctx, conn, s.listText.of(`with links as materialized (
 		select distinct r.artifact_id as source, t.artifact_id as target from public.block_refs r
 		join public.document_blocks f on f.artifact_id = r.artifact_id and f.block_id = r.block_id
 		join public.document_blocks t on t.node_id = r.to_id
 		where r.to_kind = 'block'
 	)
-	select `+mixDocumentAddress("a")+`, `+mixDocumentAddress("b")+` from links
-	join public.artifacts a on a.id = links.source
-	join public.artifacts b on b.id = links.target
-	where `+mixVisibleDocument("a")+` and `+mixVisibleDocument("b")+`
-	order by md5(a.id::text || b.id::text) limit $1`)
+	select `+mixDocumentAddress("a")+`, `+mixDocumentAddress("b")+` from links`+
+		mixLookUp("artifacts", "a", `a.id = links.source and `+mixVisibleDocument("a"))+
+		mixLookUp("artifacts", "b", `b.id = links.target and `+mixVisibleDocument("b"))+`
+	order by md5(a.id::text || b.id::text) limit $1`))
 	if err != nil {
 		return nil, err
 	}
@@ -292,13 +297,13 @@ func (s *mixSetup) readIssueKeys() []string {
 }
 
 func loadMixReferenceReads(ctx context.Context, conn *pgx.Conn, s *mixSetup) ([]string, error) {
-	rows, err := conn.Query(ctx, `with page as materialized (
+	rows, err := conn.Query(ctx, s.listText.of(`with page as materialized (
 		select i.key from public.issues i
 		where (coalesce(cardinality($1::text[]), 0) = 0 or i.key = any($1)) and `+mixSharedTokenIssue+`
 		order by md5(i.key) limit $2
 	), source as materialized (
-		select page.key as page, 'artifact' as kind, a.id::text as id from page join public.artifacts a on a.issue_key = page.key
-			where `+mixVisibleDocument("a")+`
+		select page.key as page, 'artifact' as kind, a.id::text as id from page`+
+		mixLookUp("artifacts", "a", `a.issue_key = page.key and `+mixVisibleDocument("a"))+`
 		union all select page.key, 'comment', c.id::text from page join public.comments c on c.issue_key = page.key where c.deleted_at is null
 		union all select page.key, 'ask', k.id::text from page join public.asks k on k.issue_key = page.key
 		union all select page.key, 'message', m.id::text from page join public.messages m on m.issue_key = page.key where m.deleted_at is null
@@ -306,30 +311,28 @@ func loadMixReferenceReads(ctx context.Context, conn *pgx.Conn, s *mixSetup) ([]
 		select distinct source.page, r.to_kind, r.to_id from source
 		join public.refs r on r.from_kind = source.kind and r.from_id = source.id
 	), read as (
-		select target.page, 'issue' as kind, i.key as owner, '' as id from target
-			join public.issues i on target.to_kind = 'issue' and i.key = target.to_id where `+mixSharedTokenIssue+`
+		select target.page, 'issue' as kind, i.key as owner, '' as id from target`+
+		mixLookUp("issues", "i", `target.to_kind = 'issue' and i.key = target.to_id and `+mixSharedTokenIssue)+`
 		union all
 		select target.page, case when a.issue_key is null then 'document' else 'issue' end, coalesce(a.issue_key, a.project_key),
-			case when a.issue_key is null then a.slug else '' end from target
-			join public.artifacts a on target.to_kind = 'artifact' and a.ref_key = target.to_id where `+mixVisibleDocument("a")+`
+			case when a.issue_key is null then a.slug else '' end from target`+
+		mixLookUp("artifacts", "a", `target.to_kind = 'artifact' and a.ref_key = target.to_id and `+mixVisibleDocument("a"))+`
 		union all
-		select target.page, 'block', `+mixDocumentAddress("a")+`, b.block_id from target
-			join public.document_blocks b on target.to_kind = 'block' and b.node_id = target.to_id
-			join public.artifacts a on a.id = b.artifact_id where `+mixVisibleDocument("a")+`
+		select target.page, 'block', `+mixDocumentAddress("a")+`, b.block_id from target`+
+		mixLookUp("document_blocks", "b", `target.to_kind = 'block' and b.node_id = target.to_id`)+
+		mixLookUp("artifacts", "a", `a.id = b.artifact_id and `+mixVisibleDocument("a"))+`
 		union all
-		select target.page, 'comment', '', c.id::text from target
-			join public.comments c on target.to_kind = 'comment' and c.id = `+store.CastableUUID("target.to_id")+`
-			where c.deleted_at is null and `+mixSharedTokenComment+`
+		select target.page, 'comment', '', c.id::text from target`+
+		mixLookUp("comments", "c", `target.to_kind = 'comment' and c.id = `+store.CastableUUID("target.to_id")+` and c.deleted_at is null and `+mixSharedTokenComment)+`
 		union all
-		select target.page, 'ask', '', k.id::text from target
-			join public.asks k on target.to_kind = 'ask' and k.id = `+store.CastableUUID("target.to_id")+` where `+mixSharedTokenAsk+`
+		select target.page, 'ask', '', k.id::text from target`+
+		mixLookUp("asks", "k", `target.to_kind = 'ask' and k.id = `+store.CastableUUID("target.to_id")+` and `+mixSharedTokenAsk)+`
 		union all
-		select target.page, 'message', m.issue_key, m.id::text from target
-			join public.messages m on target.to_kind = 'message' and m.id = `+store.CastableUUID("target.to_id")+`
-			join public.issues i on i.key = m.issue_key
-			where m.deleted_at is null and `+mixSharedTokenIssue+`
+		select target.page, 'message', m.issue_key, m.id::text from target`+
+		mixLookUp("messages", "m", `target.to_kind = 'message' and m.id = `+store.CastableUUID("target.to_id")+` and m.deleted_at is null`)+
+		mixLookUp("issues", "i", `i.key = m.issue_key and `+mixSharedTokenIssue)+`
 	)
-	select distinct page, kind, owner, id from read order by page, kind, owner, id`, s.readIssueKeys(), mixReferenceReadPages)
+	select distinct page, kind, owner, id from read order by page, kind, owner, id`), s.readIssueKeys(), mixReferenceReadPages)
 	if err != nil {
 		return nil, err
 	}
@@ -395,13 +398,13 @@ func loadMixForwardMerges(ctx context.Context, conn *pgx.Conn) ([]mixForwardMerg
 	})
 }
 
-func loadMixCommenters(ctx context.Context, conn *pgx.Conn) ([]string, error) {
-	rows, err := conn.Query(ctx, `select t.to_id from public.graph_tuples t
+func loadMixCommenters(ctx context.Context, conn *pgx.Conn, s *mixSetup) ([]string, error) {
+	rows, err := conn.Query(ctx, s.listText.of(`select t.to_id from public.graph_tuples t
 		join public.graph_nodes p on p.kind = t.to_kind and p.id = t.to_id and p.state <> '`+graphstore.StateGone+`'
 		join public.comments c on c.id = `+store.CastableUUID("t.from_id")+`
 		where t.from_kind = '`+graphstore.KindComment+`' and t.kind = '`+graphstore.TupleAuthoredBy+`' and t.to_kind = '`+graphstore.KindPerson+`'
 			and t.asserted and c.deleted_at is null and `+mixSharedTokenComment+`
-		group by t.to_id order by count(*) desc, t.to_id limit $1`, mixPoolLimit)
+		group by t.to_id order by count(*) desc, t.to_id limit $1`), mixPoolLimit)
 	if err != nil {
 		return nil, err
 	}
