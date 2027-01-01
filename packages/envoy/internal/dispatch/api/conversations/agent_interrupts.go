@@ -392,7 +392,7 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		`, valid).Scan(&roleQueued); err != nil {
 			return nil, withdrawalCounts{}, fmt.Errorf("read withdrawn messages queued for a role: %w", err)
 		}
-		roles.unasked = !roleQueued
+		roles.unasked = false
 		if roleQueued {
 			roles.targets, roles.unread = s.stoppingRoleTargets(ctx, sessionID)
 		}
