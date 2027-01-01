@@ -169,7 +169,7 @@ func TestTheHubAdmitsAKeptFullTwoHoursIntoADispatchOutage(t *testing.T) {
 			s := newSession(t, "ses_outage", 15*time.Minute).saysMember(t, native.TokenMemberFull)
 			s.answer.Person = row.person
 			if row.kind != "" {
-				require.NoError(t, st.KeepPersonAnswer(t.Context(), s.answer.Person, row.kind, &row.held, asOf, nil))
+				require.NoError(t, st.KeepPersonAnswer(t.Context(), s.answer.Person, row.kind, &row.held, asOf, nil, 0))
 			}
 			dispatch := projectaccesstest.NewServer(t, nil, nil)
 			dispatch.SetDown(true)
