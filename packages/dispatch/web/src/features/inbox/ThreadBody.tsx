@@ -450,7 +450,8 @@ function ThreadEarlierReplies({
       framed={framed}
       onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
       open={drawn !== null}
-      replies={(id) => (
+    >
+      {(id) => (
         <ReadTogether interactive waiting={false}>
           <div
             aria-busy={(drawn ?? 0) < total}
@@ -466,7 +467,7 @@ function ThreadEarlierReplies({
           </div>
         </ReadTogether>
       )}
-    />
+    </EarlierReplies>
   );
 }
 

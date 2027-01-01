@@ -3,6 +3,7 @@
 package advisorystore
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // TakeKey is one advisory key of a transaction take, for a caller that tries or waits for keys of
@@ -65,7 +67,8 @@ func (t Take) Keys() []TakeKey {
 		seen[text] = true
 		element := id.key
 		if transformed(id.row.Key) && t.keys == nil {
-			input, element = t.spelled, t.spelled
+			input = t.args[0].(string)
+			element = input
 		}
 		sql, args := keySQL(id.row.Key, input)
 		keys = append(keys, TakeKey{Text: text, SQL: sql, Args: args, row: id.row, member: id.key, input: element})
@@ -131,6 +134,27 @@ func quoted(text string) string {
 	return "'" + strings.ReplaceAll(text, "'", "''") + "'"
 }
 
+// KeyStatement is one statement that tries, or waits for, keys of several takes of one row, or of
+// the three owner rows together (TryKeys, WaitKeys), which a caller queues on a batch of its own
+// (Batch.QueueKeys, store's LockBatch.QueueKeys). The registry builds its text from the row's key
+// form, with the elements of an array of the keys' inputs in place of the input, so each row has
+// one text for a wait and one for each mode it tries in, whatever the number of keys, and the
+// statement cache holds one entry for each. The three owner rows share those texts: each row's key
+// hashes the owner's kind and key ("issue:ACME-1") under one namespace, so their statements bind
+// and hash that whole key. The registry sends one probe statement of its own right before it, and
+// no lift and no save or restore around it (Batch.QueueKeys): it waits under the statement_timeout
+// in force, and its own rows carry the server's clock.
+type KeyStatement struct {
+	row     *Row
+	tries   bool
+	sql     string
+	inputs  []string
+	shared  []bool
+	members []string
+	modes   []Mode
+	site    takeSite
+}
+
 // TryKeys is the statement that tries each of keys in mode, Exclusive or Shared, in the order given,
 // goes on past a busy key, and answers one row for each key it was granted: the key's index in keys
 // and the server's clock at its grant (KeyAnswer.Granted). A row's exclusive try is the try that its
@@ -188,10 +212,11 @@ func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 		panic("advisorystore: " + row.Name + " has no wait over keys")
 	}
 	s := newKeyStatement(row, sql, keys)
-	if row.waitsForOneKey || row.severalOnlyShared {
+	rules := keyRules[row]
+	if rules.waitsForOneKey || rules.severalOnlyShared {
 		several := slices.ContainsFunc(keys[1:], func(key TakeKey) bool { return key.member != keys[0].member })
 		switch {
-		case several && row.waitsForOneKey:
+		case several && rules.waitsForOneKey:
 			panic("advisorystore: a wait takes one " + row.Name + " key at most")
 		case several && slices.Contains(modes, Exclusive):
 			panic("advisorystore: a wait over several " + row.Name + " keys takes them shared")
@@ -204,7 +229,7 @@ func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 		if !row.waitsIn(mode) {
 			panic("advisorystore: " + row.Name + " has no wait in a mode of the keys")
 		}
-		if mode == Exclusive && row.oneExclusiveKey {
+		if mode == Exclusive && rules.oneExclusiveKey {
 			if seen && keys[i].member != exclusive {
 				panic("advisorystore: a wait takes at most one " + row.Name + " key exclusive")
 			}
@@ -256,6 +281,24 @@ func (r *Row) waitsIn(mode Mode) bool {
 	})
 }
 
+type keyRule struct {
+	triesShared       bool
+	takesKeysByText   bool
+	oneExclusiveKey   bool
+	waitsForOneKey    bool
+	severalOnlyShared bool
+}
+
+var keyRules = map[*Row]keyRule{
+	&OwnerIssue:              {triesShared: true},
+	&OwnerArtifact:           {triesShared: true},
+	&OwnerProject:            {triesShared: true},
+	&SessionOwner:            {takesKeysByText: true},
+	&DeployProgramSet:        {waitsForOneKey: true},
+	&DeployProgram:           {severalOnlyShared: true},
+	&RepositoryDefaultBranch: {oneExclusiveKey: true},
+}
+
 type keyStatementForm uint8
 
 const (
@@ -290,12 +333,12 @@ var keyStatements = func() map[keyForm]string {
 			case Tried:
 				statements[keyForm{row, exclusiveTry}] = tryKeysSQL("pg_try_advisory_xact_lock", first, second)
 			case Exclusive, Shared:
-				if !row.takesKeysByText {
+				if !keyRules[row].takesKeysByText {
 					statements[keyForm{row, keyWait}] = waitKeysSQL(first, second)
 				}
 			}
 		}
-		if row.triesShared {
+		if keyRules[row].triesShared {
 			statements[keyForm{row, sharedTry}] = tryKeysSQL("pg_try_advisory_xact_lock_shared", first, second)
 		}
 	}
@@ -340,6 +383,49 @@ var ErrNotRun = errors.New("advisorystore: the statement over keys holds no key:
 // the registry neither times nor records, so roll the transaction back. It wraps no other error.
 var ErrNotRead = errors.New("advisorystore: the statement over keys may have run but its answer could not be read, so its keys may be held: roll the transaction back")
 
+var keyProbeSQL = `select 1`
+
+type keyOutcome uint8
+
+const (
+	keyUnanswered keyOutcome = iota
+	keyProbed
+	keyNotRun
+	keyNotRead
+	keyRan
+)
+
+// KeyAnswer is what a KeyStatement answered, which its own callback fills as its batch's results
+// are read (Batch.QueueKeys).
+type KeyAnswer struct {
+	statement KeyStatement
+	outcome   keyOutcome
+	calls     int
+	listed    []int
+	granted   []int
+	members   map[string]bool
+	err       error
+	attempt   attempt
+	rewriter  keyRewriter
+	part      *sentPart
+	ctx       context.Context
+	conn      *pgx.Conn
+	clock     *writeClock
+	clockPart uint64
+	begun     time.Time
+	grant     time.Time
+}
+
+func (a *KeyAnswer) grants(member string) bool {
+	if a.members == nil {
+		a.members = make(map[string]bool, len(a.granted))
+		for _, i := range a.granted {
+			a.members[a.statement.members[i]] = true
+		}
+	}
+	return a.members[member]
+}
+
 // Listed returns, for a wait, the index in its keys of each key, in the order in which it waits for
 // them; a try lists none.
 func (a *KeyAnswer) Listed() []int { return a.listed }
@@ -366,18 +452,20 @@ func (a *KeyAnswer) Err() error {
 // QueueKeys queues s on batch, an advisory item of b, and returns its answer; send batch through
 // b.Send, on a transaction or a savepoint of one, and close its results, which reads the statement:
 // Close alone reads the results of a part that holds a statement over keys, whose Exec, Query and
-// QueryRow answer an error and read nothing. The statement's callback fills the answer, and pgx
-// runs the callbacks in their order as the results close, so a read that the keys guard, queued
-// right behind s, reads the answer in its own callback. Send wraps the callbacks queued before s,
-// and Track the callback of a take: one that fails on the client after it read its result cleanly,
-// such as one that answers pgx.ErrNoRows, does not keep s from being read, and the results answer
-// the first failure. Once such a callback returns, the registry closes the rows it opened through
-// Query or QueryRow and left open: in QueryExecModeExec a result left open makes the reads after
-// it, the probe's and s's among them, fail where rows are left in it, and read the results before
-// their own where only its end is left. The context of each part of b that Send sends carries s, so
-// the part whose context ends before s answers counts s as cancelled, in
-// envoy_dispatch_advisory_lock_cancelled_total, also where s is in a later part that never goes out.
-// The registry adds no lift and no save or restore of the statement_timeout around s.
+// QueryRow, and the readers of a QueuedTake given them, answer an error and read nothing. A copy of
+// s's queued query serves as it in a part that Send sends: s and its probe are known by their
+// callbacks and by s's rewriter, an argument that OwnRewriter names. The statement's callback fills
+// the answer, and pgx runs the callbacks in their order as the results close, so a read that the
+// keys guard, queued right behind s, reads the answer in its own callback. Send wraps the callbacks
+// queued before s, and Track the callback of a take: one that fails on the client after it read its
+// result cleanly, such as one that answers pgx.ErrNoRows, does not keep s from being read, and the
+// results answer the first failure. Once such a callback returns, the registry closes the rows it
+// opened through Query or QueryRow and left open: in QueryExecModeExec a result left open makes the
+// reads after it, the probe's and s's among them, fail where rows are left in it, and read the
+// results before their own where only its end is left. The context of each part of b that Send
+// sends carries s, so the part whose context ends before s answers counts s as cancelled, in
+// envoy_dispatch_advisory_lock_cancelled_total, also where s is in a later part that never goes
+// out. The registry adds no lift and no save or restore of the statement_timeout around s.
 //
 // Send places one probe of the registry's own right before s: the part's clock statement, select
 // clock_timestamp(), in a part with takes, and select 1 elsewhere. It goes out in the same pipeline
@@ -445,10 +533,10 @@ func (b *Batch) QueueKeys(batch *pgx.Batch, s KeyStatement) *KeyAnswer {
 		mode = Tried
 	}
 	a.attempt = attempt{
-		take:    Take{row: s.row, statement: Statement{Mode: mode, Scope: Transaction}, keys: s.members, modes: s.modes, owners: s.row == &OwnerIssue},
+		take:    Take{row: s.row, statement: Statement{Mode: mode, Scope: Transaction}, keys: s.members, owners: ownerKeys{several: s.row == &OwnerIssue}},
 		metrics: activeMetrics.Load(),
 		site:    s.site,
-		keys:    a,
+		keys:    attemptKeys{a},
 	}
 	a.rewriter.answer = a
 	args := []any{&a.rewriter, s.inputs}
@@ -458,16 +546,75 @@ func (b *Batch) QueueKeys(batch *pgx.Batch, s KeyStatement) *KeyAnswer {
 	q := batch.Queue(s.sql, args...)
 	q.Fn = a.read
 	if b.keys == nil {
-		b.keys = make(map[*pgx.QueuedQuery]*KeyAnswer)
+		b.keys = make(batchKeys)
 	}
 	b.keys[q] = a
 	return a
 }
 
+type keyRewriter struct{ answer *KeyAnswer }
+
+// RewriteQuery leaves the statement unchanged and, in a part with no takes, arms the write clock of
+// the pgx batch that carries it, or shares the arm of a statement queued before it in that batch.
+// It notes how many callbacks of its part ran before that pgx batch.
+func (r *keyRewriter) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql string, args []any) (string, []any, error) {
+	a := r.answer
+	a.ctx, a.conn = ctx, conn
+	if a.part != nil {
+		a.calls = a.part.keys.calls
+	}
+	if a.part == nil || !a.part.keys.timed {
+		if clock := writeClockOf(conn.PgConn().Conn()); clock != nil {
+			a.clock, a.clockPart = clock, clock.armShared(conn)
+		}
+	}
+	return sql, args, nil
+}
+
+func (a *KeyAnswer) probe(results pgx.BatchResults) error {
+	a.part.called()
+	_, err := results.Exec()
+	switch {
+	case a.conn == nil:
+	case err != nil:
+		a.unrun(err)
+	default:
+		a.outcome = keyProbed
+	}
+	return nil
+}
+
+func (a *KeyAnswer) unrun(err error) {
+	var server *pgconn.PgError
+	a.outcome = keyNotRead
+	switch {
+	case a.conn == nil, a.conn.IsClosed(), a.part.keys.calls == a.calls,
+		errors.As(err, &server) && !a.part.keys.seen,
+		pgconn.SafeToRetry(err) && !pipelined(a.conn):
+		a.outcome = keyNotRun
+	}
+	a.part.unrun(&a.attempt, a.state(), err)
+}
+
+func (a *KeyAnswer) state() *connection {
+	if a.conn == nil {
+		return nil
+	}
+	state, _ := a.conn.PgConn().CustomData()[stateKey].(*connection)
+	return state
+}
+
+func (c *writeClock) armShared(conn *pgx.Conn) uint64 {
+	if part := c.owner.Load(); part != 0 && c.first.Load() < 0 {
+		return part
+	}
+	return c.armFor(conn)
+}
+
 func (a *KeyAnswer) read(results pgx.BatchResults) error {
 	a.part.called()
 	rows, err := results.Query()
-	if a.outcome == keyUnanswered && a.part.heldNothing(a.conn, err) {
+	if a.outcome == keyUnanswered && a.part != nil && a.part.heldNothing(a.conn, err) {
 		a.outcome = keyNotRun
 		a.part.unrun(&a.attempt, a.state(), err)
 	}
@@ -508,7 +655,7 @@ func (a *KeyAnswer) finish(state *connection) {
 	end := time.Now()
 	base, anchor := a.clocks()
 	if base.IsZero() {
-		if p := a.part; p == nil || !p.timed {
+		if p := a.part; p == nil || !p.keys.timed {
 			noWriteClock([]string{a.statement.row.Name})
 		}
 		t.metrics = nil
@@ -525,7 +672,7 @@ func (a *KeyAnswer) finish(state *connection) {
 }
 
 func (a *KeyAnswer) clocks() (base, anchor time.Time) {
-	if p := a.part; p != nil && p.timed {
+	if p := a.part; p != nil && p.keys.timed {
 		return p.at, p.t0
 	}
 	if a.clock != nil {
@@ -533,5 +680,3 @@ func (a *KeyAnswer) clocks() (base, anchor time.Time) {
 	}
 	return time.Time{}, time.Time{}
 }
-
-type takeSpelling struct{ spelled string }
