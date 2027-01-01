@@ -28,14 +28,15 @@ func keptOrderSentTo(sent *[]rerank.Input) rerankForTest {
 }
 
 // TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk: the reranker gets an uploaded text file's text,
-// read as a document's, up to its first 65,536 characters and, where an ask opens in them, up to
-// its first `:::ask` alone, wherever it stands. So nothing of an ask's label, attributes or
-// question reaches it, also where the ask holds a quoted line of colons, opens in a list item, with
-// no attributes or with a label, or after thousands of openings, which the search reads within its
-// bound, and nothing of a plan task's attributes either. A cut text loses its words after its first
-// ask, also after an ask that closes or an opening quoted in a sentence. A cut text without an ask
-// keeps its words up to the bound itself, which its name and slug do not shorten, a shorter text
-// keeps them, and an issue's specification is cut the same way.
+// read as a document's, up to its first 65,536 characters, with each ask taken out as search takes
+// it out, also an ask that the bound cuts. So nothing of an ask's attributes or question reaches
+// it, also where the ask holds a quoted line of colons, opens in a list item or a quote or with no
+// attributes, holds an agent's reading inside four colons, or comes after thousands of openings,
+// which the search reads within its bound, and nothing of a plan task's attributes either. A cut
+// text keeps its words after an ask that closes, and a line that opens no ask, with a label or
+// quoted in a sentence, keeps its words. A cut text without an ask keeps its words up to the bound
+// itself, which its name and slug do not shorten, a shorter text keeps them, and an issue's
+// specification is cut the same way.
 func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 	t.Parallel()
 	const bound, word, asked = 65_536, "sapphirine", "quillwort"
@@ -58,7 +59,8 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 	}
 	manyOpenings := strings.Repeat(":::ask{}\n", 6_000) + ":::\n" + opening + "\n" + question + strings.Repeat(asked+" ", 2_000)
 	quoted, bare, labelled := holding(opening, "> :::"), ":::ask\n"+question, ":::ask[Which one?]{#b1}\n"+question
-	bulleted := listed("- ", "  ", ask)
+	bulleted, inAQuote := listed("- ", "  ", ask), listed("> ", "> ", ask)
+	reading := `::::ask{#survey urgency="med" multiple="false"}` + "\nShould the crew ship?\n\n:::reading{#g1}\n" + question + ":::\n::::\n"
 	inQuestion := func(block string) int { return bound - 300 - strings.IndexByte(block, '\n') }
 	askParts, planParts := []string{asked, "urgency"}, []string{"needs", "dispatch", "gravelpit"}
 	documents := []struct {
@@ -72,13 +74,15 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 		{name: "in-question.txt", block: ask, opensAt: inQuestion(ask), parts: askParts},
 		{name: "quoted-colons.txt", block: quoted, opensAt: inQuestion(quoted), parts: askParts},
 		{name: "bare-opening.txt", block: bare, opensAt: inQuestion(bare), parts: []string{asked}},
-		{name: "labelled-opening.txt", block: labelled, opensAt: inQuestion(labelled), parts: []string{asked, "Which one"}},
+		{name: "labelled-opening.txt", block: labelled, opensAt: inQuestion(labelled), keeps: asked},
 		{name: "in-a-list-item.txt", block: bulleted, opensAt: inQuestion(bulleted), parts: askParts},
+		{name: "in-a-quote.txt", block: inAQuote, opensAt: inQuestion(inAQuote), parts: askParts},
+		{name: "in-a-reading.txt", block: reading, opensAt: inQuestion(reading), parts: askParts},
 		{name: "after-many-openings.txt", block: manyOpenings, opensAt: bound - 300 - strings.LastIndex(manyOpenings, opening) - len(opening), parts: askParts},
 		{name: "in-attributes.txt", block: ask, opensAt: bound - 200, parts: []string{"urgency"}, inAttributes: true},
 		{name: "in-plan-attributes.txt", block: plan, opensAt: bound - 240, parts: planParts, inAttributes: true},
-		{name: "after-a-closed-ask.txt", block: ask + logged + ".\n\n" + filler[:600], opensAt: bound - 200 - len(ask), parts: append([]string{logged}, askParts...)},
-		{name: "quoted-in-a-sentence.txt", block: "Write :::ask{#id} to ask a person.\n\n" + filler[:600], opensAt: bound - 300, parts: []string{"to ask a person"}, keeps: "Write"},
+		{name: "after-a-closed-ask.txt", block: ask + logged + ".\n\n" + filler[:600], opensAt: bound - 200 - len(ask), parts: askParts, keeps: logged},
+		{name: "quoted-in-a-sentence.txt", block: "Write :::ask{#id} to ask a person.\n\n" + filler[:600], opensAt: bound - 300, keeps: "to ask a person"},
 		{name: "no-ask.txt", block: logged + ".\n\n" + filler[:600], opensAt: bound - len(logged), keeps: logged},
 		{name: "short.txt", block: "Write :::ask{#id} to ask a person.\n", opensAt: 200, keeps: "to ask a person", whole: true},
 	}

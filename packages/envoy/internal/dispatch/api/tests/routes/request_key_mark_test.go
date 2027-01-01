@@ -243,7 +243,7 @@ func TestAWriteInItsTurnMarksItsKeyOnceItIsStored(t *testing.T) {
 				if !errors.Is(err, refused) {
 					t.Errorf("run %d: %v", run, err)
 				}
-				core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "REFUSED", Error: err.Error()})
+				core.WriteJSON(w, http.StatusInternalServerError, apitest.RefusalAnswer{Code: "REFUSED", Error: err.Error()})
 				return
 			}
 			testserver.AnswerRun(run, w, r)
