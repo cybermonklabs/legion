@@ -31,7 +31,7 @@ func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t
 		}); !errors.Is(err, ErrSessionConsumerNotFound) {
 			t.Fatalf("the consumer's info after the faulted restart = %v, want ErrSessionConsumerNotFound: the restart deleted it", err)
 		}
-		pending, ok := consumers.pendingStart(name)
+		pending, ok := consumers.savedStart(session)
 		if !ok {
 			t.Fatal("the restart whose create faulted left no pending start, so the delete below would record nothing")
 		}
@@ -45,10 +45,10 @@ func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t
 		if deleted.Deleted || deleted.Owed != 0 {
 			t.Errorf("the delete that found no consumer answered %+v, want nothing deleted and nothing owed", deleted)
 		}
-		if start, ok := consumers.pendingStart(name); ok {
-			t.Errorf("the pending start after the delete is %d, want none: the next create would undo the delete", start)
+		if start, ok := consumers.savedStart(session); ok {
+			t.Errorf("the pending start after the delete is %d, want none: the next create would undo the delete", start.seq)
 		}
-		t.Logf("the restart left the pending start %d, past the stream's end, and the delete that found no consumer recorded the floor %d for the sequence before it", pending, deleted.Floor)
+		t.Logf("the restart left the pending start %d, past the stream's end, and the delete that found no consumer recorded the floor %d for the sequence before it", pending.seq, deleted.Floor)
 		return deleted.Floor
 	})
 }

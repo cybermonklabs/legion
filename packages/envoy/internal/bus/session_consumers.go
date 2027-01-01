@@ -177,12 +177,10 @@ type SessionConsumers struct {
 	pullClock                  clock.Clock
 	logger                     *slog.Logger
 	pendingMu                  sync.Mutex
-	pending                    map[string]uint64
+	saved                      map[string]savedStart
 	restartRecords             map[string]restartRecord
-	pendingPastEnd             map[string]bool
 	creating                   map[string]sentCreate
 	unansweredFilters          map[string]unansweredFilter
-	handedOut                  map[string]handedOut
 	narrowed                   func(sessionID string, dropped []string, confirmed bool)
 	owed                       func(ctx context.Context, sessionID, streamID string, from uint64) (uint64, error)
 
@@ -426,13 +424,13 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	for attempt := 0; ; attempt++ {
 		info, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
-			s.stepMissing(ctx, name)
-			created, err := s.create(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, wasStopped))
+			s.stepMissing(ctx, sessionID)
+			created, err := s.create(ctx, sessionID, name, filters, s.startFor(sessionID, startSeq, 0, wasStopped))
 			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
 				continue
 			}
 			if err == nil {
-				s.setPendingStart(name, 0)
+				s.saveStart(sessionID, savedStart{})
 			}
 			return created, err
 		}
@@ -444,20 +442,21 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	}
 }
 
-func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopped bool) consumerStart {
+func (s *SessionConsumers) startFor(sessionID string, startSeq, kept uint64, wasStopped bool) consumerStart {
 	start := consumerStart{seq: startSeq, caller: true, afterStop: wasStopped}
 	if kept > 0 {
 		start.seq, start.caller = kept, false
 	}
-	if pending, ok := s.pendingStart(name); ok {
-		start.seq, start.caller, start.pastEnd = pending, false, s.isPendingPastEnd(name)
+	if saved, ok := s.savedStart(sessionID); ok {
+		start.seq, start.caller, start.pastEnd = saved.seq, false, saved.pastEnd
 	}
 	return start
 }
 
 func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
-	landed := s.isPendingPastEnd(name) && s.forgetFormerEnd(sessionID, info.Created)
-	s.setPendingStart(name, 0)
+	saved, _ := s.savedStart(sessionID)
+	landed := saved.pastEnd && s.forgetFormerEnd(sessionID, info.Created)
+	s.saveStart(sessionID, savedStart{})
 	s.takeBackRestartRecord(ctx, sessionID, name)
 	updated, err := s.update(ctx, sessionID, name, info, filters)
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: updated.info != nil, Clamped: landed}.withPrior(info), err
@@ -481,8 +480,8 @@ func (s *SessionConsumers) prepare(ctx context.Context, sessionID string, subjec
 	}
 	info, err := s.info(ctx, name)
 	if errors.Is(err, ErrSessionConsumerNotFound) {
-		s.stepMissing(ctx, name)
-		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, kept, wasStopped))
+		s.stepMissing(ctx, sessionID)
+		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(sessionID, startSeq, kept, wasStopped))
 		return SessionConsumerStart{}, create, err
 	}
 	if err != nil {
@@ -778,7 +777,8 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	var cause recreateCause
 	var startSeq uint64
 	var created time.Time
-	pastEnd, landed := s.isPendingPastEnd(name), false
+	saved, isSaved := s.savedStart(sessionID)
+	pastEnd, landed := saved.pastEnd, false
 	if err == nil {
 		startSeq, created = ackFloor(info)+1, info.Created
 		if s.forgetFormerEnd(sessionID, created) {
@@ -812,34 +812,31 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	case err == nil:
 		prior = info
 		dropped := s.droppedFilterSubjects(info.Config, filters)
+		handed := handedOutOfConsumer(info)
 		var startOf string
 		if cause == recreateConsumerGone {
-			s.stepRecreates(ctx, prior, cause)
-			s.setPendingStart(name, startSeq)
+			s.stepRecreates(ctx, sessionID, prior, cause)
+			s.saveStart(sessionID, savedStart{seq: startSeq, handed: handed})
 			if read, err := stream.wait(ctx); err == nil {
 				startOf = read.id
 			}
 		}
-		handed := handedOutOfConsumer(info)
 		if len(lost) > 0 {
 			if state, err := stream.wait(ctx); err == nil {
 				handed.last = max(handed.last, lost[state.id])
 			}
 		}
-		s.setHandedOut(name, handed)
+		s.setHandedOut(sessionID, handed)
 		if pastEnd, err = s.recordRestartFloor(ctx, sessionID, name, replacedConsumer{floor: startSeq - 1, created: created, handed: handed}, judged, pastEnd, startOf); err != nil {
 			if cause == recreateConsumerGone && pastEnd {
-				s.setPendingPastEnd(name)
+				s.saveStart(sessionID, savedStart{seq: startSeq, pastEnd: true, handed: handed})
 			}
 			return SessionConsumerStart{}, err
 		}
-		s.setPendingStart(name, startSeq)
-		if pastEnd {
-			s.setPendingPastEnd(name)
-		}
+		s.saveStart(sessionID, savedStart{seq: startSeq, pastEnd: pastEnd, handed: handed})
 		_, err := s.delete(ctx, name)
 		if cause != recreateConsumerGone && (err == nil || errors.Is(err, errDeleteUnanswered) && !neverServed(err)) {
-			s.stepRecreates(ctx, prior, cause)
+			s.stepRecreates(ctx, sessionID, prior, cause)
 		}
 		if err != nil {
 			if errors.Is(err, errDeleteUnanswered) {
@@ -849,12 +846,11 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		}
 		s.reportNarrowed(sessionID, dropped)
 	case errors.Is(err, ErrSessionConsumerNotFound):
-		pending, ok := s.pendingStart(name)
-		if !ok {
+		if !isSaved {
 			return SessionConsumerStart{}, err
 		}
 		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing, Open: true})
-		startSeq = pending
+		startSeq = saved.seq
 	default:
 		return SessionConsumerStart{}, err
 	}
@@ -862,7 +858,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
-	s.setPendingStart(name, 0)
+	s.saveStart(sessionID, savedStart{})
 	start.Clamped = start.Clamped || landed
 	return start.replacing(prior), nil
 }
@@ -943,7 +939,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	if again {
 		startSeq, redeliver = ackFloor(info)+1, info.NumAckPending > 0
 	}
-	s.setPendingStart(name, 0)
+	s.saveStart(sessionID, savedStart{})
 	s.takeBackRestartRecord(ctx, sessionID, name)
 	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, MadeAgain: again, StartSeq: startSeq, Gap: readFloor+1 < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: requeues, Unsettled: unsettled, HandedOut: handedOutBefore(info), readFloor: readFloor}.withPrior(info)
 	start.Position = position
@@ -1078,12 +1074,13 @@ func (s *SessionConsumers) deleteSteps(ctx context.Context, sessionID string, li
 		info = read
 	}
 	stepFound(ctx, info)
-	pastEnd := !s.forgetFormerEnd(sessionID, info.Created) && s.isPendingPastEnd(name)
+	saved, _ := s.savedStart(sessionID)
+	pastEnd := !s.forgetFormerEnd(sessionID, info.Created) && saved.pastEnd
 	floor, err := s.recordDeregisteredFloor(ctx, sessionID, ackFloor(info), handedOutOfConsumer(info), info.Created, pastEnd)
 	if err != nil {
 		return SessionConsumerDelete{}, err
 	}
-	s.setPendingStart(name, 0)
+	s.saveStart(sessionID, savedStart{})
 	s.forgetRestartRecord(name)
 	deleted, err := s.delete(ctx, name)
 	answer := SessionConsumerDelete{Floor: floor, CreatedAt: info.Created, Deleted: deleted}
@@ -1104,75 +1101,17 @@ func owedBy(deleted *jetstream.ConsumerInfo) uint64 {
 }
 
 func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, name string) (uint64, error) {
-	pending, ok := s.pendingStart(name)
+	saved, ok := s.savedStart(sessionID)
 	if !ok {
 		return 0, nil
 	}
-	floor, err := s.recordDeregisteredFloor(ctx, sessionID, pending-1, s.handedOutOf(name), time.Time{}, s.isPendingPastEnd(name))
+	floor, err := s.recordDeregisteredFloor(ctx, sessionID, saved.seq-1, saved.handed, time.Time{}, saved.pastEnd)
 	if err != nil {
 		return 0, err
 	}
-	s.setPendingStart(name, 0)
+	s.saveStart(sessionID, savedStart{})
 	s.forgetRestartRecord(name)
 	return floor, nil
-}
-
-func (s *SessionConsumers) pendingStart(name string) (uint64, bool) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	start, ok := s.pending[name]
-	return start, ok
-}
-
-// setPendingStart keeps the start of a consumer that a restart deleted, for the create that is still to come. A start of
-// 0 says that the consumer is there, or is not to be made again: then nothing is kept for its name.
-func (s *SessionConsumers) setPendingStart(name string, start uint64) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.setPendingStartLocked(name, start)
-}
-
-func (s *SessionConsumers) setPendingStartLocked(name string, start uint64) {
-	delete(s.pendingPastEnd, name)
-	if start == 0 {
-		delete(s.pending, name)
-		delete(s.handedOut, name)
-		return
-	}
-	if s.pending == nil {
-		s.pending = map[string]uint64{}
-	}
-	s.pending[name] = start
-}
-
-func (s *SessionConsumers) setPendingPastEnd(name string) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	if s.pendingPastEnd == nil {
-		s.pendingPastEnd = map[string]bool{}
-	}
-	s.pendingPastEnd[name] = true
-}
-
-func (s *SessionConsumers) isPendingPastEnd(name string) bool {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	return s.pendingPastEnd[name]
-}
-
-func (s *SessionConsumers) handedOutOf(name string) handedOut {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	return s.handedOut[name]
-}
-
-func (s *SessionConsumers) setHandedOut(name string, handed handedOut) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	if s.handedOut == nil {
-		s.handedOut = map[string]handedOut{}
-	}
-	s.handedOut[name] = handed
 }
 
 type ConsumerPosition struct {
@@ -1348,7 +1287,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if _, changed := s.updated(info.Config, filters); changed || s.filterUnanswered(name).filters != nil {
 		return SessionConsumerStart{}, false, nil
 	}
-	if _, pending := s.pendingStart(name); pending {
+	if _, saved := s.savedStart(sessionID); saved {
 		return SessionConsumerStart{}, false, nil
 	}
 	state, err := s.streamState(ctx)
@@ -1825,10 +1764,10 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 			return nil, err
 		}
 	}
-	handed := s.handedOutOf(name)
+	handed := s.handedOutOf(sessionID)
 	if last := max(record.HandedOut, start.lost[state.id]); last > handed.last {
 		handed.last = last
-		s.setHandedOut(name, handed)
+		s.setHandedOut(sessionID, handed)
 	}
 	asked, lowered := startSeq, false
 	switch {
@@ -1881,17 +1820,17 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 	start, err := c.send(ctx)
 	start.Steps = taken.steps
 	if err == nil {
-		c.s.setPendingStart(c.Start.Name, 0)
+		c.s.saveStart(c.sessionID, savedStart{})
 	}
 	return start, err
 }
 
-func (s *SessionConsumers) sendCreate(ctx context.Context, name string, start SessionConsumerStart, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+func (s *SessionConsumers) sendCreate(ctx context.Context, sessionID, name string, start SessionConsumerStart, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	return s.aroundCreateForTest(name, func() (*jetstream.ConsumerInfo, error) {
 		if s.fresh != nil {
 			return s.upsert(ctx, name, config, "create")
 		}
-		began, ok := s.beginCreate(name, start)
+		began, ok := s.beginCreate(sessionID, name, start)
 		if !ok {
 			return nil, fmt.Errorf("%w: %s", ErrSessionConsumerCreating, name)
 		}
@@ -1912,12 +1851,13 @@ func createUnanswered(err error) bool {
 }
 
 type sentCreate struct {
-	at    time.Time
-	start SessionConsumerStart
+	at        time.Time
+	sessionID string
+	start     SessionConsumerStart
 }
 
-func (s *SessionConsumers) beginCreate(name string, start SessionConsumerStart) (sent sentCreate, ok bool) {
-	sent = sentCreate{at: s.client.ownClock().Now(), start: start}
+func (s *SessionConsumers) beginCreate(sessionID, name string, start SessionConsumerStart) (sent sentCreate, ok bool) {
+	sent = sentCreate{at: s.client.ownClock().Now(), sessionID: sessionID, start: start}
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	if _, underWay := s.creating[name]; underWay {
@@ -1952,8 +1892,8 @@ func (s *SessionConsumers) loseCreate(name string, sent sentCreate) {
 		return
 	}
 	delete(s.creating, name)
-	if !s.pendingPastEnd[name] {
-		s.setPendingStartLocked(name, sent.start.StartSeq)
+	if saved := s.saved[sent.sessionID]; !saved.pastEnd {
+		s.saveStartLocked(sent.sessionID, savedStart{seq: sent.start.StartSeq, handed: saved.handed})
 	}
 }
 
@@ -1994,7 +1934,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	s, name := c.s, c.Start.Name
 	takeStep(ctx, c.SentStep())
 	c.sent.Sends()
-	info, err := s.sendCreate(ctx, name, c.Start, c.config)
+	info, err := s.sendCreate(ctx, c.sessionID, name, c.Start, c.config)
 	c.sent.Answers(info, err)
 	if err != nil {
 		return SessionConsumerStart{}, err

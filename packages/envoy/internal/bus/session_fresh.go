@@ -263,7 +263,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 		sent := &SentCreate{Plan: planned}
 		takeStep(ctx, SessionConsumerStep{Kind: ConsumerCreateSent, Create: sent})
 		sent.Sends()
-		info, err := s.sendCreate(ctx, name, planned, config)
+		info, err := s.sendCreate(ctx, sessionID, name, planned, config)
 		sent.Answers(info, err)
 		if errors.Is(err, ErrConsumerLimitReached) {
 			return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
@@ -497,7 +497,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			}
 		}
 		s.logRecreate(sessionID, info, startSeq-1, cause)
-		begins := sync.OnceFunc(func() { s.stepRecreates(ctx, info, cause) })
+		begins := sync.OnceFunc(func() { s.stepRecreates(ctx, sessionID, info, cause) })
 		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
 			begins()
 			return create(ctx, name, start)

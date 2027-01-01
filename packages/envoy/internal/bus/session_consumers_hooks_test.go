@@ -1293,8 +1293,8 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 		t.Fatal("RestartAtFloor whose create faulted reported no error")
 	}
 	consumers.SetCreateFault(nil)
-	if start, ok := consumers.pendingStart("s-" + session); !ok || start != held {
-		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start, ok, held)
+	if start, ok := consumers.savedStart(session); !ok || start.seq != held {
+		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start.seq, ok, held)
 	}
 	if err := madeAgainOnceBack(ctx, func() error {
 		_, err := consumers.Info(ctx, session)
@@ -1316,8 +1316,8 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 	}); err != nil || !recorded || floor != deleted.Floor {
 		t.Fatalf("the resume record after a delete that found no consumer = %d, %t, %v; want the floor %d it answered", floor, recorded, err, deleted.Floor)
 	}
-	if start, ok := consumers.pendingStart("s-" + session); ok {
-		t.Fatalf("the pending start after the delete = %d, want none: the next registration would undo the delete", start)
+	if start, ok := consumers.savedStart(session); ok {
+		t.Fatalf("the pending start after the delete = %d, want none: the next registration would undo the delete", start.seq)
 	}
 	away := publishStored(t, owner, agent, "stored while the session was away")
 	var start SessionConsumerStart

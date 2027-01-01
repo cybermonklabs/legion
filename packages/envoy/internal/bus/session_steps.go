@@ -140,16 +140,16 @@ func stepFound(ctx context.Context, info *jetstream.ConsumerInfo) {
 	}
 }
 
-func (s *SessionConsumers) stepMissing(ctx context.Context, name string) {
-	_, pending := s.pendingStart(name)
-	takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing, Open: pending})
+func (s *SessionConsumers) stepMissing(ctx context.Context, sessionID string) {
+	_, saved := s.savedStart(sessionID)
+	takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing, Open: saved})
 }
 
-func (s *SessionConsumers) stepRecreates(ctx context.Context, prior *jetstream.ConsumerInfo, cause recreateCause) {
+func (s *SessionConsumers) stepRecreates(ctx context.Context, sessionID string, prior *jetstream.ConsumerInfo, cause recreateCause) {
 	step := SessionConsumerStep{Kind: ConsumerReplaced, Prior: SessionConsumerStart{Created: true}.replacing(prior)}
 	if cause == recreateConsumerGone {
 		step.Kind = ConsumerMissing
-		_, step.Open = s.pendingStart(prior.Name)
+		_, step.Open = s.savedStart(sessionID)
 	}
 	takeStep(ctx, step)
 }

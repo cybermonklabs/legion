@@ -182,8 +182,7 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			name:    "a pending restart start",
 			session: "ses_past_end_pending",
 			source: func(_ *testing.T, session string, lastSeq uint64) (uint64, uint64) {
-				name, _ := SessionConsumerName(session)
-				consumers.setPendingStart(name, lastSeq+pastTheEnd)
+				consumers.saveStart(session, savedStart{seq: lastSeq + pastTheEnd})
 				return 0, lastSeq + pastTheEnd
 			},
 		},
