@@ -172,7 +172,10 @@ GitHub's `APPROVED` decision passes the review condition. `REVIEW_REQUIRED` and 
 do not. An explicit null passes only when the effective rule requires no general approvals.
 It does not prove code-owner approval. Dispatch does not count votes or resolve code owners: it
 reads no review, CODEOWNERS file or team. An approval, a change request or a dismissal leaves the
-review decision unread until a read of GitHub that starts after its event.
+review decision unread until a read of GitHub that starts after its event. A change request also
+stands, across pushes, until an approval by the same reviewer or the dismissal of their review,
+taken at or after it: while one stands, a review decision other than `CHANGES_REQUESTED` stays
+unread, as a decision that lags the event does. No time and no read lifts it.
 
 Each required context must pass with the producer GitHub's rules identify. A check run passes
 with each conclusion GitHub accepts for a required check, `success`, `neutral` or `skipped`, and a
