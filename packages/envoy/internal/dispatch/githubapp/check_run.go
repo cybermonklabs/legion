@@ -308,7 +308,13 @@ func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo stri
 		return ErrNoAppKey
 	}
 	path := RepoPath(owner, repo) + "/check-suites/" + strconv.FormatInt(suite, 10) + "/check-runs?filter=latest"
+	before, _ := ctx.Value(beforePageKey{}).(func() error)
 	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages}, func(target string, _ int) (*github.Response, bool, error) {
+		if before != nil {
+			if err := before(); err != nil {
+				return nil, false, err
+			}
+		}
 		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit, raw: true}, nil)
 		body, status, err = c.ciReadAnswer(body, status, header, err)
 		stop, visitErr := visit(body, status, err)

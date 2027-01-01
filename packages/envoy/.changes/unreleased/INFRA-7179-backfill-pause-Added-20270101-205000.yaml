@@ -1,0 +1,5 @@
+kind: Added
+body: "A full `envoy-dispatch ci-backfill`, `--needed=all` and `--statuses-only` pause while the event store is behind: they ask GitHub for nothing and publish nothing when 300 messages that the event store reads are not acknowledged, or when the oldest of them may be 30 seconds old. They go on under 150 messages and 15 seconds, write one line at each change, and stop an installation once the event store's state could not be read for 10 minutes. Give them `--no-event-store` where nothing reads the consumer `clickhouse-notifications`: without that flag a missing consumer counts as unreadable. `--needed` and `--head` do not pause. After a long wait, a run asks for the next page of a list with a new token."
+time: 2027-01-01T20:50:00Z
+custom:
+    Issue: INFRA-7179

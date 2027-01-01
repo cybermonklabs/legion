@@ -41,21 +41,23 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	flags := flag.NewFlagSet("ci-backfill", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() {
-		fmt.Fprintln(errOut, "usage: envoy-dispatch ci-backfill [--hours HH-HH] [--statuses-only]")
-		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --needed[=all]")
+		fmt.Fprintln(errOut, "usage: envoy-dispatch ci-backfill [--hours HH-HH] [--statuses-only] [--no-event-store]")
+		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --needed")
+		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --needed=all [--no-event-store]")
 		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --head OWNER/REPO@SHA")
 		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --compare")
 		fmt.Fprintln(errOut, "Reads the CI of each head that no backfill has covered since the latest activation, and of each covered head whose record is not whole, and publishes it on the CI lane.")
 		fmt.Fprintln(errOut, "It permits ci-lane serve once it has read the head of every open pull request, and for each open issue the newest commit that it merged in each repository.")
 		fmt.Fprintln(errOut, "Opens DATABASE_URL, NATS as the server does, and signs as the App DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64 name.")
 		fmt.Fprintln(errOut, "One backfill runs at a time: a second one reads nothing and exits 2, or 0 with --needed.")
+		fmt.Fprintln(errOut, "A run that reads many commits pauses while the event store, which reads the same stream, is behind; --needed and --head do not.")
 		fmt.Fprintln(errOut, "With --compare it writes nothing, and names each place where the record of an open pull request's head differs from GitHub.")
 		flags.PrintDefaults()
 	}
 	hours := flags.String("hours", "", "send only in these UTC hours of each day, HH-HH; every hour where it is not given")
 	statusesOnly := flags.Bool("statuses-only", false, "read only the status lists of the open pull requests' current heads whose record holds a row and is not whole, after a recorded lane gap")
 	scope := backfillEveryHead
-	flags.BoolFunc("needed", "read only the merged commits that open issues need and that events do not complete, and nothing before ci-lane serve; with --needed=all every such commit that no backfill has covered, also those of closed issues with a check that CI proves, and before ci-lane serve too; permits nothing, and takes no other flag", func(value string) error {
+	flags.BoolFunc("needed", "read only the merged commits that open issues need and that events do not complete, and nothing before ci-lane serve; with --needed=all every such commit that no backfill has covered, also those of closed issues with a check that CI proves, and before ci-lane serve too; permits nothing, and takes no other flag but --no-event-store beside --needed=all", func(value string) error {
 		switch value {
 		case "true":
 			scope = backfillNeededByOpen
@@ -76,6 +78,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		return nil
 	})
 	compare := flags.Bool("compare", false, "write nothing, compare the record of every open pull request's head with GitHub, and exit 1 where they differ; takes no other flag")
+	noEventStore := flags.Bool("no-event-store", false, "do not pause for the event store: only for an installation where nothing reads the consumer "+bus.ClickHouseDurable)
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -88,8 +91,12 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintf(errOut, "ci-backfill: unexpected argument %q\n", flags.Arg(0))
 		return 2
 	}
-	if (*compare || head != nil || scope != backfillEveryHead) && flags.NFlag() > 1 {
-		fmt.Fprintln(errOut, "ci-backfill: --needed, --head OWNER/REPO@SHA and --compare each take no other flag")
+	others := flags.NFlag() - 1
+	if *noEventStore && scope == backfillNeededByAll {
+		others--
+	}
+	if (*compare || head != nil || scope != backfillEveryHead) && others > 0 {
+		fmt.Fprintln(errOut, "ci-backfill: --needed, --head OWNER/REPO@SHA and --compare each take no other flag, but --needed=all takes --no-event-store")
 		return 2
 	}
 	if *statusesOnly {
@@ -160,30 +167,32 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintln(errOut, "ci-backfill: no GitHub App private key (DISPATCH_APP_PEM_B64) to sign with")
 		return 1
 	}
-	publisher := &lanerepair.Publisher{Bus: natsClient}
 	run := &ciBackfillRun{
 		pool: database.Pool, github: github, wire: wire, pace: &backfillPace{clock: clk, window: window},
 		scope: scope, onlyHead: head, calls: calls.Load, out: out, err: errOut,
-		lane: backfillLane{
-			durable: lanerepair.AnswersDurable,
-			fill:    publisher.AnswersFill,
-			copyBoundary: func(ctx context.Context) (uint64, int64, error) {
-				stream, err := natsClient.CIStreamInfo(ctx, cievidence.CopiesStream)
-				return stream.LastSeq, stream.Epoch, err
-			},
-			answerBoundary: func(ctx context.Context) (uint64, int64, error) {
-				stream, err := natsClient.NotificationStreamInfo(ctx)
-				return stream.LastSeq, stream.Epoch, err
-			},
-			publish: func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error) {
-				acks, ids, err := publisher.PublishIDs(ctx, subject, r, f)
-				var last uint64
-				for _, ack := range acks {
-					last = max(last, ack.Sequence)
-				}
-				return last, ids, err
-			},
-		},
+		lane: newBackfillLane(natsClient), noEventStore: *noEventStore,
 	}
 	return run.run(ctx)
+}
+
+func newBackfillLane(client *bus.Client) backfillLane {
+	return backfillLane{
+		durable: lanerepair.AnswersDurable,
+		copyBoundary: func(ctx context.Context) (uint64, int64, error) {
+			stream, err := client.CIStreamInfo(ctx, cievidence.CopiesStream)
+			return stream.LastSeq, stream.Epoch, err
+		},
+		stream: client.NotificationStreamInfo,
+		eventStore: func(ctx context.Context) (bus.CIConsumerState, error) {
+			return client.CIConsumerInfo(ctx, bus.ClickHouseDurable)
+		},
+		publish: func(ctx context.Context, room func(context.Context) (func(), error), subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error) {
+			acks, ids, err := (&lanerepair.Publisher{Bus: client, Room: room}).PublishIDs(ctx, subject, r, f)
+			var last uint64
+			for _, ack := range acks {
+				last = max(last, ack.Sequence)
+			}
+			return last, ids, err
+		},
+	}
 }

@@ -1,0 +1,639 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// fakeEventStore reads the stream only when a test tells it to.
+type fakeEventStore struct {
+	t   *testing.T
+	js  nats.JetStreamContext
+	sub *nats.Subscription
+
+	mu   sync.Mutex
+	open []*nats.Msg
+}
+
+func startFakeEventStore(t *testing.T, js nats.JetStreamContext) *fakeEventStore {
+	t.Helper()
+	durable := envoybustest.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(lanerepair.AnswersStream, &durable); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe("", durable.Durable, nats.Bind(lanerepair.AnswersStream, durable.Durable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fakeEventStore{t: t, js: js, sub: sub}
+}
+
+func (s *fakeEventStore) publish(messages int) {
+	for range messages {
+		if _, err := s.js.Publish("notifications.github.acme.widgets.pull_request.opened", []byte("{}")); err != nil {
+			s.t.Errorf("publish a message for the event store: %v", err)
+		}
+	}
+}
+
+func (s *fakeEventStore) waiting() int {
+	info, err := s.sub.ConsumerInfo()
+	if err != nil {
+		s.t.Errorf("read the event store's consumer: %v", err)
+		return 0
+	}
+	return int(info.NumPending)
+}
+
+func (s *fakeEventStore) behind() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.waiting() + len(s.open)
+}
+
+func (s *fakeEventStore) take() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.takeLocked()
+}
+
+func (s *fakeEventStore) takeLocked() {
+	if waiting := s.waiting(); waiting > 0 {
+		fetched, err := s.sub.Fetch(waiting)
+		if err != nil || len(fetched) != waiting {
+			s.t.Errorf("the event store took %d of %d messages: %v", len(fetched), waiting, err)
+		}
+		s.open = append(s.open, fetched...)
+	}
+}
+
+func (s *fakeEventStore) catchUp() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.takeLocked()
+	for _, msg := range s.open {
+		if err := msg.AckSync(); err != nil {
+			s.t.Errorf("acknowledge a message: %v", err)
+		}
+	}
+	s.open = nil
+}
+
+type backfillLines struct {
+	all  bytes.Buffer
+	each func(line string)
+}
+
+func (l *backfillLines) Write(line []byte) (int, error) {
+	l.all.Write(line)
+	l.each(string(line))
+	return len(line), nil
+}
+
+func (r *backfillRig) runWith(ctx context.Context, each func(line string), args ...string) (int, string) {
+	out := &backfillLines{each: each}
+	code := runCIBackfill(ctx, args, envGetter(r.env), out, out, r.clock, r.network, r.natsLog)
+	return code, out.all.String()
+}
+
+func TestOnlyALongRunWaitsForAnEventStoreThatIsBehind(t *testing.T) {
+	sha := backfillSHA(1)
+	open := func(r *backfillRig) { r.openPR(1, sha) }
+	for name, form := range map[string]struct {
+		args  []string
+		head  func(*backfillRig)
+		waits bool
+	}{
+		"the full run": {nil, open, true},
+		"--needed=all": {[]string{"--needed=all"}, func(r *backfillRig) { r.mergedFor(1, sha) }, true},
+		"--statuses-only": {[]string{"--statuses-only"}, func(r *backfillRig) {
+			open(r)
+			r.storeStatus(sha, "lint", "success")
+			r.recordGap()
+		}, true},
+		"--needed":                      {[]string{"--needed"}, func(r *backfillRig) { r.mergedFor(1, sha) }, false},
+		"--head":                        {[]string{"--head", backfillRepo + "@" + sha}, open, false},
+		"the full run --no-event-store": {[]string{"--no-event-store"}, open, false},
+		"--needed=all --no-event-store": {[]string{"--needed=all", "--no-event-store"}, func(r *backfillRig) { r.mergedFor(1, sha) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBackfillRig(t, backfillStart)
+			rig.startIntake()
+			rig.github.installation("acme", 7, 15000)
+			rig.openIssues(1)
+			form.head(rig)
+			head := passedHead(sha, 101)
+			head.statuses = []map[string]any{fakeStatus(1, "lint", "success", 0, "ci", 1)}
+			rig.github.head(sha, head)
+			rig.serve(true)
+			events := startFakeEventStore(t, rig.js)
+			events.publish(eventStorePausedAt)
+			var paused, goesOn int
+			var caughtUp time.Time
+
+			code, out := rig.runWith(t.Context(), func(line string) {
+				switch {
+				case strings.Contains(line, ": paused: "):
+					paused++
+					if asked := headRequests(rig.github.seen(), sha); len(asked) != 0 {
+						t.Errorf("the run paused after the requests %v, want none before the event store has caught up", asked)
+					}
+					events.catchUp()
+					caughtUp = rig.clock.Now()
+				case strings.Contains(line, ": goes on: "):
+					goesOn++
+				}
+			}, form.args...)
+
+			asked := headRequests(rig.github.seen(), sha)
+			if code != 0 || len(asked) == 0 {
+				t.Fatalf("the run exited %d after the requests %v, want 0 and the commit read:\n%s", code, asked, out)
+			}
+			if !form.waits {
+				if paused+goesOn != 0 || events.waiting() < eventStorePausedAt {
+					t.Errorf("the run wrote %d lines of a pause while %d messages wait, want none:\n%s", paused+goesOn, events.waiting(), out)
+				}
+				return
+			}
+			if paused != 1 || goesOn != 1 {
+				t.Errorf("the run wrote %d lines at a pause and %d at going on, want one each:\n%s", paused, goesOn, out)
+			}
+			if late := asked[0].at.Sub(caughtUp); late > eventStoreReadEvery {
+				t.Errorf("the run went on %s after the event store had caught up, want at most %s", late, eventStoreReadEvery)
+			}
+		})
+	}
+}
+
+// Beta's answer is on its way while acme finds the event store behind, in the middle of a listing of two
+// pages.
+func TestAPausedRunAsksForNothingAndPublishesNothing(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.activatedElevenMinutesAgo()
+	rig.startIntake()
+	rig.github.installation("acme", 7, 15000)
+	rig.github.installation("beta", 8, 15000)
+	acme, beta := backfillSHA(1), backfillSHA(2)
+	rig.openPR(1, acme)
+	rig.openPRIn("beta/gadgets", 2, beta)
+	rig.github.head(acme, twoPagesHead(acme))
+	onTheWay := passedHead(beta, 201)
+	onTheWay.runs = append(onTheWay.runs, fakeCheckRun(202, 201, beta, "lint", "completed", "success"))
+	onTheWay.suites[0]["latest_check_runs_count"] = 2
+	rig.github.head(beta, onTheWay)
+	events := startFakeEventStore(t, rig.js)
+	paused := make(chan struct{})
+	var once bool
+	rig.github.onRequest = func(request backfillRequest) {
+		switch {
+		case strings.HasSuffix(request.path, beta+"/check-runs"):
+			<-paused
+		case strings.HasSuffix(request.path, "/check-suites/11/check-runs") && !once:
+			once = true
+			events.publish(eventStorePausedAt)
+		}
+	}
+	answers := func(owner, name string) int {
+		subject := contracts.GithubCIRepairSubject(owner, name)
+		info, err := rig.js.StreamInfo(lanerepair.AnswersStream, &nats.StreamInfoRequest{SubjectsFilter: subject})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int(info.State.Subjects[subject])
+	}
+	var code int
+	var out string
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		first := true
+		code, out = rig.runWith(t.Context(), func(line string) {
+			switch {
+			case !strings.Contains(line, ": paused: "):
+			case first:
+				first = false
+				close(paused)
+			default:
+				events.catchUp()
+			}
+		})
+	}()
+
+	testwait.Receive(t, "the run to pause", paused)
+	requests, published := len(rig.github.seen()), answers("acme", "widgets")
+	since := rig.clock.Now()
+	testwait.Until(t, "the run to read the event store's state ten more times", func() (string, bool) {
+		waited := rig.clock.Now().Sub(since)
+		return waited.String(), waited >= 10*eventStoreReadEvery
+	})
+	if now := len(rig.github.seen()); now != requests {
+		t.Errorf("the paused run sent the requests %v, want none", rig.github.seen()[requests:])
+	}
+	if acmes, betas := answers("acme", "widgets"), answers("beta", "gadgets"); acmes != published || betas != 0 {
+		t.Errorf("the paused run published %d answers for acme and %d for beta, want none", acmes-published, betas)
+	}
+	events.catchUp()
+	testwait.Receive(t, "the backfill to end", ended)
+
+	betas, err := cievents.Read(t.Context(), rig.db.Pool, "beta/gadgets", beta)
+	if code != 0 || err != nil || !rig.whole(acme) || !betas.Known || !betas.Whole() {
+		t.Errorf("the run exited %d and left the commits whole %t and %t (%v), want 0 and true for both:\n%s", code, rig.whole(acme), betas.Whole(), err, out)
+	}
+}
+
+// twoPagesHead is a commit whose suite was started again and lists its newest runs in two pages.
+func twoPagesHead(sha string) *fakeHead {
+	head := startedAgainHead(sha)
+	const runs = 101
+	for id := int64(1000); id < 1000+runs-1; id++ {
+		run := fakeCheckRun(id, 11, sha, fmt.Sprintf("build-%d", id), "completed", "success")
+		head.runs = append(head.runs, run)
+		head.newestRuns[11] = append(head.newestRuns[11], run)
+	}
+	head.suites[0]["latest_check_runs_count"] = runs
+	return head
+}
+
+// GitHub takes a token for an hour, and a run can wait that long between two pages of one list.
+func TestThePageAfterALongWaitIsAskedForWithANewToken(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.activatedElevenMinutesAgo()
+	rig.startIntake()
+	acme := rig.github.installation("acme", 7, 15000)
+	acme.tokensExpireSoon = true
+	sha := backfillSHA(1)
+	rig.openPR(1, sha)
+	rig.github.head(sha, twoPagesHead(sha))
+	pages := 0
+	rig.github.onRequest = func(request backfillRequest) {
+		if strings.HasSuffix(request.path, "/check-suites/11/check-runs") {
+			if pages++; pages == 1 {
+				rig.github.expireTokens("acme")
+			}
+		}
+	}
+
+	code, out := rig.run()
+
+	if code != 0 || pages != 2 || !rig.whole(sha) {
+		t.Errorf("the run exited %d after %d pages and left the commit whole %t, want 0, 2 and true:\n%s", code, pages, rig.whole(sha), out)
+	}
+}
+
+func TestALongRunPausesForAnOldBatch(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.startIntake()
+	rig.github.installation("acme", 7, 15000)
+	for n := 1; n <= 10; n++ {
+		rig.openPR(n, backfillSHA(n))
+	}
+	events := startFakeEventStore(t, rig.js)
+	var stuck time.Time
+	rig.github.onRequest = func(request backfillRequest) {
+		if stuck.IsZero() && request.n > 0 {
+			stuck = rig.clock.Now()
+			events.publish(200)
+			events.take()
+		}
+	}
+	var pauses []time.Duration
+
+	code, out := rig.runWith(t.Context(), func(line string) {
+		if strings.Contains(line, ": paused: ") {
+			pauses = append(pauses, rig.clock.Now().Sub(stuck))
+			if behind := events.behind(); behind >= eventStorePausedAt {
+				t.Errorf("the run paused at %d messages, want a pause for the age alone", behind)
+			}
+			events.catchUp()
+		}
+	})
+
+	if code != 0 || len(pauses) != 1 || pauses[0] > eventStorePausedAtAge || pauses[0] < eventStoreGoesOnBefore {
+		t.Errorf("the run exited %d and paused at %v after the batch, want 0 and one pause within %s:\n%s", code, pauses, eventStorePausedAtAge, out)
+	}
+}
+
+func TestAStopEndsAPausedRun(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.startIntake()
+	rig.github.installation("acme", 7, 15000)
+	rig.openPR(1, backfillSHA(1))
+	startFakeEventStore(t, rig.js).publish(eventStorePausedAt)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+
+	code, out := rig.runWith(ctx, func(line string) {
+		if strings.Contains(line, ": paused: ") {
+			stop()
+		}
+	})
+
+	if sent := headRequests(rig.github.seen(), backfillSHA(1)); code != 1 || len(sent) != 0 || strings.Count(out, ": paused: ") != 1 {
+		t.Errorf("the stopped run exited %d after the requests %v, want 1, none and one line of a pause:\n%s", code, sent, out)
+	}
+}
+
+func pausingRun(t *testing.T, state func() (bus.CIConsumerState, error)) (run *ciBackfillRun, out *bytes.Buffer, clk *clocktest.Fake) {
+	out, clk = &bytes.Buffer{}, clocktest.New(backfillStart)
+	clk.MoveAtEachArm(t)
+	return &ciBackfillRun{pace: &backfillPace{clock: clk}, out: out, err: out, lane: backfillLane{
+		stream: func(context.Context) (bus.NotificationStreamState, error) {
+			return bus.NotificationStreamState{Epoch: 1, LastSeq: 1000}, nil
+		},
+		eventStore: func(context.Context) (bus.CIConsumerState, error) { return state() },
+	}}, out, clk
+}
+
+func TestTheExactBoundsOfThePause(t *testing.T) {
+	const second = time.Second
+	for _, test := range []struct {
+		running  bool
+		messages uint64
+		more     uint64
+		age      time.Duration
+		unaged   bool
+		want     bool
+	}{
+		{running: true, messages: 299, age: 30*second - 1, want: true},
+		{running: true, messages: 300},
+		{running: true, messages: 298, more: 1, want: true},
+		{running: true, messages: 299, more: 1},
+		{running: true, messages: 200, age: 30 * second},
+		{running: true, messages: 1, unaged: true},
+		{messages: 150},
+		{messages: 149, more: 1},
+		{messages: 149, age: 15*second - 1, want: true},
+		{messages: 90, age: 3 * second, want: true},
+		{messages: 1, age: 15 * second},
+		{messages: 1, unaged: true},
+	} {
+		lag := eventStoreLag{messages: test.messages, since: backfillStart.Add(-test.age)}
+		if test.unaged {
+			lag.since = time.Time{}
+		}
+		if got := lag.allows(test.running, test.more, backfillStart); got != test.want {
+			t.Errorf("a run that runs %t, finds %q and has %d more messages runs %t, want %t", test.running, lag.at(backfillStart), test.more, got, test.want)
+		}
+	}
+}
+
+func TestAStateThatCannotBeReadPausesTheRunAndEndsItAfterTenMinutes(t *testing.T) {
+	for name, test := range map[string]struct {
+		fail func() (bus.CIConsumerState, error)
+		want string
+	}{
+		"no answer":   {func() (bus.CIConsumerState, error) { return bus.CIConsumerState{}, errors.New("no answer") }, "cannot be read: no answer"},
+		"no consumer": {func() (bus.CIConsumerState, error) { return bus.CIConsumerState{}, nil }, "--no-event-store"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			failures := 3
+			run, out, clk := pausingRun(t, func() (bus.CIConsumerState, error) {
+				if failures > 0 {
+					failures--
+					return test.fail()
+				}
+				return bus.CIConsumerState{Exists: true}, nil
+			})
+			inst := &backfillInstallation{owner: "acme"}
+
+			paused, err := run.streamRoom(t.Context(), inst)
+
+			if lines := strings.Count(out.String(), "\n"); err != nil || !paused || lines != 2 || !strings.Contains(out.String(), test.want) {
+				t.Errorf("after three failures the run paused %t (%v) and wrote %d lines, want true, one line with %q and one at going on:\n%s", paused, err, lines, test.want, out)
+			}
+
+			failures = 1 << 20
+			if err := clk.Sleep(t.Context(), eventStoreReadEvery); err != nil {
+				t.Fatal(err)
+			}
+			before := clk.Now()
+			_, err = run.streamRoom(t.Context(), inst)
+			if waited := clk.Now().Sub(before); err == nil || inst.stopped() == nil || waited != eventStoreUnreadAtMost {
+				t.Errorf("a state that stays unread ended the installation after %s with %v, want after %s:\n%s", waited, err, eventStoreUnreadAtMost, out)
+			}
+		})
+	}
+}
+
+// pausedHub is a run's gate and publisher on a hub of its own. At each pause it lets the run read the
+// state ten more times before the event store catches up, and keeps the most messages that the event store
+// had not acknowledged then, and the most that came in after the decision.
+type pausedHub struct {
+	t      *testing.T
+	js     nats.JetStreamContext
+	clock  *clocktest.Fake
+	run    *ciBackfillRun
+	events *fakeEventStore
+
+	decided              chan uint64
+	pauses, behind, late int
+}
+
+func startPausedHub(t *testing.T) *pausedHub {
+	t.Helper()
+	js, url, _ := startBackfillHub(t)
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithName("backfill"), envoybustest.WithLogger(envoybustest.Logger(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	h := &pausedHub{t: t, js: js, clock: clocktest.New(backfillStart), events: startFakeEventStore(t, js), decided: make(chan uint64)}
+	h.clock.MoveAtEachArm(t)
+	h.run = &ciBackfillRun{pace: &backfillPace{clock: h.clock}, out: h, err: h, lane: newBackfillLane(client)}
+	return h
+}
+
+func (h *pausedHub) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte(": paused: ")) {
+		h.decided <- h.lastSeq()
+	}
+	return len(line), nil
+}
+
+func (h *pausedHub) lastSeq() uint64 {
+	info, err := h.js.StreamInfo(lanerepair.AnswersStream)
+	if err != nil {
+		h.t.Errorf("read the stream: %v", err)
+		return 0
+	}
+	return info.State.LastSeq
+}
+
+func (h *pausedHub) follow(publish func(context.Context)) {
+	h.t.Helper()
+	ctx, ended := testwait.Context(h.t), make(chan struct{})
+	go func() {
+		defer close(ended)
+		publish(ctx)
+	}()
+	for {
+		select {
+		case <-ended:
+			return
+		case decided := <-h.decided:
+			since := h.clock.Now()
+			h.pauses++
+			h.behind = max(h.behind, h.events.behind())
+			testwait.Until(h.t, "the run to read the event store's state ten more times", func() (string, bool) {
+				waited := h.clock.Now().Sub(since)
+				return waited.String(), waited >= 10*eventStoreReadEvery
+			})
+			h.late = max(h.late, int(h.lastSeq()-decided))
+			h.events.catchUp()
+		}
+	}
+}
+
+type backfillRoom = func(context.Context) (func(), error)
+
+func (h *pausedHub) publish(ctx context.Context, owner string, answers int, around func(backfillRoom) backfillRoom) {
+	repo, sha := owner+"/widgets", backfillSHA(1)
+	read := lanerepair.Read{Object: lanerepair.Object{Kind: lanerepair.SuiteRuns, Repo: repo, HeadSHA: sha, ID: 11}, Boundary: 1, BoundaryEpoch: 1, ReadAt: backfillStart}
+	for id := int64(1); id <= int64(answers); id++ {
+		body, err := json.Marshal(fakeCheckRun(id, 11, sha, fmt.Sprintf("build-%d", id), "completed", "success"))
+		if err != nil {
+			h.t.Error(err)
+			return
+		}
+		read.Answers = append(read.Answers, lanerepair.Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Body: body})
+	}
+	room := around(h.run.room(&backfillInstallation{owner: owner}))
+	if _, ids, err := h.run.lane.publish(ctx, room, contracts.GithubCIRepairSubject(owner, "widgets"), read, lanerepair.Fields{Reason: contracts.RepairColdStart}); err != nil || len(ids) != answers {
+		h.t.Errorf("published %d of %s's %d answers: %v", len(ids), owner, answers, err)
+	}
+}
+
+func asIs(room backfillRoom) backfillRoom { return room }
+
+func TestNoAnswerFollowsTheDecisionToPause(t *testing.T) {
+	for name, lists := range map[string]map[string]int{
+		"five installations that ask for the last places at once": {"acme": 100, "beta": 100, "gamma": 100, "delta": 100, "omega": 100},
+		"a list of 3,000 that is read whole":                      {"acme": 3000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := startPausedHub(t)
+			want := 0
+			hub.follow(func(ctx context.Context) {
+				var publishers sync.WaitGroup
+				for owner, answers := range lists {
+					want += answers
+					publishers.Go(func() { hub.publish(ctx, owner, answers, asIs) })
+				}
+				publishers.Wait()
+			})
+
+			t.Logf("%d pauses, at most %d messages behind, at most %d after a decision", hub.pauses, hub.behind, hub.late)
+			if hub.late != 0 {
+				t.Errorf("%d messages came in after a decision to pause, want none", hub.late)
+			}
+			// The hub counts a message for a consumer a moment after it has acknowledged it.
+			if hub.pauses < want/eventStorePausedAt || hub.behind < eventStorePausedAt-1 || hub.behind > eventStorePausedAt+5 {
+				t.Errorf("the run paused %d times with at most %d messages behind, want at least %d pauses and at most %d messages",
+					hub.pauses, hub.behind, want/eventStorePausedAt, eventStorePausedAt-1)
+			}
+			if stored := int(hub.lastSeq()); stored != want {
+				t.Errorf("the stream holds %d messages, want each of the %d answers once", stored, want)
+			}
+		})
+	}
+}
+
+func TestAFailedPublishIsRepeatedOnlyOnceThePausedRunGoesOn(t *testing.T) {
+	const answers = 3
+	hub := startPausedHub(t)
+	hub.events.publish(1)
+	hub.events.catchUp()
+	stream, err := hub.js.StreamInfo(lanerepair.AnswersStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := func(discard nats.DiscardPolicy, messages int64) {
+		config := stream.Config
+		config.Discard, config.MaxMsgs = discard, messages
+		if _, err := hub.js.UpdateStream(&config); err != nil {
+			t.Errorf("limit the stream to %d messages: %v", messages, err)
+		}
+	}
+	limit(nats.DiscardNew, 1)
+	attempts := 0
+	hub.follow(func(ctx context.Context) {
+		hub.publish(ctx, "acme", answers, func(room backfillRoom) backfillRoom {
+			return func(ctx context.Context) (func(), error) {
+				if attempts++; attempts == 2 {
+					limit(stream.Config.Discard, stream.Config.MaxMsgs)
+					hub.events.publish(eventStorePausedAt)
+					hub.clock.Advance(eventStoreReadEvery)
+				}
+				return room(ctx)
+			}
+		})
+	})
+
+	stored := hub.lastSeq()
+	if want := uint64(1 + eventStorePausedAt + answers); attempts != answers+1 || hub.pauses != 1 || hub.late != 0 || stored != want {
+		t.Errorf("after %d attempts and %d pauses the stream holds %d messages, %d of them from a pause, want %d attempts, 1 pause, %d messages and none",
+			attempts, hub.pauses, stored, hub.late, answers+1, want)
+	}
+	hub.follow(func(ctx context.Context) { hub.publish(ctx, "acme", answers, asIs) })
+	if again := hub.lastSeq(); again != stored {
+		t.Errorf("the same answers published again added %d messages, want none", again-stored)
+	}
+}
+
+func TestTheAgeOfTheOldestMessageIsNeverTooLow(t *testing.T) {
+	type state struct {
+		at             int
+		epoch, reader  int64
+		lastSeq, floor uint64
+		open           int
+	}
+	const unknown = -1
+	for name, test := range map[string]struct {
+		states []state
+		want   int
+	}{
+		"a first reading bounds nothing":                       {[]state{{0, 1, 1, 100, 90, 5}}, unknown},
+		"the floor has passed the first reading":               {[]state{{0, 1, 1, 100, 90, 5}, {3, 1, 1, 120, 100, 5}}, 3},
+		"the newest reading that the floor has passed counts":  {[]state{{0, 1, 1, 100, 90, 5}, {3, 1, 1, 120, 100, 5}, {5, 1, 1, 130, 125, 5}}, 2},
+		"a floor that stands still":                            {[]state{{0, 1, 1, 100, 90, 5}, {3, 1, 1, 120, 100, 5}, {40, 1, 1, 130, 100, 5}}, 40},
+		"nothing to take":                                      {[]state{{0, 1, 1, 100, 90, 0}}, 0},
+		"a message after a reading that found nothing to take": {[]state{{0, 1, 1, 100, 90, 0}, {4, 1, 1, 120, 90, 1}}, 4},
+		"a new stream":                                         {[]state{{0, 1, 1, 100, 90, 0}, {4, 2, 1, 120, 90, 1}}, unknown},
+		"a new reader":                                         {[]state{{0, 1, 1, 100, 90, 0}, {4, 1, 2, 120, 90, 1}}, unknown},
+		"a last message before the one of the reading before":  {[]state{{0, 1, 1, 100, 90, 0}, {4, 1, 1, 99, 90, 1}}, unknown},
+		"a floor below the one of the reading before":          {[]state{{0, 1, 1, 100, 90, 0}, {4, 1, 1, 120, 89, 1}}, unknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var readings eventStoreReadings
+			var lag eventStoreLag
+			for _, s := range test.states {
+				at := backfillStart.Add(time.Duration(s.at) * time.Second)
+				lag = readings.add(at, bus.NotificationStreamState{Epoch: s.epoch, LastSeq: s.lastSeq},
+					bus.CIConsumerState{Exists: true, Created: s.reader, AckFloorStreamSeq: s.floor, NumAckPending: s.open})
+			}
+			now := backfillStart.Add(time.Duration(test.states[len(test.states)-1].at) * time.Second)
+			if got := lag.since.IsZero(); got != (test.want == unknown) || !got && now.Sub(lag.since) != time.Duration(test.want)*time.Second {
+				t.Errorf("the readings answer %q, want %d seconds (%d is an unknown age)", lag.at(now), test.want, unknown)
+			}
+		})
+	}
+}
