@@ -20,10 +20,12 @@ import (
 
 // callsDispatch answers a sweep's call reports as Dispatch's webhook redelivery service does,
 // counting a batch it counted already as nothing, and fails the requests fail names by their number,
-// counted from 1.
+// counted from 1. took, where set, runs as it answers a request, standing for the time the answer
+// takes.
 type callsDispatch struct {
 	mu        sync.Mutex
 	fail      func(asked int) bool
+	took      func(asked int)
 	asked     int
 	oversized int
 	failed    []string
@@ -42,6 +44,9 @@ func (d *callsDispatch) RequestDispatchRedelivery(_ context.Context, request bus
 	if d.fail != nil && d.fail(d.asked) {
 		d.failed = append(d.failed, request.Batch)
 		return bus.DispatchRedeliveryAnswer{}, errors.New("Dispatch did not answer")
+	}
+	if d.took != nil {
+		d.took(d.asked)
 	}
 	if request.Operation != bus.RedeliveryCalls || request.Batch == "" || d.counted[request.Batch] {
 		return bus.DispatchRedeliveryAnswer{OK: true}, nil
@@ -213,5 +218,65 @@ func TestTheSweepDropsAReportItKeptFor71Hours(t *testing.T) {
 				t.Errorf("the sweeper keeps %d calls after Dispatch answered", left)
 			}
 		})
+	}
+}
+
+// The sweeper reads its clock as each kept request is about to go out, so no request goes out past
+// maxReportAge however long Dispatch took to answer the requests before it. Here Dispatch answers
+// no request while a sweep reports a hold and 3 calls, two requests the sweeper keeps; the
+// sweeper's clock then moves on to a second short of maxReportAge, Dispatch answers again, and the
+// next sweep reports 1 call, with Dispatch's answer to the first request it sends, the hold's,
+// taking 2 seconds. Dispatch must count the hold and the new call, not the 3 calls, whose request
+// was maxReportAge and a second old when it would have gone out, and the drop's line must name 3
+// calls and 0 holds at WARN. Fails with the control that reads the clock once a send
+// (controls/round4/calls-age-read-once-per-send.patch): the 3 calls go out past maxReportAge and
+// are counted.
+func TestAKeptReportThatComesOfAgeDuringASendIsDropped(t *testing.T) {
+	t.Parallel()
+	const dropped = "webhook redelivery GitHub calls not counted in Dispatch's GitHub rate counter: Dispatch took none of their reports in the time the sweeper keeps them"
+	down := true
+	clock := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	start := clock.Now()
+	dispatch := &callsDispatch{}
+	dispatch.fail = func(int) bool { return down }
+	dispatch.took = func(asked int) {
+		if asked == 2 {
+			clock.Advance(2 * time.Second)
+		}
+	}
+	var logs bytes.Buffer
+	s := &Sweeper{Dispatch: dispatch, Logger: slog.New(slog.NewJSONHandler(&logs, nil)), Clock: clock}
+	calls := s.newSweepCalls(t.Context())
+	calls.hold(limitstate.Limit{StartedAt: start, Until: start.Add(time.Minute)}, 1)
+	for range 3 {
+		calls.observe(sweepAnswer())
+	}
+	calls.finish()
+	if kept := s.reports.kept; len(kept) != 2 || len(kept[0].request.Holds) != 1 || len(kept[1].request.Calls) != 3 {
+		t.Fatalf("UNKNOWN: with Dispatch down the sweeper keeps %+v, want 2 requests, the hold's, then the 3 calls'", kept)
+	}
+	clock.Advance(maxReportAge - time.Second)
+	dispatch.mu.Lock()
+	down = false
+	dispatch.mu.Unlock()
+	next := s.newSweepCalls(t.Context())
+	next.observe(sweepAnswer())
+	next.finish()
+	if at := clock.Now().Sub(start); at != maxReportAge+time.Second {
+		t.Fatalf("UNKNOWN: the sweeper's clock reads %v after the send, want %v: Dispatch's answer to the hold's request took no time", at, maxReportAge+time.Second)
+	}
+	dispatch.mu.Lock()
+	counted, holds := len(dispatch.calls), dispatch.holds
+	dispatch.mu.Unlock()
+	if counted != 1 || holds != 1 {
+		t.Errorf("Dispatch counted %d calls and %d holds, want 1 and 1, the new call and the hold: the 3 calls' request was %v old when it would have gone out",
+			counted, holds, maxReportAge+time.Second)
+	}
+	line, found := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool { return line["msg"] == dropped })
+	if !found || line["level"] != "WARN" || line["calls"] != float64(3) || line["holds"] != float64(0) {
+		t.Errorf("the line %q is %v (found %t), want it at WARN with calls 3 and holds 0", dropped, line, found)
+	}
+	if left, _ := reportSize(s.reports.kept); left != 0 {
+		t.Errorf("the sweeper keeps %d calls after Dispatch answered", left)
 	}
 }

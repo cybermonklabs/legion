@@ -26,9 +26,10 @@ const maxUnreportedCalls = 4096
 // the 72 hours (retention) after which the bucket's TTL removes the key counted.<batch> by which
 // Dispatch counts a request once across its processes (cmd/dispatch's redeliveryCallCounter), so
 // a request Dispatch counted, whose answer was lost, is never sent again once that key may be gone
-// and counted a second time. Named limit: a request kept longer is dropped, never counted, with a
-// WARN log line that says how many calls and holds Dispatch's counter misses; this loses counts
-// only where Dispatch took none of the sweeper's requests for 71 hours.
+// and counted a second time. Named limit: a request kept longer, read on the sweeper's clock as
+// the request is about to go out, is dropped, never counted, with a WARN log line that says how
+// many calls and holds Dispatch's counter misses; this loses counts only where Dispatch took none
+// of the sweeper's requests for 71 hours.
 const maxReportAge = retention - time.Hour
 
 // batchIDBytes bounds a report request's batch ID: rand.Text's 26 characters, a dot and a count.
@@ -191,23 +192,32 @@ type keptReport struct {
 // a failed request drops none after it, and a Dispatch that does not answer costs one request's
 // timeout a send. A kept request goes again under its batch ID, which Dispatch counts once across
 // its processes (cmd/dispatch's redeliveryCallCounter creates the batch's key in the bucket), where
-// a Dispatch process counted it and its answer was lost. Before it sends, it drops each request it
-// first kept maxReportAge or more ago (expire), whose key the bucket's TTL may remove before
-// Dispatch reads it, with a WARN log line.
+// a Dispatch process counted it and its answer was lost. Just before each request would go out, it
+// reads the sweeper's clock and drops the request instead where it first kept it maxReportAge or
+// more before (expired), whose key the bucket's TTL may remove before Dispatch reads it: so no
+// request goes out past maxReportAge, however long the requests before it took to be answered. One
+// WARN log line names the calls and holds it dropped.
 func (q *reportQueue) send(ctx context.Context, s *Sweeper, requests []bus.DispatchRedeliveryRequest) {
 	now := s.clock().Now()
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if expiredCalls, expiredHolds := q.expire(now); expiredCalls+expiredHolds > 0 {
-		s.Logger.Warn("webhook redelivery GitHub calls not counted in Dispatch's GitHub rate counter: Dispatch took none of their reports in the time the sweeper keeps them",
-			append(s.hookAttrs(), "calls", expiredCalls, "holds", expiredHolds, "kept_for_at_most", maxReportAge.String())...)
-	}
+	var expiredCalls, expiredHolds int
+	defer func() {
+		if expiredCalls+expiredHolds > 0 {
+			s.Logger.Warn("webhook redelivery GitHub calls not counted in Dispatch's GitHub rate counter: Dispatch took none of their reports in the time the sweeper keeps them",
+				append(s.hookAttrs(), "calls", expiredCalls, "holds", expiredHolds, "kept_for_at_most", maxReportAge.String())...)
+		}
+	}()
 	pending := slices.Clone(q.kept)
 	for _, request := range requests {
 		pending = append(pending, keptReport{request: request, since: now})
 	}
 	q.kept = nil
 	for i, kept := range pending {
+		if kept.expired(s.clock().Now()) {
+			expiredCalls, expiredHolds = expiredCalls+len(kept.request.Calls), expiredHolds+len(kept.request.Holds)
+			continue
+		}
 		if _, err := s.Dispatch.RequestDispatchRedelivery(ctx, kept.request); err != nil {
 			q.kept = pending[i:]
 			droppedCalls, droppedHolds := q.bound()
@@ -223,17 +233,9 @@ func (q *reportQueue) send(ctx context.Context, s *Sweeper, requests []bus.Dispa
 	}
 }
 
-// expire drops each kept request the sweeper first kept maxReportAge or more before now, and
-// answers the calls and holds it dropped.
-func (q *reportQueue) expire(now time.Time) (calls, holds int) {
-	q.kept = slices.DeleteFunc(q.kept, func(kept keptReport) bool {
-		if now.Sub(kept.since) < maxReportAge {
-			return false
-		}
-		calls, holds = calls+len(kept.request.Calls), holds+len(kept.request.Holds)
-		return true
-	})
-	return calls, holds
+// expired reports whether the sweeper first kept kept maxReportAge or more before now.
+func (kept keptReport) expired(now time.Time) bool {
+	return now.Sub(kept.since) >= maxReportAge
 }
 
 // bound drops the oldest kept requests until those left hold at most maxUnreportedCalls calls and

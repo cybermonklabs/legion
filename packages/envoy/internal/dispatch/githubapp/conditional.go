@@ -92,6 +92,14 @@ const durableFlate = 1
 // that process's memory holds, and this client keeps its own answer in memory and logs the loss.
 // So an answer saved from an older read never replaces a newer one.
 //
+// The Load runs before the read's call starts and the Save once the call has ended (durableStep,
+// readListPage), each within its own DurableReadTimeout, and the call's round trip makes no store
+// step: so the call's RequestTimeout starts where the call of a read memory alone keeps starts its
+// own and all of it is GitHub's, as main's was, and no store step holds the call's App slot or
+// fails an answer the call read (TestASlowValidatorLoadLeavesTheReadItsWholeRequestTimeout). The
+// steps' time adds to the wall time of the sweep that reads the page, which sets no deadline on
+// its page reads (redeliver's listing), so it shortens no request's time to be answered.
+//
 // Named limit: a Load or Save that fails, times out or finds a value it cannot read is logged and
 // leaves the read to memory alone. So a read whose answer was not kept sends no validator and is
 // answered in full, a 200 as a process started afresh gets, never a wrong answer.
@@ -135,9 +143,19 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	}
 	reads := c.conditional
 	key := conditionalKey(call.scope, request.Header.Get("Accept"), request.URL.String())
-	missed := false
-	if call.durable {
-		missed = reads.adoptDurable(request.Context(), key)
+	// The round trip makes no store step of its own, so none runs within the call's timeout: it
+	// takes the Load readListPage made before the call started and leaves the answer to save to
+	// readListPage once the call has ended (durableStep). A trip to another URL than the step's,
+	// a redirect, keeps its answer in memory alone.
+	step, _ := request.Context().Value(durableStepKey{}).(*durableStep)
+	if step != nil && step.key != key {
+		step = nil
+	}
+	missed := step != nil && step.missed
+	save := func(value []byte) {
+		if step != nil {
+			step.save = value
+		}
 	}
 	sent := request
 	held, conditional := reads.held(key)
@@ -153,8 +171,8 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	case response.StatusCode == http.StatusNotModified && conditional && call.readErr == nil:
 		call.answer, call.replayed = nil, true
 		replayed, value := reads.replay(key, request, response, held)
-		if call.durable && missed {
-			reads.saveDurable(request.Context(), key, value)
+		if missed {
+			save(value)
 		}
 		c.readRESTAnswer(request, replayed, call)
 		return replayed, nil
@@ -162,10 +180,61 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 		return response, nil
 	}
 	kept, value := reads.keep(key, response)
-	if call.durable && value != nil {
-		reads.saveDurable(request.Context(), key, value)
+	if value != nil {
+		save(value)
 	}
 	return kept, nil
+}
+
+// durableStepKey carries a durable read's durableStep on the context of its call (readListPage).
+type durableStepKey struct{}
+
+// durableStep is what a durable read does with the client's DurableRead outside its REST call:
+// the load, made before the call starts, whose outcome the call's round trip takes in place of a
+// load of its own, and the answer the round trip leaves to be saved once the call has ended. So
+// neither store step shortens the call's timeout, which starts when the call does (rest.go), as
+// main's started with no store step before it, nor holds the call's slot of the App holds.
+type durableStep struct {
+	key    string
+	missed bool
+	save   []byte
+}
+
+// loadDurable loads, before the read of target starts, the answer the client's DurableRead keeps
+// for it (adoptDurable), within its own DurableReadTimeout, and answers ctx carrying the read's
+// step for its round trip. It answers ctx as it is, and no step, where the client keeps no store,
+// the round trip reads target unconditionally or ctx has ended, so the call sends nothing. The
+// step's key is the round trip's: the request newRESTRequest builds for target, with
+// options.accept or mediaTypeJSON.
+func (c *Client) loadDurable(ctx context.Context, target string, options restOptions) (context.Context, *durableStep) {
+	if c.conditional == nil || c.conditional.durableStore() == nil || options.scope == "" || options.etag != "" || ctx.Err() != nil {
+		return ctx, nil
+	}
+	if unconditional, _ := ctx.Value(unconditionalKey{}).(bool); unconditional {
+		return ctx, nil
+	}
+	request, err := c.rest.NewRequest(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return ctx, nil
+	}
+	accept := options.accept
+	if accept == "" {
+		accept = mediaTypeJSON
+	}
+	step := &durableStep{key: conditionalKey(options.scope, accept, request.URL.String())}
+	step.missed = c.conditional.adoptDurable(ctx, step.key)
+	return context.WithValue(ctx, durableStepKey{}, step), step
+}
+
+// saveDurableStep saves the answer step's round trip left, once the read's call has ended: within
+// its own DurableReadTimeout, with no deadline of the call's, and logged where it fails, so the
+// answer the call read stands whatever the save does.
+func (c *Client) saveDurableStep(ctx context.Context, step *durableStep) {
+	if step == nil || step.save == nil {
+		return
+	}
+	c.conditional.saveDurable(ctx, step.key, step.save)
+	step.save = nil
 }
 
 func (r *ConditionalReads) durableStore() DurableRead {

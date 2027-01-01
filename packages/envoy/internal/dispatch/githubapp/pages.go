@@ -150,7 +150,14 @@ func replayedPage(response *github.Response) bool {
 	return call != nil && call.replayed
 }
 
+// readListPage reads the list page at target, through retry where set. A durable read (restOptions.
+// durable) loads its kept answer before its first call starts and saves the answer it read once
+// its last call has ended (durableStep), so neither store step runs within a call's timeout.
 func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
+	var step *durableStep
+	if options.durable {
+		ctx, step = c.loadDurable(ctx, target, options)
+	}
 	var response *github.Response
 	ask := func(ctx context.Context) ([]byte, int, http.Header, error) {
 		body, status, header, last, err := c.readRESTResponse(ctx, http.MethodGet, target, token, options, nil)
@@ -163,6 +170,7 @@ func (c *Client) readListPage(ctx context.Context, token, target string, options
 		}
 	}
 	body, status, header, err := retry(ctx, ask)
+	c.saveDurableStep(ctx, step)
 	return body, status, header, response, err
 }
 

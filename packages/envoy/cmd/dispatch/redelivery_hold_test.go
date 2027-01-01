@@ -1079,6 +1079,241 @@ func TestAReportDispatchCannotRecordCountsOnceWhenSentAgain(t *testing.T) {
 	}
 }
 
+// errLostClaimReply is the error a create answers whose write committed but whose reply never
+// reached Dispatch, as a NATS request that times out after the server stored the message.
+var errLostClaimReply = errors.New("nats: timeout")
+
+// lostCreateReply is a redelivery bucket whose creates commit but whose replies are lost: each
+// create writes its key, then answers errLostClaimReply.
+type lostCreateReply struct {
+	bus.KeyValue
+	lost atomic.Int64
+}
+
+func (kv *lostCreateReply) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
+	if _, err := kv.KeyValue.CreateWithin(ctx, key, value); err != nil {
+		return 0, err
+	}
+	kv.lost.Add(1)
+	return 0, errLostClaimReply
+}
+
+// A claim whose create JetStream committed but whose reply Dispatch never got is the claiming
+// attempt's own: the attempt reads the batch's key back, finds its own token, counts the report
+// and marks the key counted, so the report counts once, as main counted it, with no crash and no
+// lost count. Here process A's creates lose their replies: A must record the report's 3 calls,
+// answer OK, and leave the key marked counted; the report sent again to process B, then to A, must
+// record none. Fails with the control that answers a failed create without reading the key back
+// (controls/round4/counter-no-claim-read-back.patch): A records none and answers the error, and the
+// claim it left, its own, holds B and A off for a minute.
+func TestAReportWhoseClaimReplyIsLostCountsOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	var recorded atomic.Int64
+	process := func() *redeliveryCallCounter {
+		counter := githubrate.NewCounter()
+		counter.SetRecorder(func(call githubrate.Call) {
+			if call.Caller == string(githubreads.WebhookRedelivery) {
+				recorded.Add(1)
+			}
+		})
+		return newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID}, func(context.Context) (bus.KeyValue, error) { return h.state, nil })
+	}
+	lossy := &lostCreateReply{KeyValue: h.state}
+	a, b := process(), process()
+	a.claims = func(context.Context) (redeliveryClaims, error) { return lossy, nil }
+	call := bus.RedeliveryCall{Method: http.MethodPost, Path: "/app/hook/deliveries/{delivery_id}/attempts", Status: http.StatusAccepted}
+	report := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: h.hook, Batch: "LOSTREPLY.1", Calls: []bus.RedeliveryCall{call, call, call}}
+	key := "counted." + report.Batch
+	if h.hook != "" {
+		key = h.hook + "." + key
+	}
+	if err := a.count(ctx, h.hook, report); err != nil || recorded.Load() != 3 {
+		t.Fatalf("process A, whose claim's create committed with its reply lost, recorded %d of the report's 3 calls and answered %v, want all 3 and OK: the key it reads back holds its own claim",
+			recorded.Load(), err)
+	}
+	if lost := lossy.lost.Load(); lost != 1 {
+		t.Fatalf("UNKNOWN: A's creates lost %d replies, want 1: the test injected no lost reply", lost)
+	}
+	if entry, err := h.state.Get(key); err != nil || string(entry.Value()) != redeliveryCounted {
+		t.Errorf("after A's count the batch's key reads %v (%v), want %q", entry, err, redeliveryCounted)
+	}
+	for _, sent := range []struct {
+		name     string
+		dispatch *redeliveryCallCounter
+	}{{"B", b}, {"A", a}} {
+		if err := sent.dispatch.count(ctx, h.hook, report); err != nil || recorded.Load() != 3 {
+			t.Errorf("process %s, which took the report sent again, recorded %d more calls (%v), want none and OK", sent.name, recorded.Load()-3, err)
+		}
+	}
+}
+
+// A claim no attempt marked counted, because its attempt died or stalled between its claim and its
+// count, is taken over once it is older than redeliveryClaimTimeout: the attempt that finds it
+// claims the key over its revision and counts, so a crash mid-request loses no count. A younger
+// claim is left alone: its attempt may be counting now, so the attempt counts nothing and answers
+// an error, and the listener sends the report again. Here one batch's key holds a claim made
+// redeliveryClaimTimeout and a second ago, and another's a claim made now: the first report must
+// record its 3 calls and leave its key marked counted; the second must record none, answer
+// errRedeliveryClaimPending and leave the claim as it was. Fails with the control that never takes
+// a claim over (controls/round4/counter-no-claim-takeover.patch): the first report records none.
+func TestAnUnconfirmedClaimIsTakenOverOnceOlderThanTheClaimTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	var recorded atomic.Int64
+	counter := githubrate.NewCounter()
+	counter.SetRecorder(func(call githubrate.Call) {
+		if call.Caller == string(githubreads.WebhookRedelivery) {
+			recorded.Add(1)
+		}
+	})
+	dispatch := newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID}, func(context.Context) (bus.KeyValue, error) { return h.state, nil })
+	keyOf := func(batch string) string {
+		if h.hook != "" {
+			return h.hook + ".counted." + batch
+		}
+		return "counted." + batch
+	}
+	live := redeliveryClaimValue("LIVEATTEMPT", time.Now())
+	for batch, claim := range map[string][]byte{
+		"STALE.1": redeliveryClaimValue("DEADATTEMPT", time.Now().Add(-redeliveryClaimTimeout-time.Second)),
+		"FRESH.1": live,
+	} {
+		if _, err := h.state.PutWithin(ctx, keyOf(batch), claim); err != nil {
+			t.Fatalf("write the claim of %s: %v", batch, err)
+		}
+	}
+	call := bus.RedeliveryCall{Method: http.MethodPost, Path: "/app/hook/deliveries/{delivery_id}/attempts", Status: http.StatusAccepted}
+	report := func(batch string) bus.DispatchRedeliveryRequest {
+		return bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: h.hook, Batch: batch, Calls: []bus.RedeliveryCall{call, call, call}}
+	}
+	if err := dispatch.count(ctx, h.hook, report("STALE.1")); err != nil || recorded.Load() != 3 {
+		t.Errorf("the report whose claim is %s old recorded %d of its 3 calls and answered %v, want all 3 and OK: its claim is taken over",
+			redeliveryClaimTimeout+time.Second, recorded.Load(), err)
+	}
+	if entry, err := h.state.Get(keyOf("STALE.1")); err != nil || string(entry.Value()) != redeliveryCounted {
+		t.Errorf("after the takeover the key reads %v (%v), want %q", entry, err, redeliveryCounted)
+	}
+	counted := recorded.Load()
+	if err := dispatch.count(ctx, h.hook, report("FRESH.1")); !errors.Is(err, errRedeliveryClaimPending) || recorded.Load() != counted {
+		t.Errorf("the report claimed just now by another attempt recorded %d calls and answered %v, want none and %v", recorded.Load()-counted, err, errRedeliveryClaimPending)
+	}
+	if entry, err := h.state.Get(keyOf("FRESH.1")); err != nil || string(entry.Value()) != string(live) {
+		t.Errorf("the live claim's key reads %v (%v), want the claim %q left as it was", entry, err, live)
+	}
+}
+
+// lossyClaims is a redelivery bucket that loses what the test sets: each create's reply, the write
+// landing (loseCreateReply); each update's reply, the write landing (loseUpdateReply); or each
+// update itself, nothing written (dropUpdates). It counts each loss.
+type lossyClaims struct {
+	bus.KeyValue
+	loseCreateReply, loseUpdateReply, dropUpdates bool
+	lost                                          atomic.Int64
+}
+
+func (kv *lossyClaims) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
+	revision, err := kv.KeyValue.CreateWithin(ctx, key, value)
+	if err != nil || !kv.loseCreateReply {
+		return revision, err
+	}
+	kv.lost.Add(1)
+	return 0, errLostClaimReply
+}
+
+func (kv *lossyClaims) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if kv.dropUpdates {
+		kv.lost.Add(1)
+		return 0, errLostClaimReply
+	}
+	revision, err := kv.KeyValue.UpdateWithin(ctx, key, value, last)
+	if err != nil || !kv.loseUpdateReply {
+		return revision, err
+	}
+	kv.lost.Add(1)
+	return 0, errLostClaimReply
+}
+
+// A report's count is exact except after two NATS failures in a row, and then the report is
+// counted twice, never lost (redeliveryCallCounter's named limit). Where the create's reply and
+// then the mark's reply are lost, both writes landing, process A must record the report's 3 calls,
+// answer OK and leave the key marked counted, and the report sent again to process B must record
+// none. Where A's mark does not land and A's answer does not reach the listener, which sends the
+// report again: B, sent it at once, must record none and answer errRedeliveryClaimPending; B, sent
+// it once A's claim is redeliveryClaimTimeout and a second old, must take the claim over, record
+// the 3 calls again, 6 in all, and leave the key marked counted. Fails with the control that
+// answers a failed create without reading the key back
+// (controls/round4/counter-no-claim-read-back.patch): A records none in the first case; and with
+// the control that never takes a claim over (controls/round4/counter-no-claim-takeover.patch): B
+// records none in the second, so the report is lost.
+func TestAReportCountsTwiceOnlyWhenItsMarkAndItsAnswerAreBothLost(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	var recorded atomic.Int64
+	process := func(claims redeliveryClaims) *redeliveryCallCounter {
+		counter := githubrate.NewCounter()
+		counter.SetRecorder(func(call githubrate.Call) {
+			if call.Caller == string(githubreads.WebhookRedelivery) {
+				recorded.Add(1)
+			}
+		})
+		dispatch := newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID}, func(context.Context) (bus.KeyValue, error) { return h.state, nil })
+		dispatch.claims = func(context.Context) (redeliveryClaims, error) { return claims, nil }
+		return dispatch
+	}
+	keyOf := func(batch string) string {
+		if h.hook != "" {
+			return h.hook + ".counted." + batch
+		}
+		return "counted." + batch
+	}
+	call := bus.RedeliveryCall{Method: http.MethodPost, Path: "/app/hook/deliveries/{delivery_id}/attempts", Status: http.StatusAccepted}
+	report := func(batch string) bus.DispatchRedeliveryRequest {
+		return bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: h.hook, Batch: batch, Calls: []bus.RedeliveryCall{call, call, call}}
+	}
+	marked := func(batch string) {
+		t.Helper()
+		if entry, err := h.state.Get(keyOf(batch)); err != nil || string(entry.Value()) != redeliveryCounted {
+			t.Errorf("the key of %s reads %v (%v), want %q", batch, entry, err, redeliveryCounted)
+		}
+	}
+
+	replies := &lossyClaims{KeyValue: h.state, loseCreateReply: true, loseUpdateReply: true}
+	if err := process(replies).count(ctx, h.hook, report("REPLIES.1")); err != nil || recorded.Load() != 3 {
+		t.Fatalf("process A, whose create's reply and mark's reply were lost, recorded %d of the report's 3 calls and answered %v, want all 3 and OK",
+			recorded.Load(), err)
+	}
+	if lost := replies.lost.Load(); lost != 2 {
+		t.Fatalf("UNKNOWN: A's bucket lost %d replies, want 2, its create's and its mark's: the test injected fewer failures", lost)
+	}
+	marked("REPLIES.1")
+	if err := process(h.state).count(ctx, h.hook, report("REPLIES.1")); err != nil || recorded.Load() != 3 {
+		t.Errorf("process B, sent the report again, recorded %d more calls (%v), want none and OK", recorded.Load()-3, err)
+	}
+
+	recorded.Store(0)
+	dropped := &lossyClaims{KeyValue: h.state, dropUpdates: true}
+	if err := process(dropped).count(ctx, h.hook, report("MARKLOST.1")); err != nil || recorded.Load() != 3 {
+		t.Fatalf("process A, whose mark did not land, recorded %d of the report's 3 calls and answered %v, want all 3 and OK", recorded.Load(), err)
+	}
+	if lost := dropped.lost.Load(); lost != 1 {
+		t.Fatalf("UNKNOWN: A's bucket dropped %d updates, want 1, its mark: the test injected no lost mark", lost)
+	}
+	b := process(h.state)
+	if err := b.count(ctx, h.hook, report("MARKLOST.1")); !errors.Is(err, errRedeliveryClaimPending) || recorded.Load() != 3 {
+		t.Fatalf("process B, sent the report again at once, recorded %d more calls and answered %v, want none and %v", recorded.Load()-3, err, errRedeliveryClaimPending)
+	}
+	b.now = func() time.Time { return time.Now().Add(redeliveryClaimTimeout + time.Second) }
+	if err := b.count(ctx, h.hook, report("MARKLOST.1")); err != nil || recorded.Load() != 6 {
+		t.Fatalf("process B, sent the report again once A's claim was %v old, recorded %d of the report's calls in all and answered %v, want 6 and OK: the report counted twice, never lost",
+			redeliveryClaimTimeout+time.Second, recorded.Load(), err)
+	}
+	marked("MARKLOST.1")
+}
+
 // countedSweep is one sweep of the listener's over 281 failed deliveries, which reports its calls
 // to a Dispatch webhook redelivery service that counts them on its own GitHub rate counter.
 type countedSweep struct {
