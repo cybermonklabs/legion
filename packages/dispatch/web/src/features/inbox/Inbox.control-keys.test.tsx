@@ -135,3 +135,38 @@ test("below the split width neither key applies while the bar keeps Filter and V
     leave();
   }
 });
+
+test("once the Inbox is drawn the search offers its row keys with their labels, and the help names its row keys and its quote and define keys", async () => {
+  const { leave } = openInboxAt(1440);
+  try {
+    await screen.findByTestId("inbox-pane");
+    const offered = appKeymap
+      .actions()
+      .filter(({ scope }) => scope === "inbox")
+      .map(({ id, label }) => `${id}: ${label}`);
+    const described = appKeymap
+      .describe()
+      .filter(({ scope }) => scope === "inbox")
+      .map(({ id, label }) => `${id}: ${label}`);
+    expect({ described, offered }).toEqual({
+      described: expect.arrayContaining([
+        "quote-reply: Quote selected words in a reply",
+        "define-selected-ask-words: Define selected words of an ask",
+        "next: Next row",
+        "previous: Previous row",
+        "scroll-down: Scroll the reading pane down",
+        "back: Back to the row, then clear the focused row",
+        "leave-search: Back to the list from the search box",
+        "read-pane: Move the focus into the reading pane",
+      ]),
+      offered: expect.arrayContaining([
+        "copy-ref: Copy the selected row's reference",
+        "open: Open its document at this item, or its issue",
+        "read-pane: Move the focus into the reading pane",
+        "search: Search asks",
+      ]),
+    });
+  } finally {
+    leave();
+  }
+});

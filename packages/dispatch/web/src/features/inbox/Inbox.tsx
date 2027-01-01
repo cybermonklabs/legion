@@ -1966,7 +1966,8 @@ function InboxBody({
   // has no row to fall back through - is one level out rather than a dead end.
   const pickerOrigin = useRef<string | null>(null);
   const inboxKeys = (list: InboxListPane): KeyBinding[] => {
-    const { keys, mode } = list;
+    const { mode } = list;
+    const keys = list.keys();
     /** What the keys act on, for the bindings' labels: the row the column is showing, or the row
      *  holding the focus. */
     const acted = list.keysOnShownRow ? "selected" : "focused";

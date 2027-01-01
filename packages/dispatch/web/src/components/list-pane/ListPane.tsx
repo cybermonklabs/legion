@@ -136,7 +136,7 @@ export interface ListPaneState<Row extends ListRow> extends PaneSelection<Row> {
   readonly hand: () => HTMLElement | null;
   readonly handRow: () => Row | undefined;
   readonly inHand: (selector: string) => HTMLElement | null;
-  readonly keys: ListKeys;
+  readonly keys: () => ListKeys;
   readonly keysOnShownRow: boolean;
   readonly listedIds: () => string[];
   readonly listedRow: (id: string | null) => HTMLElement | null;
@@ -606,24 +606,27 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     held: [],
     inHand,
     keptBands: NOTHING,
-    keys: {
-      ...keys,
-      all: [
-        keys.next,
-        keys.previous,
-        keys.arrows,
-        ...keys.scroll,
-        keys.openRow,
-        keys.openOption,
-        keys.reply,
-        keys.open,
-        keys.copyRef,
-        keys.back,
-        keys.leaveReading,
-        keys.readPane,
-        keys.search,
-        keys.leaveSearch,
-      ],
+    keys: () => {
+      const rowKeys = keys();
+      return {
+        ...rowKeys,
+        all: [
+          rowKeys.next,
+          rowKeys.previous,
+          rowKeys.arrows,
+          ...rowKeys.scroll,
+          rowKeys.openRow,
+          rowKeys.openOption,
+          rowKeys.reply,
+          rowKeys.open,
+          rowKeys.copyRef,
+          rowKeys.back,
+          rowKeys.leaveReading,
+          rowKeys.readPane,
+          rowKeys.search,
+          rowKeys.leaveSearch,
+        ],
+      };
     },
     keysOnShownRow,
     landAtPlace: NO_LANDING,
@@ -675,7 +678,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       );
     },
   };
-  useKeymap(keymapScope, listKeys(pageKeys(list)));
+  useKeymap(keymapScope, () => listKeys(pageKeys(list)));
   useLayoutEffect(() => afterSettle(list));
   /** In the Dismissed view, which draws a window of its loaded rows, has the window draw the loaded
    *  row `id` and lands on its mark once drawn (`MarkedList`'s `drawRow`): shown whole at its
