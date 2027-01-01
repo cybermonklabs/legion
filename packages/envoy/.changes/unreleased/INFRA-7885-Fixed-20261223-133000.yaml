@@ -17,9 +17,11 @@ body: |-
   an answered request stays due at the next pass.
   A timed-out pass releases its lease and is due again without another cooldown; starts remain
   at least five seconds apart. Older read requests no longer wait behind a backlog.
-  Finished suites and statuses share one head-record write without losing their individual
-  ordering against webhooks. A group that exceeds the record bound writes nothing before
-  retrying its items separately, so one refused item cannot drop another item's evidence.
+  A head's check runs and finished suites share one head-record write, and its commit statuses
+  share the next, without losing their individual ordering against webhooks. Where the first
+  write exceeds the record bound, the record is marked overflowed and takes none of them. Where
+  the statuses exceed it, the record takes each status that fits, so one refused status cannot
+  drop another.
 time: 2026-12-23T13:30:00Z
 custom:
     Issue: INFRA-7885
