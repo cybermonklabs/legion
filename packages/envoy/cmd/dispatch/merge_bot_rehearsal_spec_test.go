@@ -125,10 +125,13 @@ func init() {
 	// the current main before it. With t-readiness-git-worker (#20657) the admission waits for that
 	// answer in GitHubAdmission's check of gitCleanAt (github_admission.go), and the window asks the
 	// git worker only of a pull request that waits there (baseAsks), so the control skips that check
-	// under the fast setting.
+	// under the fast setting. With #19887's landing, git merges each unit just before its merge call
+	// (mergesInGit in landing_trees.go), so the control skips that pre-merge Stage too.
 	runtimeControls[specFastControl] = runtimeControl{"rehearsal-1c", "i-unknown", "server", []runtimeMutation{
 		{runtimeWindow + "github_admission.go", "\t\"fmt\"\n\t\"slices\"\n", "\t\"fmt\"\n\t\"os\"\n\t\"slices\"\n"},
 		{runtimeWindow + "github_admission.go", "\tif !pr.gitCleanAt(base) {", "\tif !pr.gitCleanAt(base) && os.Getenv(\"" + specFastSetting + "\") != \"1\" {"},
+		{runtimeBot + "landing_trees.go", "\t\"fmt\"\n", "\t\"fmt\"\n\t\"os\"\n"},
+		{runtimeBot + "landing_trees.go", "\tanswer, err := l.gitMerge(ctx, unit, base, workflows)\n", "\tif os.Getenv(\"" + specFastSetting + "\") == \"1\" {\n\t\treturn nil\n\t}\n\tanswer, err := l.gitMerge(ctx, unit, base, workflows)\n"},
 	}}
 }
 
