@@ -192,3 +192,52 @@ func TestTheStagingAnswer5088277bGaveReadsCleanThroughTheMirror(t *testing.T) {
 		}
 	}
 }
+
+// A push's cancel gives its reason and named as Dispatch stored them. Lost work that an earlier
+// build stored has a null reason and null named (not known), and the mirror reads that clean; a
+// stored empty list (names none) stays an empty list, apart from null.
+func TestTheMirrorReadsACancelsStoredReasonAndNamesAsStored(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		reason any
+		named  any
+		want   string
+	}{
+		{"stored by an earlier build", nil, nil, `{"named":null,"reason":null}`},
+		{"stored with no names", "outside_cancel", []any{}, `{"named":[],"reason":"outside_cancel"}`},
+		{"stored with names", "runs_again", []any{json.Number("101")}, `{"named":[101],"reason":"runs_again"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tree := readStrictFixture(t, "dispatch-stagings.json")
+			var cancel map[string]any
+			for _, s := range tree.(map[string]any)["stagings"].([]any) {
+				for _, p := range s.(map[string]any)["pushes"].([]any) {
+					if c, held := p.(map[string]any)["cancel"].(map[string]any); held && cancel == nil {
+						cancel = c
+					}
+				}
+			}
+			if cancel == nil {
+				t.Fatal("the fixture holds no push with a cancel, so this test reads nothing")
+			}
+			cancel["reason"], cancel["named"] = tc.reason, tc.named
+			stagings, g := readDispatchStagings("the staging route", mustJSON(t, tree))
+			if len(g) != 0 {
+				t.Fatalf("the cancel %s does not read clean through the mirror: %v", tc.name, g)
+			}
+			var got string
+			for _, s := range stagings {
+				for _, p := range s.Pushes {
+					if p.Cancel != nil && got == "" {
+						got = string(mustJSON(t, map[string]any{"reason": p.Cancel.Reason, "named": p.Cancel.Named}))
+					}
+				}
+			}
+			if got != tc.want {
+				t.Errorf("the mirror reads the cancel %s as %s, want %s", tc.name, got, tc.want)
+			}
+		})
+	}
+}

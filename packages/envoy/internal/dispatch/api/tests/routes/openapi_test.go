@@ -565,7 +565,9 @@ func TestTheV2PushBaseRunsStayRunAndAttemptAndBuildBasesRideInTheBuildResult(t *
 
 // A push gives how it ended: completed_at, the time the bot first saw its run end, or null;
 // timed_out, the jobs of a stored timeout; and cancel, its stored lost work or null. Each is
-// always present, so a client tells "none" from a server that does not give it.
+// always present, so a client tells "none" from a server that does not give it. A cancel's reason
+// and named are as stored, so each takes null where Dispatch stored none: null named is "not
+// known", an empty list "names none".
 func TestTheV2PushGivesItsEndItsTimeoutAndItsLostWork(t *testing.T) {
 	t.Parallel()
 	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
@@ -615,11 +617,11 @@ func TestTheV2PushGivesItsEndItsTimeoutAndItsLostWork(t *testing.T) {
 	}
 	lost := apitest.OpenAPIAt(schemas, "MergeBotStagingPushCancelV2")
 	closed("MergeBotStagingPushCancelV2", lost, []string{"named", "reason", "works"})
-	if named := apitest.OpenAPIAt(lost, "properties", "named"); named["type"] != "array" || apitest.OpenAPIAt(named, "items")["type"] != "integer" {
-		t.Errorf("a cancel's named = %v, want a list of pull request numbers that is never null", named)
+	if named := apitest.OpenAPIAt(lost, "properties", "named"); !openAPITypeHolds(named["type"], "array") || !openAPITypeHolds(named["type"], "null") || apitest.OpenAPIAt(named, "items")["type"] != "integer" {
+		t.Errorf("a cancel's named = %v, want a list of pull request numbers or null", named)
 	}
-	if reason := apitest.OpenAPIAt(lost, "properties", "reason"); reason["type"] != "string" {
-		t.Errorf("a cancel's reason = %v, want a string", reason)
+	if reason := apitest.OpenAPIAt(lost, "properties", "reason"); !openAPITypeHolds(reason["type"], "string") || !openAPITypeHolds(reason["type"], "null") {
+		t.Errorf("a cancel's reason = %v, want a string or null", reason)
 	}
 	works := apitest.OpenAPIAt(lost, "properties", "works")
 	if works["type"] != "array" || apitest.OpenAPIAt(works, "items")["$ref"] != "#/components/schemas/MergeBotStagingPushCancelWorkV2" {
