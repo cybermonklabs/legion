@@ -633,7 +633,9 @@ test.each(Object.keys(CHECKS) as Row[])("GitHub card bound %s", (row) =>
           await at(50 * SECOND);
           shows("pull", tabs[0].text("link"), "Pull v0");
           shows("checks", tabs[0].text("link"), "checks: success");
-          await at(2 * MINUTE + 15 * SECOND);
+          await at(2 * MINUTE);
+          proxy.pulls.set(PULL, unseenPull);
+          proxy.heads.set(A, { runs: [pending], githubOnly: [], whole: false });
           const unlinked = Date.now();
           tabs[0].show(null);
           await at(5 * MINUTE);
