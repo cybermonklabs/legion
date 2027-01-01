@@ -85,6 +85,9 @@ import type {
   Agent,
   AgentPodRow,
   AgentStateRow,
+  ArtifactBlock,
+  ArtifactText,
+  ArtifactV2,
   ArtifactVersionContent,
   ArtifactVersionText,
   AskRewriteAnswer,
@@ -824,6 +827,27 @@ export function commentBodyRequest(
     ifMatch: etag,
     method: "PUT",
     path: routeUrl("/api/v2/comments/{id}/body", { id }),
+  };
+}
+
+function blocksOf({ blocks }: ArtifactV2): ArtifactBlock[] {
+  if (blocks === undefined) throw new Error("the document answered no blocks");
+  return blocks as ArtifactBlock[];
+}
+
+function textWithBlocks(document: ArtifactV2): ArtifactText {
+  const { asks, markdown, markdown_tree, token, unsettled, version } = document;
+  if (markdown === undefined || token === undefined || unsettled === null) {
+    throw new Error("the document answered no text");
+  }
+  return {
+    asks,
+    blocks: blocksOf(document),
+    markdown,
+    markdown_tree,
+    token,
+    unsettled,
+    version: version ?? null,
   };
 }
 
@@ -2204,15 +2228,19 @@ export class DispatchApiClient {
     );
   }
 
-  renameArtifact(id: string, input: Body<"/api/v1/artifacts/{id}", "patch">, bounds: WriteBounds) {
-    return this.patch("/api/v1/artifacts/{id}", { id }, input, bounds);
+  renameArtifact(id: string, input: Body<"/api/v2/artifacts/{id}", "patch">, bounds: WriteBounds) {
+    return this.patch("/api/v2/artifacts/{id}", { id }, input, bounds);
   }
 
   async deleteArtifact(id: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v1/artifacts/{id}", { id }, bounds);
+    await this.remove("/api/v2/artifacts/{id}", { id }, bounds);
   }
 
   getArtifact(id: string) {
+    return this.read("/api/v2/artifacts/{id}", { id });
+  }
+
+  getArtifactWithVersions(id: string) {
     return this.read("/api/v1/artifacts/{id}", { id });
   }
 
@@ -2243,8 +2271,10 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/artifacts/{slug}/text", { key, slug }, { blocks: true });
   }
 
-  getArtifactTextWithBlocks(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, { blocks: true });
+  async getArtifactTextWithBlocks(id: string): Promise<ArtifactText> {
+    return textWithBlocks(
+      await this.read("/api/v2/artifacts/{id}", { id }, { include: ["text", "blocks"] })
+    );
   }
 
   ownerArtifactText(owner: { issue: string } | { project: string }, slug: string) {
@@ -2277,8 +2307,8 @@ export class DispatchApiClient {
     );
   }
 
-  getArtifactBlocks(id: string) {
-    return this.read("/api/v1/artifacts/{id}/blocks", { id });
+  async getArtifactBlocks(id: string): Promise<ArtifactBlock[]> {
+    return blocksOf(await this.read("/api/v2/artifacts/{id}", { id }, { include: ["blocks"] }));
   }
 
   getIssueDecisions(key: string, view?: "spec-marks") {

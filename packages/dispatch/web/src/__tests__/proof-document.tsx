@@ -20,6 +20,7 @@ import { DocumentRuntime } from "../features/doc/runtime";
 import { MarginProvider, useMargin, useMarginHover } from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
+import { documentReadHandler } from "./document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
 import { onRealTurns } from "./fake-clock";
 
@@ -91,9 +92,10 @@ export function documentSurfaceHandlers({
 }: {
   asks?: () => IssueAskRow[];
 } = {}): RequestHandler[] {
+  const recordOf = (id: string) => (id === artifact.id ? artifact : undefined);
   return [
-    artifactRecordHandler((id) => (id === artifact.id ? artifact : undefined)),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    artifactRecordHandler(recordOf),
+    documentReadHandler(recordOf),
     http.get("/api/v2/dashboard-builds", () =>
       Response.json({ items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2)
     ),

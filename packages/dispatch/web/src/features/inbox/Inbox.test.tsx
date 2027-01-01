@@ -27,6 +27,7 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
+import { documentRow } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -90,6 +91,7 @@ import {
 } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
+  artifactRowQuery,
   dismissedThreadsQuery,
   inboxThreadsQuery,
   myAnswersQuery,
@@ -10873,25 +10875,27 @@ test("a drawer card reads its request's documents once it nears the screen, and 
   });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([request]);
   const getAsk = mockAskReads([request]);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue(
+    SPEC_DOCUMENT
+  );
   const { unmount } = renderInbox("/", { pane: false });
   try {
     await screen.findByText("Approve the spec and its verification?");
     await afterFrameAndTasks();
-    expect(getArtifact).not.toHaveBeenCalled();
+    expect(getArtifactWithVersions).not.toHaveBeenCalled();
 
     act(() => {
       for (const target of watched.observed()) watched.show(target);
     });
     await waitFor(() =>
-      expect(new Set(getArtifact.mock.calls.map(([id]) => id))).toEqual(
+      expect(new Set(getArtifactWithVersions.mock.calls.map(([id]) => id))).toEqual(
         new Set(["artifact-1", "artifact-2"])
       )
     );
   } finally {
     unmount();
     watched.restore();
-    getArtifact.mockRestore();
+    getArtifactWithVersions.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -10916,7 +10920,7 @@ test("the answer keys act on the selected decision block, not the first one in t
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(SPEC_DOCUMENT));
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -11008,7 +11012,7 @@ function decisionRow(id: string, blockId: string, question: string): InboxRow {
 }
 
 function mockDocumentColumnReads(rows: readonly InboxRow[]) {
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(SPEC_DOCUMENT));
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue([...rows]),
     mockAskReads(rows),
@@ -11093,13 +11097,15 @@ test("a question's document whose later read fails stays drawn where the reader 
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });
-    expect(queryClient.getQueryState(["artifact", "artifact-1"])?.status).toBe("error");
+    expect(queryClient.getQueryState(artifactRowQuery("artifact-1").queryKey)?.status).toBe(
+      "error"
+    );
     await afterFrameAndTasks();
     expect(fake.connections[0]?.destroyed).toBe(false);
     expect(scroller.contains(editor.root)).toBe(true);
     expect(scroller.scrollTop).toBe(240);
 
-    reads.getArtifact.mockResolvedValue(SPEC_DOCUMENT);
+    reads.getArtifact.mockResolvedValue(documentRow(SPEC_DOCUMENT));
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });
@@ -11176,7 +11182,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const people = mockPeople();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(SPEC_DOCUMENT));
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -12153,7 +12159,7 @@ function mockReviewColumnReads(rows: readonly InboxRow[] = REVIEWED_ROWS): () =>
   const mocks = [
     mockAskReads(rows),
     mockIssueReads(),
-    spyOn(api, "getArtifact").mockResolvedValue(REVIEWED_DOCUMENT),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(REVIEWED_DOCUMENT),
     spyOn(api, "getArtifactVersion").mockReturnValue(new Promise<never>(() => {})),
   ];
   return () => {
