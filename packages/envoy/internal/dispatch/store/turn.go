@@ -508,7 +508,7 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 		w.noteHeld()
 		return turnLock{}, nil
 	case canceled && ctx.Err() != nil:
-		return turnLock{}, fmt.Errorf("wait in line for %s: %w", wants[0].lock.name(), ctx.Err())
+		return turnLock{}, fmt.Errorf("wait in line for %s: %w: %w", wants[0].lock.name(), ctx.Err(), err)
 	case !canceled:
 		return turnLock{}, fmt.Errorf("wait in line for %s: %w", wants[0].lock.name(), err)
 	case len(wants) == 1:
