@@ -28,7 +28,7 @@ type MeV2 struct {
 	Service        *string  `json:"service"`
 	Project        *string  `json:"project"`
 	ProjectScope   *string  `json:"project_scope"`
-	ProjectLost    bool     `json:"project_lost,omitempty" description:"True for a token that named one project and lost it. Dispatch refuses it everything in a private project and, unlike a token that never named one, every write that belongs to the whole deployment. The lost project is not named. Absent for every other credential, and from a Dispatch older than the field."`
+	ProjectLost    bool     `json:"project_lost,omitempty" description:"True for a token that was held to one project and lost it. Dispatch refuses it everything in a private project and, unlike a token that was never held to one, every write that belongs to the whole deployment. The lost project is not named. Absent for every other credential, and from a Dispatch older than the field."`
 	Scopes         []string `json:"scopes"`
 	Cut            *string  `json:"cut"`
 	MemberKind     *string  `json:"member_kind" enum:"full,restricted"`

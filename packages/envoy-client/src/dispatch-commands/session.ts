@@ -97,10 +97,10 @@ export async function whoamiCommand(context: SessionContext): Promise<DispatchTo
   } else {
     acting = `Session ${session} runs under the shared token: ${unowned}`;
   }
-  const projectSentence = readOnly
-    ? ""
-    : projectLost
-      ? " Its token lost the project that it named, so Dispatch refuses it every write that belongs to the whole deployment and every write in a private project."
+  const projectSentence = projectLost
+    ? ` Its token lost the project that it named${readOnly ? "" : ", so Dispatch refuses it every write that belongs to the whole deployment and every write in a private project"}.`
+    : readOnly
+      ? ""
       : project !== null
         ? ` Its token names project ${project}.`
         : writesAsService

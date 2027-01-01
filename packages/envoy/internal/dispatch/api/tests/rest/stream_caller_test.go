@@ -457,8 +457,6 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			rig.Handler.ServeHTTP(sink, request)
 		}()
 		testwait.Receive(t, "the start of the stream", sink.Started)
-		// The answer in use has run out once the clock moves on, so a check that passes then had a new one.
-		// To wait for the question alone would let the clock overtake its answer.
 		renewed := func() func() bool {
 			asked := rig.Broker.Count()
 			verifies.Advance(apitest.BrokerAnswerHolds())
