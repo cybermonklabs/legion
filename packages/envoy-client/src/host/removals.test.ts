@@ -403,6 +403,25 @@ describe("an unsubscribe request", () => {
     });
   });
 
+  test("overtakes no follow that was asked for after the request and waits, during its save or after it", async () => {
+    const f = removalHost();
+    f.follow(TOPIC, ASKED - 10 * MINUTE_MS);
+    const waiting = f.turns.wait([TOPIC], ASKED + 3_000);
+    const { claim } = f.host;
+    const during: boolean[] = [];
+    await createRemovals({
+      ...f.host,
+      claim: async (...asked) => {
+        during.push(waiting.isOvertaken(TOPIC));
+        return await claim(...asked);
+      },
+    }).carryOut({ ...REQUEST, askedAt: ASKED });
+    expect({ during, after: waiting.isOvertaken(TOPIC) }).toEqual({
+      during: [false],
+      after: false,
+    });
+  });
+
   test("waits for its save while an unsubscribe of its topic is answered: that call's debt is cleared, and only an older follow is overtaken", async () => {
     const f = removalHost();
     f.owed.add(TOPIC);
