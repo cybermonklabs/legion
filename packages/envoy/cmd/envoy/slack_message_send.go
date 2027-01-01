@@ -10,13 +10,13 @@ func addSlackMessageSend(program *clikit.Program, parent *cobra.Command) {
 	clikit.AddOutputFlags(cmd)
 	messageFlags(cmd)
 	cmd.Flags().String("channel", "", "Slack channel ID")
-	cmd.Flags().String("thread", "", "Timestamp of the Slack message to reply to")
+	cmd.Flags().String("thread-ts", "", "Timestamp of the Slack message to reply to")
 	_ = cmd.MarkFlagRequired("channel")
 	cmd.Args = slackArgs
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
 		Kind: clikit.Composite, Source: "local",
-		Description: "Post to the named Slack channel. Give --thread to reply to a message there. This does not publish to an Envoy topic. Use topic publish for Envoy subscriptions.",
+		Description: "Post to the named Slack channel. Give --thread-ts to reply to a message there. This does not publish to an Envoy topic. Use topic publish for Envoy subscriptions.",
 		Input:       "Use --message-file PATH to read the body, or --message-file - to read stdin once. Use --message TEXT only outside an agent session. Inline bodies can be expanded by the shell before Envoy sees them.",
 		Output:      "The channel and timestamp of the posted Slack message.",
 		Fields:      []string{"channel", "ts", "thread_ts"},
@@ -33,6 +33,9 @@ func slackArgs(cmd *cobra.Command, _ []string) error {
 	problems := bodyProblems(cmd, true)
 	if channel, _ := cmd.Flags().GetString("channel"); channel == "" {
 		problems = append(problems, "--channel needs a channel ID.")
+	}
+	if thread, _ := cmd.Flags().GetString("thread-ts"); cmd.Flags().Changed("thread-ts") && thread == "" {
+		problems = append(problems, "--thread-ts needs a message timestamp.")
 	}
 	return usageProblems(problems)
 }

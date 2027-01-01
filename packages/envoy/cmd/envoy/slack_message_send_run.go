@@ -10,10 +10,7 @@ import (
 )
 
 func runSlackMessageSend(cmd *cobra.Command, _ []string) error {
-	thread, _ := cmd.Flags().GetString("thread")
-	if cmd.Flags().Changed("thread") && thread == "" {
-		return clikit.Usage("Give --thread a message timestamp, or omit it to post a new message.")
-	}
+	thread, _ := cmd.Flags().GetString("thread-ts")
 	ops, err := newOps(cmd)
 	if err != nil {
 		return err
