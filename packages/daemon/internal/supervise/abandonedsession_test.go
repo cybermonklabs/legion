@@ -90,6 +90,22 @@ func TestTheFreshSessionsFirstTaskNamesTheSessionItReplacedAndWhatOutlivedIt(t *
 	}
 }
 
+func TestTheFreshRetroSessionUsesTheWorkingCopyInItsBrief(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	refusal := h.abandonSession()
+	h.registerFresh()
+	base := len(h.prompts())
+	const brief = "Working copy: branch legion/LEGION-209.reads.\nContinue Workflow. Issue: LEGION-209. Phase: retro."
+	h.must(RequestDeliver{Claim: h.token, Task: brief, RetroRun: 1, Generation: 1})
+
+	prompt := h.wantPrompts(base + 1)[base].Message
+	wantSays(t, prompt, session, refusal, "dispatch handoff-read --issue LEGION-209 --phase", brief)
+	if strings.Contains(prompt, "your branch legion/LEGION-209 and") {
+		t.Fatalf("the recovery notice names the issue's branch instead of using the retro's brief: %q", prompt)
+	}
+}
+
 func TestTheFreshTesterKeepsItsGeneratedAssignmentAfterTheAbandonedSessionNotice(t *testing.T) {
 	t.Parallel()
 	const (
