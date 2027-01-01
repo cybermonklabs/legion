@@ -196,6 +196,18 @@ class WorkflowFilesTest(unittest.TestCase):
                             self.assertEqual("1048576", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_LIMIT"))
                             self.assertEqual("120", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_TIME"))
 
+    def test_the_merge_checkout_keeps_the_stall_limits(self):
+        # The merge checkout fetches with git, not actions/checkout; ci_trusted_helpers_test runs its retry.
+        for filename in ("ci.yaml", "main-cache.yaml"):
+            workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
+            steps = [step for settings in workflow["jobs"].values() for step in settings["steps"]
+                     if step.get("name") == "Check out the pull request merge commit"]
+            with self.subTest(filename=filename):
+                self.assertTrue(steps, "no merge checkout step")
+                for step in steps:
+                    self.assertEqual("1048576", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_LIMIT"))
+                    self.assertEqual("120", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_TIME"))
+
     def test_an_unpinned_use_is_refused(self):
         for uses in (
             "docker/login-action@master",

@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { createPortal } from "react-dom";
 
 import { floatLayer } from "../../components/float-layer";
+import { type SelectionEnds, sameWords, selectionEnds } from "../../components/selection-ends";
 import {
   selectionBarBg,
   selectionBarButtonHoverBg,
@@ -37,33 +38,16 @@ export function QuotableText({
   );
 }
 
-type SelectionEnds = Pick<Range, "endContainer" | "endOffset" | "startContainer" | "startOffset">;
-
 let asideFrom: SelectionEnds | null = null;
 const redraws = new Set<() => void>();
-
-function selectionEnds(): SelectionEnds | null {
-  const selection = window.getSelection();
-  if (selection === null || selection.rangeCount === 0) return null;
-  const { endContainer, endOffset, startContainer, startOffset } = selection.getRangeAt(0);
-  return { endContainer, endOffset, startContainer, startOffset };
-}
 
 export function stepAsideFromSelection(): void {
   asideFrom = selectionEnds();
   for (const redraw of redraws) redraw();
 }
 
-function steppedAside(): boolean {
-  const ends = selectionEnds();
-  if (asideFrom === null || ends === null) return false;
-  const same =
-    ends.startContainer === asideFrom.startContainer &&
-    ends.startOffset === asideFrom.startOffset &&
-    ends.endContainer === asideFrom.endContainer &&
-    ends.endOffset === asideFrom.endOffset;
-  if (!same) asideFrom = null;
-  return same;
+function forgetOtherWords(): void {
+  if (!sameWords(selectionEnds(), asideFrom)) asideFrom = null;
 }
 
 function place(bar: HTMLElement, { column, firstLine, rect }: QuotableSelection): void {
@@ -130,7 +114,8 @@ export function SelectedWordsBar(): ReactNode {
       (pointerType === null && window.matchMedia?.("(pointer: coarse)").matches === true);
     const read = () => {
       timer = undefined;
-      const selection = pointerDown || steppedAside() ? null : quotableSelection();
+      forgetOtherWords();
+      const selection = asideFrom !== null || pointerDown ? null : quotableSelection();
       setShown(selection === null ? null : { selection, touch: touch() });
     };
     const schedule = () => {

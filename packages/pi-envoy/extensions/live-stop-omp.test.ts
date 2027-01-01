@@ -19,6 +19,8 @@ import { storedEntries, withdrawnIn } from "../test/stored-records";
 
 const { cleanup, extensionDirectory, skip, startSession } = createLiveStopFixture();
 
+type LiveSession = Awaited<ReturnType<typeof startSession>>;
+
 test.skipIf(skip)(
   "an interrupt during a sleeping bash tool ends the turn and the same session takes the next Dispatch message",
   async () => {
@@ -300,5 +302,48 @@ test.skipIf(skip)(
         expect.stringMatching(/^\/api\/v2\/comments\/[^/]+\/deliveries\/1\/state$/),
       ])
     );
+  }
+);
+
+test.skipIf(skip).each([
+  {
+    whose: "a person's",
+    hand: (session: LiveSession, card: string) => session.send(card, { isAccepted: false }),
+  },
+  {
+    whose: "another agent's",
+    hand: (session: LiveSession, card: string) => session.card(card),
+  },
+])(
+  "a real host Stop is answered while $whose card waits, and a second Stop ends the turn that the card then starts",
+  async ({ hand }) => {
+    const session = await startSession();
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    const card = `Read this card after the Stop: ${randomUUID()}`;
+    await hand(session, card);
+    const behind = `Withdraw the Send behind the card: ${randomUUID()}`;
+    const behindID = await session.send(behind);
+    await session.observe("the Send behind the card in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((message) => message.includes(behind))
+    );
+
+    expect(await session.interrupt(turnId, AGENT_STREAM_INTERRUPT_ANSWER_MS)).toEqual({
+      ...stopped,
+      withdrawn: [behindID],
+    });
+    const started = await session.nextModel("the turn that the card starts after the Stop");
+    expect(JSON.stringify(ownMessages(started.request.body))).toContain(card);
+    const cardTurn = await session.runningAfter(3);
+    expect(cardTurn).not.toBe(turnId);
+
+    expect(await session.interrupt(cardTurn)).toEqual(stopped);
+    await session.waitForIdle();
+    await session.observe("the card's stopped turn frame", () => session.frames[4]);
+    expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false, true, false]);
+    expect(
+      session.requests.filter((request) => request.path === "/anthropic/v1/messages")
+    ).toHaveLength(2);
   }
 );

@@ -236,6 +236,9 @@ func HostName(host string) string {
 }
 
 // ProfilePortEnvVar names the port of the listener's profile server (Service.ProfileAddress).
+// The server answers 404 to /debug/pprof/symbol, which the index page still names: that handler reads a request of any size and holds its whole answer in memory.
+// Without that route, go tool pprof reads each profile in its default format, which carries the function names; a profile in the text format (?debug=1) shows no function names where go tool pprof has no copy of the program.
+// The server limits a request's body to 1 KiB, which no route needs: the other handlers read a request's form, and without the limit they hold tens of megabytes of it in memory, and a larger file in the temporary directory, for as long as the profile runs.
 const ProfilePortEnvVar = "ENVOY_PROFILE_PORT"
 
 func parseProfilePort(raw, host string) (string, error) {
