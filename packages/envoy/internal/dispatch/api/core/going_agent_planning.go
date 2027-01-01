@@ -150,6 +150,11 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 			Selection: page.Selection, Issues: page.Issues, Session: page.Session}
 	}
 	lease := &goingLease{token: run.LeaseToken, stop: func() {}}
+	recorded, err := runsMadeFrom(ctx, pool, []string{run.ID})
+	if err != nil {
+		return nil, err
+	}
+	lease.sources.hold(recorded[run.ID].madeFrom)
 	lease.sources.record(goingPlaceSources(page))
 	if lease.origin, err = goingrun.OriginOf(ctx, pool, run.ID); err != nil {
 		return nil, err
