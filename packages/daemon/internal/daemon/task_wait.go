@@ -134,7 +134,7 @@ func (w *workflowRuntime) declaredWaitStands(ctx context.Context, launches []sto
 		}
 		for _, taskWait := range snapshot.TaskWaits() {
 			if taskWait.Current && slices.ContainsFunc(launches, func(held store.SavedTaskLaunch) bool {
-				return held.Issue == launch.Issue && held.Task == taskWait.Task && held.Attempt == taskWait.Attempt &&
+				return held.Task == taskWait.Task && held.Attempt == taskWait.Attempt &&
 					held.Launch == taskWait.Launch && held.Session == taskWait.Session
 			}) {
 				return true, nil
