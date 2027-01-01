@@ -29,8 +29,13 @@ import (
 
 func expiryReadAheadRig(t *testing.T, options ...session.KnownSessionsOption) (*expiryRig, *testnats.Proxy) {
 	t.Helper()
+	return expiryReadAheadRigWithProxy(t, nil, options...)
+}
+
+func expiryReadAheadRigWithProxy(t *testing.T, proxyOptions []testnats.ProxyOption, options ...session.KnownSessionsOption) (*expiryRig, *testnats.Proxy) {
+	t.Helper()
 	url := expiryURL(t)
-	proxy := testnats.StartProxy(t, url)
+	proxy := testnats.StartProxy(t, url, proxyOptions...)
 	client := relayRigClient(t, proxy.URL(), bus.WithKeepInterval(backgroundReadsHeld))
 	relay := newRelayRigUnownedOn(t, client, before(t, url, proxy.URL()), relayPauseFirst, relayPauseMax)
 	return expiryRigOn(t, relay, options...), proxy
@@ -277,7 +282,8 @@ func TestTheExpiryWalkPassesABusyMinuteOfMailItsSessionsHaveRead(t *testing.T) {
 		topic   = "notifications.team.expiry-read-ahead-read"
 	)
 	ctx := testwait.Context(t)
-	rig, proxy := expiryReadAheadRig(t)
+	var pingTiming testnats.BackendPingTimings
+	rig, proxy := expiryReadAheadRigWithProxy(t, []testnats.ProxyOption{testnats.ProxyBackendPingTimings(&pingTiming)})
 	reader := func(i int) string { return fmt.Sprintf("ses_expiry_read_ahead_reader_%03d", i) }
 	var records storedRecords
 	for i := range readers {
@@ -329,6 +335,7 @@ func TestTheExpiryWalkPassesABusyMinuteOfMailItsSessionsHaveRead(t *testing.T) {
 	}
 	t.Logf("EXPIRY_WALK_WIRE numbered=%d distinct=%d repeated=%d other=%d", numbered, len(seen), repeated, other)
 	t.Logf("EXPIRY_READ_TIMINGS %s", readTimings)
+	t.Logf("EXPIRY_BACKEND_PINGS %s", &pingTiming)
 	for _, line := range proxyTiming.Lines() {
 		t.Logf("EXPIRY_PROXY_RELEASE %s", line)
 	}

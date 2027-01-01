@@ -34,6 +34,8 @@ type Proxy struct {
 
 	releaseTimings atomic.Pointer[ProxyReleaseTimings]
 
+	backendPingTimings *BackendPingTimings
+
 	mu             sync.Mutex
 	delay          time.Duration
 	conns          map[net.Conn]struct{}
@@ -101,6 +103,57 @@ func (p *ProxyReleaseTimings) Lines() [2]string {
 			direction, released, over1ms, over5ms, total, maximum)
 	}
 	return lines
+}
+
+type BackendPingTimings struct {
+	mu              sync.Mutex
+	pairs, unpaired int
+	total, longest  time.Duration
+}
+
+type backendPing struct {
+	sent    time.Time
+	delayed bool
+}
+
+func ProxyBackendPingTimings(timings *BackendPingTimings) ProxyOption {
+	return func(p *Proxy) { p.backendPingTimings = timings }
+}
+
+func (t *BackendPingTimings) sent(c *proxyConn, at time.Time, delayed bool) {
+	c.backendPingMu.Lock()
+	defer c.backendPingMu.Unlock()
+	c.backendPings = append(c.backendPings, backendPing{sent: at, delayed: delayed})
+}
+
+func (t *BackendPingTimings) received(c *proxyConn, at time.Time) {
+	c.backendPingMu.Lock()
+	defer c.backendPingMu.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(c.backendPings) == 0 {
+		t.unpaired++
+		return
+	}
+	ping := c.backendPings[0]
+	copy(c.backendPings, c.backendPings[1:])
+	c.backendPings = c.backendPings[:len(c.backendPings)-1]
+	if ping.delayed {
+		elapsed := at.Sub(ping.sent)
+		if elapsed <= 0 {
+			t.unpaired++
+			return
+		}
+		t.pairs++
+		t.total += elapsed
+		t.longest = max(t.longest, elapsed)
+	}
+}
+
+func (t *BackendPingTimings) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return fmt.Sprintf("pairs=%d unpaired=%d total=%s max=%s", t.pairs, t.unpaired, t.total, t.longest)
 }
 
 type ProxyOption func(*Proxy)
@@ -579,6 +632,8 @@ func (q *relayQueue) close() {
 }
 
 type proxyConn struct {
+	backendPingMu  sync.Mutex
+	backendPings   []backendPing
 	number         int
 	client, server net.Conn
 	kept           bool
@@ -623,10 +678,24 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	operations := &clientOperations{server: serverToClient}
 	var served *protocolStream
 	var keptLine func(line []byte)
+	var receivedAt time.Time
+	var pingStream *protocolStream
 	if serverToClient {
 		served = &protocolStream{fromServer: true}
 		keptLine = func(line []byte) { p.recordKept(c, line) }
+		if p.backendPingTimings != nil {
+			original := keptLine
+			keptLine = func(line []byte) {
+				if operation(line) == "PONG" {
+					p.backendPingTimings.received(c, receivedAt)
+				}
+				original(line)
+			}
+		}
 	} else {
+		if p.backendPingTimings != nil {
+			pingStream = &protocolStream{}
+		}
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
 		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
@@ -645,6 +714,9 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 					due = p.clock.Now().Add(delay)
 				}
 				if served != nil {
+					if p.backendPingTimings != nil {
+						receivedAt = p.clock.Now()
+					}
 					served.lines(buffer[:read], keptLine)
 				}
 				data := operations.split(buffer[:read], withholds, queue, due)
@@ -682,6 +754,13 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 		}
 		if profile := p.releaseTimings.Load(); profile != nil && !chunk.due.IsZero() {
 			profile.record(serverToClient, p.clock.Now().Sub(chunk.due))
+		}
+		if pingStream != nil {
+			pingStream.lines(chunk.data, func(line []byte) {
+				if operation(line) == "PING" {
+					p.backendPingTimings.sent(c, p.clock.Now(), !chunk.due.IsZero())
+				}
+			})
 		}
 		if _, err := dst.Write(chunk.data); err != nil {
 			if serverToClient && p.keepServerEnd(c) {
