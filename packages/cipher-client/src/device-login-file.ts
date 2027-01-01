@@ -6,7 +6,6 @@ import {
   lstat,
   mkdir,
   open,
-  readFile,
   readlink,
   rename,
   rm,
@@ -16,6 +15,7 @@ import { userInfo } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { DISPATCH_SIGN_IN_SCOPES, type DispatchSignInScope } from "@legion/contracts";
 import { holdSecret } from "@legion/contracts/held-secrets";
+import { readSystemFile } from "./bounded-file";
 import {
   DEVICE_LOGIN_MOST_BYTES,
   DEVICE_LOGIN_STALE_LOCK_MS,
@@ -114,32 +114,14 @@ const INITIAL_UID_MAP = "0 0 4294967295";
 
 const DEFAULT_OVERFLOW_UID = 65534;
 
-const systemFiles = new Map<string, { readonly status: string; readonly text: string }>();
-
-async function systemFile(file: string): Promise<string | null> {
-  let info: Stats;
-  try {
-    info = await stat(file);
-  } catch {
-    return null;
-  }
-  const status = [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(":");
-  const kept = systemFiles.get(file);
-  if (kept?.status === status) return kept.text;
-  const text = await readFile(file, "utf8").catch(() => null);
-  if (text === null) systemFiles.delete(file);
-  else systemFiles.set(file, { status, text });
-  return text;
-}
-
 async function safeOwner(uid: number, mine: number): Promise<boolean> {
   if (uid === mine || uid === 0) return true;
-  const map = ((await systemFile("/proc/self/uid_map")) ?? "")
+  const map = ((await readSystemFile("/proc/self/uid_map")) ?? "")
     .trim()
     .split("\n")
     .map((line) => line.trim().split(/\s+/).join(" "));
   if (map[0] === "" || (map.length === 1 && map[0] === INITIAL_UID_MAP)) return false;
-  const named = Number.parseInt((await systemFile("/proc/sys/kernel/overflowuid")) ?? "", 10);
+  const named = Number.parseInt((await readSystemFile("/proc/sys/kernel/overflowuid")) ?? "", 10);
   return uid === (Number.isNaN(named) ? DEFAULT_OVERFLOW_UID : named);
 }
 
@@ -148,7 +130,7 @@ async function records(
   fields: number,
   numbers: readonly number[]
 ): Promise<string[][] | null> {
-  const text = await systemFile(file);
+  const text = await readSystemFile(file);
   if (text === null) return null;
   const read: string[][] = [];
   for (const line of text.split("\n")) {
