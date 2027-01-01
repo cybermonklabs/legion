@@ -51,7 +51,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
     throw refusal(
       409,
       "PLAN_APPROVED_BY_REVIEW",
-      "a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST /api/v1/artifacts/{id}/plan-reviews)"
+      "a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST /api/v2/artifacts/{id}/plan-reviews)"
     );
   }
   if (input.include_verification === true && doc.artifact.primary !== true)
