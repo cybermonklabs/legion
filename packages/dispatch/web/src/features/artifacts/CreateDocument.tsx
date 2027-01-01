@@ -194,7 +194,7 @@ export function CreateProjectDocument({ project }: { readonly project: string })
   });
   return (
     <>
-      <div className="flex w-full items-center md:ml-auto md:min-h-12 md:w-auto">
+      <div className="flex w-full items-center md:ml-auto md:w-auto">
         <Button
           onClick={(event) => {
             armHeldClick(event);
