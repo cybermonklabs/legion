@@ -1161,6 +1161,7 @@ type Config struct {
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
+	// BROKER_NATS_WORKLOAD_ISSUERS, BROKER_NATS_WORKLOAD_ACCOUNTS,
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SERVER_NAMES,
 	// BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH,
 	// BROKER_NATS_NATIVE_INSTALL: the NATS
@@ -1386,6 +1387,13 @@ type Config struct {
 	// The broker starts also while this database is away. Until the broker has read it once, the hub
 	// admits the operator alone. The rows of one database do not follow to the other when the setting
 	// changes.
+	//
+	// BROKER_NATS_WORKLOAD_ISSUERS and BROKER_NATS_WORKLOAD_ACCOUNTS are the issuers whose workloads,
+	// such as Agent Substrate actors, sign in to the hub as sessions with their own tokens, and the
+	// accounts of those workloads, with the values of the listener's ENVOY_WORKLOAD_ISSUERS and
+	// ENVOY_WORKLOAD_ACCOUNTS (internal/workloadsession). The service reads each session's assignment
+	// from Envoy's record in the login's own database and asks the broker nothing for it, so the
+	// issuers need BROKER_NATS_URLS and BROKER_NATS_LOGIN_DATABASE_URL. Unset, no workload signs in.
 	//
 	// The last four are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
 	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is
