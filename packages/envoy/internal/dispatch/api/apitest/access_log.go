@@ -27,14 +27,14 @@ type LogBuffer = logtest.Buffer
 func CaptureLog(t *testing.T) *LogBuffer {
 	t.Helper()
 	logged := &LogBuffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(logged, logform.Options()))
+	logtest.SetDefault(t, slog.NewTextHandler(logged, logform.Options(nil)))
 	testcleanup.Add(t, accesslog.SetOutput(logged))
 	return logged
 }
 
 func ServerLog() (*LogBuffer, *slog.Logger) {
 	logged := &LogBuffer{}
-	return logged, slog.New(slog.NewTextHandler(logged, logform.Options()))
+	return logged, slog.New(slog.NewTextHandler(logged, logform.Options(nil)))
 }
 
 func AccessLines(t *testing.T, logged *LogBuffer) []string {

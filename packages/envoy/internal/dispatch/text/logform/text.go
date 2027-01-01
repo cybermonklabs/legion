@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
-	"github.com/sjawhar/envoy/internal/credentialform"
 )
 
 const (
@@ -32,14 +31,8 @@ var (
 // Text is s with a placeholder for the slug in each topic and each address of a document: after
 // `artifact/`, `artifacts/` or `documents/`, and after the document's owner, as in
 // `<issue key>/<slug>` and `agent/<session>/<slug>`. A key after `issues/` or `projects/` is part of
-// a path, so the word after it is a route's and stays. Each credential in s is masked first: a
-// placeholder in the middle of one would leave a rest that no mask knows.
+// a path, so the word after it is a route's and stays.
 func Text(s string) string {
-	masked, _ := credentialform.Mask(s)
-	return formed(masked)
-}
-
-func formed(s string) string {
 	if strings.Contains(s, "dispatch.document.") {
 		s = documentTopic.ReplaceAllString(s, "${1}"+slug)
 	}
@@ -65,30 +58,34 @@ func formed(s string) string {
 	})
 }
 
-// Options give a handler the form of Text for every text of a line, its message included.
-func Options() *slog.HandlerOptions { return &slog.HandlerOptions{ReplaceAttr: shownAttr} }
-
-func shownAttr(_ []string, attr slog.Attr) slog.Attr {
-	switch attr.Value.Kind() {
-	case slog.KindString:
-		attr.Value = slog.StringValue(Text(attr.Value.String()))
-	case slog.KindAny:
-		attr.Value = shownValue(attr.Value)
+// Options give a handler the form of Text for every text of a line, its message included. Where first
+// is not nil, each text passes it before its form. A handler masks credentials there: a placeholder in
+// the middle of one leaves a rest that no mask knows.
+func Options(first func(s string) string) *slog.HandlerOptions {
+	if first == nil {
+		first = func(s string) string { return s }
 	}
-	return attr
+	return &slog.HandlerOptions{ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+		switch attr.Value.Kind() {
+		case slog.KindString:
+			attr.Value = slog.StringValue(Text(first(attr.Value.String())))
+		case slog.KindAny:
+			attr.Value = shownValue(attr.Value, first)
+		}
+		return attr
+	}}
 }
 
-func shownValue(value slog.Value) slog.Value {
+func shownValue(value slog.Value, first func(s string) string) slog.Value {
 	if list, is := value.Any().([]string); is {
 		shown := make([]string, len(list))
 		for i, s := range list {
-			shown[i] = Text(s)
+			shown[i] = Text(first(s))
 		}
 		return slog.AnyValue(shown)
 	}
-	given := fmt.Sprintf("%+v", value.Any())
-	masked, _ := credentialform.Mask(given)
-	if shown := formed(masked); shown != masked {
+	given := first(fmt.Sprintf("%+v", value.Any()))
+	if shown := Text(given); shown != given {
 		return slog.StringValue(shown)
 	}
 	return value

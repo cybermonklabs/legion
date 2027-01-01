@@ -60,8 +60,8 @@ func TestEachValueOfALineShowsNoSlugOfADocument(t *testing.T) {
 	t.Parallel()
 	const address, form = "dispatch://ACME-1/artifact/quillwort-plan", "dispatch://ACME-1/artifact/{slug}"
 	for name, handler := range map[string]func(*bytes.Buffer) slog.Handler{
-		"text": func(lines *bytes.Buffer) slog.Handler { return slog.NewTextHandler(lines, Options()) },
-		"json": func(lines *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(lines, Options()) },
+		"text": func(lines *bytes.Buffer) slog.Handler { return slog.NewTextHandler(lines, Options(nil)) },
+		"json": func(lines *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(lines, Options(nil)) },
 	} {
 		var lines bytes.Buffer
 		log := slog.New(handler(&lines)).With("held", address)

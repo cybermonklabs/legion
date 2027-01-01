@@ -187,7 +187,7 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	var logs logtest.Buffer
-	deps.Envoy, deps.Logger = client, slog.New(slog.NewTextHandler(&logs, logform.Options()))
+	deps.Envoy, deps.Logger = client, slog.New(slog.NewTextHandler(&logs, logform.Options(nil)))
 	handler := http.NewServeMux()
 	testcleanup.Add(t, api.Register(handler, t.Context(), deps).Wait)
 

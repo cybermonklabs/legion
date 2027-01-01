@@ -158,7 +158,7 @@ var processDefaultLogger = slog.Default()
 func TestServerLogger(t testing.TB) *slog.Logger {
 	handler := testServerHandler{
 		output: &testOutput{},
-		own:    slog.NewTextHandler(t.Output(), logform.Options()),
+		own:    slog.NewTextHandler(t.Output(), logform.Options(nil)),
 		derive: func(handler slog.Handler) slog.Handler { return handler },
 	}
 	testcleanup.Add(t, handler.output.End)

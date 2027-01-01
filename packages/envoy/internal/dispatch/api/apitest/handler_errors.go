@@ -20,7 +20,7 @@ const ClosedByClientLine = `level=DEBUG msg="dispatch: request closed by its cli
 func CaptureDebugLog(t *testing.T) *LogBuffer {
 	t.Helper()
 	logged := &LogBuffer{}
-	options := logform.Options()
+	options := logform.Options(nil)
 	options.Level = slog.LevelDebug
 	logtest.SetDefault(t, slog.NewTextHandler(logged, options))
 	testcleanup.Add(t, accesslog.SetOutput(logged))
