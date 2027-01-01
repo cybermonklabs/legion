@@ -113,12 +113,6 @@ func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 	return written, nil
 }
 
-func publishAppended(broker *events.Broker, written []model.Event) {
-	for _, event := range written {
-		broker.Publish(event)
-	}
-}
-
 func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy model.Deploy) (model.Deploy, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -204,7 +198,7 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	if err := tx.Commit(ctx); err != nil {
 		return model.Deploy{}, false, err
 	}
-	publishAppended(broker, written)
+	broker.Publish(written...)
 	return deploy, true, nil
 }
 
