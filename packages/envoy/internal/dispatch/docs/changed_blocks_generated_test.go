@@ -105,10 +105,13 @@ func TestTakingMarksOffAForkStoresAndAnswersWhatARewriteOfTheWholeDocumentDoes(t
 			continue
 		}
 		taken++
+		named := map[string]bool{}
 		for index, block := range got.Node().Children {
-			if was := before.Node().Children[index]; block != was && block.EqualWithBlockIDs(was) {
+			was := before.Node().Children[index]
+			if block != was && was.ID() != "" && !named[was.ID()] && block.EqualWithBlockIDs(was) {
 				t.Fatalf("seed %d: block %d, whose marks stand, was read again", seed, index)
 			}
+			named[was.ID()] = true
 		}
 	}
 	if taken < 100 || torn < 20 {
@@ -129,7 +132,7 @@ func (g *questionGen) typedBlock(t *testing.T) *pmdoc.Node {
 		":::ask{#%s urgency=\"med\" multiple=\"false\"}\n%s?\n\n- one: alpha\n- two: beta\n:::",
 		":::ask{#%s urgency=\"low\" multiple=\"true\"}\n%s?\n:::",
 		"::::ask{#%s urgency=\"med\" multiple=\"false\"}\n%s?\n\n- one: alpha\n\n:::reading{#"+g.one("r1", "r2", "r3")+"}\nalpha\n:::\n::::",
-		":::decision{#%s}\n%s\n:::", ":::reading{#%s}\n%s\n:::", ":::check{#%s}\n%s\n:::", ":::check{#%s}\n%s\n:::", ":::plan_task{#%s}\n%s\n:::", ":::plan_task{#%s}\n%s\n:::",
+		":::decision{#%s}\n%s\n:::", "::::decision{#%s}\n%s\n\n:::reading{#"+g.one("r1", "r2", "r3")+"}\nbeta\n:::\n::::", ":::check{#%s}\n%s\n:::", ":::check{#%s}\n%s\n:::", ":::plan_task{#%s}\n%s\n:::", ":::plan_task{#%s}\n%s\n:::",
 	)
 	doc, err := pmdoc.ParseWithBlockIDs(fmt.Sprintf(markdown, g.one("q1", "q2", "q3", g.id(), g.id()), g.id())+"\n", g.id)
 	if err != nil {

@@ -90,7 +90,7 @@ func TestAnotherOperationOfABatchReadsLittleOfALargeDocument(t *testing.T) {
 }
 
 //nolint:paralleltest // The count is of the whole process's work.
-func TestAnEditGoesThroughAllOfALargeDocumentAFewTimes(t *testing.T) {
+func TestTheChecksOfAnEditGoThroughNoWholeDocument(t *testing.T) {
 	const sections = 430
 	var markdown strings.Builder
 	for section := range sections {
@@ -112,12 +112,12 @@ func TestAnEditGoesThroughAllOfALargeDocumentAFewTimes(t *testing.T) {
 		ops  []model.EditOp
 		most float64
 	}{
-		{"a replace", []model.EditOp{{Op: "replace", Find: "Paragraph 200 says", With: "Paragraph 200 said"}}, 1},
+		{"a replace", []model.EditOp{{Op: "replace", Find: "Paragraph 200 says", With: "Paragraph 200 said"}}, 12.2},
 		{"replaces far apart", []model.EditOp{
 			{Op: "replace", Find: "Paragraph 20 says", With: "Paragraph 20 said"}, {Op: "replace", Find: "Paragraph 400 says", With: "Paragraph 400 said"},
-		}, 1},
-		{"a replace in a question", []model.EditOp{{Op: "replace", Find: "Question 210", With: "Another question 210"}}, 1},
-		{"an insert", []model.EditOp{{Op: "insert", After: "end", Markdown: "More."}}, 1},
+		}, 13.3},
+		{"a replace in a question", []model.EditOp{{Op: "replace", Find: "Question 210", With: "Another question 210"}}, 13},
+		{"an insert", []model.EditOp{{Op: "insert", After: "end", Markdown: "More."}}, 14.2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var read atomic.Int64

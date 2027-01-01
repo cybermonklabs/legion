@@ -118,6 +118,9 @@ func (g *editGen) edited(doc *Node) *Node {
 			block = cloneNode(block)
 			Walk(block, func(node *Node) bool {
 				if node.Type == "plan_task" {
+					if node.Attrs.Block == nil {
+						node.Attrs.Block = BlockValues{}
+					}
 					node.Attrs.Block["size"] = []any{float64(0), float64(90), float64(12000), float64(12001)}[g.IntN(4)]
 				}
 				return true

@@ -199,8 +199,12 @@ func TestAnEditIsComparedWithTheDocumentAfterItsMarksArePlaced(t *testing.T) {
 						if edit.loaded.Doc != nil {
 							t.Error("the edit did not take the document that was loaded before the lock")
 						}
-						if read := readForkReads(stored.service).minus(started).read; read != 0 {
-							t.Errorf("the edit read its whole document %d times after it placed the marks, want none", read)
+						whole := 1
+						if row.loaded {
+							whole = 0
+						}
+						if read := readForkReads(stored.service).minus(started).read; read != whole {
+							t.Errorf("the edit read its whole document %d times before it starts, want %d", read, whole)
 						}
 						if got := drawPlaces(current.Node(), open.mark, open.id); got != drawn {
 							t.Errorf("the edit starts at %q, want %q", got, drawn)

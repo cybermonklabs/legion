@@ -358,7 +358,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	var added, newAsks map[string]struct{}
 	if contentChanged {
 		was, now := before.Node(), tree.Node()
-		if opts.edited != nil {
+		if opts.refuse != nil {
 			was, now = pmdoc.DifferingBlocks(was, now)
 		}
 		added, newAsks = addedAskBlockIDs(was, now)

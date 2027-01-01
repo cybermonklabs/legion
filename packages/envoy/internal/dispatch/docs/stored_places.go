@@ -111,7 +111,7 @@ func (s *Service) keepMarksOnFork(op *liveOperation, before pmdoc.ValidDocument,
 		return before, nil
 	}
 	fragment := op.fork.GetXmlFragment(fragmentName)
-	var placed pmdoc.ValidDocument
+	var placed batchWrite
 	if _, err := op.change(func() error {
 		valid, err := before.ValidateEdit(kept, "Update")
 		if err != nil {
@@ -119,11 +119,11 @@ func (s *Service) keepMarksOnFork(op *liveOperation, before pmdoc.ValidDocument,
 		}
 		runs := (&pmdoc.RenderedDocument{Tree: before.Node()}).RunsTo(kept)
 		return op.fork.TransactE(func(txn *crdt.Transaction) (err error) {
-			placed, err = pmdoc.UpdateEditedDocument(txn, fragment, before, runs, valid, kept)
+			placed.edited, err = pmdoc.UpdateEditedDocument(txn, fragment, before, runs, valid, kept)
 			return err
 		}, nil)
 	}); err != nil {
 		return pmdoc.ValidDocument{}, err
 	}
-	return s.treeAfterWrite(op, &placed, len(op.updates))
+	return s.treeAfterWrite(op, &placed, len(op.updates) == 1)
 }
