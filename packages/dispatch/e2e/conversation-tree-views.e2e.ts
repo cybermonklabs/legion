@@ -207,9 +207,9 @@ test("tree-propose-under-post: a session proposes a requirement directly under a
 
   const view = page.locator('[data-tree-view="spec"]');
   const inSpec = view.locator(`[data-view-requirement="${proposed}"]`);
-  await page.locator("#issue-spec-tab").click();
+  await openView(page, "Spec");
   await expect(inSpec).toContainText("waits for you");
-  await page.locator("#issue-conversation-tab").click();
+  await openView(page, "All");
   await row.getByRole("button", { exact: true, name: "Accept" }).click();
   await expect(row).toHaveAttribute("data-tree-state", "settled");
 
