@@ -22,19 +22,22 @@ type NativeRun struct {
 
 // IssueNativeRuns reads, in one statement, every native attempt of an issue of project that a reader
 // who sees the projects that visible admits may see. It refuses to leave one out: an attempt without
-// a launch, without a session or without a plan is a run with those members empty, and an attempt
-// that names no task or no role fails the read. IssueNativeSteps lists fewer.
+// a launch, without a session or without a plan is a run with those members empty, one that its task
+// let go before any launch is a stopped run, and an attempt that names no task or no role fails the
+// read. IssueNativeSteps lists fewer.
 //
 // With a cut it reads them as they stood then: an attempt from its start, or from the import that
-// brought it, a report from its acceptance, and a launch's end from the end's own time. No record
-// gives the time of a launch's confirmation, its retirement or its execution model, or of a task's
-// decision.
+// brought it, a report from its acceptance, and a launch's end from the end's own time. An attempt
+// that a continued import brought is left out, since that import has no time and the attempt's step
+// record, which was there before it, answers for the run. No record gives the time of a launch's
+// confirmation, its retirement or its execution model, of a task's decision, or of the moment at
+// which a task let an attempt go.
 func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string, cut *time.Time, plans []MadePlan, visible func(string) bool) ([]NativeRun, error) {
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.task_id, a.task_key, a.team_project, a.plan_id, a.plan_version, a.task, a.started_at, coalesce(a.fix_check, ''),
 		       l.launch, coalesce(l.session, ''), coalesce(l.retired, false), coalesce(l.agent_key, ''), l.placement, l.execution_model, l.ended_at,
 		       coalesce(r.id::text, ''), coalesce(r.summary, ''), coalesce(r.commit_id, ''), r.result_pull_request,
-		       r.rating, r.rating_reason, coalesce(r.task_decision, ''), r.received_at, accepted.at
+		       r.rating, r.rating_reason, coalesce(r.task_decision, ''), r.received_at, accepted.at, slot.attempt is distinct from a.id
 		from public.workflow_task_attempts a
 		left join public.workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
 		left join public.workflow_run_reports r on r.issue_key = l.issue_key and r.run_id = l.run_id and r.launch = l.launch
@@ -44,10 +47,14 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 			where e.issue_key = r.issue_key and e.type = '`+report.Event+`'
 				and e.payload->>'receipt' = r.id::text and e.payload->>'run' = r.run_id::text
 		) accepted on true
+		left join public.workflow_task_slots slot on slot.issue_key = a.issue_key and slot.task_key = a.task_key
 		where a.issue_key = $1 and a.started_at <= coalesce($2::timestamptz, 'infinity') and not exists (
 			select 1 from public.workflow_task_imports i
 			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
 			where i.issue_key = a.issue_key and i.imported_at > $2::timestamptz and imported.attempt->>'id' = a.id::text
+		) and not exists (
+			select 1 from public.workflow_task_import_continuations c
+			where $2::timestamptz is not null and c.issue_key = a.issue_key and c.run_id = a.id
 		)
 		order by a.started_at, a.id, l.launch
 	`, issue, cut)
@@ -57,7 +64,7 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 	defer rows.Close()
 	w := &TaskWorkflow{TaskWorkflow: report.TaskWorkflow{Issue: issue, Project: project}, byAttempt: map[string]taskAttemptState{}}
 	accepted := map[string]time.Time{}
-	undatedReports := map[string]bool{}
+	undatedReports, letGo := map[string]bool{}, map[string]bool{}
 	for rows.Next() {
 		var attempt TaskAttempt
 		var launch AttemptLaunch
@@ -66,11 +73,12 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 		var receipt report.Receipt
 		var decision report.TaskDecision
 		var received, event *time.Time
+		var gone bool
 		if err := rows.Scan(&attempt.ID, &attempt.Task, &attempt.TaskKey, &attempt.TeamProject, &attempt.PlanID, &attempt.PlanVersion,
 			&stored, &attempt.StartedAt, &attempt.FixCheck,
 			&number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt,
 			&receipt.ID, &receipt.Summary, &receipt.Commit, &receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &decision,
-			&received, &event); err != nil {
+			&received, &event, &gone); err != nil {
 			return nil, fmt.Errorf("read the native runs of %s: %w", issue, err)
 		}
 		if last := len(w.Attempts) - 1; last < 0 || w.Attempts[last].ID != attempt.ID {
@@ -78,6 +86,7 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 			w.Attempts = append(w.Attempts, attempt)
 		}
 		if number == nil {
+			letGo[attempt.ID] = gone
 			continue
 		}
 		launch.Number = *number
@@ -112,7 +121,7 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 		if attempt.Task == "" || attempt.Definition.Role == "" {
 			return nil, fmt.Errorf("the native run %s of %s names the task %q and the role %q, and a run needs both", attempt.ID, issue, attempt.Task, attempt.Definition.Role)
 		}
-		launch := shownLaunch(attempt)
+		launch := cmp.Or(shownLaunch(attempt), &AttemptLaunch{Retired: letGo[attempt.ID]})
 		run := NativeRun{StepRecord: *projection.step(attempt, launch, projection.generation(attempt))}
 		if cut != nil {
 			if run.EndedAt != nil && run.EndedAt.After(*cut) {
@@ -121,7 +130,7 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 			unreported := attempt.Report == nil
 			run.Undated = nativeRunUnknowns{
 				launch: unreported && len(attempt.Launches) > 0, latestLaunch: unreported && len(attempt.Launches) > 1,
-				report: undatedReports[attempt.ID], model: run.Model != "", result: !unreported || launch.Retired,
+				report: undatedReports[attempt.ID], model: run.Model != "", result: !unreported || launch.Retired || len(attempt.Launches) == 0,
 			}.members()
 		}
 		runs = append(runs, run)
@@ -147,7 +156,7 @@ func shownLaunch(attempt *TaskAttempt) *AttemptLaunch {
 			return &attempt.Launches[index]
 		}
 	}
-	return cmp.Or(attempt.LatestLaunch(), &AttemptLaunch{})
+	return attempt.LatestLaunch()
 }
 
 type nativeRunUnknowns struct {

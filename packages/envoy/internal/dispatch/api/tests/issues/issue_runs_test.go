@@ -317,7 +317,7 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 		member{"role", planner.Role, "planner"}, member{"generation", planner.Generation, int64(0)},
 		member{"plan", planner.PlanDocument, (*model.StepPlanDocument)(nil)}, member{"session", planner.Session, ""})
 
-	rig.SetPlan(t, apitest.GraphTask("work"))
+	rig.SetPlan(t, apitest.GraphTask("work"), apitest.GraphTask("again"))
 	team := uuid.NewString()
 	work := rig.Take(t, "work", team)
 	order = append(order, work)
@@ -352,6 +352,16 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 			member{"attempt", run.Attempt, 1}, member{"session", run.Session, stage.session}, member{"result", run.Result, stage.result})
 	}
 
+	dropped := rig.Take(t, "again", team)
+	order = append(order, dropped)
+	same("a run that no launch has yet", member{"result", runOf("a run that no launch has yet", dropped).Result, ""})
+	letGoOf(t, rig, "again", team, dropped)
+	retaken := rig.Take(t, "again", team)
+	order = append(order, retaken)
+	gone, next := runOf("a run let go before a launch", dropped), runOf("the run after it", retaken)
+	same("a run let go before a launch", member{"result", gone.Result, "stopped"}, member{"end", gone.EndedAt, (*time.Time)(nil)}, member{"attempt", gone.Attempt, 1})
+	same("the run after it", member{"result", next.Result, ""}, member{"attempt", next.Attempt, 2})
+
 	apitest.SeedExec(t, rig.Database, "name a plan that Dispatch does not hold",
 		`update workflow_task_attempts set plan_id = $2 where issue_key = $1 and id = $3`, rig.Issue.Key, uuid.NewString(), work)
 	unplanned := runOf("a run of a plan that is not held", work)
@@ -363,6 +373,14 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 		`update workflow_task_attempts set task = task - 'role' where issue_key = $1 and id = $2`, rig.Issue.Key, work)
 	apitest.WantStatus(t, "read a run that names no role", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice"),
 		http.StatusInternalServerError)
+}
+
+func letGoOf(t *testing.T, rig testserver.TaskWorkflowRig, task, team, attempt string) {
+	t.Helper()
+	closed := apitest.DecodeBody[report.TaskRelease](t, apitest.WantStatus(t, "close the release of "+task,
+		rig.Call(t, http.MethodPost, "/tasks/"+task+"/release/close", rig.Daemon, report.TaskCloseInput{TeamRun: team, Attempt: attempt}), http.StatusOK))
+	apitest.WantStatus(t, "let go of "+task, rig.Call(t, http.MethodPost, "/tasks/"+task+"/release/open", rig.Daemon,
+		report.TaskOpenInput{TeamRun: team, ReleaseID: closed.ReleaseID, Ended: []report.LaunchEnd{}}), http.StatusOK)
 }
 
 func TestTheRunsOfAnIssueAtAPastTime(t *testing.T) {
@@ -443,26 +461,54 @@ func requireRunsOfThen(t *testing.T, then, read []any, absent map[string][]strin
 	}
 }
 
+func runsAndCutsOf(t *testing.T, tour *testserver.RouteTour) (runs func(key, tail string) []any, cutNow func() string) {
+	t.Helper()
+	runs = func(key, tail string) []any {
+		t.Helper()
+		return readAs[map[string]any](t, tour.Handler, "/api/v2/issues/"+key+"/runs"+tail, "alice")["runs"].([]any)
+	}
+	cutNow = func() string {
+		t.Helper()
+		cut := apitest.DatabaseCut(t, tour.Database)
+		apitest.AwaitDatabasePast(t, tour.Database, cut.Time())
+		return strings.TrimPrefix(testserver.WithAsOf(t, "/", cut), "/")
+	}
+	return runs, cutNow
+}
+
+func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	runs, cutNow := runsAndCutsOf(t, rig.RouteTour)
+	early := cutNow()
+	continued := testserver.PrepareTaskContinuation(t, rig, rig.Worker(t, "session-0123456789abcdef").Token, testserver.TesterWithEmptyPlan)
+	then, recorded := runs(rig.Issue.Key, ""), cutNow()
+	if len(then) != 1 || then[0].(map[string]any)["id"] != continued.Attempt["id"] {
+		t.Fatalf("before the import is continued the runs are %v, want the record of %v", then, continued.Attempt["id"])
+	}
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continued.Body(continued.Attempt)),
+		continued.Import, continued.Plan, 1)
+	if now := runs(rig.Issue.Key, ""); len(now) != 1 || now[0].(map[string]any)["id"] != continued.Attempt["id"] {
+		t.Fatalf("after the import is continued the runs are %v, want %v alone", now, continued.Attempt["id"])
+	}
+	if before := runs(rig.Issue.Key, early); len(before) != 0 {
+		t.Errorf("at a time after the start of the run and before its record the runs are %v, want none: Dispatch did not hold the run then", before)
+	}
+	requireRunsOfThen(t, then, runs(rig.Issue.Key, recorded), nil)
+}
+
 func TestTheTakenRunsOfAnIssueAtAPastTimeNameWhatNoRecordGives(t *testing.T) {
 	t.Parallel()
 	rig := newRunsRig(t, testserver.NewRouteTour(t))
-	runs := func(key, tail string) []any {
-		t.Helper()
-		return readAs[map[string]any](t, rig.Handler, "/api/v2/issues/"+key+"/runs"+tail, "alice")["runs"].([]any)
-	}
-	cutNow := func() string {
-		t.Helper()
-		cut := apitest.DatabaseCut(t, rig.Database)
-		apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-		return strings.TrimPrefix(testserver.WithAsOf(t, "/", cut), "/")
-	}
+	runs, cutNow := runsAndCutsOf(t, rig.RouteTour)
 	_, imported := taskImportOfWorkAlone(t, rig.RouteTour, core.ApiRouteForTest{})
 	importing := testserver.TaskWorkflowRig{RouteTour: rig.RouteTour, Issue: apitest.TourIssue{Key: imported.Path["key"]}}
 	run := imported.Body.(map[string]any)["attempts"].([]any)[0].(map[string]any)
 	run["started_at"] = apitest.At(0)
 
-	rig.SetPlan(t, apitest.GraphTask("reported"), apitest.GraphTask("relaunched"))
+	rig.SetPlan(t, apitest.GraphTask("reported"), apitest.GraphTask("relaunched"), apitest.GraphTask("dropped"))
 	teams := []string{uuid.NewString(), uuid.NewString()}
+	dropped := rig.Take(t, "dropped", teams[1])
 	reported, relaunched := rig.Take(t, "reported", teams[0]), rig.Take(t, "relaunched", teams[1])
 	worker, next := rig.Worker(t, "issue-runs-reporter"), rig.Worker(t, "issue-runs-next")
 	apitest.WantStatus(t, "report the run", rig.Submit(t, reported, rig.Confirm(t, reported, teams[0], worker), worker,
@@ -472,7 +518,9 @@ func TestTheTakenRunsOfAnIssueAtAPastTimeNameWhatNoRecordGives(t *testing.T) {
 	apitest.WantStatus(t, "bind the second launch", rig.Call(t, http.MethodPut, "/runs/"+relaunched+"/launches/2"+apitest.DurableReportBind, rig.Daemon,
 		map[string]any{"team_run": teams[1], "session": next.Token, "binding_id": uuid.NewString(), "readiness_revision": rig.LaunchRevision(t, relaunched)}), http.StatusOK)
 	then, cut := runs(rig.Issue.Key, ""), cutNow()
+	letGoOf(t, rig, "dropped", teams[1], dropped)
 	requireRunsOfThen(t, then, runs(rig.Issue.Key, cut), map[string][]string{
+		dropped:    {"result"},
 		reported:   {"result"},
 		relaunched: {"agent", "ended_at", "model", "pull_request", "repo", "result", "session", "start_commit", "type"},
 	})
