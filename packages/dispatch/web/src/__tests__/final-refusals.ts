@@ -29,6 +29,7 @@ export const FINAL_REFUSALS: readonly {
       [409, "PRIORITY_CHANGED"],
       [409, "PRIORITY_EXISTS"],
       [400, "PROJECTS_REQUIRED"],
+      [413, "REQUEST_TOO_LARGE"],
       [409, "REVIEW_VERSION_MOVED"],
       [400, "SNOOZE_INPUT"],
       [400, "TOKEN_PROJECTS_INPUT"],

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -153,7 +154,7 @@ func (c cvSeed) constraint(standard string, at time.Time) string {
 	c.t.Helper()
 	id := uuid.NewString()
 	testserver.WriteReasoningAs(c.t, c.database, c.issue, model.BrowserActor("alice"), *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
-		Kind: graphstore.KindConstraint, Id: id, ParentKind: graphstore.KindIssue, ParentID: c.issue,
+		Type: graphstore.TypeConstraint, Id: id, ParentKind: graphstore.KindIssue, ParentID: c.issue,
 		Attributes: graphstore.ConstraintAttributes{Standard: standard, Reference: "the date and time format"},
 	}))
 	apitest.SeedExec(c.t, c.database, "date the constraint", `update graph_nodes set made_at = $2 where kind = $3 and id = $1`, id, at, graphstore.KindConstraint)
@@ -180,8 +181,8 @@ func (c cvSeed) node(n cvNode) string {
 		n.by = cvAgentActor
 	}
 	tuple := func(kind, toKind, toID string) graphstore.Tuple {
-		return graphstore.Tuple{FromKind: n.kind, FromID: id, Kind: kind, ToKind: toKind, ToID: toID,
-			At: n.at, Who: n.by, SourceEvent: graphstore.NoEvent, Asserted: true}
+		return graphseedtest.Named(kind, graphstore.Tuple{FromKind: n.kind, FromID: id, ToKind: toKind, ToID: toID,
+			At: n.at, Who: n.by, SourceEvent: graphstore.NoEvent, Asserted: true})
 	}
 	tuples := []graphstore.Tuple{
 		tuple("of_issue", graphstore.KindIssue, c.issue),
@@ -198,7 +199,7 @@ func (c cvSeed) node(n cvNode) string {
 		tuples = append(tuples, tuple("serves", "requirement", served))
 	}
 	c.write([]graphstore.Node{{
-		Kind: n.kind, ID: id, Supertag: n.kind, Visibility: graphstore.VisibilityProject, State: n.state, Project: c.project,
+		Type: graphseedtest.Type(n.kind, n.kind), ID: id, Visibility: graphstore.VisibilityProject, State: n.state, Project: c.project,
 		Attributes: graphstore.NoAttributes{}, MadeAt: n.at, MadeBy: n.by, SourceEvent: graphstore.NoEvent,
 	}}, tuples)
 	return id
@@ -207,7 +208,7 @@ func (c cvSeed) node(n cvNode) string {
 func (c cvSeed) restate(kind, id, state string, by model.Actor, at time.Time) {
 	c.t.Helper()
 	c.write([]graphstore.Node{{
-		Kind: kind, ID: id, Supertag: kind, Visibility: graphstore.VisibilityProject, State: state, Project: c.project,
+		Type: graphseedtest.Type(kind, kind), ID: id, Visibility: graphstore.VisibilityProject, State: state, Project: c.project,
 		Attributes: graphstore.NoAttributes{}, MadeAt: at, MadeBy: by, SourceEvent: graphstore.NoEvent, KeepsCause: true, Changed: true,
 	}}, nil)
 }
@@ -226,7 +227,7 @@ func (c cvSeed) goneUnguarded(kind, id string, by model.Actor, at time.Time) {
 
 func (c cvSeed) value(kind, id, name, value string, at time.Time) {
 	c.t.Helper()
-	c.write(nil, []graphstore.Tuple{{FromKind: kind, FromID: id, Kind: name, ToKind: graphstore.KindValue, ToID: value,
+	c.write(nil, []graphstore.Tuple{{FromKind: kind, FromID: id, Attribute: name, ToKind: graphstore.KindValue, ToID: value,
 		At: at, Who: cvAgentActor, SourceEvent: graphstore.NoEvent, Asserted: true}})
 }
 
@@ -1683,7 +1684,7 @@ func TestConversationNamesWhatInformedARequirementWhereItsReaderSeesIt(t *testin
 		return name
 	}
 	inform := func(name string, asserted bool, minute int) {
-		c.write(nil, []graphstore.Tuple{{FromKind: "requirement", FromID: informed, Kind: "informed_by", ToKind: kindOf(name),
+		c.write(nil, []graphstore.Tuple{{FromKind: "requirement", FromID: informed, Kind: graphstore.LinkInformedBy, ToKind: kindOf(name),
 			ToID: ids[name], At: cvAt(minute), Who: cvAgentActor, SourceEvent: graphstore.NoEvent, Asserted: asserted}})
 	}
 	for minute, name := range []string{graphstore.KindMessage, "dropped", graphstore.KindAsk, graphstore.KindConstraint, "private", "deleted", graphstore.KindComment} {

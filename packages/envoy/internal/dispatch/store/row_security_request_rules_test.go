@@ -29,7 +29,7 @@ func matchRequestRules(t *testing.T, rendered map[string]bool) {
 	for file, render := range map[string]func() (string, error){
 		"20261229080307_check_result_supersession_keys.up":   RowSecuritySupersessionsSQL,
 		"20261229080307_check_result_supersession_keys.down": RowSecuritySupersessionsDownSQL,
-		"20261229080519_content_key_lookups.up":              func() (string, error) { return RowSecurityKeyLookupSQL(RowSecurityClasses) },
+		"20261229080519_content_key_lookups.up":              func() (string, error) { return RowSecurityKeyLookupSQL(beforeDirectPosts(RowSecurityClasses)) },
 		"20261229080519_content_key_lookups.down":            func() (string, error) { return RowSecurityKeyLookupDownSQL(), nil },
 		"20261231190002_missing_issue_names.up":              func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) },
 		"20261231190002_missing_issue_names.down":            func() (string, error) { return RowSecurityIssueNamesDownSQL(RowSecurityClasses) },
@@ -66,8 +66,9 @@ func matchOtherPolicies(t *testing.T) {
 		"migrations/20261231050000_file_text_search_owed_closed.up.sql": {"file_text_search_owed"},
 		"migrations/20261231190000_worker_tables_closed.up.sql":         {"embedding_window_membership_owed", "embedding_window_membership_repair", "meaning_vectors_stale_sweep", "task_run_starts_fill_unreadable"},
 		"migrations/20261231204200_request_tables_closed.up.sql":        {"podview_metric_cache", "push_deliveries", "push_subscriptions", "session_moves"},
-		"migrations/20270101171104_request_keys_closed.up.sql":          {"request_keys"},
-		"migrations/20270101171105_request_key_steps_closed.up.sql":     {"request_key_steps"},
+		"migrations/20270101080000_session_tables_closed.up.sql":        {"route_roster_session_projects", "session_projects", "session_reached_projects"},
+		"migrations/20270101203000_request_keys_closed.up.sql":          {"request_keys"},
+		"migrations/20270101203001_request_key_steps_closed.up.sql":     {"request_key_steps"},
 	} {
 		var policies strings.Builder
 		for _, table := range tables {
@@ -81,13 +82,9 @@ func matchOtherPolicies(t *testing.T) {
 	}
 }
 
-const viewerFunctionTables = `create table public.projects (key text primary key, visibility text not null default 'public');
-	create table public.project_privacy_preparations (project_key text, revision integer, state text);
-	`
-
 func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 	t.Parallel()
-	database := openEmptyTestStore(t)
+	database := openTestStore(t)
 	ctx := t.Context()
 	changeRow(t, database, `create table public.retention_parent (id text);
 		create table public.required_content (id text)`)
@@ -111,14 +108,6 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 		if name == "required_content" && !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 			t.Fatalf("missing required table = %v, want SQLSTATE 42P01", err)
 		}
-	}
-	changeRow(t, database, viewerFunctionTables)
-	for _, name := range []string{"20261225163000_request_roles.up.sql", "20261225163001_viewer_functions.up.sql"} {
-		body, err := migrationFiles.ReadFile("migrations/" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		changeRow(t, database, string(body))
 	}
 	changeRow(t, database, "create table public.retired_content (id text)")
 	present, err := rowSecurityPolicySQL(classes, "retired_content")

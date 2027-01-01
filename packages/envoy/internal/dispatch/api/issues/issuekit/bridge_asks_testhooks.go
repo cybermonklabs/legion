@@ -18,7 +18,7 @@ func ReasoningNodeAttributesForTest(v *ReasoningNode) *graphstore.Attributes { r
 
 func ReasoningNodeIdForTest(v *ReasoningNode) string { return v.Id }
 
-func ReasoningNodeKindForTest(v *ReasoningNode) string { return v.Kind }
+func ReasoningNodeKindForTest(v *ReasoningNode) string { return v.Type.Kind() }
 
 func ReasoningNodeTuplesForTest(v *ReasoningNode) *[]graphstore.Tuple { return &v.Tuples }
 
