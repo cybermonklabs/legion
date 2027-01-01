@@ -3226,14 +3226,15 @@ func TestARecordDoesNotAcceptItsBytesUnderAnotherName(t *testing.T) {
 // and a candidate. A release of main fails when the candidate lacks the recorded file, when the
 // candidate's file differs from the recorded bytes, or when the previous release already has the
 // recorded file. The error holds each refusal of the case and no other, and each names the record and
-// says to delete it. In each failing case the test then deletes the record, as the refusal says, and
-// the same check passes. Any other build passes in each case.
+// says to delete it from accepted.go. In each failing case the test then deletes the record, as the
+// refusal says, and the same check passes. Any other build passes in each case.
 func TestTheRecordsCheckFailsOnlyWhenAReleaseOfMainHasAStaleRecord(t *testing.T) {
 	edited := strings.Replace(probeSQL, ";\n", "; ", 1)
-	const lacks = "record 20990101000000 names " + recordedProbe + ", which candidate <candidate> does not have as a regular file: delete the record"
-	const stale = "record 20990101000000 names " + recordedProbe + ", which previous release HEAD~1 (<previous>) already has: delete the record"
+	const remedy = ": delete the record from packages/daemon/cmd/migration-rollback-check/accepted.go"
+	const lacks = "record 20990101000000 names " + recordedProbe + ", which candidate <candidate> does not have as a regular file" + remedy
+	const stale = "record 20990101000000 names " + recordedProbe + ", which previous release HEAD~1 (<previous>) already has" + remedy
 	differs := "record 20990101000000 names " + recordedProbe + ", whose SHA-256 at candidate <candidate> is " + fileSum(edited) +
-		", not the record's " + fileSum(probeSQL) + ": delete the record"
+		", not the record's " + fileSum(probeSQL) + remedy
 	reader := fixtureFiles(claimsReader)
 	recorded := func(file fixtureFile) map[string]fixtureFile { return map[string]fixtureFile{recordedProbe: file} }
 	for _, tc := range []struct {
