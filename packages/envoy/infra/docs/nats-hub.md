@@ -846,13 +846,16 @@ It needs two settings of the broker, and the broker refuses to start with one of
 - `BROKER_NATS_SERVER_NAMES`, the name of every server of this one hub, parted by commas, each as the server reports its `server_name`.
   On `gcp:ClusteredNatsHub` these are the pods' names, `<n>-0,<n>-1,<n>-2`, and on `gcp:NatsHub` the hub's `hostname`.
   Change the names in the same step as the servers: while the setting lacks a server that answers, or names one that is gone, no end counts as done, and `broker_nats_cut_overdue_total` rises once at each.
+  A second set of servers has its names in `BROKER_NATIVE_NATS_SERVER_NAMES` ([Two sets of servers](#two-sets-of-servers)).
 
 The broker also needs its own pod's token for the audience of `BROKER_NATS_K8S_AUDIENCE` in the file that `NATS_SERVICE_TOKEN_FILE` names.
 
 While the writer hold is held the auth service refuses each new login of this kind.
 A connection that a broker already has goes on cutting until its login ends, 15 minutes later at most.
 After that nothing is cut, and an end stays open: `broker_nats_cut_overdue_total` counts it as `server_silent`.
-The brokers sign in again within a few seconds after the release, also where they had no connection left.
+A broker that has no connection left signs in again within a few seconds after the release.
+One that still has a connection can take up to half a minute until it signs in at a server that it lacks.
+Until then it cuts there over the connections that it has.
 
 The hub's `authorization` timeout has to stay at 2 seconds or less, the server's default and what the render leaves.
 A sign-in can take twice that time, and the cut waits 5 seconds after it finds an end for a sign-in that was judged just before it.
@@ -899,6 +902,23 @@ in the broker's own database, and rows that are there stay.
 - **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
   `path`, `project_list`, `label_key` or `end` is the login's own database, and under `token` the
   broker's.
+- **Why the path of a session could not be read** is in the broker's log. Three lines have the numbers
+  of the read that failed: `broker: a token request could not be told its session's mail path`,
+  `broker: an introspection could not read its session's mail path` and
+  `broker: an introspection could not read the list of projects that its session holds`. The numbers are
+  `used_ms`, how long the request had run when the read began; `left_ms`, the time that was left for it;
+  `pool_busy`, `pool_open` and `pool_opening`, the connections of the read's pool at its start; and the
+  same three with `_at_end`. The line of the token request also has `pod_cluster_ms`, how long the
+  request's calls to the cluster of the persons' pods took. The line
+  `natscallout: refused NATS connections` has the first refusal of each reason with its time, and in
+  `path_try_again_first`, where a read failed, the numbers of that read. Its `left_ms` is the time for
+  all that the sign-in asks about the path, or about the list: each question may take 0.2 seconds of it,
+  and only a write that shares its commit with others may take more. A `left_ms` of 0 is a request
+  that came too late to the read. A `pool_busy` as large as the pool is a pool with no free connection.
+  With time left and a free connection, the database or the way to it was probably slow. That is not
+  certain: a sign-in can take several connections one after another, and the pool can have been full
+  between the two readings. `broker_nats_path_pool_connections` and `broker_nats_path_pool_waits_total`
+  show the pool all the time.
 - **Where tables have to be made**, at the first start with a database and at a release that adds a
   table, a try gets 10 minutes. The copies of the broker take one lock for it, so one of them makes the
   tables and the others wait, and the hub admits the operator alone: a copy is healthy after its first 5
@@ -944,21 +964,36 @@ servers render `accountLayout: native`. Each copy of the broker then answers bot
 each, with the same seed files and entries. A request belongs to the set over whose connection it came.
 
 - **On the new servers** each program gets the account that the layout names for it. One that has no
-  account there is refused `no_account`. No session gets in yet (`path_not_here`), and a refused one leaves nothing stored.
+  account there is refused `no_account`.
 - **Each set answers only servers of its own layout.** A server in `BROKER_NATIVE_NATS_URLS` that does not
   name the step `native`, and one in `BROKER_NATS_URLS` that does, has each client refused `layout_unknown`.
+- **Each set lets in the sessions of its own paths.** The new servers let in sessions on `native` alone.
+  Today's let in both paths until `BROKER_NATS_PATHS_LET_IN` is `legacy`. The path that the session's
+  token was told counts. So a program that is too old for `native`, in a session that is on it, still gets
+  its two subscribes without mail at today's servers, and nothing at the new ones. Every other sign-in at
+  the wrong set is refused `path_not_here`, and the refusal leaves nothing stored.
 - **A fault of one set stops no sign-in on the other.** The start, the health of a copy and its rollout
   go by today's servers alone, because the same copy gives out every secret. A new set that is away, or
   refuses the service, is tried again until it answers.
-- **The broker cuts connections on today's servers alone.** On the new ones it does not look. A
-  connection there whose right has ended stays until its login ends, 15 minutes at most.
-  - **An end of a right is finished later.** Today's servers alone no longer prove that the last connection
+- **An end of a right needs both sets**, once `BROKER_NATIVE_NATS_SERVER_NAMES` names the new servers. The
+  broker then cuts the connections on both within 10 seconds, and the end is finished when every server of
+  both has answered. A set that is away holds up no cut on the other one, but no end finishes until it
+  answers again. Until then a session that moves waits for its old logins to end, 12 minutes at most, and
+  so does one that brings another list of projects.
+- **While that setting is unset, the broker cuts connections on today's servers alone.** On the new ones it
+  does not look. A connection there whose right has ended stays until its login ends, 15 minutes at most.
+  - **An end of a right is finished later.** Today's servers alone do not prove that the last connection
     of an ended login is gone. So an end that they have answered stays open until 16 minutes after the
     broker found it, which is longer than any login from before it lasts.
   - **Nothing comes sooner by a look.** A move's `from_path_ended` comes at `from_path_ends`, 12 minutes
     after the change. A session's other list of projects gets in once the last login with the first one is
     over, at most 12 minutes after that login began.
-- **The writer hold is that of today's servers alone.** It refuses nobody on the new ones.
+- **During a recovery of the new servers** only the administrator can sign in there. So
+  `broker_nats_callout_login_refused{hub="native"}` is 1, which pages where an alert covers that series. With
+  their names set, each end also reads as unfinished and overdue (`server_silent`) until they open again.
+- **The writer hold is that of today's servers alone.** It refuses nobody on the new ones. So while it is
+  held the broker still cuts connections there. Once its own login at today's servers is over, no end
+  finishes until the release.
 
 **To add the new servers**, in this order:
 
@@ -967,15 +1002,49 @@ each, with the same seed files and entries. A request belongs to the set over wh
    The broker's pods may reach them, and they hold no store yet.
 3. Set `BROKER_NATIVE_NATS_URLS`, in a test deployment first. The address must not lead to today's
    servers by another name: the broker refuses an address that both lists name, but it cannot see an
-   alias. It would then refuse a part of today's sign-ins with `layout_unknown`.
+   alias. It would then refuse a part of today's sign-ins with `layout_unknown`. So look for that reason in
+   `broker_nats_callout_decisions_total` before you go on. With the two lists swapped, both sets refuse
+   every sign-in, while each auth pod still reports healthy.
 4. Wait until `broker_nats_callout_login_level{hub="native"}` on each auth pod is the level that the new
-   servers run at. Only then make their stores, and give the programs the second address.
+   servers run at. Only then make their stores. Until then, offer `native` to test sessions alone. An auth
+   pod without `BROKER_NATIVE_NATS_URLS` decides by today's servers alone that a session's old connections
+   are gone, so one that is connected to the new servers could get a second list of projects.
+5. Where the broker cuts connections, set `BROKER_NATIVE_NATS_SERVER_NAMES` to the name of every new server,
+   and change it in the same step as those servers from then on. Each auth pod then logs
+   `broker: the login that cuts NATS connections signed in` once for each of them. Until then a connection
+   there stays until its login ends, also when its right has ended.
+6. Give the programs the second address.
 
-**To go back**, first take the second address off the programs. Empty the setting 16 minutes later, or
-run the older release then. If the setting goes first, today's servers finish an end whose connection may
-still stand on the new ones, for 15 minutes at most. The older release also asks about each end of the last
-16 minutes again, and counts it once in `broker_nats_cut_overdue_total` with the reason `server_silent`,
-before its login has a connection. That page is a false alarm.
+**To go back**, first take the second address off the programs. Empty both settings 16 minutes later, or
+run the older release then. If they go first, today's servers finish an end whose connection may still stand
+on the new ones, for 15 minutes at most. The older release also asks again about each end that still waits
+for its 16 minutes, and counts it once in `broker_nats_cut_overdue_total` with the reason `server_silent`,
+before its login has a connection. That page is a false alarm. `BROKER_NATIVE_NATS_SERVER_NAMES` alone can
+be emptied at any time, as when the new servers are gone for good: each end then finishes 16 minutes after
+the broker found it.
+
+**To move the sessions on `native` to the new servers**, once the steps above are done:
+
+1. The release that knows `BROKER_NATS_PATHS_LET_IN` runs on every auth pod. An older one lets no session
+   in on the new servers.
+2. What a session on `native` needs answers on the new servers: the service that reads its mail, and
+   whatever sends it some. Try that with one session, whose host you start with the new address.
+3. Set `BROKER_NATS_PATHS_LET_IN=legacy`. From then on no session on `native` signs in at today's servers.
+   One that is connected there stays until its login ends, 15 minutes later at most.
+4. Start the other agents with the new address, and offer them `native`.
+
+No token and no setting of the broker tells an agent where a set of servers is. Its host is given one
+address, so an agent changes servers only with a new start. While the new servers are away, an agent on
+`native` cannot sign in, and it does not return to today's servers by itself.
+
+**To take the sessions back**, go the other way round. Move them to `legacy` and start their hosts with
+today's address. Then empty `BROKER_NATS_PATHS_LET_IN`. Go back further, as above, 16 minutes later. While a
+session is on the new servers, run no older release and leave `BROKER_NATIVE_NATS_URLS` set. Without
+either, the session's sign-ins end within 15 minutes. A move can then also be finished while the session
+still has a connection from before it, and two programs of one session could take its mail.
+
+The broker does not start with a list that leaves out `legacy`, or with `native` offered where no server
+lets it in.
 
 **Memory.** At worst a copy holds 2,048 more waiting requests of 32 KiB each for the second set, so give
 the pod 64 MiB more.
@@ -1038,7 +1107,7 @@ starts on `legacy` and stays there, whatever the settings say. A move of it to `
 A session on `native` gets the rights of `natsgrant.NativeSession` under its own id and the context id of
 its token's `authority`. The hub refuses it, as `path_try_again`, where the broker's answer names no
 authority or one that cannot be read, and on a hub whose layout step (`accountLayout`) places sessions
-in `CLIENTS`, as each step does today. The auth service logs `natscallout: refused NATS connections`
+in `CLIENTS`, as each step but `native` does. The auth service logs `natscallout: refused NATS connections`
 at most once a minute. For each label, that line names the cause of the first refusal and counts the
 others, so another cause in the same minute can hide this one. The session's own line, `natscallout:
 refused a session for its mail path`, names the label alone.
@@ -1063,9 +1132,9 @@ Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` 
 The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
 left. Do not compare that time with another clock. Send the same request again until
 `from_path_ended` is `true`. Where [the cut](#the-cut-of-a-connection) is on, that comes as soon as each
-server of the hub has said that it holds no connection from before the change, about 5 to 10 seconds
-after it. While a server gives no answer, it comes at `from_path_ends` and no later. So it does while
-there are servers [where the broker does not look](#two-sets-of-servers).
+server of the hub, and of a second set, has said that it holds no connection from before the change, about
+5 to 10 seconds after it. While a server gives no answer, it comes at `from_path_ends` and no later. So it
+does while there are servers [where the broker does not look](#two-sets-of-servers).
 
 Some refusals end a move: `no_path` and `other_path`, and, while the move has made no change yet,
 `program_too_old` and `not_offered`. The broker keeps them, so each later request of the session with
@@ -1129,7 +1198,9 @@ and for secrets.
    that the listener knows has a path: send the `"from": "none"` request for each, at the earliest
    10 minutes after the last older auth pod has ended. An offer that names its sessions does not
    wait for this. The offer to every session does.
-4. The release on every auth pod has the rights for `native`, and no hub of the stack has a layout step.
+4. The release on every auth pod has the rights for `native`, and today's servers have no layout step that
+   places sessions in `CLIENTS`. On the new servers, whose step is `native`, sessions on `native` have a
+   place of their own.
 5. The broker is never rolled back below that release. One that stores the paths and has no rights for
    `native` refuses each session on it, and does not start with the offer. An older one ignores a
    stored `native` and gives the session today's rights, so its mail comes from the wrong side.
@@ -2675,7 +2746,7 @@ A hub has a step from its first start or never: no deploy gives a running hub it
 Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; only two users sit apart, in `$SYS`: the hold census's, only while the writer hold is held, and `connection-cut`, only while it is not.
 `first-hold` and `containment` each render that step's accounts block, in place of the users' block, from the step's declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, the hub's static users in the callout's account `CLIENTS`, the `auth_callout` block naming `account: "CLIENTS"`, and after the ping lines the server tag `envoy-layout-<step>`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
 nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
-A session on the mail path `native` is refused at each step, since a step places sessions in `CLIENTS` ([A session's mail path](#a-sessions-mail-path)).
+A session on the mail path `native` is refused at each step but `native`, since those steps place sessions in `CLIENTS` ([A session's mail path](#a-sessions-mail-path)).
 A step needs `authCallout`, since it places every client the callout admits.
 A step refuses the hub's own session listener, given by `listener` or `tailnet` ([The comparison in a deploy](#the-comparison-in-a-deploy)).
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
@@ -2823,6 +2894,7 @@ The logins stand in seven accounts without stores:
 A kind of login without a row has no place on these servers, and the auth service refuses it there.
 Nobody gets a right for repairs there from a maintenance stop, so `hold-census` has no place either.
 The operator's `service` only reads and asks the read service, which answers it in the same account; the operator's user of the account that holds a store of the role service deletes it by its name.
+Who moves a reader's leader with the login in `STEPDOWN` right after the reader was made can get `consumer not found` from a server that has not heard of the reader yet, and the move can happen all the same, so look at the reader's leader before you try again.
 
 What the read service and the role service send a session crosses from `CLIENTS` to `SESSION` as services that `SESSION` offers.
 nats-server carries no answer of its own through a service import, so nobody can have the server's answer to a question delivered to a session by naming one of these subjects as its reply address.

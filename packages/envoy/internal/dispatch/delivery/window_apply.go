@@ -175,7 +175,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			p := map[string]string{"kind": "push", "repo": repo, "ref": ref, "before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}
 			if windowPushMarkerFields(repos, repo, ref, marker, payload) {
 				p["after"] = payload["after"]
-				if forced := payload[contracts.GithubPushForcedField]; forced == "true" || forced == "false" {
+				if forced := windowPushForced(payload); forced != "" {
 					p[contracts.GithubPushForcedField] = forced
 				}
 				if pushedAt := envelopeTime(payload["pushed_at"]); pushedAt != nil && pushedAt.Unix() > 0 {
