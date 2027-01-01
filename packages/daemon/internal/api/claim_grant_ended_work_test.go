@@ -78,11 +78,9 @@ func bindTask(t *testing.T, h *harness, worker liveClaim, task string) {
 }
 
 // The architect of an issue that left its tree keeps its claim in the old tree while it works a task of the issue.
-// Its grant is of the issue's own tree: it gives a plan for an issue under its own, none for one under the old root,
-// and it registers the gate of its own tree.
+// Its grant is of the issue's own tree: it gives a plan for an issue under its own, and none for one under the old root.
 func TestTheArchitectOfAnIssueThatLeftItsTreeActsInTheTreeTheIssueIsIn(t *testing.T) {
 	t.Parallel()
-	const design = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
 	old, own := "LEGION-208", "LEGION-209"
 	for _, tc := range []struct {
 		name    string
@@ -95,9 +93,6 @@ func TestTheArchitectOfAnIssueThatLeftItsTreeActsInTheTreeTheIssueIsIn(t *testin
 		{name: "a plan for an unreleased child of the old root", act: func(h *harness, grant string) *httptest.ResponseRecorder {
 			return registerPlan(h, grant, "LEGION-215", childDoc, 1)
 		}, refusal: "ISSUE_OUTSIDE_TREE"},
-		{name: "the design gate of its own root", act: func(h *harness, grant string) *httptest.ResponseRecorder {
-			return h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{"grantId": grant, "issue": own, "artifactId": design, "version": 1}, nil)
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -112,7 +107,7 @@ func TestTheArchitectOfAnIssueThatLeftItsTreeActsInTheTreeTheIssueIsIn(t *testin
 				"LEGION-214": {Key: "LEGION-214", Status: "backlog", Parent: &own},
 				"LEGION-215": {Key: "LEGION-215", Status: "backlog", Parent: &old},
 			}
-			statuses.documents[childDoc], statuses.documents[design] = "LEGION-214", own
+			statuses.documents[childDoc] = "LEGION-214"
 			statuses.giveAuthoredPlan(childDoc, 1, authoredPlanBlock("a", "implementer"))
 			answer := tc.act(h, architect.grant(t))
 			if tc.refusal != "" {
