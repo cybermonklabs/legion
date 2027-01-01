@@ -23,15 +23,11 @@ import (
 )
 
 type Case struct {
-	Commands [][]string
-	Hidden   [][]string
-	Env      []string
-	Server   *Recorder
-	// DryRuns are command lines, the words after the program, that case 8 runs beside the dry
-	// runs of the help examples; each holds --dry-run.
-	DryRuns [][]string
-	// DryRunReads are the listed commands whose dry run is a read-only preview of the server:
-	// case 8 lets each of their dry runs make one complete read and no write.
+	Commands    [][]string
+	Hidden      [][]string
+	Env         []string
+	Server      *Recorder
+	DryRuns     [][]string
 	DryRunReads [][]string
 }
 

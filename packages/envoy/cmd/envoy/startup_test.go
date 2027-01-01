@@ -24,7 +24,6 @@ import (
 
 const startRuns = 20
 
-// oldScriptInput names the old script this test measures against, for its skip and its failure.
 const oldScriptInput = "ENVOY_R19_TODAY, the path of scripts/envoy of sjawhar/dotfiles at 4e960e1ed1cf with its " +
 	"http-url beside it (gh api 'repos/sjawhar/dotfiles/contents/scripts/envoy?ref=4e960e1ed1cf' -H " +
 	"'Accept: application/vnd.github.raw', and the same for scripts/http-url)"
@@ -94,10 +93,6 @@ type startupCase struct {
 	leaf, newForm, oldForm string
 }
 
-// startupCases gives, for each leaf that a row's first new form names, one row of the table whose
-// old form is a call of envoy: the first row whose new form does not carry an inline --message
-// TEXT, since envoy refuses an inline body inside an agent session and the measurement runs in
-// one, else the leaf's first row.
 func startupCases(table []startupRow) []startupCase {
 	var cases []startupCase
 	inline := map[string]bool{}
@@ -122,7 +117,6 @@ func startupCases(table []startupRow) []startupCase {
 	return cases
 }
 
-// formLeaf gives the command path of a form: its words up to the first flag or placeholder.
 func formLeaf(form string) string {
 	var path []string
 	for _, word := range strings.Fields(form) {
@@ -134,7 +128,6 @@ func formLeaf(form string) string {
 	return strings.Join(path, " ")
 }
 
-// placeholders gives the words of a form with each placeholder of the table filled.
 func placeholders(form, config, message string) []string {
 	values := map[string]string{
 		"SESSION": sessionB, "TOPIC": "notifications.team.example", "WORD...": "hello", "TEXT": "hello",
@@ -150,8 +143,6 @@ func placeholders(form, config, message string) []string {
 	return words
 }
 
-// firstRequestListener is the recording fake listener: it notes when each call's first request
-// arrives, and the example rig's fake listener answers it.
 type firstRequestListener struct {
 	*httptest.Server
 	mu    sync.Mutex
@@ -178,8 +169,6 @@ func newFirstRequestListener(t *testing.T) *firstRequestListener {
 	return l
 }
 
-// measure runs argv and gives the time from its start to its first request, or to its exit when
-// it sent none.
 func (l *firstRequestListener) measure(t *testing.T, argv, env []string) time.Duration {
 	t.Helper()
 	l.mu.Lock()

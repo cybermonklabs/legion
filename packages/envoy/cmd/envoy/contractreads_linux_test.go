@@ -50,7 +50,6 @@ func TestContractReads(t *testing.T) {
 	testscript.RunT(scriptT{t}, p)
 }
 
-// scriptT gives each script's *testing.T to its commands: the fake servers of a call need it.
 type scriptT struct{ *testing.T }
 
 func (s scriptT) Run(name string, f func(testscript.T)) {
@@ -61,8 +60,6 @@ func (scriptT) Verbose() bool { return testing.Verbose() }
 
 type readsKey struct{}
 
-// traceModes gives the go build flags of each build mode. cmdtest looks a prebuilt binary up by
-// these flags in Bazel, where pure = "on" and pure = "off" make the two modes.
 var traceModes = map[string][]string{
 	"static":  {"-tags", "testhooks,netgo,osusergo"},
 	"dynamic": {"-tags", "testhooks", "-ldflags=-linkmode=external"},
@@ -71,7 +68,6 @@ var traceModes = map[string][]string{
 const (
 	parseMarker = "/dev/null/clikit-parsed"
 	capNetAdmin = 12
-	// unknownFlag is the unknown flag of each refused call.
 	unknownFlag = "--no-such-flag-of-contract-reads"
 )
 
@@ -91,7 +87,6 @@ type readsState struct {
 
 func state(ts *testscript.TestScript) *readsState { return ts.Value(readsKey{}).(*readsState) }
 
-// report ends a command: a problem fails it, and with ! no problem fails it.
 func report(ts *testscript.TestScript, neg bool, problems []string) {
 	for _, problem := range problems {
 		fmt.Fprintln(ts.Stderr(), problem)
@@ -120,8 +115,6 @@ func (s *readsState) emptymain(mode string) string {
 	return cmdtest.BuildCommand(s.t, modeCommand(cmdtest.Command{Name: "emptymain", Target: "./testdata/emptymain"}, mode))
 }
 
-// modeCommand gives c the flags of mode. Outside Bazel, a dynamic build also sets CGO_ENABLED=1, so
-// that a go without a C compiler fails the build instead of making a static binary.
 func modeCommand(c cmdtest.Command, mode string) cmdtest.Command {
 	c.Flags = slices.Clone(traceModes[mode])
 	if _, declared := os.LookupEnv("ENVOY_TEST_BINARIES"); !declared && mode == "dynamic" {
@@ -130,8 +123,6 @@ func modeCommand(c cmdtest.Command, mode string) cmdtest.Command {
 	return c
 }
 
-// readsTracer finds strace (LEGION_PREPUSH_STRACE, else PATH) and checks that a network namespace
-// with no route runs here. Either one missing is UNKNOWN.
 func readsTracer(ts *testscript.TestScript, neg bool, args []string) {
 	if neg || len(args) != 0 {
 		ts.Fatalf("usage: tracer")
@@ -158,8 +149,6 @@ func readsTracer(ts *testscript.TestScript, neg bool, args []string) {
 	fmt.Fprintf(ts.Stdout(), "tracer: %s; %s", strace, out)
 }
 
-// namespaceAttr starts a process in a new user and network namespace. It maps the test's own user
-// and group, and passes CAP_NET_ADMIN so that netnsrun can bring the loopback interface up.
 func namespaceAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET,
@@ -185,8 +174,6 @@ func interpreter(path string) (string, error) {
 	return "", nil
 }
 
-// interpreterProblems compares the ELF interpreters of envoy in mode and of the baseline built in
-// baselineMode. A static build has none; a dynamic build has one.
 func (s *readsState) interpreterProblems(mode, baselineMode string) (string, []string) {
 	envoy, err := interpreter(s.envoy(mode))
 	if err != nil {
@@ -206,7 +193,6 @@ func (s *readsState) interpreterProblems(mode, baselineMode string) (string, []s
 	return envoy, problems
 }
 
-// readsInterp: interp MODE [BASELINE_MODE].
 func readsInterp(ts *testscript.TestScript, neg bool, args []string) {
 	if len(args) < 1 || len(args) > 2 {
 		ts.Fatalf("usage: interp MODE [BASELINE_MODE]")
@@ -235,8 +221,6 @@ type traceRun struct {
 	unknown        error
 }
 
-// callEnv holds the directories of one call: HOME, each XDG_* directory, TMPDIR and the working
-// directory, each new and empty except the example's ./envoy.json.
 type callEnv struct {
 	dirs map[string]string
 	work string
@@ -280,7 +264,6 @@ func (c callEnv) vars(rig map[string]string) []string {
 	return vars
 }
 
-// expand replaces {HOME}, {XDG_CONFIG_HOME} and the other placeholders with the call's directories.
 func (c callEnv) expand(args []string) []string {
 	out := make([]string, len(args))
 	for i, arg := range args {
@@ -292,7 +275,6 @@ func (c callEnv) expand(args []string) []string {
 	return out
 }
 
-// trace runs bin with args in the namespace, under strace, against the example rig.
 func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 	t := s.t
 	prepared := newExampleCall(t, env.work)
@@ -373,8 +355,6 @@ func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 	return run
 }
 
-// forward serves a Unix socket in dir and joins each of its connections to the TCP address target,
-// where a fake server of the rig listens outside the namespace.
 func forward(t *testing.T, dir, target string) string {
 	path := filepath.Join(dir, fmt.Sprintf("%d.sock", len(mustReadDir(t, dir))))
 	listener, err := net.Listen("unix", path)
@@ -411,7 +391,6 @@ func mustReadDir(t *testing.T, dir string) []os.DirEntry {
 	return entries
 }
 
-// baseline traces the empty main of mode once, the same way as envoy, and keeps its calls.
 func (s *readsState) baseline(mode string) (map[string]bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -448,12 +427,6 @@ func beyond(calls []traced, baseline map[string]bool) []string {
 	return extra
 }
 
-// judge runs one call of kind help, ordinary or refused and gives its problems:
-//   - each call: no panic line, and nothing beyond the baseline before the marker;
-//   - help: exit 0, the marker, no request to a fake server, HOME and each XDG_* directory empty;
-//   - ordinary: exit 0 and the marker; after the marker it may read what its command reads;
-//   - refused: exit 2, nothing beyond the baseline in the whole trace, no request, the
-//     directories empty.
 func (s *readsState) judge(mode, kind string, args []string, dryRun bool) (string, []string) {
 	baseline, err := s.baseline(mode)
 	if err != nil {
@@ -509,7 +482,6 @@ func (s *readsState) judge(mode, kind string, args []string, dryRun bool) (strin
 	return summary, problems
 }
 
-// readsCall: call MODE KIND ARGS... runs one call and judges it as KIND.
 func readsCall(ts *testscript.TestScript, neg bool, args []string) {
 	if len(args) < 2 || !slices.Contains([]string{"help", "ordinary", "refused"}, args[1]) {
 		ts.Fatalf("usage: call MODE help|ordinary|refused ARGS...")
@@ -520,8 +492,6 @@ func readsCall(ts *testscript.TestScript, neg bool, args []string) {
 	report(ts, neg, problems)
 }
 
-// readsLeaves: leaves MODE [CATALOGUE] runs three calls for each leaf of the catalogue: envoy
-// help --json of the binary, or the file CATALOGUE.
 func readsLeaves(ts *testscript.TestScript, neg bool, args []string) {
 	if len(args) < 1 || len(args) > 2 {
 		ts.Fatalf("usage: leaves MODE [CATALOGUE]")

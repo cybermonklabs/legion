@@ -145,7 +145,6 @@ func TestHelpReadsNothing(t *testing.T) {
 	t.Logf("%d paths of the inventory, %d help calls on each binary", len(paths), len(calls))
 }
 
-// helpPath gives the command path that a help call asks about, when it asks about one.
 func helpPath(args []string) (string, bool) {
 	switch {
 	case len(args) > 1 && args[len(args)-1] == "--help":

@@ -41,9 +41,7 @@ type AccountSessionConfig struct {
 	Log               *slog.Logger
 	PodToken          ProjectedToken
 	PodService        string
-	// Getenv reads the session's settings, googleidentity.MetadataHostVar and
-	// CIPHER_POLICY_STALE_RETRY_BUDGET. With none, the session reads no setting.
-	Getenv func(string) string
+	Getenv            func(string) string
 }
 
 func (c AccountSessionConfig) setting(name string) string {
