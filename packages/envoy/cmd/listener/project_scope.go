@@ -924,7 +924,8 @@ func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string,
 	}
 	defer removal.End()
 	left, restored, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)
-	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(removeCtx, d, sessionID, mutation.sent, true, d.restoredTopics(sessionID, restored, before, unread, logger)))
+	warnStartsFromCopy(logger, sessionID, restored, unread)
+	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(removeCtx, d, sessionID, mutation.sent, true, d.restoredTopics(restored, before)))
 	d.consumers.refollow(ctx, d, sessionID)
 	return left, err
 }
