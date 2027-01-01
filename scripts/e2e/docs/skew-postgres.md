@@ -22,8 +22,10 @@ skew-postgres remove --name <name> --evidence <dir> --private <dir>
 A command line that is not one of these two forms exits 2 with the usage, before any Docker call.
 
 Both commands work on the Docker that `DOCKER_HOST` names.
-Before either one creates or removes a container, it asks Testcontainers which Docker it would use, within 10 s, and exits 2 with the reason when `DOCKER_HOST` is empty, when the answer is another Docker, or when no answer comes.
-Testcontainers takes the `tc.host` of `~/.testcontainers.properties` before `DOCKER_HOST`, and moves on to another Docker when one does not answer, so without the check it could start or remove the container on a Docker that the caller did not check.
+Each command makes one Testcontainers Docker provider and makes every Docker call, the container's create and start included, through that provider's one client.
+Before either command creates or removes a container, it reads that client's Docker endpoint, within 10 s, and exits 2 with the reason when `DOCKER_HOST` is empty, when the endpoint is another Docker, or when no answer comes.
+Testcontainers takes the `tc.host` of `~/.testcontainers.properties` before `DOCKER_HOST`, moves on to another Docker when one does not answer, and falls back to `DOCKER_HOST` when its picked Docker stops answering as it makes a client.
+A check of a separate client could therefore pass while the create or removal used another Docker; the one client that the check reads is the client that every later call uses.
 
 ## Start
 

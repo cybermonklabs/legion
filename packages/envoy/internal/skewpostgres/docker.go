@@ -6,6 +6,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/jackc/pgx/v5"
@@ -18,8 +19,27 @@ import (
 )
 
 type realDocker struct {
-	extra  []testcontainers.ContainerCustomizer
-	logger tclog.Logger
+	extra    []testcontainers.ContainerCustomizer
+	logger   tclog.Logger
+	mu       sync.Mutex
+	provider *testcontainers.DockerProvider
+}
+
+func (d *realDocker) dockerProvider() (*testcontainers.DockerProvider, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.provider == nil {
+		var options []testcontainers.DockerProviderOption
+		if d.logger != nil {
+			options = append(options, testcontainers.WithLogger(d.logger))
+		}
+		provider, err := testcontainers.NewDockerProvider(options...)
+		if err != nil {
+			return nil, err
+		}
+		d.provider = provider
+	}
+	return d.provider, nil
 }
 
 func (d *realDocker) start(ctx context.Context, r request) (started, error) {
@@ -31,33 +51,44 @@ func (d *realDocker) start(ctx context.Context, r request) (started, error) {
 			Cmd:                r.cmd,
 			HostConfigModifier: r.host,
 		},
-		Started: true,
-		Logger:  d.logger,
+		Logger: d.logger,
 	}
 	for _, option := range append([]testcontainers.ContainerCustomizer{testbridge.NoPublish()}, d.extra...) {
 		if err := option.Customize(&req); err != nil {
 			return nil, err
 		}
 	}
-	ctr, err := testcontainers.GenericContainer(ctx, req)
+	provider, err := d.dockerProvider()
 	if err != nil {
 		return nil, err
+	}
+	ctr, err := provider.CreateContainer(ctx, req.ContainerRequest)
+	if err != nil {
+		return nil, err
+	}
+	if !ctr.IsRunning() {
+		if err := ctr.Start(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return runningContainer{ctr}, nil
 }
 
-func (d *realDocker) withClient(ctx context.Context, do func(*testcontainers.DockerClient) error) error {
-	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
+func (d *realDocker) withClient(do func(*testcontainers.DockerClient) error) error {
+	provider, err := d.dockerProvider()
 	if err != nil {
 		return err
 	}
-	defer func() { _ = cli.Close() }()
+	cli, ok := provider.Client().(*testcontainers.DockerClient)
+	if !ok {
+		return errors.New("the Testcontainers provider holds no Testcontainers Docker client")
+	}
 	return do(cli)
 }
 
-func (d *realDocker) daemon(ctx context.Context) (string, error) {
+func (d *realDocker) daemon(context.Context) (string, error) {
 	var host string
-	err := d.withClient(ctx, func(cli *testcontainers.DockerClient) error {
+	err := d.withClient(func(cli *testcontainers.DockerClient) error {
 		host = cli.DaemonHost()
 		return nil
 	})
@@ -66,7 +97,7 @@ func (d *realDocker) daemon(ctx context.Context) (string, error) {
 
 func (d *realDocker) inspect(ctx context.Context, id string) (container.InspectResponse, error) {
 	var info container.InspectResponse
-	err := d.withClient(ctx, func(cli *testcontainers.DockerClient) error {
+	err := d.withClient(func(cli *testcontainers.DockerClient) error {
 		result, err := cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 		info = result.Container
 		return err
@@ -76,7 +107,7 @@ func (d *realDocker) inspect(ctx context.Context, id string) (container.InspectR
 
 func (d *realDocker) imageID(ctx context.Context, image string) (string, error) {
 	var id string
-	err := d.withClient(ctx, func(cli *testcontainers.DockerClient) error {
+	err := d.withClient(func(cli *testcontainers.DockerClient) error {
 		result, err := cli.ImageInspect(ctx, image)
 		id = result.ID
 		return err
@@ -99,7 +130,7 @@ func (d *realDocker) bridgeAddress(ctx context.Context, name string) (string, er
 
 func (d *realDocker) list(ctx context.Context, term, value string) ([]string, error) {
 	var names []string
-	err := d.withClient(ctx, func(cli *testcontainers.DockerClient) error {
+	err := d.withClient(func(cli *testcontainers.DockerClient) error {
 		result, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add(term, value)})
 		for _, item := range result.Items {
 			name := item.ID
@@ -115,7 +146,7 @@ func (d *realDocker) list(ctx context.Context, term, value string) ([]string, er
 }
 
 func (d *realDocker) remove(ctx context.Context, name string) error {
-	return d.withClient(ctx, func(cli *testcontainers.DockerClient) error {
+	return d.withClient(func(cli *testcontainers.DockerClient) error {
 		_, err := cli.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 		if cerrdefs.IsNotFound(err) {
 			return errNoContainer
