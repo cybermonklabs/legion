@@ -168,7 +168,7 @@ func writeTaskBriefCurrentCheckFailures(text *strings.Builder, snapshot dispatch
 	if !snapshot.Open || role == claim.RoleMerger || role == claim.RoleRetro {
 		return
 	}
-	pull := taskLaunchPull(snapshot, placement.Repository, placement.PullRequest, nil)
+	pull := taskLaunchPull(snapshot, placement.Repository, placement.PullRequest, nil, false)
 	if pull == nil || pull.State != "open" || pull.Head == "" || taskMergerRuns(snapshot, *pull) {
 		return
 	}
