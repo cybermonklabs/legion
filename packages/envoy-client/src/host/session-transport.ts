@@ -10,6 +10,7 @@ import type { RoleHolder } from "../native/mail-options";
 import type { TopicChange } from "../native/session-news";
 import type { NatsServers } from "../nats-connection";
 import type { NatsTokenFunctions } from "../nats-credential";
+import type { NativeRemovalHost } from "./native-removals";
 import type { RecordView } from "./records";
 import {
   type NativeSessionPayload,
@@ -58,6 +59,7 @@ import {
 
 export type { HostWord, RoleName } from "../native/host";
 export type { TopicChange } from "../native/session-news";
+export type { NativeRemovalHost } from "./native-removals";
 export type { SessionMail, SessionMailOpening, SessionNews, TakeOrder } from "./session-mail";
 export type { TokenPathRequest } from "./transport-path";
 
@@ -99,6 +101,7 @@ export interface SessionTransportSetup extends NativePath {
       "binding" | "records" | "hold" | "startsFirst" | "record" | "recordOf"
     >
   >;
+  readonly removals: NativeRemovalHost;
   readonly replaces?: Replacement | undefined;
   readonly signIn: (tokens: NatsTokenFunctions | undefined, servers: NatsServers) => SignIn;
   readonly presence: (takes: readonly DeliveryCapability[]) => EnvoyPresence;
@@ -139,8 +142,8 @@ const epochOf = (holder: RoleHolder): bigint | undefined =>
 
 function reporting(signIn: SignIn, report: (isUp: boolean) => void): SignIn {
   let current: NatsConnection | undefined;
-  return async (signal) => {
-    const signedIn = await signIn(signal);
+  return async (signal, need) => {
+    const signedIn = await signIn(signal, need);
     const { connection } = signedIn;
     current = connection;
     const tell = (isUp: boolean): void => {
@@ -240,6 +243,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       if (signal.aborted) return;
       connection(isUp);
       stands(isUp);
+      if (isUp && path === "native") open?.mail.removals?.connected();
     };
   };
 
@@ -333,6 +337,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       clock,
       clockOffset: setup.clockOffset,
       log: (line) => log("warn", line),
+      removals: { ...setup.removals, handOn: (changes) => session?.change(changes) },
       mailTimes: () => session?.status(),
       takes: given.takes,
       opening: given.signal,
@@ -341,7 +346,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     try {
       given.signal.throwIfAborted();
       refuseAfterLeaving();
-      session = setup.openSessionMail({
+      session = await setup.openSessionMail({
         session: sessionId,
         process: setup.process,
         signIn: reporting(setup.signIn(given.tokens, given.servers), reportOf("native", given)),
@@ -350,8 +355,14 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         host: mail.host,
         start: mail.options,
       });
+      given.signal.throwIfAborted();
+      refuseAfterLeaving();
     } catch (error) {
-      await mail.close();
+      try {
+        await session?.close();
+      } finally {
+        await mail.close();
+      }
       throw error;
     }
     const stopped = Promise.withResolvers<never>();
@@ -362,6 +373,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     for (const role of unclaimed) opened.native.wantRole(role, claimsFrom);
     markOpen();
     setup.opened(opened.native);
+    mail.removals?.start();
     return {
       async close() {
         if (open === opened) open = undefined;
@@ -457,7 +469,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     chain: async () => replacedChain(await setup.view(), open === undefined ? "relay" : "native"),
     async end() {
       if (open !== undefined)
-        ending = open.session.end(END_WITHIN_MS).catch((error: unknown) => {
+        ending = open.session.end(END_WITHIN_MS, "replaced").catch((error: unknown) => {
           warn("the session's end at Envoy failed", error);
           return undefined;
         });

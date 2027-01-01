@@ -35,7 +35,7 @@ import {
   signInSessionName,
 } from "./signins";
 import type { TokenSource } from "./source";
-import { BrokerTokenClient, sleep } from "./token-client";
+import { BrokerTokenClient, type BrokerTokenClientOptions, sleep } from "./token-client";
 import { TOKEN_FILE_VAR, TokenFileClient } from "./token-file";
 import { SCOPE_READ } from "./wire";
 
@@ -381,10 +381,13 @@ export interface ReadTrade {
   readonly asOf?: string | undefined;
 }
 
+export type PathTrade = Pick<BrokerTokenClientOptions, "paths" | "replaces">;
+
 export async function brokerTokenClient(
   env: BrokerEnvironment,
   own = "",
-  read?: ReadTrade | undefined
+  read?: ReadTrade | undefined,
+  path?: PathTrade | undefined
 ): Promise<MadeBrokerClient | undefined> {
   const brokerUrl = value(env, BROKER_URL_VAR);
   const machine = machineIdentity(env);
@@ -407,6 +410,7 @@ export async function brokerTokenClient(
       subject: machine,
       session: tradeSession(env, own) || deviceLoginSessionName(await machine.thumbprint()),
       projects: tradeProjects(env),
+      ...path,
       ...(await heldApart()),
     });
     return { client, signIn: undefined };
@@ -420,6 +424,7 @@ export async function brokerTokenClient(
       subject: machine,
       session: tradeSession(env, own),
       launcherCredential: false,
+      ...path,
       ...narrowed,
     });
     return { client, signIn: undefined };
@@ -441,6 +446,7 @@ export async function brokerTokenClient(
     actor: machine,
     session: own.trim() || signInSessionName(record),
     projects: tradeProjects(env),
+    ...path,
     ...(await heldApart()),
   });
   return { client, signIn: { person: record.person, thumbprint: record.thumbprint } };

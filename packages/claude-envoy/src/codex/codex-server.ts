@@ -39,6 +39,7 @@ import {
 import { messageFor } from "@legion/envoy-client/errors"
 import { followRefusal } from "@legion/envoy-client/host/follow-answers"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import type { NativeBuild } from "@legion/envoy-client/host/native-build"
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
 import {
@@ -113,7 +114,7 @@ import {
   returnCodexHookTake,
 } from "../legion/codex-phase-news"
 import { codexRoleAttachment, readCodexThreadMarker } from "../legion/codex-role-binding"
-import type { NativeBuild, NativeSessionOptions } from "../native-channel"
+import type { NativeSessionOptions } from "../native-channel"
 import { nativeDial } from "../native-dial"
 import { NO_CONNECTION } from "../native-stream"
 import { SessionIdentity } from "../session-identity"
