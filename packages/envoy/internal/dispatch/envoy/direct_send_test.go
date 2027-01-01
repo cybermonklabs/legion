@@ -117,7 +117,7 @@ func TestDirectSendActsOnEachAnswer(t *testing.T) {
 				return row.answer, row.failed
 			}}
 			stream := &standInStream{answers: append(row.stream, stored)[:max(1, len(row.stream))]}
-			direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), sessions, stream)
+			direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), sessions, stream, nil)
 			frame := json.RawMessage(`{"event":{"type":"message.created","payload":{"body":"the whole text"}},"delivery":{"attempt":1,"mode":"steer"}}`)
 			input := SendInput{TargetSession: target, Message: "the text", Payload: frame, IdempotencyKey: "m-1:session:ses_target:steer", Project: project}
 			if row.target != "" {
