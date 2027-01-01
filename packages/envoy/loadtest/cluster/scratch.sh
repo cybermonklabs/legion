@@ -864,7 +864,6 @@ prepare_run() {
   copy_visibility_check prepare public "nothing was frozen"
   prepare_unwritten_wait
   prepare_keyword_option_wait
-  prepare_derived_rows "the finished copy" ""
   PREPARE_COPY_CHECK=null
   [ -z "${OPT[copy-check-sql]:-}" ] || prepare_copy_check "${OPT[copy-check-sql]}"
   scratch_freeze

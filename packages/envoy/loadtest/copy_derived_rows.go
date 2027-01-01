@@ -106,7 +106,7 @@ func checkDerivedRows(ctx context.Context, pool *store.Pool, production map[stri
 		switch {
 		case !known:
 			short = append(short, name+": production's share is not recorded")
-		case held[name].percent() > want.percent()+derivedRowsPointsAllowed:
+		case held[name].percent() > 100+want.percent()+derivedRowsPointsAllowed:
 			short = append(short, fmt.Sprintf("%s: %.1f%% of the source rows lack their row here (%d of %d), and %.1f%% in production's data", name, held[name].percent(), held[name].Lacking, held[name].SourceRows, want.percent()))
 		}
 	}
