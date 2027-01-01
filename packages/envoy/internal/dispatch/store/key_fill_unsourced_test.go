@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -299,7 +300,11 @@ func unlessForeignKeyHolds(err error) error {
 // a row with an independent home keeps that home. A source's insert reaches only its Late and Changes dependencies.
 func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	var setup time.Duration
+	var prepares int
 	catalog := openOldCatalog(t)
+	catalogTime := time.Since(started)
 	changeRow(t, catalog.database, `create schema kept`)
 	closed := map[string]int{}
 	var kept []string
@@ -373,9 +378,12 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 		}
 
 		if err := rolledBack(t, catalog.database.Pool, func(tx pgx.Tx) error {
+			phaseStarted := time.Now()
 			if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, lost)...); err != nil {
 				return err
 			}
+			setup += time.Since(phaseStarted)
+			prepares++
 			if err := fillAlone(t.Context(), tx, name); err != nil {
 				return unlessForeignKeyHolds(err)
 			}
@@ -391,9 +399,12 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 
 		held := false
 		if err := rolledBack(t, catalog.database.Pool, func(tx pgx.Tx) error {
+			phaseStarted := time.Now()
 			if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, lost, takeAway(name))...); err != nil {
 				return err
 			}
+			setup += time.Since(phaseStarted)
+			prepares++
 			if err := saveKept(t.Context(), tx, name); err != nil {
 				held = unlessForeignKeyHolds(err) == nil
 				return unlessForeignKeyHolds(err)
@@ -427,6 +438,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 		}
 		requireAsBefore("a save before its sources", catalog.database.Pool)
 	}
+	t.Logf("source gate phases: catalog=%s rolled-back-preparations=%d rolled-back-preparation-time=%s whole=%s", catalogTime, prepares, setup, time.Since(started))
 	slices.Sort(kept)
 	t.Logf("closed without their sources: %v of %d tables; still closed until another write: %v", closed, len(catalog.tables), slices.Compact(kept))
 	if len(kept) == 0 {
