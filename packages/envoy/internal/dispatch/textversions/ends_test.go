@@ -692,7 +692,7 @@ func TestTwoWritersOfOneItemLeaveEachVersionItsEnd(t *testing.T) {
 		wrong       int
 	}{
 		{inserts, true, insert(inserts, 3, 2, true), insert(inserts, 4, 4, true), true, 0},
-		{insertsNoLock, true, insert(insertsNoLock, 3, 2, false), insert(insertsNoLock, 4, 4, false), true, 2},
+		{insertsNoLock, true, insert(insertsNoLock, 3, 2, false), insert(insertsNoLock, 4, 4, false), true, 1},
 		{batch, false, insert(batch, 3, 2, true), func(pgx.Tx) error {
 			result, err := fill.endsBatch(t.Context(), pastEveryVersion, 1)
 			if err == nil && result.rows == 0 {
