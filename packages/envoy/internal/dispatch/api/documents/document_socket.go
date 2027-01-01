@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -85,7 +86,7 @@ func managedPlanRoom(ctx context.Context, q store.Queryer, room string) (bool, e
 	if err != nil {
 		return false, err
 	}
-	return core.ManagedPlanDocument(ctx, q, artifact)
+	return documentkit.ManagedPlanDocument(ctx, q, artifact)
 }
 
 func (s *Server) DocumentSocketStillReadsRoom(r *http.Request) error {

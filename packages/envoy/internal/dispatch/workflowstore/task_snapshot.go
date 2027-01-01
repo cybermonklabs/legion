@@ -373,13 +373,17 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 	return w, nil
 }
 
+func IssueHasTaskAttempts(ctx context.Context, q store.Queryer, issue string) (bool, error) {
+	var held bool
+	err := q.QueryRow(ctx, `select exists (select from workflow_task_attempts where issue_key = $1)`, issue).Scan(&held)
+	return held, err
+}
+
 // IssueNativeSteps reads the native attempt records used by the mounted Steps
 // routes. The positional reader remains the source of historical positional rows.
 func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool) ([]model.StepRecord, error) {
-	var held bool
-	if err := q.QueryRow(ctx, `select exists (
-		select from workflow_task_attempts where issue_key = $1
-	)`, issue).Scan(&held); err != nil || !held {
+	held, err := IssueHasTaskAttempts(ctx, q, issue)
+	if err != nil || !held {
 		return nil, err
 	}
 	w, err := readTaskWorkflowFacts(ctx, q, issue)

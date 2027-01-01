@@ -28,22 +28,22 @@ func ParseIssueRepo(raw json.RawMessage, member string, code apicode.Code) (repo
 	})
 }
 
-type repoScan struct {
+type RepoScan struct {
 	Own, Resolved *string `json:"-" dispatch:"private"`
 	TooDeep       bool    `json:"-" dispatch:"private"`
 }
 
-func (r *repoScan) targets() []any { return []any{&r.Own, &r.Resolved, &r.TooDeep} }
+func (r *RepoScan) Targets() []any { return []any{&r.Own, &r.Resolved, &r.TooDeep} }
 
-func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
+func (r *RepoScan) Resolve(key string) (own, resolved *string, err error) {
 	if r.TooDeep {
 		return nil, nil, fmt.Errorf("resolve the repository of %s: its parent chain is deeper than %d links or loops", key, ParentDepthCap)
 	}
 	return r.Own, r.Resolved, nil
 }
 
-func (r *repoScan) answer(key string) RepositoryAnswer {
-	_, resolved, err := r.resolve(key)
+func (r *RepoScan) Answer(key string) RepositoryAnswer {
+	_, resolved, err := r.Resolve(key)
 	return answeredRepository(key, resolved, err)
 }
 
@@ -52,7 +52,7 @@ func answeredRepository(issueKey string, repo *string, err error) RepositoryAnsw
 		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
 		return RepositoryAnswer{}
 	}
-	return RepositoryAnswer{Repo: repo, answered: true}
+	return RepositoryAnswer{Repo: repo, Answered: true}
 }
 
 func CheckIssueRepository(ctx context.Context, q store.Queryer, issueKey string) RepositoryAnswer {

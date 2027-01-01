@@ -1,6 +1,23 @@
 {
   "orders": [
     {
+      "name": "a claim is held with an epoch that was over before it went, another session takes the role, and an older claim can still win",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "want",
+        "connection",
+        "claim served",
+        "release served",
+        "other takes",
+        "claim served"
+      ]
+    },
+    {
       "name": "a look overtakes a claim by force, and the program ends",
       "events": [
         "want",

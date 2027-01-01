@@ -268,6 +268,15 @@ func (w *acceptedTaskWaits) noDelivery() {
 	}
 }
 
+func (w *acceptedTaskWaits) admissionPassed() {
+	w.t.Helper()
+	testwait.Eventually(w.t, "the admission pass of the task's wait to commit", func() bool {
+		return slices.ContainsFunc(loggedLines(w.t, w.d.logs.String(), "admission: pass"), func(line map[string]any) bool {
+			return line["fact"] == "task wait"
+		})
+	})
+}
+
 func (w *acceptedTaskWaits) applyTimer(wait report.TaskWait) {
 	t := w.t
 	t.Helper()
@@ -324,6 +333,7 @@ func TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce(t *testing.T) {
 	if !wait.WakeAt.Before(wait.DeclaredAt) {
 		t.Fatalf("wait %+v did not keep its past deadline", wait)
 	}
+	w.admissionPassed()
 	w.applyTimer(wait)
 	w.noDelivery()
 	requireNoReportHolds(t, w.pool, w.project, wait.WaitingOn, w.listener.acceptedOn)

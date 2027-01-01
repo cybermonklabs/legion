@@ -343,11 +343,11 @@ func readStepConversations(t *testing.T, handler http.Handler, version, issue, l
 			Tasks    []model.StepTask `json:"tasks"`
 			Eligible []string         `json:"conversation_sessions"`
 		}](t, read)
-		return core.StepRecordsOf(answer.Tasks), answer.Eligible
+		return apiMoveIssues.StepRecordsOf(answer.Tasks), answer.Eligible
 	}
 	steps := apitest.DecodeBody[core.PageForTest[model.StepRecord]](t, read)
 	tasks := apitest.DecodeBody[core.PageForTest[model.StepTask]](t, get(base+"/step-tasks"))
-	if steps.Total != len(steps.Items) || !slices.EqualFunc(steps.Items, core.StepRecordsOf(tasks.Items), func(a, b model.StepRecord) bool {
+	if steps.Total != len(steps.Items) || !slices.EqualFunc(steps.Items, apiMoveIssues.StepRecordsOf(tasks.Items), func(a, b model.StepRecord) bool {
 		return a.ID == b.ID && a.Agent == b.Agent && a.Session == b.Session
 	}) {
 		t.Fatalf("v2 Steps and step-tasks disagree on the recorded runs: %+v, %+v", steps, tasks)

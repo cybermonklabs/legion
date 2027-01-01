@@ -145,7 +145,7 @@ func TestTheSearchIndexCompactionEndsWhereNoBM25IndexRanks(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.Returns(t, "the job on a database without pg_textsearch", func() {
-		search.RunSearchIndexCompaction(ctx, &store.Store{Pool: database.Pool})
+		search.RunSearchIndexCompaction(ctx, &store.Store{Pool: database.Pool}, true)
 	})
 }
 
@@ -602,6 +602,44 @@ func TestAPassWritesTheIndexesOutWhereAKeyFillMovedRows(t *testing.T) {
 	run("at the end", 0, true)
 }
 
+// With the lists of each kind no search reads a note, so a pass writes out only to keep the notes few: at
+// store.SearchItemsUnwrittenKept of them, and neither after ten minutes nor where the sequence has moved.
+// A process that starts with the one list on what this left writes out at its first pass, where the
+// sequence stands moved and where only the notes are many.
+//
+// Negative control: a pass of the one list in place of the first one writes out at its first run.
+func TestAPassForTheListsOfKindsWritesOutOnlyToKeepTheNotesFew(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Unix(0, 0))
+	compactor := &scriptedCompactor{t: t}
+	run := func(pass func(context.Context) bool, when string, writeOuts int) {
+		t.Helper()
+		before := compactor.writeOuts
+		if !pass(t.Context()) {
+			t.Errorf("%s the pass failed", when)
+		}
+		if wrote := compactor.writeOuts - before; wrote != writeOuts {
+			t.Errorf("%s the pass writes out %d times, want %d", when, wrote, writeOuts)
+		}
+	}
+	kinds := search.NewSearchIndexCompactionOfKindsForTest(fake, compactor)
+	ofKinds := func(ctx context.Context) bool { return search.SearchIndexCompactionRunForTest(kinds, ctx) }
+	ofOneList := func(ctx context.Context) bool {
+		return search.SearchIndexCompactionRunForTest(search.NewSearchIndexCompactionForTest(fake, compactor), ctx)
+	}
+	compactor.moved, compactor.unwritten = 1, store.SearchItemsUnwrittenKept-1
+	run(ofKinds, "with one note too few and rows that moved", 0)
+	fake.Advance(time.Hour)
+	run(ofKinds, "an hour later", 0)
+	compactor.unwritten = 1
+	run(ofOneList, "with the one list, on a moved sequence,", 1)
+	compactor.moved, compactor.unwritten = 0, store.SearchItemsUnwrittenKept-1
+	run(ofOneList, "with the one list, on many notes,", 1)
+	compactor.moved, compactor.unwritten = 1, store.SearchItemsUnwrittenKept
+	run(ofKinds, "with enough notes", 1)
+	run(ofKinds, "after that write-out", 0)
+}
+
 // A pass takes three steps, the first of them cut off, and 100 rows are saved in each. The pass writes
 // the indexes out between the second step and the third, where enough notes are due, and does not wait
 // for the end of its joins. After a write-out that fails it tries no other until the next pass.
@@ -699,7 +737,7 @@ func TestTheSearchIndexCompactionWaitsBetweenItsPasses(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		search.RunSearchIndexCompactionOnForTest(ctx, fake, compactor)
+		search.RunSearchIndexCompactionOnForTest(ctx, fake, compactor, true)
 	}()
 	first := fake.AwaitArmed(t, "the wait after the first pass", 1)[0]
 	if ahead := first.Sub(fake.Now()); ahead < search.SearchIndexCompactionIntervalForTest || ahead > 2*search.SearchIndexCompactionIntervalForTest {

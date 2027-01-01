@@ -1289,9 +1289,9 @@ type heldCreates struct {
 
 func (h *heldCreates) let() { h.once.Do(func() { close(h.release) }) }
 
-func heldCreateRig(t *testing.T) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
+func heldCreateRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
 	t.Helper()
-	rig := newSessionConsumerRig(t)
+	rig := newSessionConsumerRig(t, sessionOptions...)
 	clock := clocktest.New(time.Now())
 	rig.deps.clock, rig.deps.consumers.clock = clock, clock
 	relay := &recordingRelay{}

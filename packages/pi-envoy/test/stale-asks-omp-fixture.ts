@@ -35,15 +35,21 @@ export const DISPATCH_TOKEN = fixtureSecret("dsp");
 
 const SETTLE_TURN_READ = `import { existsSync } from "node:fs";
 const shared = Symbol.for("legion.pi-envoy.stale-asks-stop.v1");
+async function settle(context) {
+  const turnRead = globalThis[shared]?.turnReads?.get(context.sessionManager);
+  while (turnRead !== undefined && turnRead.outcome === undefined) {
+    const turned = Promise.withResolvers();
+    setImmediate(turned.resolve);
+    await turned.promise;
+  }
+}
 export default function settleTurnRead(pi) {
+  pi.on("before_agent_start", async (_event, context) => {
+    await settle(context);
+  });
   pi.on("session_stop", async (_event, context) => {
     if (existsSync(process.env.STALE_ASKS_UNSETTLED)) return;
-    const turnRead = globalThis[shared]?.turnReads?.get(context.sessionManager);
-    while (turnRead !== undefined && turnRead.outcome === undefined) {
-      const turned = Promise.withResolvers();
-      setImmediate(turned.resolve);
-      await turned.promise;
-    }
+    await settle(context);
   });
 }
 `;

@@ -775,8 +775,8 @@ cc_runtime_dir=$(umask 077 && mktemp -d /tmp/envoy-cc.XXXXXXXX) ||
 readonly cc_runtime_dir
 
 if selected codex; then
-  codex_private_dir=$(umask 077 && mktemp -d /tmp/envoy-codex.XXXXXXXX) ||
-    fail "could not create a private Codex directory in /tmp"
+  codex_private_dir=$(umask 077 && mktemp -d -p /dev/shm envoy-codex.XXXXXXXX) ||
+    fail "could not create a private Codex directory in /dev/shm"
 fi
 readonly codex_private_dir
 

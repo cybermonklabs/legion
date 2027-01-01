@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
@@ -12,6 +12,7 @@ import {
   projectsQuery,
 } from "../../api/queries";
 import {
+  armAcceptedPress,
   focusLost,
   focusOnHeldControlLanding,
   focusOnMount,
@@ -20,6 +21,7 @@ import {
 } from "../../components/focus-place";
 import { useReadPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { pressNow } from "../../lib/first-load";
@@ -30,12 +32,9 @@ import {
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import {
-  borderDefault,
   dangerText,
   pressClearance,
-  surfaceMutedBg,
   textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
@@ -74,6 +73,11 @@ const tabs: readonly TabDefinition<ProjectTab>[] = [
 ];
 
 type IssueView = "list" | "board";
+
+const ISSUE_VIEWS: SegmentedControlProps<IssueView>["parts"] = [
+  { label: "List", value: "list" },
+  { label: "Board", value: "board" },
+];
 
 export function ProjectPage(): ReactNode {
   const address = usePageAddress();
@@ -197,7 +201,11 @@ function ProjectPageContent({
       id: "toggle-view",
       keys: "v",
       label: "Toggle List / Board",
-      run: () => pickView(issueView === "list" ? "board" : "list"),
+      run: () => {
+        const focused = document.activeElement;
+        if (focused !== null && focused !== document.body) armAcceptedPress(focused);
+        pickView(issueView === "list" ? "board" : "list");
+      },
       when: () => route?.kind === "issues",
     },
   ]);
@@ -275,7 +283,7 @@ function ProjectPageContent({
 
   return (
     <section>
-      <header className="flex flex-wrap items-center gap-2 md:min-h-12">
+      <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 md:any-pointer-coarse:gap-y-4">
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
@@ -323,45 +331,30 @@ function ProjectPageContent({
         </div>
         {activeTab === "issues" ? (
           <div className="flex flex-wrap items-center gap-2 md:ml-auto">
-            <fieldset className={`inline-flex shrink-0 rounded-xl border p-1 ${borderDefault}`}>
-              <legend className="sr-only">Issue view</legend>
-              {(["list", "board"] as const).map((view) => (
-                <button
-                  aria-pressed={issueView === view}
-                  className={`min-h-11 rounded-lg px-3 text-sm font-medium md:min-h-9 md:px-2 ${
-                    issueView === view ? surfaceMutedStrongBg : surfaceMutedBg
-                  } ${textSecondaryOnCanvas}`}
-                  key={view}
-                  onClick={() => pickView(view)}
-                  type="button"
-                >
-                  {view === "list" ? "List" : "Board"}
-                </button>
-              ))}
-            </fieldset>
+            <SegmentedControl
+              label="Issue view"
+              onChange={pickView}
+              parts={ISSUE_VIEWS}
+              size="compact"
+              value={issueView}
+            />
             {issueView === "board" ? (
-              <button
+              <ToolbarButton
                 aria-pressed={showEdges}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
-                  showEdges ? surfaceMutedStrongBg : surfaceMutedBg
-                } ${textSecondaryOnCanvas}`}
+                label={showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
                 onClick={() => setShowEdges(!showEdges)}
-                type="button"
-              >
-                {showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
-              </button>
+                size="compact"
+                tone={showEdges ? "pressed" : "quiet"}
+              />
             ) : null}
             {issueView === "board" ? (
-              <button
+              <ToolbarButton
                 aria-pressed={lanes}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
-                  lanes ? surfaceMutedStrongBg : surfaceMutedBg
-                } ${textSecondaryOnCanvas}`}
+                label={lanes ? "Hide lanes" : "Show lanes"}
                 onClick={() => setLanes(!lanes)}
-                type="button"
-              >
-                {lanes ? "Hide lanes" : "Show lanes"}
-              </button>
+                size="compact"
+                tone={lanes ? "pressed" : "quiet"}
+              />
             ) : null}
           </div>
         ) : null}
