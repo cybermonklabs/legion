@@ -81,8 +81,6 @@ func GiveUp(a fanouttest.Arrangement, standing time.Duration) time.Duration {
 	return fanouttest.LostAfter
 }
 
-const playClocks = 20 * time.Millisecond
-
 const (
 	startWithin = 2 * time.Minute
 	readWithin  = 5 * time.Minute
@@ -400,7 +398,7 @@ func placeLeads(ctx context.Context, rig *fanouttest.Rig, server string) (fanout
 func (s *Servers) awaitPlay(ctx context.Context, rig *fanouttest.Rig, cfg Config) error {
 	apart := time.Duration(0)
 	if rig.Apart() {
-		apart = playClocks
+		apart = cfg.Steady.Clocks
 	}
 	leads, err := rig.Ready(ctx, cfg.Lead, apart, s.Starts)
 	s.Leads.Play = &leads

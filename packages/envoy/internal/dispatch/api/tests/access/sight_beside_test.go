@@ -7,17 +7,19 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func planSightOnce(t *testing.T, tour *testserver.RouteTour) {
 	t.Helper()
-	apitest.SeedExec(t, tour.Database, "a plan of each statement that its connection keeps, with the joins as they are written", `do $$ begin
+	if err := storetest.RunScript(t.Context(), tour.Database.Pool, `do $$ begin
 		execute format('alter database %I set plan_cache_mode = force_generic_plan', current_database());
 		execute format('alter database %I set join_collapse_limit = 1', current_database());
 		execute format('alter database %I set from_collapse_limit = 1', current_database());
-	end $$`)
+	end $$`); err != nil {
+		t.Fatalf("keep one plan of each statement, with the joins as they are written: %v", err)
+	}
 	tour.Database.Pool.Reset()
 }
 
