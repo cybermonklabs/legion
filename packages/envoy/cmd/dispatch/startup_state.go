@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
@@ -108,10 +107,10 @@ type startupState struct {
 	requestIdentity        identity.Identity
 	identityCache          *identity.Cache
 	broker                 *events.Broker
+	stopCount              func()
 	documentService        *docs.Service
 	rooms                  *envoybus.Rooms
 	specForm               core.SpecForm
-	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
 	issuerHealth           issuers
 	embedder               embed.Embedder
@@ -176,9 +175,8 @@ type startupWakes struct {
 	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
+	leftBlockIndexes                                  *docs.LeftBlockIndexes
 	blockIndexTest                                    blockIndexTestWake
-	factsEvents, factsState, factsChanges             <-chan struct{}
-	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}
 	windowRefresh                                     <-chan struct{}
 	mergeWindow                                       []<-chan struct{}

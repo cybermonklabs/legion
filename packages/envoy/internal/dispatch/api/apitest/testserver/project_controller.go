@@ -61,7 +61,7 @@ func (rig *ControllerAPIRig) PublishRevision(t *testing.T, project string, sessi
 
 func (rig *ControllerAPIRig) ReadController(t *testing.T, project string) apitest.ControllerAPIRecord {
 	t.Helper()
-	read := rig.AsPerson(t, http.MethodGet, apitest.ControllerAPIPath(project), nil)
+	read := rig.AsPerson(t, http.MethodGet, apitest.ControllerReadPath(project), nil)
 	apitest.RequireTaken(t, "read controller of "+project, read, http.StatusOK)
 	return apitest.DecodeBody[apitest.ControllerAPIRecord](t, read)
 }

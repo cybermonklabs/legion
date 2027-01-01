@@ -27,6 +27,7 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
+import { backgroundRead, readingAs } from "./read-purpose";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 export interface EventPages {
@@ -131,6 +132,7 @@ export function useEventFeed({
     let lastWholeCacheRefresh = Number.NEGATIVE_INFINITY;
     let wholeCacheTrailing: number | undefined;
     let pending: RefreshTarget[] = [];
+    let named: RefreshTarget[] = [];
     trackQueryFetches(queryClient);
     const uncount = TEST_HOOKS
       ? countHeldRefreshes(
@@ -146,11 +148,13 @@ export function useEventFeed({
       flush = window.setTimeout(() => {
         flush = undefined;
         const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
+        const ofEvents = dedupeRefreshTargets(named);
         pendingAll = false;
         pending = [];
+        named = [];
         if (targets === undefined || accessChanged) live.resubscribeHidden();
         accessChanged = false;
-        refreshQueries(queryClient, targets);
+        refreshQueries(queryClient, targets, ofEvents);
       }, BATCH_WINDOW_MS);
     };
 
@@ -170,16 +174,19 @@ export function useEventFeed({
       }, remaining);
     };
 
-    const queueRefresh = (targets: readonly RefreshTarget[]) => {
+    const queueNamed = (targets: readonly RefreshTarget[]) => {
       // A discard does not wait for the batch, so no answer read before an access change stays
       // on screen for the batch window.
       const immediate = targets.filter(({ discardData }) => discardData === true);
       if (immediate.length > 0) {
-        refreshQueries(queryClient, immediate);
+        refreshQueries(queryClient, [], immediate);
       }
-      if (!pendingAll) {
-        pending.push(...targets.filter(({ discardData }) => discardData !== true));
-      }
+      named.push(...targets.filter(({ discardData }) => discardData !== true));
+      scheduleFlush();
+    };
+
+    const queueUnknown = (raw: unknown) => {
+      if (!pendingAll) pending.push(...unknownEventTargets(raw));
       scheduleFlush();
     };
 
@@ -197,6 +204,17 @@ export function useEventFeed({
         if (missedReplay) {
           refreshQueries(queryClient, accessSensitiveReads);
           refreshEverything();
+        } else if (afterGap) {
+          // `onGap` dropped these answers and read them again while Dispatch may have been out of
+          // reach. A read with no answer since then is sent again. A read that has one is not.
+          refreshQueries(
+            queryClient,
+            accessSensitiveReads.map((target) => ({
+              ...target,
+              matchesKey: (key) =>
+                target.matchesKey?.(key) !== false && queryClient.getQueryData(key) === undefined,
+            }))
+          );
         }
         if (!afterGap && !missedReplay) return;
         reaskHeldCredentialList(queryClient);
@@ -210,7 +228,7 @@ export function useEventFeed({
           typeof raw === "object" && raw !== null && "type" in raw ? raw.type : undefined;
         if (typeof type !== "string" || !isEventType(type)) {
           requireEventReload();
-          queueRefresh(unknownEventTargets(raw));
+          queueUnknown(raw);
           return;
         }
         const event = raw as DispatchEvent;
@@ -229,7 +247,7 @@ export function useEventFeed({
         } catch (error) {
           console.error("event feed: an event this page cannot read", raw, error);
           requireEventReload();
-          queueRefresh(unknownEventTargets(raw));
+          queueUnknown(raw);
           return;
         }
         try {
@@ -244,12 +262,12 @@ export function useEventFeed({
           ) {
             queryClient.recordAskAnswer(["asks", event.issue_key], event.payload.id);
           }
-          markCorrectedPost(queryClient, event, viewer);
+          readingAs(backgroundRead(), () => markCorrectedPost(queryClient, event, viewer));
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
         } catch (error) {
           console.error("event feed: an event this page could not apply", raw, error);
         }
-        queueRefresh(targets);
+        queueNamed(targets);
       },
     });
     const stopFocus = focusManager.subscribe((focused) => {
@@ -267,6 +285,7 @@ export function useEventFeed({
       window.clearTimeout(flush);
       window.clearTimeout(wholeCacheTrailing);
       pending = [];
+      named = [];
       uncount?.();
     };
   }, [queryClient, wholeCacheRefreshMs]);

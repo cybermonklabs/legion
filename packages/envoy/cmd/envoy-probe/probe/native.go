@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,12 +18,14 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 const nativePath = "native"
@@ -87,15 +90,33 @@ func nativePresence(getenv func(string) string) native.Presence {
 	})
 }
 
+func (p *Probe) nativeServers() ([]string, error) {
+	if len(p.settings.NativeNATSURLs) == 0 {
+		return p.settings.NATSURLs, nil
+	}
+	if _, err := bus.PrepareDial(pluginName, p.settings.NativeNATSURLs, p.lookup, bus.WithCredential(p.native.option, p.native.keeper)); err != nil {
+		return nil, fmt.Errorf("the servers %s names: %w", NativeNATSURLsSetting, err)
+	}
+	return p.settings.NativeNATSURLs, nil
+}
+
 func nativeDials(urls []string, session string, lookup func(string) (string, bool)) []nativeclient.Dial {
+	asListed := []nats.Option{nats.IgnoreDiscoveredServers()}
+	if slices.ContainsFunc(urls, natsurl.AsksForTLS) {
+		asListed = append(asListed, nats.Secure())
+	}
 	dials := make([]nativeclient.Dial, len(urls))
-	for i, url := range urls {
+	for i, url := range natsurl.Named(urls) {
 		config := nativeclient.NATSConfig{Servers: []string{url}, Session: session, Name: pluginName + "-native"}
 		if address, set := lookup(natscred.SOCKS5ProxyEnvVar); set {
 			through := throughProxy(address)
 			config.Resolver, config.Dialer = through, through
 		}
-		dials[i] = nativeclient.NATS(config)
+		dial := nativeclient.NATS(config)
+		dials[i] = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+			rights.NATS = slices.Concat(rights.NATS, asListed)
+			return dial(ctx, rights, events)
+		}
 	}
 	return dials
 }

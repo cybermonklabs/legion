@@ -247,6 +247,13 @@ func WithSessionReplicas(n int) SessionRegistryOption {
 
 const BucketMaxAge = bus.SessionBucketMaxAge
 
+// DefaultLastSeenWindow is the LastSeenWindow of a registry opened with no TTL or last-seen
+// retention option over a bucket it created: BucketMaxAge, the life of the session's last
+// registration, and then the retention, LastSeenMemory and never less than that TTL
+// (retention), 4 hours at these values. The last-seen bucket must keep its records for no less
+// than this and the interest reaper's allowance.
+const DefaultLastSeenWindow = BucketMaxAge + max(LastSeenMemory, BucketMaxAge)
+
 func WithSessionTTL(d time.Duration) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.ttl = d }
 }
@@ -341,6 +348,9 @@ type SessionRegistry struct {
 	lastSeen       map[string]lastSeenSession
 	followingSince time.Time
 
+	seen      bus.KeyValue
+	seenBound seenRecordBound
+
 	expiries       expiryHeap
 	expiryIndex    map[expiryKey]*expiryItem
 	expiryTimer    envoyclock.Timer
@@ -357,6 +367,7 @@ type SessionRegistry struct {
 	nextChange uint64
 
 	changed    []Change
+	changes    uint64
 	lapsed     []string
 	deleted    []string
 	ownDeletes map[string]int
@@ -367,9 +378,12 @@ type SessionRegistry struct {
 // Change is one change of a session's cached entry, as OnChange reports it: the session, the entry
 // the cache held for it before the change, nil where it held none (an entry it first loads), and
 // the entry the change left, nil where the change removed it. Both point into rows the cache no
-// longer changes, and are for reading only.
+// longer changes, and are for reading only. Order is the change's place among all that this cache
+// recorded, from 1 on (GetOrdered): the calls can run out of order, and an entry's revision orders
+// none across a bucket that was made again.
 type Change struct {
 	SessionID string
+	Order     uint64
 	Previous  *SessionEntry
 	Entry     *SessionEntry
 }
@@ -390,7 +404,7 @@ type Change struct {
 //
 // changed runs outside the registry's lock, on the goroutine that made the change: the watcher's,
 // the expiry timer's, or a caller's of Put, Delete, Refresh or PruneLapsed. Calls can therefore run
-// concurrently and out of revision order, so a caller that acts on the session's current state reads
+// concurrently and out of their order (Change.Order), so a caller that acts on the session's current state reads
 // it (Get) rather than trusting the order of its calls, and changed must not block. stop
 // unregisters it.
 func (r *SessionRegistry) OnChange(changed func(Change)) (stop func()) {
@@ -460,6 +474,8 @@ func callHooks[T any](r *SessionRegistry, hooks *map[uint64]func(T), events []T)
 }
 
 func (r *SessionRegistry) changedLocked(change Change) {
+	r.changes++
+	change.Order = r.changes
 	r.changed = append(r.changed, change)
 }
 
@@ -686,6 +702,14 @@ func (r *SessionRegistry) TTL() time.Duration {
 	return r.ttl
 }
 
+// LastSeenWindow is the time after a session's last registration write during which LastSeen
+// reports it from the last-seen bucket (SetLastSeenBucket).
+func (r *SessionRegistry) LastSeenWindow() time.Duration {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.ttl + r.retention()
+}
+
 func (r *SessionRegistry) SetTTL(ttl time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -793,7 +817,7 @@ func (r *SessionRegistry) ReadErr() error {
 }
 
 func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
-	_, _, err := r.PutWithin(context.Background(), sessionID, entry, nil)
+	_, err := r.PutWithin(context.Background(), sessionID, entry, nil)
 	return err
 }
 
@@ -824,10 +848,9 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
 // while this registry's own copy held it until its watcher delivered it (write).
 //
-// It answers revision, the revision the entry landed at, and updatedAt, the registration time the
-// write that landed stamped on the entry (SessionEntry.UpdatedAt, Unix milliseconds), and 0 for
-// both with an error. cmd/listener's subscribeHandler renews the session's role claims at that
-// time (store.Registry.RenewRoleClaims), so a claim's renewal is the very time a role lookup judges
+// It answers what the write that landed did, and the zero Written with an error. cmd/listener's
+// subscribeHandler renews the session's role claims at its UpdatedAt
+// (store.Registry.RenewRoleClaims), so a claim's renewal is the very time a role lookup judges
 // its holder's registration by. sent is the series the caller counts this write's attempts on, nil
 // for none: each compare-and-swap it sends, a refused one and a retry after it included, counted
 // as it is sent (write, writeEntryAt).
@@ -839,7 +862,7 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // Each of checks judges the entry that the write replaces, on every attempt. An entry that one
 // refuses in this registry's copy is read from the leader and judged again, and the refusal of the
 // leader's entry is the error, with nothing written.
-func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent, checks ...EntryCheck) (revision uint64, updatedAt int64, err error) {
+func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent, checks ...EntryCheck) (Written, error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		next := stampClaim(sessionID, cur, found, entry, now)
 		if next.ToldResumeGap == nil && found {
@@ -849,6 +872,17 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 	}, sent, checks)
 }
 
+// Written is what a registration's write did. Revision is the revision the entry landed at, and
+// UpdatedAt the registration time that the write stamped on it (SessionEntry.UpdatedAt, Unix
+// milliseconds). Replaced is the record that the write replaced, nil where the bucket held none
+// that decodes: the write is a compare-and-swap on that record, so no other record of the session
+// came between the two.
+type Written struct {
+	Revision  uint64
+	UpdatedAt int64
+	Replaced  *SessionEntry
+}
+
 // PutSettingTold is PutWithin writing entry's told resume point (SessionEntry.ToldResumeGap) as it
 // is, none included, where the stored registration still records recorded, compared by value: a
 // registration whose earlier write recorded that point as told, and whose answer then tells no gap
@@ -856,7 +890,7 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 // registration with the point is compared again rather than read as told. Where another write
 // since recorded another point, or none, the write keeps the stored one, as that write's answer
 // told it.
-func (r *SessionRegistry) PutSettingTold(ctx context.Context, sessionID string, entry SessionEntry, recorded *ToldResumePoint, sent bus.Sent, checks ...EntryCheck) (revision uint64, updatedAt int64, err error) {
+func (r *SessionRegistry) PutSettingTold(ctx context.Context, sessionID string, entry SessionEntry, recorded *ToldResumePoint, sent bus.Sent, checks ...EntryCheck) (Written, error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		next := stampClaim(sessionID, cur, found, entry, now)
 		if found && !sameToldPoint(cur.ToldResumeGap, recorded) {
@@ -873,7 +907,7 @@ func sameToldPoint(a, b *ToldResumePoint) bool {
 	return *a == *b
 }
 
-func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry, sent bus.Sent, checks []EntryCheck) (uint64, int64, error) {
+func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry, sent bus.Sent, checks []EntryCheck) (Written, error) {
 	kv, epoch := r.watcher.Handle()
 	cur, revision, found := r.cachedEntry(epoch, sessionID)
 	read, fromLeader := !found, false
@@ -881,12 +915,12 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		if read {
 			var err error
 			if cur, revision, found, err = r.readStored(ctx, kv, epoch, sessionID, fromLeader); err != nil {
-				return 0, 0, err
+				return Written{}, err
 			}
 		}
 		if err := checkEntry(checks, cur, found); err != nil {
 			if fromLeader {
-				return 0, 0, err
+				return Written{}, err
 			}
 			read, fromLeader = true, true
 			continue
@@ -894,7 +928,7 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		entry := merge(cur, found, r.now().UnixMilli())
 		entry.SessionID = sessionID
 		if entry.MachineID == "" {
-			return 0, 0, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
+			return Written{}, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 		}
 		entry.RepositoryGap = ""
 		if found {
@@ -902,14 +936,19 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		}
 		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, cur.UpdatedAt, revision, sent)
 		if err != nil {
-			return 0, 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
+			return Written{}, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
 		if !lost {
-			return written, entry.UpdatedAt, nil
+			r.recordSeen(ctx, kv, sessionID, written)
+			answer := Written{Revision: written, UpdatedAt: entry.UpdatedAt}
+			if found {
+				answer.Replaced = &cur
+			}
+			return answer, nil
 		}
 		read, fromLeader = true, true
 	}
-	return 0, 0, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+	return Written{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
 }
 
 func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEntry, uint64, bool) {
@@ -1015,7 +1054,11 @@ func (r *SessionRegistry) updateEntry(ctx context.Context, kv bus.KeyValue, epoc
 // (SessionEntry.CredentialAt), as a registration's write does (stampClaim): entry's Projects and
 // BrokerToken are the registering token's, and the caller writes no other (cmd/listener's
 // registerUnchanged takes the full path for a token whose projects or broker mark differ from the
-// registration it kept).
+// registration it kept). With the last-seen bucket (SetLastSeenBucket) a write that landed also
+// records the session's last-seen time, as every registration write does (recordSeen): a read back
+// of the write, a read of its `seen.` record and that record's write, three bucket calls more per
+// heartbeat, four where a copy behind the leader answers the read back, all within
+// lastSeenRecordBudget. Without the bucket it sends none.
 func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry SessionEntry, revision uint64, sent bus.Sent) (written uint64, updatedAt int64, lost bool, err error) {
 	entry.SessionID = sessionID
 	if entry.MachineID == "" {
@@ -1032,6 +1075,7 @@ func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry Ses
 	if lost {
 		return written, 0, true, nil
 	}
+	r.recordSeen(ctx, kv, sessionID, written)
 	return written, entry.UpdatedAt, false, nil
 }
 
@@ -1146,7 +1190,9 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 //
 // The entry is rebuilt on every pass, so a pass that reads a forged record after one that read the
 // writer's record clears, and never writes the earlier pass's record's fields. Its write is an
-// Update at the revision the pass read, never a create (write says why). Several processes
+// Update at the revision the pass read, never a create (write says why), and with the last-seen
+// bucket (SetLastSeenBucket) a write that lands is recorded as the session's last-seen time, as a
+// registration's is (recordSeen). Several processes
 // can run under one session id and refresh its claims at once, so a call that has lost
 // entryWriteLosses writes (writeEntryAt's stop rule) answers ErrWriteConflict, also where another
 // call has stored the same change by then: a claim is known by the time that its own refresh
@@ -1230,11 +1276,12 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 		if recorded {
 			entry.CredentialAt = entry.UpdatedAt
 		}
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, revision, nil)
+		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, revision, nil)
 		if err != nil {
 			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
 		if !lost {
+			r.recordSeen(ctx, kv, sessionID, written)
 			if !own {
 				return SessionEntry{}, false, claimRegistrationOf(entry), nil
 			}
@@ -1342,6 +1389,13 @@ func (e SessionEntry) OwnerFor(principal, key string) EntryOwner {
 		return OwnerUnkeyed
 	}
 	return OwnerAnother
+}
+
+// NamesKey says whether the entry's admission token names this key, whatever principal it names.
+// An empty key names nothing.
+func (e SessionEntry) NamesKey(key string) bool {
+	admission, named := admissionOf(e.AdmissionToken)
+	return named && key != "" && admission.ofKey(key)
 }
 
 // EntryCheck judges the entry that a write replaces or a deletion removes, and answers the error to
@@ -1624,7 +1678,9 @@ func (r *SessionRegistry) ClearRepositoryGap(ctx context.Context, sessionID, mar
 // RenewWithin stamps sessionID's stored entry with this moment, where owns accepts it, and answers that
 // time, 0 where nothing was renewed. Where the entry has a later time already, it keeps it: a role claim
 // is told from a later one by the time that its refresh stamped (SessionEntry.ClaimedAt), and the next
-// refresh goes on from the time stored here (putClearingGap).
+// refresh goes on from the time stored here (putClearingGap). With the last-seen bucket
+// (SetLastSeenBucket) a renewal that lands also records the session's last-seen time, as a
+// registration's write does (recordSeen).
 func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, owns func(SessionEntry) bool, sent bus.Sent) (renewedAt int64, err error) {
 	renewed, err := r.rewriteStoredEntry(ctx, sessionID, "renew it", nil, func(entry *SessionEntry) bool {
 		if !owns(*entry) {
@@ -1641,6 +1697,8 @@ func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, own
 	if renewed == 0 {
 		return 0, err
 	}
+	kv, _ := r.watcher.Handle()
+	r.recordSeen(ctx, kv, sessionID, renewed)
 	return renewedAt, err
 }
 
@@ -1654,6 +1712,21 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
+}
+
+// GetOrdered is Get with the Order of the newest change that this cache recorded, 0 where it
+// recorded none. Both come from one read of the cache, so each change of a later Order came after
+// the entry that it answers.
+func (r *SessionRegistry) GetOrdered(sessionID string) (SessionEntry, uint64, error) {
+	now := r.now()
+	r.mu.RLock()
+	cs, ok := r.cache.Get(sessionID)
+	order := r.changes
+	r.mu.RUnlock()
+	if !ok || cs.expired(now) {
+		return SessionEntry{}, order, nats.ErrKeyNotFound
+	}
+	return cs.entry, order, nil
 }
 
 // GetRevision is Get with the revision of the newest record of sessionID this cache took: its
@@ -1791,17 +1864,6 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
-}
-
-func (r *SessionRegistry) LastSeen(sessionID string) int64 {
-	return r.LastSeenEntry(sessionID).UpdatedAt
-}
-
-func (r *SessionRegistry) LastSeenEntry(sessionID string) SessionEntry {
-	now := r.now()
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.lastSeenLocked(sessionID, now)
 }
 
 // GoneIDs lists, sorted, every session the registry reads gone that it still knows of: each row the

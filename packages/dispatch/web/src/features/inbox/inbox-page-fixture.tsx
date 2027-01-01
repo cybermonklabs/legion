@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, spyOn } from "bun:test";
+import { Button } from "@legion/design/ui";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -104,9 +105,7 @@ export function RouteProbe() {
   return (
     <>
       <output data-testid="location">{`${pathname}${search}`}</output>
-      <button onClick={back} type="button">
-        History back
-      </button>
+      <Button onClick={back}>History back</Button>
     </>
   );
 }
@@ -148,6 +147,7 @@ export function renderInbox(
     runtime,
   }: {
     asksReadBefore?: readonly InboxRow[];
+    // biome-ignore lint/plugin/free-element-prop: a test puts an element of its own beside the Inbox, as the render of Testing Library takes any element
     beside?: ReactNode;
     client?: QueryClient;
     commits?: Commits<null>;

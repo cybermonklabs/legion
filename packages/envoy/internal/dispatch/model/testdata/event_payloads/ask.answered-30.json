@@ -16,9 +16,7 @@
     "answer": {
       "at": "2026-10-16T14:48:54.536201873Z",
       "id": "b4",
-      "selected": [
-        "lorem i"
-      ],
+      "selected": ["lorem i"],
       "text": null,
       "user": "alice@example.com"
     },

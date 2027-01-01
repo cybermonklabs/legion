@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The change planner reads an issue key as a person writes it, so `demo-0099` is DEMO-99, as in the
+  search box. In the conversation tree, a row's label in the map, the crumbs, the views and the
+  reference picker is the first sentence of its text, and an address in it that names another row
+  of the tree shows that row's words.
+time: 2026-12-31T19:21:00Z
+custom:
+  Issue: INFRA-7366

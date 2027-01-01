@@ -26,7 +26,7 @@ Set `protectedConsumers {projects, listenerMachineIds}` for a generated static l
 - `envoy-infra routes`: check a clustered hub's routes after an authorization change.
 - `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
 - [`envoy-infra accounts-compare`](docs/nats-hub.md#the-comparison-in-a-deploy): compare the accounts that each server of a clustered hub runs with those of the hub's file, in the Job that a deploy starts.
-- [`envoy-infra waiting-items-metrics`](docs/nats-hub.md#waiting-items-monitoring): serve the count, bytes and oldest age of the hub's waiting items beside a NATS server.
+- [`//packages/envoy/infra/serversbuild:serversbuild_natslive`](docs/nats-hub.md#the-comparison-on-another-build-of-nats-server): show that this comparison holds on a build of nats-server, before the hub's servers run it.
 - `envoy-infra census read`: start one UID-fenced census and report a reading or a no-reading reason.
   The `envoy-infra:index:CensusGate` resource refuses an envelope with a field that its release does not know, so take this command and the provider from one release.
   Every command outcome exits zero, including a refused read and a failed stdout write.
@@ -97,7 +97,7 @@ For a database with ownerless projects, set `projectOwnerFallback` to the lowerc
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
 Omit `bucketProvisioning` during `heldRender` and when both `streamsOperatorMade` and `authCallout` are enabled. These modes remove permissions the Job needs.
-Omit it on a hub with `accountLayout` too: the Job makes its buckets before [`AccountGate`](docs/nats-hub.md#the-comparison-in-a-deploy) can compare the accounts of the hub's servers.
+A hub with `accountLayout` takes neither `bucketProvisioning` nor `listener`: both run before [`AccountGate`](docs/nats-hub.md#the-comparison-in-a-deploy) can compare the accounts of the hub's servers.
 The static bucket grant is for hubs without `privateProjects`.
 For a private-project hub, follow the [operator procedure for a first deployment](docs/buckets.md#first-deployment-replacement-and-restore) before starting the listener.
 Include the Dispatch namespace in the hub's `clientNamespaces`.

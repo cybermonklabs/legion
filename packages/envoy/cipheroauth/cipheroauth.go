@@ -12,10 +12,10 @@ func Refuses(status int) bool { return oauthrefusal.Refuses(status) }
 func IsAccountSubject(subject string) bool { return oauthwire.AccountSubject.MatchString(subject) }
 
 type (
+	Actor             = oauthwire.Actor
 	Run               = oauthwire.Run
 	CIRun             = oauthwire.CIRun
 	PriorRegistration = oauthwire.PriorRegistration
-	Actor             = oauthwire.Actor
 )
 
 const (
@@ -36,11 +36,11 @@ const (
 	ProjectScopePerson         = oauthwire.ProjectScopePerson
 	ProjectScopeReadPerson     = oauthwire.ProjectScopeReadPerson
 	ProjectScopeNone           = oauthwire.ProjectScopeNone
-	ProjectScopeDelegated      = oauthwire.ProjectScopeDelegated
 	ProjectScopeReadNamed      = oauthwire.ProjectScopeReadNamed
 	ProjectScopeResults        = oauthwire.ProjectScopeResults
 	ProjectScopePublic         = oauthwire.ProjectScopePublic
 	ProjectScopeDeploys        = oauthwire.ProjectScopeDeploys
+	ProjectScopeDelegated      = oauthwire.ProjectScopeDelegated
 	ProjectScopeConsented      = oauthwire.ProjectScopeConsented
 	DispatchJudge              = oauthwire.DispatchJudge
 	MaxValidFor                = oauthwire.MaxValidFor

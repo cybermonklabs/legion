@@ -236,6 +236,7 @@ use_repo(
     "com_github_aws_aws_sdk_go_v2_service_s3",
     "com_github_aws_aws_sdk_go_v2_service_secretsmanager",
     "com_github_aws_aws_sdk_go_v2_service_sns",
+    "com_github_aws_aws_sdk_go_v2_service_sqs",
     "com_github_aws_aws_sdk_go_v2_service_sso",
     "com_github_aws_aws_sdk_go_v2_service_ssooidc",
     "com_github_aws_aws_sdk_go_v2_service_sts",
@@ -307,6 +308,7 @@ use_repo(
     "com_google_cloud_go_compute_metadata",
     "com_google_cloud_go_iam",
     "com_google_cloud_go_kms",
+    "com_google_cloud_go_pubsub_v2",
     "com_google_cloud_go_secretmanager",
     "com_google_cloud_go_storage",
     "dev_ate_go_substrate",
@@ -385,6 +387,8 @@ bun_install(
 
 include("//bazel:archives.MODULE.bazel")
 
+include("//bazel/moto:moto.MODULE.bazel")
+
 wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
 
 wget_deb(
@@ -417,13 +421,6 @@ use_repo(
 postgres_snapshot_host = use_repo_rule("//bazel/postgres:snapshot_host.bzl", "postgres_snapshot_host")
 
 postgres_snapshot_host(name = "postgres_snapshot_host")
-
-prepush_strace_source = use_repo_rule("//bazel/tools:prepush_strace.bzl", "prepush_strace_source")
-
-prepush_strace_source(
-    name = "prepush_strace_source",
-    pin = "//bazel/tools:prepush-strace/source.json",
-)
 
 chromium = use_extension("//bazel:chromium.bzl", "chromium")
 use_repo(chromium, "playwright_chromium_linux_amd64")
@@ -655,6 +652,10 @@ dispatch_release_sources.release(
     pin = "BASE_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_earlier_page_release_source",
+    pin = "EARLIER_PAGE_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_previous_release_source",
     pin = "PREVIOUS_RELEASE_COMMIT",
 )
@@ -683,10 +684,15 @@ dispatch_release_sources.release(
     name = "dispatch_upgrade_newer_writer_source",
     commit = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
 )
+dispatch_release_sources.release(
+    name = "dispatch_upkeep_expanded_source",
+    commit = "14607803e07e9c5fcbd8e69c7b49a65dbf7c75bf",
+)
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
     "dispatch_composed_source",
+    "dispatch_earlier_page_release_source",
     "dispatch_issue_create_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
@@ -694,6 +700,7 @@ use_repo(
     "dispatch_rollback_floor_release_source",
     "dispatch_upgrade_older_writer_source",
     "dispatch_upgrade_newer_writer_source",
+    "dispatch_upkeep_expanded_source",
 )
 
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")

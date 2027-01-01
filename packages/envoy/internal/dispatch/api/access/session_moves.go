@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -379,6 +380,9 @@ func (s *Server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errSessionMoveRegistry), errors.Is(err, errSessionMoveLegacyRegistry):
 		core.WriteError(w, r, apicode.EnvoyUnavailable, err.Error())
 		return
+	case errors.Is(err, errSessionMoveLegacySource):
+		core.WriteError(w, r, apicode.SessionMoveSourceRegistered, err.Error())
+		return
 	case errors.Is(err, errSessionMoveNonPerson):
 		core.WriteError(w, r, apicode.SessionMoveNonPerson, err.Error())
 		return
@@ -413,8 +417,6 @@ func (s *Server) recordSessionMove(ctx context.Context, input sessionMoveAssignI
 	if !hasMove {
 		registryOwner, registryErr = s.sessionMoveRegistryOwner(ctx, input.SessionID)
 	}
-	micros := generation.Truncate(time.Microsecond)
-	submicro := int16(generation.Nanosecond() % 1000)
 	assignment := sessionMoveConsumed{SessionID: input.SessionID}
 	err := pgx.BeginFunc(ctx, s.Deps.Store.Pool, func(tx pgx.Tx) error {
 		if err := lockSessionMoves(ctx, tx, input.SessionID); err != nil {
@@ -459,12 +461,25 @@ func (s *Server) recordSessionMove(ctx context.Context, input sessionMoveAssignI
 		if current.Sandbox != "" && !generation.After(current.Generation) {
 			return errStaleSessionMoveGeneration
 		}
-		return tx.QueryRow(ctx, `
-            insert into session_moves (sandbox_uid, session_id, person, source_machine, expires_at, consumed_at, generation, generation_submicro)
-            values ($1::uuid, $2, $3, 'watch', statement_timestamp(), statement_timestamp(), $4, $5)
-            on conflict (sandbox_uid) do nothing
-            returning session_id, person`, sandbox, input.SessionID, assignment.Person, micros, submicro).
-			Scan(&assignment.SessionID, &assignment.Person)
+		return insertSessionMove(ctx, tx, input, sandbox, owner, generation, nil)
 	})
 	return assignment, err
+}
+
+// insertSessionMove answers pgx.ErrNoRows where the Sandbox has a move already.
+func insertSessionMove(ctx context.Context, tx pgx.Tx, input sessionMoveAssignInput, sandbox uuid.UUID, person string, generation time.Time, prior *oauthwire.PriorRegistration) error {
+	var principal, thumbprint *string
+	if prior != nil {
+		principal, thumbprint = &prior.Principal, &prior.KeyThumbprint
+	}
+	tag, err := tx.Exec(ctx, `
+		insert into session_moves (sandbox_uid, session_id, person, source_machine, expires_at, consumed_at,
+			generation, generation_submicro, legacy_source_sandbox_uid, prior_registration_principal, prior_registration_key_thumbprint)
+		values ($1, $2, $3, 'watch', statement_timestamp(), statement_timestamp(), $4, $5, $6::uuid, $7, $8)
+		on conflict (sandbox_uid) do nothing`, sandbox, input.SessionID, person, generation.Truncate(time.Microsecond),
+		int16(generation.Nanosecond()%1000), input.LegacySourceSandboxUID, principal, thumbprint)
+	if err == nil && tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return err
 }

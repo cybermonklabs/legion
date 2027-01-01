@@ -40,19 +40,22 @@ import (
 
 var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: apicode.StepNotFound}
 
-const stepRecordText = "attempt its place among the issue's runs of the same task, step and kind from 1, rating and " +
+const stepRecordText = "attempt its place from 1 among the issue's runs of the same task, step and kind that the caller sees, rating and " +
 	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
 	"variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at " +
 	"when it started and when it ended and the block id of the CI check a fix run fixes, and repo and " +
 	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
 	"where the run holds none"
 
+const hiddenRunText = "A run that an agent of a private project recorded is left out for a caller who cannot see that " +
+	"project, and attempt counts the runs that are left. "
+
 const DependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
 	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
 
 const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
-	"carrying the record as this route answers it and changed, the fields that write set; a write that sets no " +
-	"field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
+	"carrying the record as this route answers it, but for attempt, which each read of the event counts for its own " +
+	"reader, and changed, the fields that write set; a write that sets no field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
 	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
 	"moves the issue's sequence. It is quiet and notifies nobody."
 
@@ -154,13 +157,13 @@ var (
 
 func stepWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
+		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
 		stepOfAnotherIssueRefusal, stepWriterRefusal,
 	}
 }
 
 func attestationWriteRefusals() []apicode.Refusal {
-	return []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
+	return []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
 }
 
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
@@ -246,17 +249,16 @@ func (body PatchIssueV2Input) CheckedDesignGates(warn func(string, ...string)) (
 
 // CheckedGatesOpen is the design_gates_open the request sent, nil where it sent none.
 func (body PatchIssueV2Input) CheckedGatesOpen() (*core.GatesOpen, error) {
-	if body.DesignGatesOpen == nil {
+	open, sent, err := gatesOpenSent(body.DesignGatesOpen)
+	switch {
+	case !sent:
 		return nil, nil
-	}
-	if body.DesignGates == nil {
+	case body.DesignGates == nil:
 		return nil, core.Errorf(apicode.InvalidIssue, "design_gates_open goes with design_gates, the set of documents whose gate it tells of")
-	}
-	var sent core.GatesOpen
-	if err := json.Unmarshal(body.DesignGatesOpen, &sent.Open); err != nil {
+	case err != nil:
 		return nil, core.Errorf(apicode.InvalidIssue, "design_gates_open is true, false or null")
 	}
-	return &sent, nil
+	return &core.GatesOpen{Open: open}, nil
 }
 
 func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool) {
@@ -326,9 +328,10 @@ type IssueDecisionsV2Query struct {
 
 type IssueDecisionsV2 struct {
 	core.Page[displaymodel.Decision] `dispatch:"private"`
-	Document                         *string               `json:"document"`
-	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
-	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
+	Document                         *string                 `json:"document"`
+	OpenQuestions                    *[]displaymodel.AskV2   `json:"open_questions,omitempty"`
+	Entries                          *[]decisionEntry        `json:"entries,omitempty"`
+	IndexOwed                        *displaymodel.IndexOwed `json:"index_owed,omitempty"`
 }
 
 type keepDecisionStateInput struct {
@@ -634,8 +637,7 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, s.putDecisionStateV2)
+	if s.AnsweredUnderWriteSchema(w, r, s.putDecisionStateV2) {
 		return
 	}
 	actor, ok := s.ActingPerson(w, r)
@@ -651,7 +653,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
-	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
+	document, decision, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -674,7 +676,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
