@@ -147,7 +147,7 @@ func StatusWriteLocksDependencies(prior string, open bool, status string) bool {
 // IssuesWaitingOn is every issue, closed ones too, that a blocked_by link makes wait on one of
 // blockers. A write that can change what they wait for locks their owners with its own: a closed one
 // that reopens beside it then reads the blocker after this write, or gets its notice.
-func IssuesWaitingOn(ctx context.Context, q core.Queryer, blockers []string) ([]string, error) {
+func IssuesWaitingOn(ctx context.Context, q store.Queryer, blockers []string) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select distinct issue_key from issue_links where kind = 'blocked_by' and target_key = any($1) order by issue_key
 	`, blockers)
