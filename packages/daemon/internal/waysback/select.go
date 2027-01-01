@@ -40,8 +40,9 @@ type step struct {
 	// and that carries no way back, changes nothing.
 	Shared bool
 	// Changes are what the statements of a way back that localChanges reads as one project's rows
-	// change, for the runner to ask the database whether a foreign key, a trigger or a rule carries
-	// them to other projects; nil for every other step.
+	// change, for the runner to ask the database whether a foreign key, a trigger, a rule or other
+	// code that PostgreSQL runs on the change carries them to other projects (widens); nil for
+	// every other step.
 	Changes []change
 }
 

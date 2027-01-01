@@ -75,19 +75,30 @@ name every project of the database. So it is where it refuses a migration that c
 or whose way back it cannot read, as a restore or hand work of unknown scope changes every project,
 and where a way back that it refuses is not read as a change of one project's rows: that is so only
 where each of its statements is a DELETE FROM or an UPDATE of one table, with no USING or RETURNING,
-that sets no project or issue key and calls no function that can write, and whose WHERE is a list of
-conditions joined by AND, one of them that the table's project, split_part(issue, '-', 1) or
-split_part(key, '-', 1) = '<PROJECT>', or that its issue in (select key from issues where project =
-'<PROJECT>'). An UPDATE's FROM may list plain tables; the condition then names the table, or joins
-its issue to the key of a table issues of the FROM whose project = '<PROJECT>'. Where every
-migration it selects is so, it also reads the database: each table that such a way back changes must
-be a plain table that no table inherits from, with no rule on the change, no trigger on it but the
-tree fence (legion_tree_fence and legion_fence_cascades as 20261222035058_tree_fence creates them,
-which read and raise and write no row), and no foreign key that acts on it (ON DELETE or ON UPDATE
-CASCADE, SET NULL or SET DEFAULT), or the change reaches the rows of other projects. Run by hand,
-any other way back, such as a DO block, a drop or an alter of a table or the delete of a
-schema_version row, changes what every project shares, so every check reads every project. Where
-none is so, it takes the rows of the projects --project names alone.
+that sets no project or issue key and no column to its DEFAULT, calls no function that can write,
+and whose WHERE is a list of conditions joined by AND, one of them that the table's project,
+split_part(issue, '-', 1) or split_part(key, '-', 1) = '<PROJECT>', or that its issue in (select key
+from issues where project = '<PROJECT>'). An UPDATE's FROM may list plain tables; the condition then
+names the table, or joins its issue to the key of a table issues of the FROM whose project =
+'<PROJECT>'. Where every migration it selects is so, it also reads the database, under the search
+path it sets, and PostgreSQL must run no code on the change that the runner cannot read, or the
+change can reach the rows of other projects. Each table that such a way back changes must be a plain
+table that no table inherits from, with no rule on the change, no trigger on it but the tree fence
+(legion_tree_fence and legion_fence_cascades as 20261222035058_tree_fence creates them, which read
+and raise and write no row, with no setting of their own, on a trigger with no WHEN condition), and
+no foreign key that acts on it (ON DELETE or ON UPDATE CASCADE, SET NULL or SET DEFAULT). No row
+security policy, generated column, check constraint or index of the table, and no check of a domain
+among the types that its columns and the columns of the foreign keys that reference it meet, may
+hold an expression that calls a function outside pg_catalog or one that is not immutable, or any
+node but those that run no code of their own; no type outside pg_catalog among them may have a cast
+by a function outside pg_catalog, and no range type among them a canonical or subtype_diff function
+outside pg_catalog. No schema of the search path but pg_catalog may hold a function or an operator
+by the name of one that the way back or the fence calls or uses, no type that the way back names may
+be outside pg_catalog, and each relation that the way back or the fence reads must be a plain table
+with no such row security policy and no column of a type outside pg_catalog. Run by hand, any other
+way back, such as a DO block, a drop or an alter of a table or the delete of a schema_version row,
+changes what every project shares, so every check reads every project. Where none is so, it takes
+the rows of the projects --project names alone.
 
 Name the target by a checkout (--repository DIR --target REV, a commit or a tag) or by the manifest
 'legiond ways-back manifest' printed from one (--target-manifest FILE). --plan reads and prints what

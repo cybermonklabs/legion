@@ -25,8 +25,9 @@ type change struct {
 // notice and drop a column every project shares, and an UPDATE can name it in "project <>
 // '<PROJECT>'" and change every other project's rows. So each statement must have a shape that
 // oneProjectsRows reads in full; a way back with any other statement, or none, changes what every
-// project of the database shares. The text is not the whole answer: a foreign key, a trigger or a
-// rule of a changed table can carry the change to the rows of other projects, which only the
+// project of the database shares. The text is not the whole answer: a foreign key, a trigger, a
+// rule or other code that PostgreSQL runs on the change of a table, or a name in the text that
+// finds code outside pg_catalog, can carry the change to the rows of other projects, which only the
 // database says (widens).
 func localChanges(block string) ([]change, bool) {
 	parsed, err := split(block)

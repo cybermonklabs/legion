@@ -423,9 +423,11 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 	// project rolls back and each check reads every project.
 	shared := slices.ContainsFunc(steps, func(s step) bool { return s.Shared })
 	// Where every selected step is one project's by its text, no step changes the schema, so the
-	// catalog read here is the one each way back meets when run by hand: a foreign key, a trigger or
-	// a rule of a table it changes can carry the change to the rows of every other project, and the
-	// step is then shared. Where a step is shared already, every project rolls back anyway.
+	// catalog read here is the one each way back meets when run by hand, under the same search path:
+	// a foreign key, a trigger, a rule or other code that PostgreSQL runs on the change of a table it
+	// changes, or a name in its text that finds code outside pg_catalog, can carry the change to the
+	// rows of every other project, and the step is then shared. Where a step is shared already,
+	// every project rolls back anyway.
 	if !shared {
 		for i, s := range steps {
 			why, err := widens(ctx, tx, s.Changes)
