@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "ohmypi_test",
+    size = "small",
     srcs = ["ohmypi_test.go"],
     services = ["postgres"],
     deps = [

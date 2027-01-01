@@ -202,7 +202,8 @@ func (o *OhMyPi) Call(acpclient.Update) agentrun.ToolCall { return agentrun.Tool
 // Ending reads how a turn ended. Oh My Pi 19 answers with an error when the model failed. Oh My Pi 18 answers
 // end_turn: only its conversation has the error. The launcher takes the model and the cost from there with both. When Settle failed, some rows of the
 // turn can be missing, and then Ending does not read them. Without the rows, the turn ended as the answer says, and
-// its model and cost are not known. The next turn that can be read then has the cost of both.
+// its model and cost are not known. The next turn that can be read then has the cost of both. Oh My Pi 18 also
+// answers end_turn without an answer of the model while it waits out a rate limit: that turn failed.
 //
 // Oh My Pi answers refusal when the model refused, and it keeps no row of a refusal that came after the first words.
 // Oh My Pi 18 answers it for each error with the word refused too, such as a refused connection or a rate limit,
@@ -234,7 +235,6 @@ func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Endi
 			ending.Error.Code, ending.Error.Retryable = journal.CodeModelRefused, new(false)
 		}
 	case err == nil && work.unanswered && response.StopReason == acp.StopReasonEndTurn:
-		// Oh My Pi 18 does this while it waits out a rate limit.
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: "Oh My Pi ended the turn without an answer of the model"}
 	case work.failed:
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: work.message}

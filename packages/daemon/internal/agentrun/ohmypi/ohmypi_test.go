@@ -850,7 +850,6 @@ func TestACommandOfOhMyPiIsSavedOnceAndRunsOnce(t *testing.T) {
 			ask(1, legionacp.MethodAttach, map[string]any{"_meta": map[string]any{legionacp.KeyAccess: legionacp.AccessWrite}})
 			ask(2, acp.AgentMethodSessionPrompt, usage, saved)
 			ask(3, acp.AgentMethodSessionPrompt, usage)
-			// The answer to the repeat comes after the state, which the hub then says again.
 			if prompts := agent.Prompts(); !slices.Equal(prompts, []string{"/usage"}) || heard[saved] != 2 || heard[legionacp.UpdateTurnStarted] != 1 {
 				t.Errorf("Oh My Pi got the prompts %q, and the hub said %v; want the command once, and saved once for each request", prompts, heard)
 			}

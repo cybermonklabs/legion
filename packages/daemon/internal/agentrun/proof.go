@@ -180,6 +180,5 @@ func (r *runner) pointToUnread(steps int) bool {
 
 const (
 	unreadNote = "What came in before this message, at the very end of your turn, you have not read yet. Read it now, and go on."
-	// keptNote names both places: a program that keeps a message can put it behind this prompt.
-	keptNote = "What came in at the very end of your turn, right before or right after this message, you have not read yet. Read it now, and go on."
+	keptNote   = "What came in at the very end of your turn, right before or right after this message, you have not read yet. Read it now, and go on."
 )
