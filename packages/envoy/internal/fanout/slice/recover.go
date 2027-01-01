@@ -143,6 +143,9 @@ func (c *core) underPresent(row native.FanoutRow) native.FanoutRow {
 	}
 	of, _ := look.ParseIdentity(row.LogID)
 	through, _ := c.stores.Log.Bound(of)
+	if owed := row.ReadyOwed; owed != nil && owed.LogSeq > through {
+		row.ReadyOwed = &native.FanoutListID{LogSeq: max(through, 1), WriteID: owed.WriteID}
+	}
 	if row.LogSeq > through {
 		gapAt := int64(0)
 		if through != 0 {

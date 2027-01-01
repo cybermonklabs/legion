@@ -266,6 +266,7 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 			"slice", c.cfg.Slice, "session", s.name, "copy", s.row.Copy, "error", r.Err)
 		c.later(func() { c.doubt(s) })
 	case r.Answer.Outcome == copywrite.Refused:
+		c.r.count.refused.Add(1)
 		reason = native.FanoutBehindMailboxRefuses
 		fallthrough
 	default:
@@ -507,6 +508,9 @@ func (c *core) rowStored(w *rowWrite, revision uint64) {
 	}
 	if newer && c.d.Stored != nil {
 		c.d.Stored(s.name, cloneRow(w.row))
+	}
+	if newer {
+		c.wakes.copied(s.name, w.row)
 	}
 	c.writeRow(s)
 	c.writeQueued()
