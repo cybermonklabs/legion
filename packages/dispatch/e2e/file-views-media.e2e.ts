@@ -21,6 +21,22 @@ async function focusAfterStale(page: Page): Promise<void> {
   });
 }
 
+async function holdSessionCheck(page: Page): Promise<() => Promise<void>> {
+  await page.evaluate(() => {
+    const sent = window.fetch;
+    const answered = Promise.withResolvers<void>();
+    Reflect.set(window, "answerSessionCheck", answered.resolve);
+    const holding = async (...args: Parameters<typeof window.fetch>) => {
+      const [input] = args;
+      const asked = input instanceof window.Request ? input.url : String(input);
+      if (new URL(asked, window.location.href).pathname === "/auth/whoami") await answered.promise;
+      return sent(...args);
+    };
+    window.fetch = holding as typeof window.fetch;
+  });
+  return () => page.evaluate(() => (Reflect.get(window, "answerSessionCheck") as () => void)());
+}
+
 // SLOW(>=2s): plays identical synthetic bytes in a stock element and the uploaded file view.
 test("the stock audio element and the uploaded file play the same waveform @firefox @webkit", async ({
   browser,
@@ -580,6 +596,7 @@ for (const number of [1, 2]) {
         Reflect.set(window, "signedOutMedia", element);
       });
       const address = await audio.getAttribute("src");
+      const answerSessionCheck = await holdSessionCheck(page);
       const logout = await page.context().request.post(new URL("/auth/logout", baseUrl).href, {
         headers: { Origin: dispatch.origin },
       });
@@ -591,6 +608,7 @@ for (const number of [1, 2]) {
       await focusAfterStale(page);
       const refused = await reread;
       expect(refused.status()).toBe(401);
+      await answerSessionCheck();
       await expect(page.locator("audio")).toHaveCount(0);
       await expect
         .poll(() =>
