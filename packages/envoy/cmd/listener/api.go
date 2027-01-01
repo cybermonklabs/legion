@@ -1876,10 +1876,13 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 	}
 }
 
-func interestRowFor(sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
+func interestRowFor(sessions *session.SessionRegistry, hold *privateHold, item store.Interest) listenerwire.InterestRow {
 	row := listenerwire.InterestRow{Interest: item.Wire()}
 	entry, _ := sessions.Get(item.SessionID)
-	row.LastSeen = lastSeenOf(sessions, nil, item.SessionID, entry)
+	row.LastSeen = lastSeenOf(sessions, hold, item.SessionID, entry)
+	if hidden, err := hold.hidesSessionScope(item.SessionID, sessionScope{}); hidden || err != nil {
+		row.UpdatedAt = 0
+	}
 	return row
 }
 
@@ -1912,7 +1915,7 @@ func listedInterests(registry *store.Registry, sessions *session.SessionRegistry
 				continue
 			}
 		}
-		rows = append(rows, interestRowFor(sessions, item))
+		rows = append(rows, interestRowFor(sessions, hold, item))
 	}
 	return rows, nil
 }
@@ -1983,7 +1986,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			if subject != "" {
 				item.Topics = store.MatchingTopics(item.Topics, subject)
 			}
-			writeJSON(w, http.StatusOK, interestRowFor(sessions, item))
+			writeJSON(w, http.StatusOK, interestRowFor(sessions, hold, item))
 		case http.MethodDelete:
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
@@ -2710,16 +2713,10 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			writeBusUnavailable(w, confErr)
 			return
 		}
-		result = confirmed
-		if result.State != roles.Unclaimed {
-			hidden, err := d.privateProjects.holdOf(r).hidesHolder(d.sessions, d.known, result.Holder, result.Entry)
-			if err != nil {
-				writeHolderUnchecked(w, logger, role, result.Holder, err)
-				return
-			}
-			if hidden {
-				result = roles.Resolution{State: roles.Unclaimed}
-			}
+		result, err = d.privateProjects.holdOf(r).shownHolder(d.sessions, d.known, confirmed)
+		if err != nil {
+			writeHolderUnchecked(w, logger, role, confirmed.Holder, err)
+			return
 		}
 		if result.State != roles.Live {
 			writeJSON(w, http.StatusNotFound, roleLookupRefusal(ctx, d, role, result))

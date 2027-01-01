@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/refusal"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -1089,6 +1090,18 @@ func (h *privateHold) hidesHolder(sessions *session.SessionRegistry, known *sess
 		return h.hidesEntry(sessions, known, sessionID, kept)
 	}
 	return false, nil
+}
+
+func (h *privateHold) shownHolder(sessions *session.SessionRegistry, known *session.KnownSessions, result roles.Resolution) (roles.Resolution, error) {
+	if result.State == roles.Unclaimed {
+		return result, nil
+	}
+	hidden, err := h.hidesHolder(sessions, known, result.Holder, result.Entry)
+	if err != nil || hidden {
+		return roles.Resolution{State: roles.Unclaimed}, err
+	}
+	result.LastSeen = lastSeenOf(sessions, h, result.Holder, result.Entry)
+	return result, nil
 }
 
 func (h *privateHold) hidesEntry(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
