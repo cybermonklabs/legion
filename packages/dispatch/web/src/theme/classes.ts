@@ -885,8 +885,6 @@ export const errorCodeBlockText = "text-code-error-ink";
 
 export const highlightRing = "ring-2 ring-quote-accent";
 
-export const referencePillBorder = "border-reference-line";
-
 export const newDividerLine = "bg-callout-info-line";
 
 export const progressBarFill = "bg-focus";

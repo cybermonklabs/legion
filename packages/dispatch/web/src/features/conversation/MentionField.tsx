@@ -1,5 +1,5 @@
 import type { DispatchWritingBoxRow } from "@legion/contracts";
-import { GrowingTextarea, type GrowingTextareaProps } from "@legion/design/ui";
+import { ChipText, GrowingTextarea, type GrowingTextareaProps } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,
@@ -28,8 +28,7 @@ import { useTextareaHistory } from "../../hooks/textarea-history";
 import { type PopSide, popPlace } from "../../lib/pop-place";
 import { skipEchoedDefault } from "../../lib/textarea-default";
 import { refusesTyping, replaceInTextareaOrNote } from "../../lib/textarea-edit";
-import { pageHairBorder, textPrimaryOnSurface } from "../../theme/classes";
-import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { dateInsertion } from "../refs/date-mention";
 import {
   NO_DRAFT_PARTIES,
@@ -55,7 +54,6 @@ import { textareaListKey } from "./textarea-list-tab";
 
 const ON_PAGE = {
   label: pageMutedText,
-  mentions: `${pageHairBorder} ${pageInkText}`,
 } as const;
 
 const NOTE = "[--growing-start:6rem] touch-floor:[--growing-start:initial]";
@@ -442,18 +440,15 @@ export function MentionField({
       {parties.length === 0 ? null : (
         <ul
           aria-label={targets?.label ?? "Mention targets"}
-          className={
-            look === undefined
-              ? `flex flex-wrap gap-2 text-xs ${tooltips ? textPrimaryOnSurface : ""}`
-              : "sr-only"
-          }
+          className={look === undefined ? "flex flex-wrap gap-2" : "sr-only"}
         >
           {parties.map((target) => (
-            <li
-              className={`rounded-full border px-2 py-1 ${tooltips ? "" : `max-w-full [overflow-wrap:anywhere] ${ON_PAGE.mentions}`}`}
-              key={target}
-            >
-              {targets === undefined ? <code>{target}</code> : targets.nameOf(target)}
+            <li className="flex min-w-0" key={target}>
+              <PagePalette>
+                <ChipText tone="muted" wrap>
+                  {targets === undefined ? <code>{target}</code> : targets.nameOf(target)}
+                </ChipText>
+              </PagePalette>
             </li>
           ))}
         </ul>
