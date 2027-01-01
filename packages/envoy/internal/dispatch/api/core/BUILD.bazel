@@ -215,7 +215,6 @@ go_library(
         "merge_bot_journal.go",
         "merge_bot_shadow.go",
         "merge_bot_staging.go",
-        "merge_bot_tree_checks.go",
         "message_delivery.go",
         "messages.go",
         "module_defaults.go",

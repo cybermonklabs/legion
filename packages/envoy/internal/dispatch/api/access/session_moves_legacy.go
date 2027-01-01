@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type sessionMoveAssigned struct {
@@ -50,14 +51,17 @@ func (s *Server) readLegacyMoveRegistration(ctx context.Context, sessionID strin
 }
 
 func (s *Server) recordLegacySessionMove(ctx context.Context, input sessionMoveAssignInput, sandbox, source uuid.UUID, generation time.Time) (sessionMoveAssigned, error) {
-	pool := s.Deps.Store.Pool
-	before, err := core.CurrentSessionMove(ctx, pool, input.SessionID)
-	if err != nil {
+	var assigned bool
+	if err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerManagesSessionMoves, func(q store.Queryer) error {
+		current, err := core.CurrentSessionMove(ctx, q, input.SessionID)
+		assigned = current.MatchesAssignment(input.SandboxUID, generation)
+		return err
+	}); err != nil {
 		return sessionMoveAssigned{}, err
 	}
 	var prior *oauthwire.PriorRegistration
 	readErr := errSessionMoveLegacyRegistry
-	if !before.MatchesAssignment(input.SandboxUID, generation) {
+	if !assigned {
 		prior, readErr = s.readLegacyMoveRegistration(ctx, input.SessionID)
 	}
 
@@ -67,7 +71,7 @@ func (s *Server) recordLegacySessionMove(ctx context.Context, input sessionMoveA
 		LegacySourceSandboxUID: *input.LegacySourceSandboxUID,
 		Generation:             generation.UTC().Format(time.RFC3339Nano),
 	}
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := s.changeSessionMoves(ctx, func(tx pgx.Tx) error {
 		if err := lockSessionMoves(ctx, tx, input.SessionID); err != nil {
 			return err
 		}

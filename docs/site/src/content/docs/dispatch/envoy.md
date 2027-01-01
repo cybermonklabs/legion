@@ -869,7 +869,7 @@ forward to it, and answers `200` naming the holder and its `holder_state`. If no
 holds the role and no daemon takes a handoff, the listener can keep an eligible message for one
 hour. It answers `202` with `kept: true`, `kept_reason` and `kept_until`, the end of that hour in
 Unix milliseconds. The reason is `unclaimed` when nothing claims the role, or when the listener cannot confirm that the caller may see the claim. Otherwise, if the claim's holder is not `live`, the reason is `holder_lapsed`, and the answer also names the holder, its
-`holder_state` ([The session list](#the-session-list)) and its `last_seen` where it is known. That claim stands: the publish forwards nothing to the holder and does not release the claim, so a holder that is `unresponsive` keeps
+`holder_state` ([The session list](#the-session-list)) and its `last_seen` where it is known and the caller may see the registration it is of. That claim stands: the publish forwards nothing to the holder and does not release the claim, so a holder that is `unresponsive` keeps
 its role. Nothing is kept for a role that nobody holds and whose name is longer than 255 bytes, its
 project not counted, because no session can claim it: the publish is answered `404` with the reason
 `unclaimed`. The next session to hold the role live before `kept_until` is handed each kept message
@@ -2296,7 +2296,9 @@ every issue of project `TEST` in the project form, matches
 `notifications.dispatch.issue.TEST.TEST-2.marker` and not `notifications.dispatch.issue.TEST-2.marker`.
 `GET /v1/interests/<session_id>?subject=<subject>` answers one session's row with its topics
 narrowed the same way, and `topics` is `[]` when none matches. With no `subject`, or an empty one,
-both answer every topic. The list answers the same `refilling` `503` as the whole list, and an
+both answer every topic.
+Both leave a row's `last_seen` out where the caller may not see the registration it is of, and a caller that may not see every private project reads each row's `updated_at` as `0`.
+The list answers the same `refilling` `503` as the whole list, and an
 edge listener refuses it as it refuses the whole list; at the edge a session reads its own row
 alone, with the topics of its token's projects alone, before the narrowing.
 

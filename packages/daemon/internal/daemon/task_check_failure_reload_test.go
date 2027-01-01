@@ -492,3 +492,46 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 		t.Fatalf("the failed check queued %q, want a notice beginning %q", got, want)
 	}
 }
+
+func TestOnlyARunningMergerSilencesACIFailure(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		running []string
+		told    bool
+	}{
+		{"the retro runs", []string{"retro"}, true},
+		{"the merger runs", []string{"merger"}, false},
+		{"the merger runs beside the retro", []string{"merger", "retro"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st := taskCustodyTestStore(t)
+			w := &workflowRuntime{pool: st.Pool(), records: record.NewStore(), bootStore: st, log: quietLogger()}
+			snapshot := dispatch.WorkflowSnapshot{
+				Issue: custodyTestIssue, Open: true,
+				Plan:         &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "work", Role: "implementer"}}},
+				Tasks:        []dispatch.WorkflowTaskSlot{{ID: "work", Key: "work", Role: "implementer"}},
+				PullRequests: []dispatch.WorkflowPull{{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}},
+				Checks: []dispatch.WorkflowCheckSet{{Repository: liveRepo, Head: reloadFailureHead, Current: true, Serial: 1,
+					Checks: []dispatch.WorkflowCheck{{ID: reloadFailureCheck, State: "no", Reason: "fail", CI: "failure", Cursor: 1}}}},
+			}
+			for i, role := range c.running {
+				key := "generated/" + role + "/1/work"
+				snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: key, Key: key, Role: role})
+				snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1),
+					TaskKey: key, Current: true, Definition: dispatch.WorkflowTask{ID: key, Role: role}, Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "session-" + role}}})
+			}
+			for range 2 {
+				if err := w.tellTaskCheckFailures(t.Context(), snapshot); err != nil {
+					t.Fatal(err)
+				}
+			}
+			roles := textRows(t, st.Pool(), `select payload->>'role' from outbox where issue = $1 and kind = $2 order by id`,
+				snapshot.Issue, string(record.OutboxKindRoleMessage))
+			if told := len(roles) == 1 && strings.HasSuffix(roles[0], "-implementer"); told != c.told || !c.told && len(roles) != 0 {
+				t.Fatalf("a failed CI job was told to %q while %s, want the implementer told once: %t", roles, c.name, c.told)
+			}
+		})
+	}
+}
