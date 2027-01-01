@@ -3,12 +3,11 @@
 # must fail: TestAccountGateCompareFailsWhereItCannotLookAtTheServers
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -207,7 +207,7 @@
+@@ -207,6 +207,7 @@
  		now, err := g.look(bounded)
  		if err != nil {
  			if passing(err) && bounded.Err() == nil {
--				sayOnce(&saidFailure, "a look at its servers failed, and others follow: "+err.Error())
-+				sayOnce(new(sync.Once), "a look at its servers failed, and others follow: "+err.Error())
++				saidFailure = sync.Once{}
+ 				sayOnce(&saidFailure, "a look at its servers failed, and others follow: "+err.Error())
  			}
  			return false, err
- 		}

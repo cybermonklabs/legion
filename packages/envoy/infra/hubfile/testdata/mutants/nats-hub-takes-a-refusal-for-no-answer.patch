@@ -8,7 +8,7 @@
  // which can hold a credential.
  func WithoutAddress(err error) error {
 -	if err == nil || errors.As(err, new(apierrors.APIStatus)) {
-+	if err == nil {
++	if err == nil || errors.As(err, new(apierrors.APIStatus)) && false {
  		return err
  	}
  	var request *url.Error
