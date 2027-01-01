@@ -111,11 +111,13 @@ var senderIsTold = map[rolesend.Arrival][]string{
 	},
 }
 
-func requireEnd(t *testing.T, ends []rolesend.End, comment undeliveredComment, eventID int64, role string, arrival rolesend.Arrival) {
+// requireEnd fails unless the outbox ended event eventID once on role, as arrival, and says that its first try began
+// between began and tried.
+func requireEnd(t *testing.T, ends []rolesend.End, comment undeliveredComment, eventID int64, role string, arrival rolesend.Arrival, began, tried time.Time) {
 	t.Helper()
 	if len(ends) != 1 || ends[0].EventID != eventID || ends[0].Role != role ||
-		!ends[0].FirstTried.Equal(everyKeepFrom) || ends[0].Known.Arrival != arrival {
-		t.Fatalf("the outbox ended %+v, want event %d ended once on role %s, first tried at %s and %q", ends, eventID, role, everyKeepFrom, arrival)
+		ends[0].FirstTried.Before(began.Truncate(time.Microsecond)) || ends[0].FirstTried.After(tried) || ends[0].Known.Arrival != arrival {
+		t.Fatalf("the outbox ended %+v, want event %d ended once on role %s, first tried between %s and %s and %q", ends, eventID, role, began, tried, arrival)
 	}
 	for outcome, words := range senderIsTold {
 		for _, part := range words {
@@ -162,10 +164,12 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 	deps := rig.withIssueMessages(t, rig.deps())
 	ends := capturedEnds(&deps)
 	outbox := holding(t, deps)
+	began := time.Now()
 	outbox.scan(ctx, unfenced{})
+	tried := time.Now()
 
 	comment, last := endAfterEveryKeep(t, rig, outbox, role, event.ID, false)
-	requireEnd(t, *ends, comment, event.ID, role, rolesend.NotDelivered)
+	requireEnd(t, *ends, comment, event.ID, role, rolesend.NotDelivered, began, tried)
 
 	if comment.issue != "TT-1" {
 		t.Fatalf("the outbox's comment is %+v, want it on TT-1", comment)
@@ -218,11 +222,13 @@ func TestTheEndDoesNotDenyACopyThatMayHaveArrived(t *testing.T) {
 	deps := rig.withIssueMessages(t, rig.deps())
 	ends := capturedEnds(&deps)
 	outbox := holding(t, deps)
+	began := time.Now()
 	outbox.scan(context.Background(), unfenced{})
+	tried := time.Now()
 
 	comment, _ := endAfterEveryKeep(t, rig, outbox, role, event.ID, true)
 
-	requireEnd(t, *ends, comment, event.ID, role, rolesend.MayHaveArrived)
+	requireEnd(t, *ends, comment, event.ID, role, rolesend.MayHaveArrived, began, tried)
 }
 
 func projectDocumentAnswer(t *testing.T, rig *roleRig, role string) (event int64, askID, documentID string) {
