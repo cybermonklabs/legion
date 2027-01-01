@@ -116,10 +116,14 @@ func Presence() []string {
 // host's sessions share may write none, and a listener under either set registers no session. The direct
 // Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
-// and last the listener's one call to the role service, the read of the successors of a role's holder
-// (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
-// records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
-// not in listenerGrant, since Host is built on that and a host's sessions share Host's user.
+// then the listener's one call to the role service, the read of the successors of a role's holder
+// (native.RoleChainSubject) under its own machine id in the listener's spelling, and last the
+// controller grants: the deferred notice of a kept copy's expiry (topology.MarkedExpirySubject), the
+// controller feed receipts and their stream's message read (topology.ControllerFeedReceiptSubjects),
+// and the calls to the controller delivery service with the answers to an edge's claim and to a
+// feed's intake. The reads of the records of moves and the subscription to their own reply addresses
+// (bus.TransferReplyPrefix) are here and not in listenerGrant, since Host is built on that and a
+// host's sessions share Host's user.
 // ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
 // hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
 // repair-bucket create, and takes out the read of the names.
@@ -161,8 +165,13 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, TransferReads()...)
 	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
+	grant.Publish = append(grant.Publish, topology.MarkedExpirySubject)
+	grant.Publish = append(grant.Publish, topology.ControllerFeedReceiptSubjects, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream)
+	grant.Publish = append(grant.Publish, bus.ControllerDeliveryServicePrefix+"*", bus.EdgeControllerClaimReplyPrefix+">", bus.ControllerFeedIntakeAnswerPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
+	grant.Subscribe = append(grant.Subscribe, bus.ControllerDeliveryReplyPrefix+"*", bus.EdgeControllerClaimPrefix+"*.* "+bus.EdgeControllerClaimQueue,
+		bus.ControllerFeedIntakePrefix+"*.* "+bus.ControllerFeedIntakeQueue)
 	return built(grant)
 }
 
@@ -401,10 +410,13 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
+		publish = append(publish, bus.EdgeControllerClaimPrefix+project+"."+bus.ListenerSpelling(machineID),
+			bus.ControllerFeedIntakePrefix+project+"."+bus.ListenerSpelling(machineID))
 	}
 	for _, project := range projects {
 		publish = append(publish, bus.LegionReportSubject(project))
 	}
+	publish = append(publish, bus.EdgeControllerClaimPrefix+bus.EdgeControllerStateProject+"."+bus.ListenerSpelling(machineID))
 	publish = append(publish,
 		bus.DeliverSubjectPrefix+"*",
 		bus.RelayReplyPrefix+">",
@@ -418,7 +430,11 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	listener := Listener(machineID, nil)
 	for _, entry := range listener.Publish {
 		switch {
-		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
+		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject,
+			entry == topology.MarkedExpirySubject, entry == topology.ControllerFeedReceiptSubjects,
+			entry == jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream,
+			entry == bus.ControllerDeliveryServicePrefix+"*", entry == bus.EdgeControllerClaimReplyPrefix+">",
+			entry == bus.ControllerFeedIntakeAnswerPrefix+">":
 		case entry == bus.DispatchSessionAccessSubject:
 			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
@@ -428,8 +444,11 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		}
 	}
 	return built(Permissions{
-		Publish:     publish,
-		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.EdgeSessionAccessReplyPrefix(machineID) + ">"},
+		Publish: publish,
+		Subscribe: []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>",
+			bus.EdgeSessionAccessReplyPrefix(machineID) + ">",
+			bus.EdgeControllerClaimReplyPrefix + bus.ListenerSpelling(machineID) + ".*",
+			bus.ControllerFeedIntakeAnswerPrefix + bus.ListenerSpelling(machineID) + ".*"},
 		PublishDeny: listener.PublishDeny,
 	}), nil
 }
@@ -732,6 +751,45 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 		Subscribe:   subscribe,
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
+}
+
+// DispatchStaged is what the auth service gives a dispatch entry beyond Dispatch, ahead of Dispatch's
+// published grant: rights that code of this or a later release may ask for, which no Dispatch release
+// may require before production's brokers serve them. These are the reads of another service's
+// consumer on the notifications stream and of the session consumers' bucket, and the controller
+// rights: the controller delivery service and its replies, the controller feed receipts' message read,
+// the marked-expiry notice with the reads of its durable, and the cutover operator's requests to each
+// worker (bus.ControllerProjectionOperatorPrefix) with their answers (bus.ControllerProjectionReplyPrefix).
+// Dispatch publishes no such request: the ControllerCutoverOperator grant alone does. cmd/dispatch-grant
+// renders it apart (dispatch-grant-staged.json) and leaves it out of dispatch-grant.json, so a
+// deployment's pin rule counts it on the broker's side alone. A later release moves each entry into
+// Dispatch. It holds allows alone: the auth service joins no deny of it, and built would add denies to
+// the empty lists that such a later release leaves.
+func DispatchStaged() Permissions {
+	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
+	return staged(
+		[]string{
+			jsAPI + "CONSUMER.INFO." + bus.Stream + ".*",
+			jsAPI + "STREAM.MSG.GET." + kvStream + consumernames.SessionBucket,
+			jsAPI + "STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream,
+			bus.ControllerDeliveryServicePrefix + "*",
+			bus.ControllerDeliveryReplyPrefix + "*",
+			bus.ControllerProjectionReplyPrefix + "*",
+			topology.MarkedExpirySubject,
+			jsAPI + "CONSUMER.INFO." + markedConsumer,
+			jsAPI + "CONSUMER.MSG.NEXT." + markedConsumer,
+			jsAck + markedConsumer + ".>",
+		},
+		[]string{
+			bus.ControllerDeliveryServicePrefix + "* " + bus.ControllerDeliveryServiceQueue,
+			bus.ControllerDeliveryReplyPrefix + "*",
+			bus.ControllerProjectionOperatorPrefix + "*",
+		},
+	)
+}
+
+func staged(publish, subscribe []string) Permissions {
+	return Permissions{Publish: publish, Subscribe: subscribe}
 }
 
 // DispatchListener is the grant of the listener beside envoy-dispatch where it signs in under an entry
