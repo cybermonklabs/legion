@@ -2361,7 +2361,9 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 // schema lacks, as that test fails on a column that a newer migration adds, and the subtest of a column
 // whose write the schema refuses. Each file it reads holds one name on each line, quoted as a Go
 // string, for the untouched schema or for the candidate-migrated one, which LEGION_ROLLBACK_MIGRATIONS
-// tells apart. The two old catalog assertions fail if they run.
+// tells apart. On the untouched schema its TestOldRead appends catalog.untouched, the columns of the
+// untouched test template, to the file that LEGION_ROLLBACK_COLUMNS names, as the overlay's template
+// hook does for each template. The two old catalog assertions fail if they run.
 var replayStandIn = `package standin
 
 import (
@@ -2399,6 +2401,21 @@ func TestOldRead(t *testing.T) {
 	fmt.Fprintln(os.Stderr, "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7")
 	if os.Getenv("LEGION_ROLLBACK_MIGRATIONS") != "" {
 		fmt.Println(` + strconv.Quote(replayCloneLine) + `)
+	} else if path := os.Getenv("LEGION_ROLLBACK_COLUMNS"); path != "" {
+		catalog, err := os.ReadFile("catalog.untouched")
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.Write(catalog); err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -2462,8 +2479,10 @@ func goSubtestNames(t *testing.T, raw ...string) []string {
 // subtest go test names as a subtest that ran on the untouched schema, or as that name followed by #.
 // It runs each subtest whose name is a left-out name followed by a number, whether go test or t.Run
 // gave it that number, when no column the candidate adds has that numbered name, and the subtest for a
-// column whose name holds /, for which the replay makes no skip of its own. Each expected subtest name
-// comes from go test. It runs no old catalog assertion.
+// column whose name holds /, for which the replay makes no skip of its own. It runs the subtest of a
+// column that a migration adds if not exists when the untouched test template already has that column,
+// and refuses as UNKNOWN when the untouched run read the columns of no template. Each expected subtest
+// name comes from go test. It runs no old catalog assertion.
 func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	t.Parallel()
 	module := t.TempDir()
@@ -2489,13 +2508,18 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	const packageChanged = replayModule + "internal/store package failure changed after the candidate migrations"
 	fields := strings.Fields
 	split := "claims.new_field/" + strings.Repeat("x", 5000)
+	ifNotExists := addedColumns("alter table public.claims add column if not exists tree_left integer;")
+	const noCatalog = "UNKNOWN: the replay read the columns of no test template on the untouched v49.0.0 schema, so it cannot tell which columns the candidate migrations add"
 	for _, tc := range []struct {
 		name string
 		// untouched and migrated are the store package's integer columns on each schema; refused names
-		// each column whose write the candidate-migrated schema refuses.
+		// each column whose write the candidate-migrated schema refuses. catalog holds the columns of the
+		// untouched test template, untouched when nil, and wantRefused each refusal that names no subtest.
 		untouched, migrated, refused []string
+		catalog                      []string
 		added                        []string
 		wantFailed, wantUnknown      []int
+		wantRefused                  []string
 		wantNotRun                   []string
 	}{
 		{name: "subtests named for integer columns among five columns the candidate adds",
@@ -2511,6 +2535,15 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		{name: "a failure on a column the candidate adds that the untouched schema already has",
 			untouched: fields("claims.deaths"), migrated: fields("claims.deaths"), refused: fields("claims.deaths"), added: []string{"claims.deaths"},
 			wantFailed: []int{0}},
+		{name: "a column that a migration adds if not exists, which the untouched schema already has, whose subtest runs on the candidate-migrated schema alone",
+			untouched: fields("claims.deaths"), catalog: fields("claims.deaths claims.tree_left"), migrated: fields("claims.deaths claims.tree_left"),
+			added: ifNotExists, wantUnknown: []int{1}},
+		{name: "a column that a migration adds if not exists, which the untouched schema lacks",
+			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.tree_left"),
+			added: ifNotExists, wantNotRun: []string{"claims.tree_left"}},
+		{name: "a column the candidate adds when the untouched run read no template's columns",
+			untouched: fields("claims.deaths"), catalog: []string{}, migrated: fields("claims.deaths claims.tree_left"),
+			added: []string{"claims.tree_left"}, wantRefused: []string{noCatalog}, wantNotRun: []string{"claims.tree_left"}},
 		{name: "no column the candidate adds", untouched: fields("claims.deaths"), migrated: fields("claims.deaths")},
 		{name: "subtests whose names extend or resemble a column the candidate adds",
 			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.architect_exit_streak claims.architect_exit_streak_max old_claims.architect_exit_streak claims_architect_exit_streak"),
@@ -2563,15 +2596,20 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 					wantRefusals = append(wantRefusals, "UNKNOWN: "+test+"/"+names[i]+" has no untouched result")
 				}
 			}
+			wantRefusals = append(wantRefusals, tc.wantRefused...)
 			tree, buildDir := t.TempDir(), t.TempDir()
 			for _, pkg := range replayPackages {
 				dir := filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				files := map[string][]string{"columns.untouched": nil, "columns.candidate-migrated": nil, "refused.untouched": nil, "refused.candidate-migrated": nil}
+				files := map[string][]string{"columns.untouched": nil, "columns.candidate-migrated": nil, "refused.untouched": nil, "refused.candidate-migrated": nil, "catalog.untouched": nil}
 				if filepath.Base(pkg) == "store" {
 					files["columns.untouched"], files["columns.candidate-migrated"], files["refused.candidate-migrated"] = tc.untouched, tc.migrated, tc.refused
+					files["catalog.untouched"] = tc.catalog
+					if tc.catalog == nil {
+						files["catalog.untouched"] = tc.untouched
+					}
 				}
 				for name, columns := range files {
 					var contents strings.Builder
