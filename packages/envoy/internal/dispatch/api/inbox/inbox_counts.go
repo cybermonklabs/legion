@@ -58,6 +58,8 @@ func sessionAskCounts(rows []core.InboxCountRow, viewer string, now time.Time) [
 var (
 	inboxCountRowsOfSessions = InboxCountRowsStatement + `
 		  and a.author->>'kind' = 'session'`
+	inboxCountRowsOfNamedSessions = inboxCountRowsOfSessions + `
+		  and a.author->>'id' = any($4::text[])`
 )
 
 type sessionAskCountsRead struct {
@@ -90,7 +92,7 @@ func (s *Server) getSessionAskCounts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	counts, err := s.SessionAskCounts(r, caller)
+	counts, err := s.sessionAskCountsOf(r, caller, inboxCountRowsOfSessions)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -98,10 +100,17 @@ func (s *Server) getSessionAskCounts(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: counts})
 }
 
-// SessionAskCounts counts, for person, the open asks that each session wrote.
-func (s *Server) SessionAskCounts(r *http.Request, person model.Actor) ([]sessionAskCount, error) {
+// SessionAskCounts counts, for person, the open asks that each of sessions wrote. One that wrote none has no entry.
+func (s *Server) SessionAskCounts(r *http.Request, person model.Actor, sessions []string) ([]sessionAskCount, error) {
+	if len(sessions) == 0 {
+		return nil, nil
+	}
+	return s.sessionAskCountsOf(r, person, inboxCountRowsOfNamedSessions, sessions)
+}
+
+func (s *Server) sessionAskCountsOf(r *http.Request, person model.Actor, statement string, named ...any) ([]sessionAskCount, error) {
 	login := model.CanonicalLogin(person.ID)
-	asks, err := s.ReadInboxCountRows(r, inboxCountRowsOfSessions, "", login)
+	asks, err := s.ReadInboxCountRows(r, statement, "", login, named...)
 	if err != nil {
 		return nil, err
 	}
@@ -132,12 +141,12 @@ var (
 		  and ` + askrows.WaitsOn("$2")
 )
 
-func (s *Server) ReadInboxCountRows(r *http.Request, statement, project, login string) ([]core.InboxCountRow, error) {
+func (s *Server) ReadInboxCountRows(r *http.Request, statement, project, login string, more ...any) ([]core.InboxCountRow, error) {
 	credential, err := s.RequestCredentialArgument(r)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), statement, project, login, credential)
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), statement, append([]any{project, login, credential}, more...)...)
 	if err != nil {
 		return nil, err
 	}

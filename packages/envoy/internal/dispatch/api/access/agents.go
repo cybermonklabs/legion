@@ -18,7 +18,6 @@ import (
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
@@ -123,17 +122,17 @@ func (s *Server) SeenAgents(ctx context.Context, w http.ResponseWriter, roster c
 	if len(sessionIDs) == 0 {
 		return nil, nil
 	}
-	visibility, err := s.AgentRosterVisibility(ctx, w, sessionIDs, false)
+	visibility, err := s.AgentRosterVisibility(ctx, w, sessionIDs, nil)
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(sessionIDs, func(sessionID string) bool { return !visibility.Seen[sessionID] }), nil
 }
 
-// NamedAgents answers the sessions that ids name or that hold one of roles, each once, where the caller
-// of ctx sees them: those of the roster, newest heartbeat first, then those that only Dispatch's own
-// records hold, by id.
-func (s *Server) NamedAgents(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, ids, roles []string, withPods bool) ([]string, core.RosterVisibility, error) {
+// NamedSessions answers the sessions that ids name or that hold one of roles, each once: those of the
+// roster, newest heartbeat first, then those that only Dispatch's own records hold, by id. Whether the
+// caller of ctx sees each is not asked yet (core.Server.AgentRosterVisibility).
+func (s *Server) NamedSessions(ctx context.Context, roster core.RouteRoster, ids, roles []string) ([]string, error) {
 	named, unlisted := make(map[string]bool, len(ids)), []string{}
 	for _, id := range ids {
 		if !named[id] && !roster.Lists(id) {
@@ -152,7 +151,7 @@ func (s *Server) NamedAgents(ctx context.Context, w http.ResponseWriter, roster 
 	}
 	holders, err := s.withoutHiddenRoles(ctx, holders)
 	if err != nil {
-		return nil, core.RosterVisibility{}, err
+		return nil, err
 	}
 	for _, session := range holders {
 		if holdsNamedRole(session) {
@@ -161,15 +160,13 @@ func (s *Server) NamedAgents(ctx context.Context, w http.ResponseWriter, roster 
 	}
 	recorded, err := s.recordedSessions(ctx, unlisted)
 	if err != nil {
-		return nil, core.RosterVisibility{}, err
+		return nil, err
 	}
-	found := append(slices.DeleteFunc(roster.SessionIDsIn(newestHeartbeatFirst), func(id string) bool { return !named[id] }), recorded...)
-	visibility, err := s.AgentRosterVisibility(ctx, w, found, withPods)
-	if err != nil {
-		return nil, core.RosterVisibility{}, err
-	}
-	return slices.DeleteFunc(found, func(id string) bool { return !visibility.Seen[id] }), visibility, nil
+	return append(slices.DeleteFunc(roster.SessionIDsIn(newestHeartbeatFirst), func(id string) bool { return !named[id] }), recorded...), nil
 }
+
+// agentStateUnknown is the state of a session while the listener gives no roster to say whether it runs.
+const agentStateUnknown = "unknown"
 
 // sessionsTold answers the session of each id, in the order of ids. One that the roster does not list
 // has ended, unless the listener gave no roster to tell by.
@@ -184,7 +181,7 @@ func (s *Server) sessionsTold(ctx context.Context, roster core.RouteRoster, ids 
 	}
 	state := envoy.StateGone
 	if !roster.Answered {
-		state = model.ClaimHolderUnknown
+		state = agentStateUnknown
 	}
 	told := make([]envoy.Session, 0, len(ids))
 	for _, id := range ids {
@@ -326,7 +323,7 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	for index, session := range matched {
 		matchedIDs[index] = session.SessionID
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), w, matchedIDs, false)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, matchedIDs, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -80,7 +81,14 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteUnansweredRoster(w, r, roster)
 		return
 	}
-	answer, visibility, err := s.agentsPageOf(r.Context(), w, roster, query, position)
+	var pods *agentPods
+	if query.includes(agentsIncludePods) {
+		if r, pods, err = s.readAgentPods(w, r, roster, query); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	answer, err := s.agentsPageOf(r.Context(), w, roster, query, position, pods)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -91,10 +99,10 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 			answer.Unread = append(answer.Unread, "role")
 		}
 	}
-	if query.includes(agentsIncludePods) && !s.addPods(w, r, roster, visibility, answer.Items) {
+	if pods != nil && !s.addPods(roster, pods, answer.Items) {
 		answer.Unread = append(answer.Unread, agentsIncludePods)
 	}
-	if query.includes(agentsIncludeAsks) && !s.addAsks(r, person, answer.Items) {
+	if query.includes(agentsIncludeAsks) && !s.addAsks(w, r, person, answer.Items) {
 		answer.Unread = append(answer.Unread, agentsIncludeAsks)
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
@@ -118,19 +126,29 @@ func (s *Server) admitAgentsV2(r *http.Request, query agentsV2Query) (person mod
 	return person, nil
 }
 
-func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, query agentsV2Query, position core.SessionPosition) (answer agentsPage, visibility core.RosterVisibility, err error) {
+func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, query agentsV2Query, position core.SessionPosition, pods *agentPods) (answer agentsPage, err error) {
 	agents, sessionID := apiaccess.Of(s.Server), func(id string) string { return id }
 	var page core.Page[string]
 	if query.named() {
-		named, seen, err := agents.NamedAgents(ctx, w, roster, query.IDs, query.Role, query.includes(agentsIncludePods))
+		named, err := agents.NamedSessions(ctx, roster, query.IDs, query.Role)
 		if err != nil {
-			return answer, visibility, err
+			return answer, err
 		}
-		page, visibility = core.SessionPage(named, position, sessionID), seen
+		var visibility core.RosterVisibility
+		if pods != nil {
+			visibility, err = s.RosterVisibilityAfterWait(ctx, named, pods.decided)
+		} else {
+			visibility, err = s.AgentRosterVisibility(ctx, w, named, nil)
+		}
+		if err != nil {
+			return answer, err
+		}
+		named = slices.DeleteFunc(named, func(id string) bool { return !visibility.Seen[id] })
+		page = core.SessionPage(named, position, sessionID)
 	} else {
 		seen, err := agents.SeenAgents(ctx, w, roster, query.Sort)
 		if err != nil {
-			return answer, visibility, err
+			return answer, err
 		}
 		page = core.OrderedSessionPage(seen, position, sessionID)
 	}
@@ -139,45 +157,76 @@ func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster
 	}
 	told, err := agents.AgentRows(ctx, roster, page.Items)
 	if err != nil {
-		return answer, visibility, err
+		return answer, err
 	}
 	rows := make([]agentRow, len(told))
 	for index, agent := range told {
 		rows[index].AgentResponse = agent
 	}
 	answer.Page = core.NewPage(rows, page.Total, query.PageQuery)
-	return answer, visibility, nil
+	return answer, nil
 }
 
-func (s *Server) addPods(w http.ResponseWriter, r *http.Request, roster core.RouteRoster, visibility core.RosterVisibility, rows []agentRow) (read bool) {
+// agentPods are the pods of the named sessions, and what decided who sees those sessions when they were read.
+type agentPods struct {
+	decided core.RosterVisibility
+	of      map[string]*apilegion.AgentPod
+	err     error
+}
+
+// readAgentPods reads the pods of the named sessions that the caller of r sees, which can take many seconds. The request
+// that it answers carries the caller's projects as they stand after that, for all that is decided and read next.
+func (s *Server) readAgentPods(w http.ResponseWriter, r *http.Request, roster core.RouteRoster, query agentsV2Query) (*http.Request, *agentPods, error) {
+	named, err := apiaccess.Of(s.Server).NamedSessions(r.Context(), roster, query.IDs, query.Role)
+	if err != nil {
+		return r, nil, err
+	}
+	var running []string
+	if roster.Answered && query.Limit > 0 {
+		running = slices.DeleteFunc(slices.Clone(named), func(id string) bool { return !roster.Lists(id) })
+	}
+	pods := &agentPods{of: make(map[string]*apilegion.AgentPod, len(running))}
+	if pods.decided, err = s.AgentRosterVisibility(r.Context(), w, named, running); err != nil {
+		return r, nil, err
+	}
+	if s.Deps.PodView != nil {
+		rows, err := apilegion.Of(s.Server).PodsOf(r.Context(), w, pods.decided, running)
+		if pods.err = err; err != nil {
+			s.logUnread(w, r, "dispatch: cannot read the pods of the listed agents", err)
+		}
+		for _, row := range rows {
+			pods.of[row.SessionID] = &row.AgentPod
+		}
+	}
+	ctx, _, err := s.ViewerAfterWait(r.Context())
+	return r.WithContext(ctx), pods, err
+}
+
+// logUnread logs a part that the answer names in unread, unless the read failed because the caller left.
+func (s *Server) logUnread(w http.ResponseWriter, r *http.Request, failed string, err error) {
+	if !accesslog.ClosedByClient(w, err) {
+		s.Log().WarnContext(r.Context(), failed, append([]any{"operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+	}
+}
+
+func (s *Server) addPods(roster core.RouteRoster, pods *agentPods, rows []agentRow) (read bool) {
 	if s.Deps.PodView == nil {
 		return true
 	}
-	if !roster.Answered {
-		return false
+	for index, row := range rows {
+		rows[index].Pod = pods.of[row.SessionID]
 	}
-	var running []string
-	for _, row := range rows {
-		if roster.Lists(row.SessionID) {
-			running = append(running, row.SessionID)
-		}
-	}
-	if len(running) == 0 {
-		return true
-	}
-	pods, unavailable := apilegion.Of(s.Server).PodsOf(w, r, visibility, running)
-	for _, pod := range pods {
-		index := slices.IndexFunc(rows, func(row agentRow) bool { return row.SessionID == pod.SessionID })
-		rows[index].Pod = &pod.AgentPod
-	}
-	return unavailable == ""
+	return roster.Answered && (pods.err == nil || !slices.ContainsFunc(rows, func(row agentRow) bool { return roster.Lists(row.SessionID) }))
 }
 
-func (s *Server) addAsks(r *http.Request, person model.Actor, rows []agentRow) (read bool) {
-	counts, err := apiinbox.Of(s.Server).SessionAskCounts(r, person)
+func (s *Server) addAsks(w http.ResponseWriter, r *http.Request, person model.Actor, rows []agentRow) (read bool) {
+	sessions := make([]string, len(rows))
+	for index, row := range rows {
+		sessions[index] = row.SessionID
+	}
+	counts, err := apiinbox.Of(s.Server).SessionAskCounts(r, person, sessions)
 	if err != nil {
-		s.Log().WarnContext(r.Context(), "dispatch: cannot count the open asks of a person by session",
-			append([]any{"operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+		s.logUnread(w, r, "dispatch: cannot count the open asks of a person by session", err)
 		return false
 	}
 	bySession := make(map[string]apiinbox.AskCounts, len(counts))

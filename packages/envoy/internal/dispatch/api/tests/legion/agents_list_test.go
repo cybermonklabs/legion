@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -27,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -311,11 +314,43 @@ func TestTheAgentsListReadsNothingOfSessionsItWasNotAskedFor(t *testing.T) {
 		t.Fatalf("UNKNOWN: the statements of the whole list name %d sessions, want all, so what the others name proves nothing", len(whole))
 	}
 	for query, want := range map[string][]string{
-		"ids=" + listRunning + "," + listEnded: {listEnded, listRunning},
-		"role=" + listRole:                     {listRunning},
+		"ids=" + listRunning + "," + listEnded:              {listEnded, listRunning},
+		"role=" + listRole:                                  {listRunning},
+		"include=asks&ids=" + listRunning + "," + listEnded: {listEnded, listRunning},
 	} {
 		if got := named(query); !slices.Equal(got, want) {
 			t.Errorf("the statements of GET /api/v2/agents?%s name %v, want %v alone", query, got, want)
+		}
+	}
+
+	apitest.SeedExec(t, rig.database, "ten asks of each other session and three of the named ones", `insert into asks (issue_key, author, question)
+		select $1, jsonb_build_object('kind', 'session', 'id', session), 'Which way?' from (
+			select 'ses-crowd-' || lpad(n::text, 3, '0') as session from generate_series(0, 299) n, generate_series(1, 10)
+			union all select unnest(array[$2, $2, $3]::text[])) asked`, issue, listRunning, listEnded)
+	apitest.SeedExec(t, rig.database, "the statistics of the asks", `analyze asks`)
+	for query, want := range map[string]float64{
+		"ids=" + listRunning + "," + listEnded: 3,
+		"limit=1":                              10,
+		"ids=" + listNever:                     0,
+		"limit=0":                              0,
+		"limit=0&ids=" + listRunning:           0,
+	} {
+		before, counted, read := sent.StatementCount(), false, 0.0
+		rig.list(t, "include=asks&"+query)
+		for _, statement := range sent.StatementsSince(before) {
+			if !strings.Contains(statement.SQL, "user_ask_snooze") {
+				continue
+			}
+			counted = true
+			plan, _ := apitest.AnalyzeSent(t, rig.database, statement)
+			for _, node := range plan.EveryNode() {
+				if node.RelationName == "asks" {
+					read += (node.Rows + node.RemovedByFilter) * node.Loops
+				}
+			}
+		}
+		if read != want || counted != (want > 0) {
+			t.Errorf("GET /api/v2/agents?include=asks&%s reads %v asks for its counts (a count was sent: %t), want %v: those of its page", query, read, counted, want)
 		}
 	}
 }
@@ -397,11 +432,15 @@ func TestTheAgentsListBringsThePodsOfNamedSessionsOnRequest(t *testing.T) {
 		}
 	}
 	answer := rig.list(t, ids+"&include=pod")
-	today := apitest.DecodeBody[statesAnswer](t, apitest.WantStatus(t, "GET /api/v2/agents/pods", rig.Read(t, "/api/v2/agents/pods?id="+listRunning, ""), http.StatusOK))
-	want := today.Items[0]
-	delete(want, "session_id")
-	if running, _ := answer.item(listRunning); want["pod"] != "example-pod-a" || !reflect.DeepEqual(running["pod"], any(want)) {
-		t.Errorf("the running session's pod is %v, want what GET /api/v2/agents/pods answers: %v", running["pod"], want)
+	const readAt = "2026-12-22T17:00:00Z"
+	want := map[string]any{
+		"pod": "example-pod-a", "state": "running", "restarts": nil, "cpu_cores": 0.5, "cpu_limit_cores": 4.0,
+		"memory_bytes": nil, "memory_limit_bytes": nil, "disk_bytes": nil, "disk_limit_bytes": 53687091200.0, "measured_at": readAt,
+		"last_turn_at": readAt, "turns_read_at": readAt, "spend_usd": 804.28, "spend_read_at": readAt,
+		"logs_url": "https://console.cloud.google.com/logs/query;query=example-pod-a",
+	}
+	if running, _ := answer.item(listRunning); !reflect.DeepEqual(running["pod"], any(want)) {
+		t.Errorf("the running session's pod is %v, want %v", running["pod"], want)
 	}
 	for _, without := range []string{"ses-list-box", listEnded} {
 		if item, listed := answer.item(without); !listed || item["pod"] != nil {
@@ -410,6 +449,187 @@ func TestTheAgentsListBringsThePodsOfNamedSessionsOnRequest(t *testing.T) {
 	}
 	if answer.Unread != nil {
 		t.Errorf("the list could not read %v, want nothing unread", answer.Unread)
+	}
+}
+
+// eventfulPodReader runs atBindings and atSeries once, each inside its read.
+type eventfulPodReader struct {
+	apitest.FakePodReader
+	atBindings, atSeries func()
+	bindingReads         int
+}
+
+func (reader *eventfulPodReader) Bindings(ctx context.Context) (map[string]podview.Binding, error) {
+	reader.bindingReads++
+	runOnce(&reader.atBindings)
+	return reader.FakePodReader.Bindings(ctx)
+}
+
+func (reader *eventfulPodReader) Read(ctx context.Context, sessions []podview.Session) ([]podview.Reading, error) {
+	runOnce(&reader.atSeries)
+	return reader.FakePodReader.Read(ctx, sessions)
+}
+
+func runOnce(event *func()) {
+	if run := *event; run != nil {
+		*event = nil
+		run()
+	}
+}
+
+const (
+	waitStays, waitByRole, waitEnded = "session-of-SEEN-0001", "session-of-SEEN-0002", "session-of-HIDDEN-ended"
+	waitStayingPod, waitOtherPod     = "example-pod-a", "example-pod-b"
+	waitRole, waitTitleAfter         = "legion-hidden-tester", "A title of after the read"
+)
+
+// newWaitRig lists sessions of two public projects, and answers what changes one project and a title of it.
+func newWaitRig(t *testing.T, reader *eventfulPodReader) (read func(query, login string) (agentsListAnswer, string), change func()) {
+	t.Helper()
+	listener, _ := apitest.SessionsListener(t, `[
+		{"session_id":"`+waitStays+`","title":"stays","machine_id":"example-listener","roles":["`+waitRole+`"],"last_seen":200},
+		{"session_id":"`+waitByRole+`","title":"by role","machine_id":"example-listener","roles":["`+waitRole+`"],"last_seen":200},
+		{"session_id":"`+apitest.SightHiddenSession+`","title":"other","machine_id":"example-listener","roles":[],"last_seen":200}]`)
+	reader.BindingsField = map[string]podview.Binding{waitStays: {Pod: waitStayingPod}, apitest.SightHiddenSession: {Pod: waitOtherPod}}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener, PodView: reader}), nil)
+	for session, project := range map[string]string{waitStays: apitest.SightSeen, waitByRole: apitest.SightSeen, waitEnded: apitest.SightHidden} {
+		apitest.SeedExec(t, f.Rig.Database, "place a session in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
+	}
+	apitest.SeedExec(t, f.Rig.Database, "a file of the ended session", `insert into artifacts (session_id, slug, name, kind, created_by)
+		values ($1, 'photo-png', 'photo.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))`, waitEnded)
+	apitest.SeedExec(t, f.Rig.Database, "the title of the ended session", `insert into session_titles (session_id, title, titled_at) values ($1, 'A title of before', now())`, waitEnded)
+	f.HiddenNoLonger(t)
+	api.ServerSocketAccessForTest(f.Rig.Served).Invalidate()
+	read = func(query, login string) (agentsListAnswer, string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/agents?include=pod&"+query, nil, login)
+		return agentsListOf(t, login+" reads "+query, response), response.Body.String()
+	}
+	return read, func() {
+		apitest.AccessWrite(t, f.Rig.Database, "change who reads the project", func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(t.Context(), tx, f.Rig.Deps.Events, apitest.SightHidden, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		})
+		apitest.SeedExec(t, f.Rig.Database, "a new title of the ended session", `update session_titles set title = $2 where session_id = $1`, waitEnded, waitTitleAfter)
+		api.ServerSocketAccessForTest(f.Rig.Served).Invalidate()
+	}
+}
+
+func TestTheAgentsListIsDecidedAfterItsPodsAreRead(t *testing.T) {
+	t.Parallel()
+	query := "role=" + waitRole + "&ids=" + strings.Join([]string{waitStays, apitest.SightHiddenSession, waitEnded}, ",")
+	every := []string{waitEnded, apitest.SightHiddenSession, waitStays, waitByRole}
+	for name, during := range map[string]func(reader *eventfulPodReader, event func()){
+		"the bindings": func(reader *eventfulPodReader, event func()) { reader.atBindings = event },
+		"the series":   func(reader *eventfulPodReader, event func()) { reader.atSeries = event },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reader := &eventfulPodReader{}
+			read, change := newWaitRig(t, reader)
+			if before, body := read(query, apitest.SightOutsider); before.Total != len(every) {
+				t.Fatalf("UNKNOWN: before the change the list holds %s, want %v, so what it leaves out after proves nothing", body, every)
+			}
+			happened := false
+			during(reader, func() { change(); happened = true })
+			after, body := read(query, apitest.SightOutsider)
+			if !happened {
+				t.Fatal("UNKNOWN: the change did not happen during the read")
+			}
+			row, _ := after.item(waitStays)
+			if pod, _ := row["pod"].(map[string]any); !slices.Equal(after.sessionIDs(), []string{waitStays}) || after.Total != 1 || after.Unread != nil ||
+				pod["pod"] != waitStayingPod || !reflect.DeepEqual(row["roles"], []any{}) {
+				t.Errorf("the list holds %s, want %s alone, with its pod and no role", body, waitStays)
+			}
+			for _, left := range []string{waitByRole, apitest.SightHiddenSession, waitEnded, waitTitleAfter, waitOtherPod} {
+				if strings.Contains(body, `"`+left+`"`) {
+					t.Errorf("the list still holds %q: %s", left, body)
+				}
+			}
+			if member, text := read(query, apitest.SightControl); member.Total != len(every) || !strings.Contains(text, waitTitleAfter) || !strings.Contains(text, waitOtherPod) {
+				t.Errorf("a member reads %s, want all of %v with the new title and both pods", text, every)
+			}
+		})
+	}
+}
+
+func TestTheAgentsListNamesUnreadPodsOnlyBesideASessionThatRuns(t *testing.T) {
+	t.Parallel()
+	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingErr: errors.New("Monitoring failed")}}
+	read, change := newWaitRig(t, reader)
+	query := "ids=" + apitest.SightHiddenSession
+	if before, body := read(query, apitest.SightOutsider); before.Total != 1 || !slices.Equal(before.Unread, []string{"pod"}) {
+		t.Fatalf("with the session in it the list is %s, want the session and pod unread", body)
+	}
+	reader.atBindings = change
+	if after, body := read(query, apitest.SightOutsider); after.Total != 0 || len(after.Items) != 0 || after.Unread != nil {
+		t.Errorf("without the session in it the list is %s, want no row, a total of 0 and nothing unread", body)
+	}
+}
+
+func TestTheAgentsListWaitsForNoPodsThatItCannotAnswer(t *testing.T) {
+	t.Parallel()
+	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: map[string]podview.Binding{listRunning: {Pod: "example-pod-a"}}}}
+	rig := newAgentsListRig(t, testserver.TestServerOptions{PodView: reader}, apitest.StatesSession(listRunning, apitest.StatesSeen))
+	rig.recordEnded(t, listEnded)
+	reads := func(query string, want int) {
+		t.Helper()
+		before := reader.bindingReads
+		rig.list(t, "include=pod&"+query)
+		if got := reader.bindingReads - before; got != want {
+			t.Errorf("GET /api/v2/agents?include=pod&%s asks %d times which session runs in which pod, want %d", query, got, want)
+		}
+	}
+	reads("ids="+listRunning+","+listEnded, 1)
+	reads("ids="+listEnded, 0)
+	reads("ids="+listNever, 0)
+	reads("limit=0&ids="+listRunning, 0)
+	rig.silence()
+	testserver.ExpireStoredRoster(t, rig.served)
+	reads("ids="+listRunning+","+listEnded, 0)
+}
+
+func TestAFailedReadOfThePodsIsLoggedAsEachRouteAnswersIt(t *testing.T) {
+	t.Parallel()
+	bound := map[string]podview.Binding{listRunning: {Pod: "example-pod-a"}}
+	for name, reader := range map[string]*apitest.FakePodReader{
+		"the bindings": {BindingErr: errors.New("Monitoring failed")},
+		"the series":   {BindingsField: bound, Err: errors.New("query the pods' series: 403 Forbidden")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			logs := new(logtest.Recorder)
+			rig := newAgentsListRig(t, testserver.TestServerOptions{PodView: reader, Logger: slog.New(logs)}, apitest.StatesSession(listRunning, apitest.StatesSeen))
+			// Each log line that a read writes, without the line of the request, and whether it names a refusal.
+			refusalIn := func(path string, status int) map[string]bool {
+				t.Helper()
+				before := len(logs.Records())
+				apitest.WantStatus(t, "GET "+path, rig.Read(t, path, ""), status)
+				refusals := map[string]bool{}
+				for _, record := range logs.Records()[before:] {
+					if fields := apitest.RefusalRecordFields(record); strings.Contains(record.Message, "cannot read") {
+						refusals[record.Message] = fields["code"] == apicode.PodViewUnavailable.Name() && fields["status"] == "503"
+						if fields["operation"] == "" || fields["error_types"] == "" {
+							t.Errorf("GET %s logs %q with %v, want the route and the cause", path, record.Message, fields)
+						}
+					}
+				}
+				return refusals
+			}
+			listed := refusalIn("/api/v2/agents?include=pod&ids="+listRunning, http.StatusOK)
+			if refusal, logged := listed["dispatch: cannot read the pods of the listed agents"]; !logged || refusal {
+				t.Errorf("the list, which answers 200, logs %v, want the pods it cannot read and no refusal", listed)
+			}
+			for message, refusal := range listed {
+				if refusal {
+					t.Errorf("the list, which answers 200, logs a refusal: %q", message)
+				}
+			}
+			refused := refusalIn("/api/v2/agents/pods?id="+listRunning, http.StatusServiceUnavailable)
+			if !slices.Contains(slices.Collect(maps.Values(refused)), true) {
+				t.Errorf("GET /api/v2/agents/pods, which answers 503, logs %v, want its refusal", refused)
+			}
+		})
 	}
 }
 
@@ -472,28 +692,21 @@ func TestTheAgentsListBringsAPersonsAskCountsOnRequest(t *testing.T) {
 			}
 		}
 	}
-	none := map[string]any{"waiting_on_you": 0.0, "waiting_on_agent": 0.0, "issue_keys": []any{}}
-	for _, login := range []string{"alice", "bob"} {
-		get := func(path string) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
-		}
-		today := map[any]any{quiet: any(none)}
-		for _, entry := range apitest.DecodeBody[struct{ Sessions []map[string]any }](t, get("/api/v2/me/asks/by-session")).Sessions {
-			session := entry["session_id"]
-			delete(entry, "session_id")
-			today[session] = any(entry)
-		}
-		if waiting := today[listRunning].(map[string]any)["waiting_on_you"]; waiting != 1.0 {
-			t.Fatalf("UNKNOWN: %v asks of %s wait on %s, want one of its two, so equal counts prove nothing", waiting, listRunning, login)
-		}
+	counts := func(waitingOnYou float64, issues ...any) any {
+		return map[string]any{"waiting_on_you": waitingOnYou, "waiting_on_agent": 0.0, "issue_keys": append([]any{}, issues...)}
+	}
+	for login, want := range map[string]map[any]any{
+		"alice": {listRunning: counts(1, issue), quiet: counts(0), listEnded: counts(1, issue)},
+		"bob":   {listRunning: counts(1, issue), quiet: counts(0), listEnded: counts(0, issue)},
+	} {
 		for query, rows := range map[string]int{"include=asks": 2, "include=asks&ids=" + strings.Join([]string{listRunning, quiet, listEnded}, ","): 3} {
-			answer := agentsListOf(t, query, get("/api/v2/agents?"+query))
+			answer := agentsListOf(t, query, apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/agents?"+query, nil, login))
 			if len(answer.Items) != rows || answer.Unread != nil {
 				t.Fatalf("GET /api/v2/agents?%s as %s lists %v and could not read %v, want %d rows", query, login, answer.sessionIDs(), answer.Unread, rows)
 			}
 			for _, item := range answer.Items {
-				if !reflect.DeepEqual(item["asks"], today[item["session_id"]]) {
-					t.Errorf("GET /api/v2/agents?%s as %s counts %v for %v, want %v", query, login, item["asks"], item["session_id"], today[item["session_id"]])
+				if !reflect.DeepEqual(item["asks"], want[item["session_id"]]) {
+					t.Errorf("GET /api/v2/agents?%s as %s counts %v for %v, want %v", query, login, item["asks"], item["session_id"], want[item["session_id"]])
 				}
 			}
 		}
@@ -669,7 +882,7 @@ func TestTheAgentsListEndsAtTheReadDeadlineWhereTheAskCountsHang(t *testing.T) {
 	apitest.RequireReadTimeoutAnswer(t, cut, apitest.ApiReadBound, false)
 }
 
-func TestTheAgentsListAnswersItsCallersOfBeforeTheSameBytes(t *testing.T) {
+func TestTheAgentsListCutsTheRowsOfTheV1ListInEachOrder(t *testing.T) {
 	t.Parallel()
 	sessions := []map[string]any{apitest.StatesSession("ses-old-a", apitest.StatesSeen), apitest.StatesSession("ses-old-b", apitest.StatesSeen+1, listRole), apitest.StatesSession("ses-old-c", apitest.StatesSeen)}
 	rig := newAgentsListRig(t, testserver.TestServerOptions{}, sessions...)

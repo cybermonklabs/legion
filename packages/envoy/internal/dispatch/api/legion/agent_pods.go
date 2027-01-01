@@ -1,6 +1,7 @@
 package legion
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -69,53 +71,57 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 			delete(named, session.SessionID)
 		}
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), w, ids, true)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, ids, ids)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, unavailable := s.PodsOf(w, r, visibility, ids)
-	if unavailable != "" {
-		core.WriteError(w, r, apicode.PodViewUnavailable, unavailable)
+	rows, err := s.PodsOf(r.Context(), w, visibility, ids)
+	if err != nil {
+		failed, message := "dispatch: cannot read the bound pods' series", podSeriesUnavailable
+		if visibility.BindingErr != nil {
+			failed = "dispatch: cannot read the pod bindings for the pods' series"
+		}
+		if errors.Is(err, podview.ErrNoLocations) {
+			message = "this Dispatch reads no pods: DISPATCH_POD_VIEW_LOCATIONS names no cluster/namespace pair"
+		}
+		if !accesslog.ClosedByClient(w, err) {
+			s.Log().WarnContext(r.Context(), failed,
+				core.RefusalConversionFields(r, err, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
+		}
+		core.WriteError(w, r, apicode.PodViewUnavailable, message)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
 }
 
 // PodsOf answers the pod of each session of ids that the caller sees and that runs in one, ordered by
-// session_id, or says why no pod could be read.
-func (s *Server) PodsOf(w http.ResponseWriter, r *http.Request, visibility core.RosterVisibility, ids []string) (rows []agentPodRow, unavailable string) {
-	if visibility.BindingErr != nil && len(visibility.Seen) > 0 {
-		message := podSeriesUnavailable
-		if errors.Is(visibility.BindingErr, podview.ErrNoLocations) {
-			message = "this Dispatch reads no pods: DISPATCH_POD_VIEW_LOCATIONS names no cluster/namespace pair"
-		}
-		s.Log().WarnContext(r.Context(), "dispatch: cannot read the pod bindings for the pods' series",
-			core.RefusalConversionFields(r, visibility.BindingErr, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
-		return nil, message
+// session_id. An error says why no pod could be read, and is for the caller to log with what it answers.
+func (s *Server) PodsOf(ctx context.Context, w http.ResponseWriter, visibility core.RosterVisibility, ids []string) ([]agentPodRow, error) {
+	seen := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !visibility.Seen[id] })
+	if visibility.BindingErr != nil && len(seen) > 0 {
+		return nil, visibility.BindingErr
 	}
-	sessions := make([]podview.Session, 0, len(visibility.Seen))
-	for _, id := range ids {
-		if binding, ok := visibility.Bindings[id]; ok && visibility.Seen[id] {
+	sessions := make([]podview.Session, 0, len(seen))
+	for _, id := range seen {
+		if binding, ok := visibility.Bindings[id]; ok {
 			sessions = append(sessions, podview.Session{ID: id, Binding: binding})
 		}
 	}
 	if len(sessions) == 0 {
-		return []agentPodRow{}, ""
+		return []agentPodRow{}, nil
 	}
 	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
 	httpanswer.DeclareReadBound(w, core.PodViewReadBound)
-	readings, err := s.Deps.PodView.Read(r.Context(), sessions)
+	readings, err := s.Deps.PodView.Read(ctx, sessions)
 	if err != nil {
-		s.Log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series",
-			core.RefusalConversionFields(r, err, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
-		return nil, podSeriesUnavailable
+		return nil, err
 	}
-	rows = make([]agentPodRow, 0, len(readings))
+	rows := make([]agentPodRow, 0, len(readings))
 	for _, reading := range readings {
 		rows = append(rows, agentPodRowOf(reading))
 	}
-	return rows, ""
+	return rows, nil
 }
 
 const podSeriesUnavailable = "the pods' series could not be read from Cloud Monitoring"

@@ -71,20 +71,14 @@ type RosterVisibility struct {
 	BindingErr error                      `json:"-" dispatch:"private"`
 }
 
-func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWriter, ids []string, withPods bool) (RosterVisibility, error) {
-	viewer, err := s.RequestViewer(ctx)
+// AgentRosterVisibility says which of ids the caller of ctx sees, and brings the pod bindings where that
+// needs them or the caller sees one of podsOf, the sessions whose pods the answer brings.
+func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWriter, ids, podsOf []string) (RosterVisibility, error) {
+	result, viewer, canOwn, err := s.projectRosterVisibility(ctx, ids)
 	if err != nil {
 		return RosterVisibility{}, err
 	}
-	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), ids, viewer)
-	if err != nil {
-		return RosterVisibility{}, err
-	}
-	result := RosterVisibility{Seen: seen}
-	canOwn := viewer.Person != "" && viewer.Session == "" &&
-		(CallerAtOwnSignIn(ctx) || viewer.Restricted && !viewer.AnyPrivate) &&
-		!access.SeesEveryRow(viewer) && len(seen) < len(ids)
-	answersWithPods := withPods && len(seen) > 0
+	answersWithPods := slices.ContainsFunc(podsOf, func(id string) bool { return result.Seen[id] })
 	if s.Deps.PodView == nil || !canOwn && !answersWithPods {
 		return result, nil
 	}
@@ -111,10 +105,39 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 	return result, nil
 }
 
+// RosterVisibilityAfterWait says again which of ids the caller sees, by their projects as ctx carries
+// them now (ViewerAfterWait) and by the pod bindings of before, which it does not wait for again.
+func (s *Server) RosterVisibilityAfterWait(ctx context.Context, ids []string, before RosterVisibility) (RosterVisibility, error) {
+	result, viewer, canOwn, err := s.projectRosterVisibility(ctx, ids)
+	if err != nil {
+		return RosterVisibility{}, err
+	}
+	result.Bindings, result.BindingErr = before.Bindings, before.BindingErr
+	if canOwn {
+		err = s.addOwnedPodSessions(ctx, viewer, ids, result)
+	}
+	return result, err
+}
+
+// projectRosterVisibility says which of ids the caller of ctx sees by their projects, and whether
+// a pod can show them another as their own.
+func (s *Server) projectRosterVisibility(ctx context.Context, ids []string) (result RosterVisibility, viewer model.Viewer, canOwn bool, err error) {
+	if viewer, err = s.RequestViewer(ctx); err != nil {
+		return result, viewer, false, err
+	}
+	if result.Seen, err = s.ProjectVisibleSessions(ctx, s.Database(), ids, viewer); err != nil {
+		return result, viewer, false, err
+	}
+	canOwn = viewer.Person != "" && viewer.Session == "" &&
+		(CallerAtOwnSignIn(ctx) || viewer.Restricted && !viewer.AnyPrivate) &&
+		!access.SeesEveryRow(viewer) && len(result.Seen) < len(ids)
+	return result, viewer, canOwn, nil
+}
+
 // SeesAgent is whether the caller of ctx sees session, by the rule of the list of agents
 // (AgentRosterVisibility).
 func (s *Server) SeesAgent(ctx context.Context, w http.ResponseWriter, session string) (bool, error) {
-	visibility, err := s.AgentRosterVisibility(ctx, w, []string{session}, false)
+	visibility, err := s.AgentRosterVisibility(ctx, w, []string{session}, nil)
 	return visibility.Seen[session], err
 }
 
