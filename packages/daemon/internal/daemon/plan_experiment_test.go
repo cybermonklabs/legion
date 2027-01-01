@@ -287,7 +287,7 @@ func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testin
 				writes.Add(1)
 				arm.answer(w, write)
 			})
-			defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}}
+			defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}, {Name: "reviewer", Type: "review"}}
 			if err := work.applyTaskSnapshot(t.Context(), snapshot, client, defaults); (err != nil) != arm.failFirst {
 				t.Fatalf("the first reconcile of %s, whose owner plan has no task attempt, answered %v; want an error: %v", custodyTestIssue, err, arm.failFirst)
 			}
@@ -348,7 +348,7 @@ func TestAnOwnerPlanEditedWhileLegionPassesItOverIsDecidedAgainFromItsNewVersion
 		_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: ownerPlanID, Generation: 1, Source: record.PlanSourceOwner,
 			Group: string(config.PlanGroupOwner), ArtifactID: &document, Version: &edited, Tasks: []dispatch.WorkflowTask{{ID: "build", Role: "implementer"}}})
 	})
-	defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}}
+	defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}, {Name: "reviewer", Type: "review"}}
 	if err := work.applyTaskSnapshot(t.Context(), snapshot, client, defaults); err != nil {
 		t.Fatalf("reconcile %s, whose owner plan Dispatch holds at a newer version than Legion read: %v", custodyTestIssue, err)
 	}

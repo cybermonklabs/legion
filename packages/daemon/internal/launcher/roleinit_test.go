@@ -46,7 +46,6 @@ type coverLaterPlan struct {
 	System string
 }
 
-//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestOnlyAPathBelowTheRootTakesTheRealPathOfTheRoot(t *testing.T) {
 	t.Parallel()
 	image, err := filepath.EvalSymlinks(t.TempDir())
@@ -69,6 +68,7 @@ func TestOnlyAPathBelowTheRootTakesTheRealPathOfTheRoot(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestACoverMadeBeforeAnyRoleHelper(t *testing.T) {
 	raw := os.Getenv(coverLaterEnv)
 	if raw == "" {
