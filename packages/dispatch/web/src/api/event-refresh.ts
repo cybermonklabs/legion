@@ -1301,6 +1301,13 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: ["project-plans"], discardData: true },
   { queryKey: ["handoffs"], discardData: true },
   { queryKey: ["handoff"], discardData: true },
+  { queryKey: ["referenced-by"], discardData: true },
+  { queryKey: ["referenced-by-count"], discardData: true },
+  {
+    queryKey: ["references", "to"],
+    matchesKey: (key) => key.length === 3,
+    discardData: true,
+  },
   {
     queryKey: ["events"],
     matchesKey: (key) => key.length === 3 && key[2] === "history",
