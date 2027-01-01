@@ -59,6 +59,7 @@ type taskIssueQueue struct {
 	prepare           func(context.Context, string) error
 	lifecycleHandlers []intake.Handler
 	beforeSnapshot    func(context.Context, string)
+	dropConsumedHint  func(intake.IssueHint) bool
 	ready             <-chan struct{}
 	life              context.Context
 	retained          func(context.Context, string) ([]string, error)
@@ -434,11 +435,11 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		return err
 	}
 	if snapshot.Project != q.work.dispatchProject {
-		if !outside {
-			return nil
+		if outside {
+			snapshot = outsideSourceSnapshot(q.work.dispatchProject, snapshot)
 		}
-		snapshot = outsideSourceSnapshot(q.work.dispatchProject, snapshot)
-		if snapshot.PlanTask == nil && len(snapshot.Tasks) == 0 {
+		if !outside || snapshot.PlanTask == nil && len(snapshot.Tasks) == 0 {
+			q.work.taskEnds.read(snapshot, nil)
 			return nil
 		}
 	}
@@ -945,6 +946,15 @@ func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]str
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
+	if q.dropConsumedHint != nil {
+		spec.HandoffIssue = func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
+			if q.dropConsumedHint(hint) {
+				complete(nil)
+				return true
+			}
+			return q.offer(ctx, hint, complete)
+		}
+	}
 	spec.ReplayIssue = q.offerIssue
 	spec.DispatchGap = func() {
 		q.requestRoster()

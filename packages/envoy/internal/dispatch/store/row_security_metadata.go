@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -154,4 +156,31 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 		` then (select s.project_key from public.agent_sessions s where s.id = t.caller_id)` +
 		` else '` + EveryProjectTarget + `' end end as key_maker_project_key`
 	return metadata
+}
+
+// KeysOwedSQL is the condition on a row t of the table under which the key fill, comparing every row, would write other
+// keys into it. It reads and locks nothing. A table without keys of this list, and one whose keys its own columns state
+// (CustomKeyColumns), gives an error.
+//
+// A row that keeps a key on purpose is not owed, so a count of 0 says nothing of these:
+//   - A row that its writer places keeps the placement that it stored: what an agent wrote before its session had a
+//     project stays the agent's own, though the session has one now.
+//   - Copied text keeps the projects of the text at the time of the copy, and of the agent that wrote it.
+//   - A row whose source is missing keeps its mark.
+//   - A row that still has no keys because nothing says what it was made from, such as the steps of a run that noted no
+//     sources, has none to be owed. RowSecurityMetadata.Complete is not true for it, so a count has to name it apart.
+func (l RowSecurityList) KeysOwedSQL(name string) (string, error) {
+	table, found := l[name]
+	if !found || !table.installed() || len(table.CustomKeyColumns) != 0 {
+		return "", fmt.Errorf("row security: %s has no keys that the list gives", name)
+	}
+	keys, stale, err := l.staleKeys(name, false)
+	if err != nil {
+		return "", err
+	}
+	owed := "exists (select from (" + keys + ") k where " + stale + ")"
+	if waits := waitingRows(name); waits != "" {
+		owed += " and not (" + waits + ")"
+	}
+	return owed, nil
 }

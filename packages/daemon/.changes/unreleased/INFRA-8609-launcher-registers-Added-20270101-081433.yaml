@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The daemon registers the session of an agent that a pod's launcher started, and says that it is ready,
+  from what the launcher tells it. An agent of a role in `acp_roles` needs no plugin for either.
+  When the daemon refuses such a session, `legion state` shows the reason as the claim's `lastStartFailure`.
+time: 2027-01-01T08:14:33Z
+custom:
+  Issue: INFRA-8609
