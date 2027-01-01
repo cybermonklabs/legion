@@ -24,14 +24,14 @@ const (
 // The journal starts at the state left by a completed compatible replay.
 type DisplacedFile struct {
 	Exchange string
-	t        testing.TB
+	t        *testing.T
 	live     string
 	archive  string
 	writer   *os.File
 }
 
 // NewDisplacedFile places the original inode in a replay journal with a matching preimage.
-func NewDisplacedFile(t testing.TB, dir string) *DisplacedFile {
+func NewDisplacedFile(t *testing.T, dir string) *DisplacedFile {
 	t.Helper()
 	const nonce = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	suffix := nonce + "-" + strings.Repeat("a", 40) + "-" + strings.Repeat("b", 40)
@@ -152,10 +152,10 @@ func (f *DisplacedFile) CheckPrompt(original string) string {
 func (f *DisplacedFile) awaitWorker(step string) {
 	f.t.Helper()
 	path := filepath.Join(f.Exchange, step)
-	testwait.Eventually(f.t, "the worker to mark "+path, func() bool {
+	testwait.WithinPolling(f.t, 10*time.Second, testwait.Poll, "the worker to mark "+path, func() bool {
 		_, err := os.Stat(path)
 		return err == nil
-	}, testwait.Span(10*time.Second))
+	})
 }
 
 func writeRecoveryFixture(t testing.TB, path, body string) {
