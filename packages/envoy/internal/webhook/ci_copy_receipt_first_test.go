@@ -181,6 +181,42 @@ func TestACopyThatFailsAfterItsReceiptIsStoredOnceByTheRedelivery(t *testing.T) 
 	}
 }
 
+// The listener answers 200 only after the copy_accepted receipt is stored: a copy_accepted receipt
+// that the receipt stream does not store answers 503, with the first receipt and the copy stored,
+// and the redelivery stores a first receipt, the copy again as a duplicate, and the copy_accepted
+// receipt that names it. Control: a handler that answers 200 without the copy_accepted receipt
+// (fails at the first answer).
+func TestACopyAcceptedReceiptThatIsNotStoredAnswers503(t *testing.T) {
+	t.Parallel()
+	rig := newCILaneRig(t, nil)
+	epoch := addCopyStream(t, rig.js, 12*time.Hour)
+	refuseAccepted := true
+	publisher := &steppedStoredPublisher{Client: rig.client, refuse: func(stream string, attempt int) bool {
+		return refuseAccepted && stream == receiptFirstReceipts && attempt == 2
+	}}
+	handler := receiptFirstHandler(publisher, func() int64 { return epoch })
+	delivery, body := uuid.NewString(), recordedJob(t, "completed")
+	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a copy_accepted receipt the stream did not store answered HTTP %d, want 503: %s", result.Code, result.Body.String())
+	}
+	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
+	if len(copies) != 1 || len(receipts) != 1 || receipts[0].CopyAccepted || !withoutIDNaming(receipts, epoch) ||
+		receipts[0].RawSequence > copies[0].Sequence {
+		t.Fatalf("the refused copy_accepted receipt left %d copies and receipts %+v, want the copy and its first receipt alone", len(copies), receipts)
+	}
+	refuseAccepted, publisher.stored = false, nil
+	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
+		t.Fatalf("the redelivery answered HTTP %d: %s", result.Code, result.Body.String())
+	}
+	if want := []string{receiptFirstReceipts, receiptFirstCopies, receiptFirstReceipts}; !slices.Equal(publisher.stored, want) {
+		t.Fatalf("the redelivery stored %v, want %v", publisher.stored, want)
+	}
+	copies, receipts = rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
+	if len(copies) != 1 || len(receipts) != 3 || !bounds(receipts, copies[0], epoch) {
+		t.Fatalf("the redelivery left %d copies and receipts %+v, want one copy, two first receipts and one naming the copy", len(copies), receipts)
+	}
+}
+
 // A receipt that the stream does not store leaves no copy: the listener answers 503 and publishes
 // nothing to the copy stream. The redelivery stores a receipt, the copy and a receipt naming it.
 // Mutants: the copy published before the receipt (one copy with no receipt; fails); no receipt
