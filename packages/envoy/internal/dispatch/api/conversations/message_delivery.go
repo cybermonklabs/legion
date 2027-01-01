@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -114,7 +115,7 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
-	core.WriteJSON(w, http.StatusCreated, attempt)
+	routing.WriteJSON(w, http.StatusCreated, attempt)
 }
 
 func (s *Server) commitMessageRetryIntent(
@@ -523,8 +524,13 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 			s.DeliveryAcceptLatency.Observe(elapsed.Seconds())
 		}
 	}
+<<<<<<< d444426c512b42fba7b2e30856e6357a659a9e29
 	s.PublishAt(ctx, committed, appended)
 	core.WriteJSON(w, http.StatusOK, AcceptedDelivery{MessageDelivery: accepted, Body: message.Body})
+=======
+	s.Publish(ctx, appended)
+	routing.WriteJSON(w, http.StatusOK, AcceptedDelivery{MessageDelivery: accepted, Body: message.Body})
+>>>>>>> 0a4a6b3580d2305ace07fec7c777086fea7630b9
 }
 
 func lockDeliveredMessage(ctx context.Context, tx pgx.Tx, id string) error {
@@ -1067,7 +1073,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	s.Publish(r.Context(), events...)
 	s.PublishUnnamed(r.Context(), receipts...)
-	core.WriteJSON(w, status, response)
+	routing.WriteJSON(w, status, response)
 }
 
 func ReplyInputRefusal(input MessageReplyInput, body bool) error {

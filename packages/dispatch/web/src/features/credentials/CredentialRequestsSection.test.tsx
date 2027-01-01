@@ -12,6 +12,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
+import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -20,7 +21,6 @@ import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { runningAgent } from "./agent-fixture";
 import { CredentialRequestsSection } from "./CredentialRequestsSection";
-import { type CredentialRequests, useCredentialRequests } from "./pending";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

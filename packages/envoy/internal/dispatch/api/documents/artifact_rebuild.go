@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -97,6 +98,11 @@ func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+<<<<<<< d444426c512b42fba7b2e30856e6357a659a9e29
 	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(published...)...)
 	core.WriteJSON(w, http.StatusOK, report)
+=======
+	s.Publish(r.Context(), core.AppendedEvents(published...)...)
+	routing.WriteJSON(w, http.StatusOK, report)
+>>>>>>> 0a4a6b3580d2305ace07fec7c777086fea7630b9
 }

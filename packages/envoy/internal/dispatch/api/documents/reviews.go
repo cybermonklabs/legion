@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -63,7 +64,7 @@ func (s *Server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	reads := artifactReviewReads(reviews, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, reads)
+	routing.WriteJSON(w, http.StatusOK, reads)
 }
 
 type createArtifactReviewInput struct {
@@ -213,7 +214,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	if reason != nil {
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
-	core.WriteJSON(w, http.StatusCreated, *review)
+	routing.WriteJSON(w, http.StatusCreated, *review)
 }
 
 type ApprovalRequestInput struct {
@@ -239,7 +240,7 @@ func (s *Server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if status, answer, ok := s.RequestApproval(w, r, input, nil, nil); ok {
-		core.WriteJSON(w, status, answer)
+		routing.WriteJSON(w, status, answer)
 	}
 }
 
@@ -565,8 +566,13 @@ func (s *Server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+<<<<<<< d444426c512b42fba7b2e30856e6357a659a9e29
 	s.PublishAt(r.Context(), ledger.CommittedAt(), *reviewEvent)
 	core.WriteJSON(w, http.StatusCreated, review)
+=======
+	s.Publish(r.Context(), *reviewEvent)
+	routing.WriteJSON(w, http.StatusCreated, review)
+>>>>>>> 0a4a6b3580d2305ace07fec7c777086fea7630b9
 }
 
 func PlanReviewDocumentRefusal(artifact model.Artifact) error {
