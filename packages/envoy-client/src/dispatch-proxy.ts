@@ -454,7 +454,7 @@ async function serve(
     } catch (error) {
       throw new TradeRefused(tradeFailureReason(error));
     }
-    const token = (presented.Authorization ?? "").replace(/^DPoP /, "");
+    const token = (presented["Authorization"] ?? "").replace(/^DPoP /, "");
     const fresh = !tally.tokens.has(token);
     tally.tokens.add(token);
     const answer = await fetch(url, {
