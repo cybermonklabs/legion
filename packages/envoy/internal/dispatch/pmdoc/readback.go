@@ -155,11 +155,7 @@ func refusedMisread(refused error) misread {
 	return misread{kind: RefusalClass(refused), reason: refused.Error()}
 }
 
-func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	return misreadOfText(doc, nil)
-}
-
-func misreadOfText(doc *Node, given *WrittenReadBack) (read WrittenReadBack, found misread, refused error, err error) {
+func documentMisread(doc *Node, given *WrittenReadBack) (read WrittenReadBack, found misread, refused error, err error) {
 	r, err := render(doc, maxSpanCells)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {

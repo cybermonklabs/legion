@@ -54,18 +54,17 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 	return out, nil
 }
 
-func stripsServerOwnedAttrs(doc *Node) bool {
-	strips := false
+func holdsServerOwnedAttrs(doc *Node) bool {
+	holds := false
 	walk(doc, func(node *Node, _ []int, _, _ int) bool {
 		typ, _ := typedBlock(node.Type)
-		strips = strips || slices.ContainsFunc(typ.Attributes, func(attribute BlockAttribute) bool {
-			held, holds := node.Attrs.Block[attribute.Name]
-			value, written := writtenDefault(typ, attribute)
-			return attribute.Server && (holds != written || !sameRawAttrValue(held, value))
+		holds = holds || slices.ContainsFunc(typ.Attributes, func(attribute BlockAttribute) bool {
+			_, held := node.Attrs.Block[attribute.Name]
+			return attribute.Server && held
 		})
-		return !strips
+		return !holds
 	})
-	return strips
+	return holds
 }
 
 func StripServerOwnedAttrs(doc *Node) {

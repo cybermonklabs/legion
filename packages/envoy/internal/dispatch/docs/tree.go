@@ -272,17 +272,19 @@ func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.N
 	return asUploaded(parsed), nil
 }
 
-func checkedInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error) (checked renderedTree, err error) {
+func checkedInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error) (checked renderedTree, size rendering, err error) {
 	if err := writtenRefusal(markdown, parseErr); err != nil {
-		return renderedTree{}, err
+		return renderedTree{}, rendering{}, err
 	}
-	checked.tree = pmdoc.AsUploaded(parsed)
-	if checked.tree == parsed {
-		checked.markdown = read.Markdown
-		return checked, nil
+	if !pmdoc.UploadTakesOut(parsed) {
+		checked.tree, checked.markdown = parsed, read.Markdown
+		size = renderingOf(read.Markdown)
+		size.measured = func() pmdoc.DocumentSize { return pmdoc.MeasureRendering(parsed, read.Markdown, &read) }
+		return checked, size, nil
 	}
+	checked.tree = asUploaded(parsed)
 	checked.markdown, err = renderTree(checked.tree)
-	return checked, err
+	return checked, renderingOf(checked.markdown), err
 }
 
 func writtenRefusal(markdown string, err error) error {

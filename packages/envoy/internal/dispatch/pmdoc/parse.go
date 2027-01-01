@@ -163,34 +163,33 @@ func parseStampedAt(markdown string, at origin, leading leadingMark, budget *Wri
 }
 
 func ParseWritten(markdown string, live *Node) (*Node, *StandIns, WrittenReadBack, error) {
-	return parseWritten(markdown, live, live, false)
+	return parseWritten(markdown, live, live)
 }
 
 // ParseWrittenToCheck is ParseWritten of a new document for a caller that changes no tree it gets.
 // Where the document renders as markdown, it reads the text once, and the tree of the read-back is
 // the document itself.
 func ParseWrittenToCheck(markdown string) (*Node, WrittenReadBack, error) {
-	doc, _, read, err := parseWritten(markdown, nil, nil, true)
-	return doc, read, err
+	schema, budget := ServedSchema(), NewWriteBudget()
+	doc, _, _, err := parseForWriteHolding(markdown, nil, nil, true, "", dropLeadingMark, budget)
+	if err != nil {
+		return nil, WrittenReadBack{}, err
+	}
+	return withWrittenReadBack(doc, givenText(schema, doc, markdown, budget))
 }
 
 // ParseWrittenOver reads markdown as ParseWritten does, for a document that is written anew over
 // held: its blocks take no id from held, and what held holds, this write does not create.
 func ParseWrittenOver(markdown string, held *Node) (*Node, *StandIns, WrittenReadBack, error) {
-	return parseWritten(markdown, nil, held, false)
+	return parseWritten(markdown, nil, held)
 }
 
-func parseWritten(markdown string, live, held *Node, checkOnly bool) (*Node, *StandIns, WrittenReadBack, error) {
-	schema, budget := ServedSchema(), NewWriteBudget()
-	doc, stands, found, err := parseForWriteHolding(markdown, live, held, true, "", dropLeadingMark, budget)
+func parseWritten(markdown string, live, held *Node) (*Node, *StandIns, WrittenReadBack, error) {
+	doc, stands, _, err := parseForWriteHolding(markdown, live, held, true, "", dropLeadingMark, NewWriteBudget())
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
-	var given *WrittenReadBack
-	if checkOnly && !found {
-		given = givenText(schema, doc, markdown, budget)
-	}
-	doc, read, err := withReadBackOf(doc, given)
+	doc, read, err := withWrittenReadBack(doc, nil)
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
@@ -210,7 +209,7 @@ func ParseWrittenWithoutImageLinks(markdown string, live *Node) (*Node, *StandIn
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
-	doc, read, err := withWrittenReadBack(doc)
+	doc, read, err := withWrittenReadBack(doc, nil)
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
@@ -226,23 +225,20 @@ func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) 
 		return nil, WrittenReadBack{}, err
 	}
 	EnsureBlockIDs(doc)
-	if definitions.found {
-		return withWrittenReadBack(settledWithoutDefinitions(doc, true))
-	}
-	return withReadBackOf(doc, givenText(schema, doc, markdown, budget))
+	doc = settledWithoutDefinitions(doc, definitions.found)
+	return withWrittenReadBack(doc, givenText(schema, doc, markdown, budget))
 }
 
 func givenText(schema Schema, doc *Node, markdown string, budget *WriteBudget) *WrittenReadBack {
+	if budget.ReadLinkDefinition() {
+		return nil
+	}
 	given, _ := text.WithoutLeadingMark(LineFeeds(markdown))
 	return &WrittenReadBack{Markdown: given, Tree: doc, schema: schema, reading: readingOf(schema, given, countsOf(budget))}
 }
 
-func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
-	return withReadBackOf(doc, nil)
-}
-
-func withReadBackOf(doc *Node, given *WrittenReadBack) (*Node, WrittenReadBack, error) {
-	read, misread, refused, err := misreadOfText(doc, given)
+func withWrittenReadBack(doc *Node, given *WrittenReadBack) (*Node, WrittenReadBack, error) {
+	read, misread, refused, err := documentMisread(doc, given)
 	if err := refuseMisread(misread, refused, err); err != nil {
 		return nil, WrittenReadBack{}, err
 	}
