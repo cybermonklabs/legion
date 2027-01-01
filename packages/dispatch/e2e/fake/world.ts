@@ -1,3 +1,5 @@
+import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
+
 import type { Result } from "../../web/src/api/paths";
 import type {
   Actor,
@@ -17,10 +19,18 @@ export interface Project {
   readonly name: string;
 }
 
+export interface IssueDocument {
+  readonly id: string;
+  readonly text: string;
+}
+
 export interface Issue {
   readonly key: string;
   readonly title: string;
   readonly project: string;
+  readonly status?: IssueStatus;
+  readonly spec?: IssueDocument;
+  readonly conversationNodes?: boolean;
 }
 
 export interface ThreadReply {
@@ -60,6 +70,7 @@ export interface World {
   readonly inbox: readonly InboxRow[];
   readonly credentialRequests: readonly CredentialRequest[];
   readonly threads: readonly AskThread[];
+  readonly issues: readonly Issue[];
   readonly at: string;
 }
 
@@ -81,6 +92,7 @@ export function world(given: WorldInput = {}): World {
     at: "2026-01-01T00:00:10.000Z",
     credentialRequests: [],
     inbox: [],
+    issues: [],
     pinnedIssues: [],
     pods: [],
     projects: [],

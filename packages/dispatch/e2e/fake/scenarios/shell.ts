@@ -1,9 +1,6 @@
-/** The shell and the Inbox: a person with two projects and three agent questions they answered,
- *  two with replies they have not read. Times are minutes before the scenario starts, so the
- *  page reads them as recent. */
-
 import type { Actor } from "../../../web/src/api/types";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
+import { issueEndpoints } from "../endpoints/issues";
 import { shellEndpoints } from "../endpoints/shell";
 import { threadEndpoints, threadReadMark } from "../endpoints/threads";
 import { agentSession, askThread, person, project, world } from "../world";
@@ -43,6 +40,7 @@ export function shellScenario(): Scenario {
       ...shellEndpoints,
       ...threadEndpoints,
       threadReadMark,
+      ...issueEndpoints,
       ...agentEndpoints,
       agentStates,
     ],

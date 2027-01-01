@@ -52,8 +52,6 @@ function previewLine(body: string): string {
   return characters.length > 160 ? `${characters.slice(0, 159).join("")}…` : preview;
 }
 
-/** Each world's read marks by thread id: the `read_through` a person's `PUT
- *  /api/v1/me/threads/{id}/read` last set, which the Inbox and the reply rows read after it. */
 const readMarks = new WeakMap<World, Map<string, string>>();
 
 function laterOf(left: string | null, right: string | undefined): string | null {
@@ -308,89 +306,8 @@ const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers
   return [];
 });
 
-const issueDetail: Endpoint = getEndpoint(
-  "/api/v1/issues/{key}",
-  (world, ask) => {
-    if (
-      singleQuery(ask, "artifacts") !== "documents" ||
-      singleQuery(ask, "versions") !== "latest" ||
-      singleQuery(ask, "referenced_by_count") !== "none"
-    ) {
-      throw new UnmodelledQuery(
-        "expected artifacts=documents, versions=latest and referenced_by_count=none"
-      );
-    }
-    const { key } = named(issueDetail, ask);
-    const thread = world.threads.find((held) => held.issue.key === key);
-    if (thread === undefined) throw new UnmodelledRequest("issue absent from the fixture");
-    const { issue } = thread;
-    return {
-      advances: [],
-      advances_revision: 0,
-      approval_gate: [],
-      artifact_count: 0,
-      artifacts: [],
-      assignee: world.signedInAs.login,
-      blocked_by: [],
-      blocks: [],
-      children: [],
-      claim: null,
-      closed_at: null,
-      comment_count: thread.replies.length,
-      components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
-      conversation_nodes: false,
-      created_at: thread.at,
-      created_by: { id: world.signedInAs.login, kind: "user", proven: true },
-      decisions_artifact_id: "",
-      design_gates: [],
-      due_date: null,
-      external_links: [],
-      holder_state: null,
-      key: issue.key,
-      labels: [],
-      last_seen: null,
-      last_seq: 0,
-      needs: [],
-      number: Number(issue.key.slice(issue.key.lastIndexOf("-") + 1)),
-      open_asks: [],
-      parent: null,
-      plan_artifact_id: "",
-      plan_needed_by: [],
-      plan_needs: [],
-      primary_artifact_id: "",
-      priority: null,
-      priority_from: null,
-      progress: { children: null, tasks: null },
-      project: issue.project,
-      rank: "W",
-      rank_revision: 0,
-      referenced_by_count: null,
-      repo: null,
-      resolved_priority: null,
-      resolved_repo: null,
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-      status: "triage",
-      takeable_at: null,
-      title: issue.title,
-      updated_at: world.at,
-      verification_artifact_id: "",
-    };
-  },
-  ["artifacts", "referenced_by_count", "versions"]
-);
+export const threadEndpoints: readonly Endpoint[] = [askDetail, agentStates, issueSubscribers];
 
-export const threadEndpoints: readonly Endpoint[] = [
-  askDetail,
-  agentStates,
-  issueDetail,
-  issueSubscribers,
-];
-
-/** A person's read mark on a thread they joined: `{ "read_through": <time> }`, kept for the
- *  world, so the Inbox and the reply rows count the thread read through that time. */
 export const threadReadMark: Endpoint = {
   answer: (world, ask) => {
     const { id } = named(threadReadMark, ask);
