@@ -19,7 +19,7 @@ This package has no `AGENTS.md`.
   A `Radio`, `Checkbox` or `Switch` is held by `aria-disabled` or `readOnly`, and a `Radio` also by a `readOnly` group: it stays focusable, keeps its choice, calls no `onClick` and submits no form.
   A `ChoiceMark` is the browser's own radio or checkbox in the look of `Radio` and `Checkbox`, for a choice whose label its caller draws, such as one with formatted words and a text below.
   It holds nothing itself: a caller that holds the choice sets `aria-disabled` and keeps `checked` as it is.
-  The three take their edge, face, corners and chosen colours from `src/ui/choice-look.ts`, which also makes the browser print a chosen mark in its colours.
+  The three take their edge, face, corners and chosen colours from `src/ui/choice-look.ts`, which also makes the browser print a chosen mark, and a switch that is on, in its colours.
   An empty mark stays without that rule, so that the dark theme does not print it as a filled one.
 
 - `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
