@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { setImmediate as nextTask } from "node:timers/promises";
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
+import {
+  type CommentRead,
+  type MessageRead,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  type Sleep,
+  sleep,
+} from "@legion/contracts";
 import type { IssueRuns } from "@legion/contracts/dispatch-api-v2";
 
 import { spyOnRum } from "../__tests__/first-screen-timing";
@@ -21,7 +27,6 @@ import {
 } from "./client";
 import { dispatchNow } from "./dispatch-clock";
 import { webSocketParameters } from "./request-context";
-import type { CommentRead, MessageRead } from "./types";
 
 function noRoute(method: string, path: string): Response {
   return Response.json(

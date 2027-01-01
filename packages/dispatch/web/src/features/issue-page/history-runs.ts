@@ -1,4 +1,4 @@
-import type { DispatchEvent, StepRecord } from "../../api/types";
+import type { DispatchEvent, StepRecord } from "@legion/contracts";
 import { compareTimestamps } from "../../lib/timestamps";
 import { type StepRow, stepTasks } from "../steps/steps-model";
 import type { Dated, HistoryInput } from "./history-model";

@@ -51,7 +51,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests": {Target: "/api/v2/agents/$session/unsubscribe-requests", Statement: apitest.StatementOf(`\bfrom\s+events\b`)},
 	"GET /api/v2/issues/{key}/handoffs":                    {Target: "/api/v2/issues/$issue/handoffs", Statement: apitest.StatementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)},
 	"GET /api/v2/issues/{key}/attestations":                {Target: "/api/v2/issues/$issue/attestations", Statement: apitest.StatementOf(`\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`)},
-	"GET /api/v1/issues/{key}/attestations":                {Target: "/api/v1/issues/$issue/attestations", Statement: apitest.StatementOf(`\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`)},
 	"GET /api/v2/design-gate-changes": {
 		Target:    "/api/v2/design-gate-changes?day=" + apitest.SightDesignGateDay,
 		Statement: apitest.StatementOf(`\bfrom\s+design_gate_changes\s+c\b`),
@@ -60,7 +59,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Target:    "/api/v2/workflow-changes?day=2026-12-07",
 		Statement: apitest.StatementOf(`\bfrom\s+workflow_tuples\b`),
 	},
-	"GET /api/v2/issues/{key}/runs": {Target: "/api/v2/issues/$issue/runs", Statement: apitest.StatementOf(`\bfrom\s+public\.workflow_task_attempts\s+a\s+left\s+join\s+public\.workflow_run_launches\b`)},
+	"GET /api/v2/issues/{key}/runs": {Target: "/api/v2/issues/$issue/runs", Statement: apitest.StatementOf(`\bfrom\s+public\.workflow_task_attempts\s+a\s+where\s+a\.issue_key\b`)},
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{

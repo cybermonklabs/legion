@@ -439,7 +439,7 @@ func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWrite
 			}
 		}
 	}
-	visible, err := s.AgentRosterVisibility(ctx, w, listed, false)
+	visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
 	if err != nil {
 		return nil, err
 	}

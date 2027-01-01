@@ -1,3 +1,32 @@
+import type {
+  Actor,
+  Agent,
+  AgentPodRow,
+  AgentStateRow,
+  ArtifactBlock,
+  ArtifactText,
+  ArtifactVersionContent,
+  ArtifactVersionText,
+  AuthenticatedUser,
+  CommentWithTrees,
+  CreateArtifactInput,
+  DispatchEvent,
+  DuplicateCandidate,
+  IDCandidate,
+  IssueAskRow,
+  IssueAskThreadRow,
+  IssueReferencesAnswer,
+  IssueSteps,
+  IssueSummaryPage,
+  MessageRead,
+  NewIssueSettings,
+  ParentStatusConflictIssue,
+  RecordResponse,
+  StatusChangeEntry,
+  StepRecord,
+  TargetCandidate,
+  UserIssueState,
+} from "@legion/contracts";
 import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream-constants";
 import type {
   AgentInterruptNoAnswerCause,
@@ -46,13 +75,14 @@ import {
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
 import type {
+  ArtifactV2,
+  AskRewriteAnswer,
   CommentBodyInput,
   CommentBodyV2,
   IssueRuns,
   MeInbox,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage, WholeListUnread } from "@legion/contracts/whole-list";
-
 import {
   type BrowserRequestTiming,
   type InboxPressRoute,
@@ -83,41 +113,8 @@ import {
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
+import type { DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
-
-import type {
-  Actor,
-  Agent,
-  AgentPodRow,
-  AgentStateRow,
-  ArtifactBlock,
-  ArtifactText,
-  ArtifactV2,
-  ArtifactVersionContent,
-  ArtifactVersionText,
-  AskRewriteAnswer,
-  AuthenticatedUser,
-  CommentWithTrees,
-  CreateArtifactInput,
-  DispatchEvent,
-  DispatchUser,
-  DuplicateCandidate,
-  IDCandidate,
-  IssueAskRow,
-  IssueAskThreadRow,
-  IssueReferencesAnswer,
-  IssueSteps,
-  IssueSummaryPage,
-  MessageRead,
-  NewIssueSettings,
-  ParentStatusConflictIssue,
-  ProjectDefaultAssignee,
-  RecordResponse,
-  StatusChangeEntry,
-  StepRecord,
-  TargetCandidate,
-  UserIssueState,
-} from "./types";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -543,6 +540,10 @@ export function errorWorthRetry(errors: readonly unknown[]): unknown {
 
 export function isMissingOrForbidden(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 403 || error.status === 404);
+}
+
+export function isInvalidQuery(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY";
 }
 
 export function isRetryableQueryError(error: unknown): boolean {
@@ -1133,7 +1134,7 @@ function watchBody(
   });
 }
 
-function statesOfList(
+export function statesOfList(
   agents: readonly Agent[],
   sessions: readonly string[],
   roles: readonly string[]
@@ -1153,6 +1154,7 @@ function statesOfList(
         capabilities: agent.capabilities,
         dir: agent.dir,
         ...(agent.from_record === undefined ? {} : { from_record: agent.from_record }),
+        ...(agent.held_messages === undefined ? {} : { held_messages: agent.held_messages }),
         host: agent.host,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,
@@ -1861,15 +1863,6 @@ export class DispatchApiClient {
 
   getProjectLabels(key: string) {
     return this.read("/api/v2/projects/{key}/labels", { key });
-  }
-
-  listProjectPlans(key: string, offset: number, signal?: AbortSignal) {
-    return this.read(
-      "/api/v2/projects/{key}/plans",
-      { key },
-      { offset },
-      { signal, cache: "no-store" }
-    );
   }
 
   getSessionAskCounts() {

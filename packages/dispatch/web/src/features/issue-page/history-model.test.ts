@@ -1,7 +1,4 @@
 import { describe, expect, spyOn, test } from "bun:test";
-
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type {
   Actor,
   Artifact,
@@ -11,7 +8,9 @@ import type {
   IssueSteps,
   MessageRead,
   StepRecord,
-} from "../../api/types";
+} from "@legion/contracts";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { buildActivityItems, dayLabel } from "../activity/activity-model";
 import { keptForRoleWait, queuedWait } from "../conversation/delivery";
 import { buildIssuePath } from "../refs/page-routes";
@@ -1579,9 +1578,21 @@ describe("the timeline holds each run and the handoff it reports", () => {
     }
   });
 
-  test("M3: the handoff a run reports is in that run's entry and in no other", () => {
+  const nativeRun = {
+    ...capturedRun,
+    agent: "implementer",
+    id: "018f6b1e-4c1d-7a52-9d0e-000000000002",
+    model: null,
+    report: "018f6b1e-5a7c-7c31-8b44-000000000003",
+    step: 1,
+  };
+
+  test.each([
+    ["a recorded run", capturedRun],
+    ["a run that an agent took from Dispatch", nativeRun],
+  ])("M3: the handoff that %s reports is in that run's entry and in no other", (_, answered) => {
     seq = 0;
-    const record = stepRecord(capturedRun as Partial<StepRecord> & Pick<StepRecord, "id">);
+    const record = stepRecord(answered as Partial<StepRecord> & Pick<StepRecord, "id">);
     const reported = handoffOf(record.report ?? "", "2026-11-21T23:12:47.459605Z", {
       issue_key: record.issue,
       version: 15,
@@ -1604,7 +1615,7 @@ describe("the timeline holds each run and the handoff it reports", () => {
     );
     expect(holding.map((entry) => entry.id)).toEqual([`run:${record.id}`]);
     const run = holding[0];
-    if (run?.kind !== "run") throw new Error("the captured run has no entry of its own");
+    if (run?.kind !== "run") throw new Error("the run has no entry of its own");
     expect(run.handoff).toEqual(reported);
     expect(run.at).toBe(record.started_at ?? "");
     expect(run.task).toBe(record.task);
