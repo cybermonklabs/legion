@@ -203,8 +203,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The turns file names each such `started` mark in `host_records`, so a later takeover does not read it as something that release wrote, and this build decides nothing by it.
   One record holds the relay's position and every follow time, so a crash cannot save one without the other.
 
-- Of the cards that wait for a request, the newest eight keep their frames open (`OPEN_CARDS_MAX`), since an edge listener leaves a session 16 frames unanswered and a person's message needs one of them.
+- Of the cards that wait for a request, the newest eight keep their frames open (`OPEN_CARDS_MAX` in `src/open-cards.ts`), since an edge listener leaves a session 16 frames unanswered and a person's message needs one of them.
   The text of an older one is saved in an `owed` record before its frame is answered, and the card stays unhandled.
+  The native path does the same, since its library gives a session 16 messages at a time, and its mail host saves that record (`oweCard` in `packages/envoy-client/src/host/session-mail-host.ts`).
+  After a move back to the relay, a card whose copy waits for the native path's end counts among the eight.
   A start shows the saved cards first, in their order.
   A `/clear` takes them into the new session: its record holds them before the old one lets them go, so a kill between the two can show a card twice and loses none.
   At a `/resume` they stay with their session, and each try to show one compares its session with the one that runs, so a try that a switch overtakes shows nothing.

@@ -29,7 +29,12 @@ import { taskSubagentAddress } from "../task-subagent-address";
 import { MAY_BE_A_REPEAT } from "./identity";
 import { createNativeRegistry, type NativeRegistryOptions } from "./native-registry";
 import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
-import { type ConfirmedOutcome, type HostRecordPayloads, projectRecords } from "./records";
+import {
+  type ConfirmedOutcome,
+  type DurableEffect,
+  type HostRecordPayloads,
+  projectRecords,
+} from "./records";
 import {
   type NativeSessionPayload,
   newsOf,
@@ -40,10 +45,12 @@ import { BINDING, EFFECT, found, HOUR, RECEIPT, ROW, T0 } from "./records-test-f
 import { followChange, savedFollows } from "./saved-follows";
 import type { SessionItem, SessionNews } from "./session-mail";
 import type {
+  Acceptance,
   HandledBefore,
   SessionMailHarness,
   SessionMailHostSetup,
   StopEnd,
+  TakenBack,
 } from "./session-mail-host";
 import {
   AT,
@@ -6283,6 +6290,158 @@ describe("a list's answer that names a loss or a move", () => {
     await again.save(news({ refused: [refusal], pathChangeSaved: "move-2" }));
     await world.settle();
     expect(world.read.slice(2)).toEqual([refusedWords(refusal)]);
+  });
+});
+
+describe("a person's message that the program still holds from the path before", () => {
+  const behindASlowOne = async (takesBack: TakenBack) => {
+    const world = new World();
+    const asked: (boolean | undefined)[] = [];
+    const written = Promise.withResolvers<DurableEffect>();
+    world.takeOver = ({ person }) =>
+      person?.id === OTHER_POST
+        ? {
+            admitted: Promise.resolve(),
+            effect: written.promise,
+            async takeBack(forStop) {
+              asked.push(forStop);
+              return takesBack;
+            },
+          }
+        : undefined;
+    const slow = Promise.withResolvers<Acceptance>();
+    world.accept = () => slow.promise;
+    const process = await world.start();
+    process.give(personsMessage("m-1", "slow"));
+    const held = process.give(personsMessage("m-2", "held", {}, { post: OTHER_POST }));
+    await world.settle();
+    return { world, process, held, asked, written, slow };
+  };
+
+  test.each([
+    ["taken", "not-run"],
+    ["not-known", "not-known"],
+    ["seen", "not-known"],
+  ] as const)(
+    "a Stop that comes while an earlier message waits takes it back, and answers by the program's word: %s",
+    async (word, end) => {
+      const { world, process, held, asked, written } = await behindASlowOne(word);
+      const stopping = process.mail.stop();
+      await world.settle();
+      const stopped = (await stopping).map(({ delivery, end }) => [delivery.id, end]);
+      expect({ asked, stopped }).toEqual({
+        asked: [true],
+        stopped: [
+          [POST, "not-run"],
+          [OTHER_POST, end],
+        ],
+      });
+      written.resolve(EFFECT);
+      await world.settle();
+      expect(process.answerTo(held)).toBe("handled");
+      const { completions } = await world.view();
+      const ends = new Map(
+        completions.map(({ identity, outcome }) => [identity.person?.id, outcome.kind])
+      );
+      expect(ends.get(OTHER_POST)).toBe(
+        { taken: "withdrawn", "not-known": "stop-not-known", seen: "conversation" }[word]
+      );
+    }
+  );
+
+  test.each(["taken", "seen"] as const)(
+    "a move back to the relay asks for it too, and waits for its end only where the program keeps it: %s",
+    async (word) => {
+      const { world, process, held, asked, written } = await behindASlowOne(word);
+      const handed = process.mail.handBack();
+      await world.settle();
+      const unfinished = await handed;
+      expect({ asked, isOpen: unfinished !== undefined }).toEqual({
+        asked: [undefined],
+        isOpen: word === "seen",
+      });
+      if (word === "taken") return expect(process.answerTo(held)).toBe("not-now");
+      written.resolve(EFFECT);
+      await world.settle();
+      await unfinished?.ended;
+      const { completions } = await world.view();
+      expect(completions.map(({ identity }) => identity.person?.id)).toEqual([OTHER_POST]);
+    }
+  );
+});
+
+test("a move back to the relay lets a Stop that is under way end, and the record has its end", async () => {
+  const world = new World();
+  const process = await world.start();
+  world.isBusy = true;
+  process.give(personsMessage("m-1", "look"));
+  await world.settle();
+  const takingBack = Promise.withResolvers<void>();
+  world.takingBack = takingBack.promise;
+  const stopping = process.mail.stop();
+  const handed = process.mail.handBack();
+  await world.settle();
+  takingBack.resolve();
+  await world.settle();
+  expect((await stopping).map(({ end }) => end)).toEqual(["not-run"]);
+  await handed;
+  const { completions } = await world.view();
+  expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["withdrawn"]);
+});
+
+describe("a card that waits and is saved as a debt", () => {
+  const saved = async () => {
+    const world = new World();
+    world.hasQueue = true;
+    world.isBusy = true;
+    const process = await world.start();
+    const key = process.give(message("m-1", "look"));
+    await world.settle();
+    expect(process.answerTo(key)).toBeUndefined();
+    void world.owes.get("look")?.();
+    await world.settle();
+    return { world, process, word: process.answerTo(key) };
+  };
+  const owedBy = async (world: World) =>
+    (await world.view()).owed.map(({ debt, messageId }) => [debt.kind, messageId]);
+
+  test("is answered at once, and its record ends with the line", async () => {
+    const { world, process, word } = await saved();
+    expect({ word, owed: await owedBy(world) }).toEqual({
+      word: "handled",
+      owed: [["card", "m-1"]],
+    });
+    expect(await process.handle(message("m-1", "look"))).toBe("handled-before");
+    await world.becomeFree();
+    expect({ read: world.read, owed: await owedBy(world) }).toEqual({ read: ["look"], owed: [] });
+  });
+
+  test("stays with the harness at a move back to the relay, until its line is there", async () => {
+    const { world, process } = await saved();
+    const handed = process.mail.handBack();
+    await world.settle();
+    const unfinished = await handed;
+    expect(unfinished).toBeDefined();
+    await world.becomeFree();
+    await unfinished?.ended;
+    expect({ read: world.read, owed: await owedBy(world) }).toEqual({ read: ["look"], owed: [] });
+  });
+
+  test("a Stop still takes back a person's card", async () => {
+    const world = new World();
+    world.hasQueue = true;
+    world.isBusy = true;
+    world.accept = async () => ({ kind: "card" });
+    const process = await world.start();
+    const key = process.give(personsMessage("m-1", "look"));
+    await world.settle();
+    void world.owes.get("look")?.();
+    await world.settle();
+    expect(process.answerTo(key)).toBe("handled");
+    const stopping = process.mail.stop();
+    await world.settle();
+    expect((await stopping).map(({ end }) => end)).toEqual(["not-run"]);
+    expect(await owedBy(world)).toEqual([]);
   });
 });
 
