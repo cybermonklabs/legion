@@ -1,14 +1,18 @@
 package goingrun
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -239,5 +243,67 @@ func TestAConversationReadsItsTurnsWithTheirStepsAndFrames(t *testing.T) {
 		if _, _, err := ConversationOf(ctx, pool, tc.id, atSignIn(tc.login)); !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("read the conversation as %s: %v; want none", tc.name, err)
 		}
+	}
+}
+
+type turnBetween struct {
+	*store.Pool
+	between func()
+}
+
+func (q *turnBetween) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if between := q.between; between != nil {
+		q.between = nil
+		between()
+	}
+	return q.Pool.Query(ctx, sql, args...)
+}
+
+// TestATokenReadsNoTurnThatStartsInTheBrowserWhileItReadsTheConversation: a personal token reads the
+// conversation whose newest turn it asked, and a turn that its person starts in the browser while
+// the read runs, after the read has found the newest turn and before it reads the turns, does not
+// reach the token, which may not read the conversation once that turn is its newest.
+func TestATokenReadsNoTurnThatStartsInTheBrowserWhileItReadsTheConversation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	execTest(t, pool, `insert into projects (key, name, default_assignee, visibility) values ('HIDE', 'Hidden', 'alice', 'private')`)
+	token := model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{TokenID: "token-1"}, Credential: &model.Credential{TokenID: "token-1"}}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, err := Create(ctx, tx, NewRun{ID: uuid.NewString(), Asker: token, Words: "Pelicans in spring", Level: "standard", Mode: "ask"},
+		Grant{Kind: "header", Login: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := Stop(ctx, pool, asked.ID, atSignIn("alice"), "stopped by its person"); err != nil {
+		t.Fatal(err)
+	}
+	if _, turns, err := ConversationOf(ctx, pool, asked.ID, token); err != nil || len(turns) != 1 {
+		t.Fatalf("the token reads the conversation of its own turn: %d turns, %v; want its one turn", len(turns), err)
+	}
+	var browser Run
+	read := &turnBetween{Pool: pool, between: func() {
+		if browser, err = createRun(ctx, pool, "alice", &asked.ID); err != nil {
+			t.Error(err)
+		}
+	}}
+	_, turns, err := ConversationOf(ctx, read, asked.ID, token)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+	if browser.ID == "" {
+		t.Fatal("no turn started in the browser while the token read the conversation")
+	}
+	if slices.ContainsFunc(turns, func(turn Turn) bool { return turn.ID == browser.ID }) {
+		t.Errorf("the token read the turn %s that started in the browser while it read the conversation: %d turns", browser.ID, len(turns))
+	}
+	if _, _, err := ConversationOf(ctx, pool, asked.ID, token); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("once the browser's turn is the newest, the token reads the conversation: %v; want no rows", err)
 	}
 }

@@ -161,9 +161,11 @@ func ConversationsOf(ctx context.Context, q store.Queryer, caller model.Actor, w
 }
 
 // ConversationOf answers the caller's kept conversation id, the ID of its first run, with its
-// newest runs (at most ConversationTurns of them), the oldest first. Another person's, a removed
-// and a missing conversation, the ID of a later run, and a conversation whose newest run the caller
-// may not read (visibleRun's rule, which holds every earlier turn too), all return pgx.ErrNoRows.
+// newest runs (at most ConversationTurns of them), the oldest first, up to the newest run whose
+// reading it checked, so a turn that starts while it reads is not among them. Another person's, a
+// removed and a missing conversation, the ID of a later run, and a conversation whose newest run
+// the caller may not read (visibleRun's rule, which holds every earlier turn too), all return
+// pgx.ErrNoRows.
 func ConversationOf(ctx context.Context, q store.Queryer, id string, caller model.Actor) (Conversation, []Turn, error) {
 	args, err := readBy(id, caller)
 	if err != nil {
@@ -187,9 +189,10 @@ func ConversationOf(ctx context.Context, q store.Queryer, id string, caller mode
 		select * from (
 			select `+runColumns+`, r.context
 			from going_runs r where coalesce(r.conversation_id, r.id) = $1::uuid and r.author_login = $2 and r.state is not null
+			  and (r.created_at, r.id) <= (select n.created_at, n.id from going_runs n where n.id = $4::uuid)
 			order by r.created_at desc, r.id desc limit $3
 		) r order by r.created_at, r.id
-	`, id, login, ConversationTurns)
+	`, id, login, ConversationTurns, conversation.Latest.ID)
 	if err != nil {
 		return Conversation{}, nil, fmt.Errorf("read the turns of conversation %s: %w", id, err)
 	}
