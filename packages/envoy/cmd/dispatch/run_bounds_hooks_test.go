@@ -24,36 +24,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 )
 
-// The hooks of the run-bounds tests (run_bounds_harness_test.go) inside the server they start: this
-// test binary, run as the server (memoryTestServeEnv), and inside the server's agent, this binary
-// run as the agent (startedByMemoryServer), which reads the variables from its server's
-// environment. Each acts only where its variable is set, so every other memory test's server
-// serves as before.
 const (
-	// runBoundsDelayPathEnv and runBoundsDelayFileEnv delay each GET of the path the first names
-	// by the duration the file the second names holds, once the file exists: c29's negative
-	// control, which writes the file once the fixed read's idle p99 is known.
-	runBoundsDelayPathEnv = "DISPATCH_RUN_BOUNDS_TEST_DELAY_PATH"
-	runBoundsDelayFileEnv = "DISPATCH_RUN_BOUNDS_TEST_DELAY_FILE"
-	// runBoundsKeepEnv keeps that many bytes for each run the server queues (a POST of
-	// /api/v2/going-runs answered 201), for as long as the process lives: c21's negative control.
-	runBoundsKeepEnv = "DISPATCH_RUN_BOUNDS_TEST_KEEP_PER_RUN"
-	// runBoundsLeaksEnv makes SIGUSR2 mark the goroutines alive at its first signal, and at each
-	// later one report what goleak finds beyond them (runBoundsLeakLine).
-	runBoundsLeaksEnv = "DISPATCH_RUN_BOUNDS_TEST_GOLEAK"
-	// runBoundsHoldEnv, set to 1, starts a goroutine that never ends for each run the server
-	// queues: the negative control of c21's goroutine bound.
-	runBoundsHoldEnv = "DISPATCH_RUN_BOUNDS_TEST_HOLD_GOROUTINE"
-	// runBoundsAgentKeepEnv and runBoundsAgentHoldEnv are runBoundsKeepEnv and runBoundsHoldEnv
-	// for the agent: they act for each run the agent claims.
-	runBoundsAgentKeepEnv = "DISPATCH_RUN_BOUNDS_TEST_AGENT_KEEP_PER_RUN"
-	runBoundsAgentHoldEnv = "DISPATCH_RUN_BOUNDS_TEST_AGENT_HOLD_GOROUTINE"
-	// runBoundsAgentPanicEnv names words: the agent panics at the first decision of each run it
-	// claims whose words hold them, in the goroutine that works the run (c21's panics).
+	runBoundsDelayPathEnv  = "DISPATCH_RUN_BOUNDS_TEST_DELAY_PATH"
+	runBoundsDelayFileEnv  = "DISPATCH_RUN_BOUNDS_TEST_DELAY_FILE"
+	runBoundsKeepEnv       = "DISPATCH_RUN_BOUNDS_TEST_KEEP_PER_RUN"
+	runBoundsLeaksEnv      = "DISPATCH_RUN_BOUNDS_TEST_GOLEAK"
+	runBoundsHoldEnv       = "DISPATCH_RUN_BOUNDS_TEST_HOLD_GOROUTINE"
+	runBoundsAgentKeepEnv  = "DISPATCH_RUN_BOUNDS_TEST_AGENT_KEEP_PER_RUN"
+	runBoundsAgentHoldEnv  = "DISPATCH_RUN_BOUNDS_TEST_AGENT_HOLD_GOROUTINE"
 	runBoundsAgentPanicEnv = "DISPATCH_RUN_BOUNDS_TEST_AGENT_PANIC"
 )
 
-// The processes whose leak lines runBoundsLeakLine names.
 const (
 	runBoundsServer = "server"
 	runBoundsAgent  = "agent"
@@ -94,9 +75,6 @@ func agentRunBoundsHooks() {
 	}
 }
 
-// claimHooks keeps bytes or holds a goroutine for each run the agent claims
-// (runBoundsAgentKeepEnv, runBoundsAgentHoldEnv), and panics at the first decision of each claimed
-// run whose words hold panicking (runBoundsAgentPanicEnv).
 type claimHooks struct {
 	goingagent.Wire
 	keep      int
@@ -133,8 +111,6 @@ func (w *claimHooks) Call(ctx context.Context, request agentwire.CallRequest) (a
 	return w.Wire.Call(ctx, request)
 }
 
-// keepForRun keeps keep bytes for as long as the process lives, and with hold starts a goroutine
-// that never ends.
 func keepForRun(keep int, hold bool) {
 	if hold {
 		go func() { <-runBoundsHeld }()
@@ -156,7 +132,6 @@ var runBoundsKept struct {
 	runs [][]byte
 }
 
-// runBoundsHeld is never closed: each goroutine runBoundsHoldEnv starts waits on it for good.
 var runBoundsHeld = make(chan struct{})
 
 func runBoundsHooks(next http.Handler, delayPath, delayFile string, keep int, hold bool) http.Handler {
@@ -201,15 +176,8 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// runBoundsLeakLine is what the server or its agent writes at each SIGUSR2: which of them writes
-// it, the goroutines it runs that serve no call of the server's agent and those that do
-// (agentCall), its live heap after a collection, and either "marked" (the first signal) or what
-// goleak found beyond the marked ones, "none" or the stacks it found with each line break written
-// as " | ".
 const runBoundsLeakLine = "run bounds test: %s goroutines %d agent calls %d live %d goleak %s\n"
 
-// liveAfterCollection is the live heap that a collection the process asks for finds, read where
-// no other collection ran beside it.
 func liveAfterCollection() uint64 {
 	samples := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/heap/live:bytes"}}
 	for {
@@ -223,10 +191,6 @@ func liveAfterCollection() uint64 {
 	}
 }
 
-// agentCall serves one call of the server's agent, and its func1 watches that call's
-// connection. An idle agent holds a claim and a renewal in flight while the server waits for a
-// change of its runs, so they are no leak; the leak line counts them apart, and c21 bounds them
-// (soakAgentCalls).
 const agentCall = "github.com/sjawhar/envoy/internal/dispatch/api/core.(*AgentListener).serve"
 
 func reportLeaksOnSignal(process string) {
@@ -235,11 +199,6 @@ func reportLeaksOnSignal(process string) {
 	go func() {
 		var marked goleak.Option
 		for range signals {
-			// The planner calls its models through http.DefaultTransport (agentloop), which keeps
-			// two idle connections to each host and dials more while four runs call at once, each
-			// with a reader and a writer goroutine. Closing the idle ones first leaves only the
-			// connections in use, so an idle connection dialed during the soak is no leak, and a
-			// connection still open is one.
 			http.DefaultTransport.(*http.Transport).CloseIdleConnections()
 			if marked == nil {
 				marked = goleak.IgnoreCurrent()
@@ -265,9 +224,6 @@ func reportLeaksOnSignal(process string) {
 	}()
 }
 
-// leastGoroutines is the least of 20 counts 100 ms apart of the process's goroutines that serve
-// no call of the server's agent, and the least of the goroutines that do (agentCall), so a
-// goroutine that ends within those 2 s is not counted.
 func leastGoroutines() (others, calls int) {
 	others, calls = goroutineCounts()
 	for range 20 {
@@ -278,8 +234,6 @@ func leastGoroutines() (others, calls int) {
 	return others, calls
 }
 
-// goroutineCounts is how many of the process's goroutines serve no call of the server's agent,
-// and how many do: those with agentCall or its func1 on their stack.
 func goroutineCounts() (others, calls int) {
 	stacks := make([]byte, 1<<20)
 	for {
@@ -300,8 +254,6 @@ func goroutineCounts() (others, calls int) {
 	return others, calls
 }
 
-// agentCallStack reports whether one goroutine's stack, as runtime.Stack writes it, runs agentCall
-// or its func1. The line that names the goroutine that started it is no frame of it.
 func agentCallStack(stack []byte) bool {
 	return bytes.Contains(stack, []byte("\n"+agentCall+"(")) || bytes.Contains(stack, []byte("\n"+agentCall+".func1("))
 }

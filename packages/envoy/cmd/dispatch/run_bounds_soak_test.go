@@ -16,37 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The soak of c21.
 const (
-	// soakRuns is the runs of each of the soak's two batches that end with a plan that waits, and
-	// soakWarm those of the runs before them that fill the caches the runs fill; the runs of the
-	// other cases go beside them (soakSchedule). The approvals and their undoing change the issues
-	// the runs list, and the server keeps a list answer for each state of them it answered
-	// (listAnswerCacheBytes): its heap grows over the first 250 plans of the round and no more
-	// after them.
-	soakRuns = 1000
-	soakWarm = 250
-	// soakPerRun is the most the server's live heap may grow over the soak's second batch for
-	// each of its plans that wait, so for each of its runs.
-	soakPerRun = 1 << 10
-	// soakAhead is the runs each person holds queued or working while the soak feeds the server:
-	// under the 20 a person may queue.
-	soakAhead = 8
-	// soakProfileRate is the bytes of allocation between two samples of the server's heap
-	// profile: fine enough that the profile names what grew by a kilobyte a run.
+	soakRuns        = 1000
+	soakWarm        = 250
+	soakPerRun      = 1 << 10
+	soakAhead       = 8
 	soakProfileRate = 4096
-	// soakAgentCalls is the most goroutines that serve a call of the server's agent (agentCall)
-	// the server may run at the soak's end: the idle agent's claim and its renewal, two each.
-	soakAgentCalls = 4
+	soakAgentCalls  = 4
 )
 
-// soakControlEnv, set to a number of bytes, runs c21's negative control: the server keeps that
-// many bytes for each run it queues (runBoundsKeepEnv), and the heap assertion is to fail.
-// soakHoldEnv, set to 1, runs the control of its goroutine bound: the server starts a goroutine
-// that never ends for each run it queues (runBoundsHoldEnv), and goleak is to find them.
-// soakAgentControlEnv and soakAgentHoldEnv are the same controls for the agent process, which
-// keeps the bytes or starts the goroutine for each run it claims (runBoundsAgentKeepEnv,
-// runBoundsAgentHoldEnv).
 const (
 	soakControlEnv      = "RUN_BOUNDS_TEST_KEEP_PER_RUN"
 	soakHoldEnv         = "RUN_BOUNDS_TEST_HOLD_GOROUTINE"
@@ -54,7 +32,6 @@ const (
 	soakAgentHoldEnv    = "RUN_BOUNDS_TEST_AGENT_HOLD_GOROUTINE"
 )
 
-// soakControls is the server's settings that the controls the test's environment names set.
 func soakControls(t *testing.T) []string {
 	t.Helper()
 	var env []string
@@ -202,9 +179,6 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 	}
 }
 
-// soakReading is what c21 reads of the server and its agent once a part of the soak has ended:
-// the runs and the plans that wait so far, the server's heap at rest and what its caches hold,
-// its heap by site, and the leak line of each process.
 type soakReading struct {
 	runs, plans   int
 	rest          runRest
@@ -224,18 +198,13 @@ func (s *runServer) soakReading(t *testing.T, driver *soakDriver) soakReading {
 	return read
 }
 
-// soakCaches is the caches /metrics names, whose bounds are shares of the server's memory
-// limit (envoy_dispatch_cache_bytes): c26 measures the heap with them full.
 var soakCaches = []string{"read", "display_tree", "list_answer", "comment_list", "github_conditional"}
 
-// cachedBytes is the bytes the server says its caches hold, all of them and each in words.
 type cachedBytes struct {
 	total int64
 	words string
 }
 
-// cacheBytes reads the bytes each cache of soakCaches holds from the server's /metrics, and fails
-// where /metrics does not name one of them.
 func (s *runServer) cacheBytes(t *testing.T) cachedBytes {
 	t.Helper()
 	answer, err := http.Get(s.base + "/metrics")

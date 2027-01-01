@@ -281,8 +281,6 @@ func failReason(record tryRecord) string {
 	return line + "; " + strings.Join(why, "; ")
 }
 
-// lateLineShare is the most of the line answers that may come late: the spec has 95% of lines
-// chosen within the line route's 500 ms bound.
 const lateLineShare = 0.05
 
 func notOnBuildReasons(entries []string) []string {

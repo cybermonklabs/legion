@@ -37,7 +37,6 @@ func StopReason(run apiMoveGoing.GoingRunWithPlanForTest) string {
 	return *run.StopReason
 }
 
-// endOffers is what the end frame of a run offers the person.
 func endOffers(t *testing.T, w CommandWitness, id string) []string {
 	t.Helper()
 	var raw []byte

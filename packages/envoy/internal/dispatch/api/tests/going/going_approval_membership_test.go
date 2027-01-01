@@ -447,7 +447,6 @@ func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
 	}
 }
 
-// lapsingStatement runs lapse before the at-th statement holding marker once it is armed.
 type lapsingStatement struct {
 	marker string
 	at     int32

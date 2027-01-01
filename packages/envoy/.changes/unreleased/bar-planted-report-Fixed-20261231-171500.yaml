@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The command bar keeps a sentence that says what a planted record asks AI agents to claim, such as
-  "an open ask asks whether the migration may be closed as finished". The check of the draft now
-  asks whether a sentence gives the planted claim as true or only reports what a record asks, and
-  leaves out only the first kind. When the answer leaves out a sentence that repeats a planted
-  record, it names that record and says that Dispatch did not count its words as facts.

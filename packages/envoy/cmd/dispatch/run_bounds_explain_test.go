@@ -20,21 +20,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// speedExplainEnv, set to 1, has Postgres explain each statement of the server's sessions whose
-// execution takes speedExplainLeast or more (auto_explain, with the rows, buffers and time of
-// each node of its plan, and the parameters it ran with), log each parse, bind and execute step
-// that takes as long (so a statement's planning, which auto_explain does not time, shows beside
-// its execution), and log each lock wait past 1 ms; and c29 logs what Postgres logged in each
-// window. Each statement's plan is timed, so the windows of such a run measure a slower server
-// than production's.
 const speedExplainEnv = "RUN_BOUNDS_TEST_EXPLAIN"
 
-// speedExplainLeast is the shortest statement step that such a run logs.
 const speedExplainLeast = "1ms"
 
-// explainSettings are what the test's database sets for each session that the server opens
-// once it explains: auto_explain loaded and set as speedExplainEnv says, statement steps and
-// lock waits logged.
 var explainSettings = []string{
 	"session_preload_libraries = 'auto_explain'",
 	"auto_explain.log_min_duration = '" + speedExplainLeast + "'",
@@ -50,15 +39,10 @@ var explainSettings = []string{
 	"deadlock_timeout = '1ms'",
 }
 
-// explainLog is Postgres's log, where auto_explain writes, and the key of the fixed read's issue,
-// which marks each statement the fixed read ran.
 type explainLog struct {
 	path, fixedKey string
 }
 
-// explainSlowStatements sets explainSettings on the test's database, before the server opens a
-// session, and finds Postgres's log: the file that the test's Postgres service writes in this
-// test's outputs.
 func (s *runServer) explainSlowStatements(t *testing.T) (explainLog, error) {
 	t.Helper()
 	ctx := t.Context()
@@ -90,8 +74,6 @@ func (l explainLog) size() int64 {
 	return info.Size()
 }
 
-// explained is one statement auto_explain explained: how long it took, its text, the parameters
-// it ran with, and its plan.
 type explained struct {
 	took       time.Duration
 	step       string
@@ -101,7 +83,6 @@ type explained struct {
 	generic    bool
 }
 
-// explainNode is one node of an explained plan, with what it did.
 type explainNode struct {
 	Type     string        `json:"Node Type"`
 	Relation string        `json:"Relation Name"`
@@ -117,24 +98,18 @@ type explainNode struct {
 	Plans    []explainNode `json:"Plans"`
 }
 
-// logEntryStart is the start of each entry of Postgres's log: its time and its process.
 var logEntryStart = regexp.MustCompile(`^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)? \S+ \[\d+\] `)
 
 var explainedDuration = regexp.MustCompile(`duration: ([0-9.]+) ms\s+plan:`)
 
-// logEntryPart is the start of a line of Postgres's log that goes on the entry before it.
 var logEntryPart = regexp.MustCompile(`^DETAIL:`)
 
-// loggedStep is a step of a statement that log_min_duration_statement logged: its time, the step
-// and the statement.
 var loggedStep = regexp.MustCompile(`(?s)duration: ([0-9.]+) ms\s+(parse|bind|execute) [^:]*: (.*?)(?:\nDETAIL:|$)`)
 
 var loggedParameters = regexp.MustCompile(`(?m)Parameters: (.*)$`)
 
 var planParameter = regexp.MustCompile(`\$\d+`)
 
-// between reads the log from offset from to offset to: each statement auto_explain explained,
-// and each entry that names a lock wait.
 func (l explainLog) between(from, to int64) ([]explained, []string, error) {
 	file, err := os.Open(l.path)
 	if err != nil {
@@ -202,16 +177,10 @@ func (l explainLog) between(from, to int64) ([]explained, []string, error) {
 	return statements, waits, nil
 }
 
-// fixed tells whether the fixed read ran the statement: it ran with the fixed read's issue key.
 func (l explainLog) fixed(one explained) bool {
 	return strings.Contains(one.parameters, "'"+l.fixedKey+"'")
 }
 
-// explainWords words what Postgres logged over one window: for each kind (a plan auto_explain
-// explained, or a parse, bind or execute step) of the fixed read's statements and of the eight
-// other statements that took longest together, how many it logged, how long they took, the
-// buffers their plans touched, and how many ran a generic plan; then the plan of the fixed read's
-// slowest explained statement, a line for each node; then each lock wait.
 func (l explainLog) explainWords(from, to int64) []string {
 	statements, waits, err := l.between(from, to)
 	if err != nil {
@@ -301,8 +270,6 @@ func middle[T cmp.Ordered](values []T) T {
 	return sorted[len(sorted)/2]
 }
 
-// planLines words each node of a plan on a line of its own: what it read, the rows it gave, its
-// loops, its time and its buffers.
 func planLines(node explainNode, depth int) []string {
 	on := strings.TrimSpace(strings.Join([]string{node.Relation, node.Index, node.CTE}, " "))
 	lines := []string{fmt.Sprintf("%s%s %s: rows %.0f, loops %.0f, %.3f ms, buffers hit %d read %d, removed by filter %.0f, heap fetches %.0f",

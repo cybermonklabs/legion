@@ -142,8 +142,6 @@ func TestARunStartedAgainFinishesTheAnswerItShowed(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
-	// What a run that was stopped while it answered leaves behind: a block on the page, and no
-	// reply under it. The judgment below answers that the request asks nothing.
 	if _, err := w.Db.Pool.Exec(t.Context(), `insert into going_run_events (run_id, sequence, name, data)
 		values ($1::uuid, 1, 'block', jsonb_build_object('block', jsonb_build_object('kind', 'table')))`, run); err != nil {
 		t.Fatal(err)

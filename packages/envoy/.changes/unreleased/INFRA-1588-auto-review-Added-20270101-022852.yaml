@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  A person can let the command bar make plain changes without waiting. In `auto_review`, a second judgment reads each planned row, and only four kinds of write may go through at once: a change of an issue's fields, a new issue with no text, a claim and a release of a claim, each only when the person's words clearly ask for it now.
+  Every other row waits, and so does a change that stops work under way, takes a claim someone else holds, or reaches an issue the person cannot see. The panel shows which rows were made this way, and each can be undone. The mode is off until the person turns it on.
+time: 2027-01-01T02:28:52Z
+custom:
+  Issue: INFRA-1588

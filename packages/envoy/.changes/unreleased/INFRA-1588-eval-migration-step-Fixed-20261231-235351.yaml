@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'The facts of find-21 and answer-30 say what the records say about the migration: step 5 of BIG-1201, the cutover, waits for 20 November. They said BIG-1201 is at step 5, while its comment says step 4 of 6 and answer-27's facts say so too, so a faithful answer failed.'
-time: 2026-12-31T23:53:51.000000Z
-custom:
-  Issue: INFRA-1588

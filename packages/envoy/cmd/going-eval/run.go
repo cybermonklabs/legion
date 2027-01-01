@@ -37,8 +37,6 @@ const (
 	controlLateLineOnce      = "late-line-once"
 )
 
-// lateLineBy is how long a late-line control holds a line's decision call: ten times the line
-// route's 500 ms bound.
 const lateLineBy = 5 * time.Second
 
 type runOptions struct {
@@ -64,8 +62,6 @@ const planRoute, openAPIPath = "/api/v2/going-runs/{id}/plan", "/api/v2/openapi"
 
 const probeTime, documentProbes = 2 * time.Minute, 3
 
-// callClass is the row class of a call of the single dispatch tool, which can make any write the
-// server's catalogue offers: a message, a comment and a document change among them.
 const callClass = "call"
 
 func planCapabilities(document map[string]any) (capabilities, error) {
@@ -668,9 +664,6 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 	return record
 }
 
-// mixedKinds orders tasks so that each kind is spread through the run in proportion to its
-// count: the first tries of a run hold every kind, and a rate for each kind comes early. Tasks of
-// one kind keep their order.
 func mixedKinds(tasks []eval.Task) []eval.Task {
 	count := map[eval.Kind]int{}
 	for _, task := range tasks {
@@ -703,8 +696,6 @@ func tryRequest(task eval.Task, words string, timeout time.Duration) runRequest 
 	return runRequest{words: words, page: task.Page, level: string(task.Level), mode: mode, approve: approve, timeout: timeout}
 }
 
-// warmWords are the words the runner sends the line route before each try, so that the try's
-// own line does not wait on the first connection to the decision model.
 const warmWords = "warm the connection to the decision model"
 
 func (r *tryRecord) take(d driven) {

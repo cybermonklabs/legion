@@ -21,36 +21,15 @@ import (
 
 // Run is what an answer needs of the run it answers in. Every method acts as the run's person.
 type Run interface {
-	// Get reads path, a route that a run may read, saves the answer as a step of the run, and shows
-	// label as that step. A read the server refuses or cannot answer, such as an unknown path, an
-	// answer too large or a fault of the server, is a step as well, and answers Unread; only what
-	// ends the whole run, such as a lost grant or a spent budget, is an error.
 	Get(ctx context.Context, label, path string) (Read, error)
-	// GetEach reads each of paths side by side, as Get reads one, and saves and shows each read as
-	// a step, labelled by the label at the same place in labels, in the order of paths. Its reads
-	// are in that order too.
 	GetEach(ctx context.Context, labels, paths []string) ([]Read, error)
-	// Hold makes the reads that follow read at once and save and show nothing until Release. A
-	// held read's Step is 0.
 	Hold()
-	// Release saves and shows the held reads, in the order they were read, when keep is true, and
-	// drops them when it is false.
 	Release(ctx context.Context, keep bool) error
-	// Decide asks the typed decision model a batch of questions about state.
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
-	// Write asks the chat model for words, and calls onText with each piece as it is written.
 	Write(ctx context.Context, system, input string, onText func(string) error) (string, error)
-	// Draw runs a block's chain on the run's saved reads, in the server, and shows the block.
 	Draw(ctx context.Context, block going.RunBlock) (going.BlockData, error)
-	// Outside makes one read outside Dispatch as the run's person: a GitHub read, a web page or a
-	// web search. It saves the answer as a step of the run and shows label as that step, without
-	// the text it read. A read the server does not make, such as a search on a server with no
-	// search service, answers OutsideUnread.
 	Outside(ctx context.Context, label string, read OutsideRead) (Read, error)
-	// Show sends one frame of the run's stream.
 	Show(ctx context.Context, frame string, data any) error
-	// CallsLeft says how many more model calls, typed decisions and calls of the chat model
-	// alike, the run's level lets it make, and false when the run knows no such bound.
 	CallsLeft() (int, bool)
 }
 

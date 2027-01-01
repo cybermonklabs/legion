@@ -57,8 +57,6 @@ func TestMetricsShowTheServersRuns(t *testing.T) {
 	healthy := time.Now()
 
 	key, _ := process.createIssue(t)
-	// Without gzip: a short answer is written plain, and the list-answer cache keeps only an answer
-	// in the encoding its request asked for (writeKeptListAnswer).
 	plain := asUser(dispatchTestLogin)
 	plain.Set("Accept-Encoding", "identity")
 	if answer := process.send(t, http.MethodGet, "/api/v1/issues/"+key+"/comments", "", plain); answer.status != http.StatusOK {
@@ -98,8 +96,6 @@ func TestMetricsShowTheServersRuns(t *testing.T) {
 		t.Fatalf("the runs' states in the database are %+v, want %+v: the test did not set up the runs it reads", got, want)
 	}
 
-	// The held calls end at the planner's decision time (goingPlannerDecisionTime, 10 s), so the scrape
-	// is read at once and again for a few seconds only, while the runs still stand as set up.
 	var scrape metricsScrape
 	for until := time.Now().Add(5 * time.Second); ; {
 		scrape = readMetricsScrape(t, process)
@@ -140,9 +136,6 @@ func TestMetricsShowTheServersRuns(t *testing.T) {
 	}
 }
 
-// plannerDecisions is a stand-in for the decision model (System One) on TLS, since the server
-// takes only an https endpoint: it answers each decision from its script, or, once told to hold,
-// keeps each request open until the server gives up on it or the test ends.
 type plannerDecisions struct {
 	url, roots string
 	release    func()
@@ -267,9 +260,6 @@ func commandBarRunState(t *testing.T, process *dispatchProcess, id string) strin
 	return run.State
 }
 
-// containerGoLimit answers the Go memory limit a server with no GOMEMLIMIT must report here: its
-// share of this container's own memory limit beside its agent, read the way the server reads it. Where the container has
-// no limit, that is Go's own "no limit", and the check is weaker; the test says so.
 func containerGoLimit(t *testing.T) float64 {
 	t.Helper()
 	contents, err := os.ReadFile("/sys/fs/cgroup/memory.max")
@@ -286,8 +276,6 @@ func containerGoLimit(t *testing.T) float64 {
 	return float64(limit)
 }
 
-// metricsScrape is one GET /metrics: each sample line's value under its series, the name with its
-// labels as the line writes them.
 type metricsScrape struct {
 	text    string
 	samples map[string]string
@@ -315,8 +303,6 @@ func (s metricsScrape) has(series string, want float64) bool {
 	return held && err == nil && got == want
 }
 
-// require fails the test unless the scrape holds series with a value that ok accepts, and answers
-// that value.
 func (s metricsScrape) require(t *testing.T, series string, ok func(float64) bool, want string) float64 {
 	t.Helper()
 	value, held := s.samples[series]

@@ -199,8 +199,6 @@ func (p person) plansDocument(ctx context.Context, asked runRequest) (bool, stri
 	}
 }
 
-// lineAnswer is one answer of the line route to the words the person typed: when the person
-// asked, how long the route took, what it answered, and how long each decision call it made took.
 type lineAnswer struct {
 	At      time.Time `json:"at"`
 	RouteMS int64     `json:"route_ms"`
@@ -209,12 +207,8 @@ type lineAnswer struct {
 	ModelMS []int64   `json:"model_ms,omitempty"`
 }
 
-// lineAsks is how many times the person asks for the line, as one who types the words again,
-// before taking that no line came in time.
 const lineAsks = 3
 
-// lineOf asks the line route for the words until it answers a line the decision model chose in
-// time, at most lineAsks times, and answers the last line with every answer the route gave.
 func (p person) lineOf(ctx context.Context, words string, page map[string]string) (firstLine, []lineAnswer, error) {
 	var shown firstLine
 	var answers []lineAnswer
@@ -363,7 +357,6 @@ func (p person) finish(ctx context.Context, d driven) driven {
 	return d
 }
 
-// runFrame is one frame of a run's event stream as the server sent it.
 type runFrame struct {
 	Event string          `json:"event"`
 	Data  json.RawMessage `json:"data"`

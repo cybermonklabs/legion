@@ -324,8 +324,6 @@ func (a *answer) sayPicturedTitles() {
 	}
 }
 
-// answeringOfDispatch is the items of Dispatch among those that answer the question. A page from
-// outside Dispatch answers what general knowledge does, and never what Dispatch holds.
 func (a *answer) answeringOfDispatch() []string {
 	var refs []string
 	for _, cited := range a.cites {
@@ -364,10 +362,6 @@ func (a *answer) finish(ctx context.Context, text string) (Outcome, error) {
 	return outcome, nil
 }
 
-// fallback is the answer Dispatch writes for itself when nothing is left of the model's two
-// answers. The opening says why, where Dispatch drew nothing, read everything it asked for, and
-// holds no item that answers. A number that Dispatch counted is an answer, so it takes the place
-// of the words that say there is none.
 func (a *answer) fallback(opening string) string {
 	if opening == NoAnswer && a.counted != "" {
 		opening = a.counted
@@ -412,7 +406,6 @@ func (a *answer) fallback(opening string) string {
 	return b.String()
 }
 
-// leading is the space between a sentence Dispatch wrote and the next one.
 func leading(held int) string {
 	if held == 0 {
 		return ""
@@ -436,7 +429,6 @@ var (
 	itemRef    = regexp.MustCompile(`\[\d+\]`)
 )
 
-// given is every text that the writer was given.
 func (a *answer) given() []string {
 	sources := []string{a.request.Words}
 	for _, fact := range a.facts {
@@ -455,8 +447,6 @@ func (a *answer) given() []string {
 	return sources
 }
 
-// years is each year of a date that the writer was given, today's date among them. An answer that
-// writes one tells a time and no count.
 func (a *answer) years() map[int64]bool {
 	years := map[int64]bool{int64(a.request.Now.UTC().Year()): true}
 	for _, source := range a.given() {
@@ -510,10 +500,6 @@ func (a *answer) check(text string) string {
 	return ""
 }
 
-// leftOut asks once for what the facts and items give of what the question is about and the draft
-// leaves out: the issues that a count's fact names beside the count, who an issue the question is
-// about is with where the draft gives its status, the id of a session that holds its claim and
-// that the roster no longer lists, and where the updates of the one issue asked about go.
 func (a *answer) leftOut(text string) string {
 	named := map[string]bool{}
 	for _, key := range issueKey.FindAllString(text, -1) {
@@ -559,7 +545,6 @@ func (a *answer) leftOut(text string) string {
 	return "it leaves out " + strings.Join(parts, "; and ") + ": add them, and keep every other sentence."
 }
 
-// aboutIssues are the issues the question is about: those it names, or the few issues of the items.
 func (a *answer) aboutIssues() []string {
 	var about []string
 	for _, key := range a.about {
@@ -581,8 +566,6 @@ func (a *answer) aboutIssues() []string {
 	return about
 }
 
-// unheldKey is the first issue key of a project the person reads that text names and that the
-// writer was given nowhere.
 func (a *answer) unheldKey(text string) string {
 	projects := map[string]bool{a.pageProject(): true}
 	for _, project := range a.projects {
@@ -805,8 +788,6 @@ func (l *linker) lineNames(line string) string {
 	return line
 }
 
-// sessionOf is the page of the session that written names. Where several sessions have the title,
-// only a link to one of them says which.
 func (l *linker) sessionOf(session sessionName, written string) (string, bool) {
 	if len(session.hrefs) == 1 {
 		return session.hrefs[0], true
@@ -900,7 +881,6 @@ type clockAt struct {
 	key, zone  string
 }
 
-// clockTimes finds the clock times of a text, each with the zone written right after it, "" for none.
 func clockTimes(text string) []clockAt {
 	var found []clockAt
 	for _, at := range clockShape.FindAllStringSubmatchIndex(text, -1) {
@@ -931,8 +911,6 @@ func clockTimes(text string) []clockAt {
 
 func isDigit(b byte) bool { return b >= '0' && b <= '9' }
 
-// shielded marks the bytes of a text that are a chip's or a link's words, a link's address, a
-// quote or code: words the answer does not say itself, which no repair of its own words changes.
 func shielded(text string) []bool {
 	marks := make([]bool, len(text))
 	depth, quoted, curly, code, target := 0, false, 0, false, false
@@ -967,10 +945,6 @@ func shielded(text string) []bool {
 	return marks
 }
 
-// zoneTimes gives a clock time that the answer writes with no zone the zone that every source
-// writes it with, where they all write it with UTC or with one offset. A time no source writes,
-// one a source writes with no zone, with another zone or with a zone's name, one the answer writes
-// with any zone, and one inside a chip or a quote are left as written.
 func zoneTimes(text string, sources []string) string {
 	zones := map[string]string{}
 	for _, source := range sources {

@@ -1,5 +1,0 @@
-kind: Added
-body: "`GET /api/v2/going-conversations?state=waiting` lists only the command-bar conversations whose newest run waits for you on its plan: one for each command-bar plan in your Inbox. Each conversation now also gives its newest run's first line of words (`latest_title`) and page (`latest_context`), and its plan gives its version, how many issues its changes name, and when it took its state (`at`). The Inbox reads the plans that wait for you from this list."
-time: 2026-12-29T03:33:42Z
-custom:
-  Issue: INFRA-1588

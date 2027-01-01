@@ -65,8 +65,6 @@ func registerGoingAgentRead(mounts map[[2]string]bool, agentReads *http.ServeMux
 }
 
 func registerGoingWrites(s *server) *http.ServeMux {
-	// Only command-write routes are mounted here, never the document socket or
-	// any other HTTP handler that would resolve the caller again.
 	goingWrites := http.NewServeMux()
 	s.GoingWrites = goingWrites
 	return goingWrites

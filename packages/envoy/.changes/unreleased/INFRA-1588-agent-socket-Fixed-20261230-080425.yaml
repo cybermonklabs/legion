@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'Command bar: the agent process starts. It read its socket through a setting the settings table did not list, so it stopped at once each time the server started it, and no run of the bar was worked.'
-time: 2026-12-30T08:04:25.000000Z
-custom:
-  Issue: INFRA-1588

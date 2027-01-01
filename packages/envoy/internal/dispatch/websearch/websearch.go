@@ -32,22 +32,11 @@ type Provider interface {
 // Config is what a provider is built from: the settings the operator set for it, and the command
 // bar's own model group, which the kind that searches through the model needs.
 type Config struct {
-	// Kind names the provider; Kinds lists the kinds a build holds.
-	Kind string
-	// Endpoint is the service's base URL; a provider with a default of its own takes that where
-	// the operator set none.
+	Kind     string
 	Endpoint string
-	// Key reads the provider's credential on each call, so a rotation needs no restart; nil where
-	// the operator named no key file. New wraps it: a key that is blank or cannot be read sends no
-	// search and answers ErrUnavailable.
-	Key func(context.Context) (string, error)
-	// Model is the command bar's model group, for a provider that searches through the model
-	// itself; its ID is empty where the server has no model. New wraps its token as it wraps Key.
-	Model agentloop.Model
-	// HTTP is the client every call of the provider makes; nil takes one with SearchTime. New
-	// gives each provider a copy that follows no redirect, so a redirect answers as a failed
-	// search and neither the key nor the query reaches the host it names.
-	HTTP *http.Client
+	Key      func(context.Context) (string, error)
+	Model    agentloop.Model
+	HTTP     *http.Client
 }
 
 // SearchTime bounds one search, its connection and its answer together.

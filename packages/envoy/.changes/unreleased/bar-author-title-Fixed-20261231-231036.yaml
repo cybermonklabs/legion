@@ -1,5 +1,0 @@
-kind: Fixed
-body: |-
-  In the command bar's answers, a comment, a message or an ask that an agent session wrote names
-  the session by its title too, where the answer knows the title, so the answer gives the words
-  as that session's words.

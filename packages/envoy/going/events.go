@@ -107,9 +107,7 @@ type Hit struct {
 	Snippet string
 	Block   string
 	Owner   model.SearchOwner
-	// Lead marks the issue of the person's page or an issue the words name: its body also holds
-	// its oldest open asks and its sub-issues.
-	Lead bool
+	Lead    bool
 }
 
 func (h Hit) Key() string { return h.Kind + ":" + h.ID }

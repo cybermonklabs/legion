@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  When the command bar answers what agents are doing, each agent session's item gives what the
-  Agents page shows of it: its state, the claims it holds, the issues whose updates go to it, and
-  its newest words among the comments and messages of the issues it works on. The answer is told
-  which session holds which claim and where each route sends updates, and a session the roster no
-  longer lists is named by its id.

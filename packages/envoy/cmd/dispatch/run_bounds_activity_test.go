@@ -17,10 +17,8 @@ import (
 	"time"
 )
 
-// speedActivityEvery is how often c29 samples pg_stat_activity in the windows it samples.
 const speedActivityEvery = 5 * time.Millisecond
 
-// The groups c29 sorts the backends of the server's database into.
 const (
 	activityFixed    = "the fixed read"
 	activityRuns     = "the runs and the server's own work"
@@ -28,20 +26,14 @@ const (
 	activityTest     = "this test's own reads"
 )
 
-// activityQuery reads every backend of the test's database but the one it runs on that is not
-// idle.
 const activityQuery = `select a.pid, coalesce(a.backend_type, ''), coalesce(a.state, ''), coalesce(a.wait_event_type, ''),
 	coalesce(a.wait_event, ''), coalesce(a.query, ''), coalesce(a.leader_pid, 0),
 	coalesce(extract(epoch from clock_timestamp() - a.query_start) * 1000, 0), coalesce(a.query_start::text, '')
 	from pg_stat_activity a
 	where a.datname = current_database() and a.pid <> pg_backend_pid() and a.state is distinct from 'idle'`
 
-// testStatements are the starts of this test's own statements (timeWindow, runServer.states),
-// which run beside the server's.
 var testStatements = []string{"select count(*) from going_runs", "select author_login, state, count(*) from going_runs"}
 
-// statementSeen is what the samples saw of one statement: how often, in which group, with which
-// waits, and the longest it had run at a sample.
 type statementSeen struct {
 	group   string
 	seen    int
@@ -49,9 +41,6 @@ type statementSeen struct {
 	waits   map[string]int
 }
 
-// activityCounts is what the samples of one window saw: how many samples, each group's backends
-// in each state and wait, each statement, and what the kernel counted of each statement's
-// backend from the first sample that saw the statement running to the last.
 type activityCounts struct {
 	samples    int
 	groups     map[string]map[string]int
@@ -59,8 +48,6 @@ type activityCounts struct {
 	running    map[string]*statementRun
 }
 
-// statementRun is one statement that ran on one backend: its group, and the time and the
-// backend's schedstat at the first and at the last sample that saw it.
 type statementRun struct {
 	group             string
 	first, last       time.Time
@@ -68,9 +55,6 @@ type statementRun struct {
 	samples           int
 }
 
-// sched is what the kernel counted of a set of threads: their time on a CPU, their time
-// runnable but waiting for a CPU, and how many times they were put on a CPU
-// (/proc/<pid>/schedstat).
 type sched struct {
 	cpu, waited time.Duration
 	turns       int64
@@ -101,7 +85,6 @@ func schedstat(path string) (sched, bool) {
 	return sched{cpu: time.Duration(cpu), waited: time.Duration(waited), turns: turns}, true
 }
 
-// threadsSched is the schedstat of every thread process pid runs now, summed.
 func threadsSched(pid int) sched {
 	tasks, _ := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
 	var sum sched
@@ -113,7 +96,6 @@ func threadsSched(pid int) sched {
 	return sum
 }
 
-// postgresSched is the schedstat of each backend of the test's database.
 func (s *runServer) postgresSched(ctx context.Context) (map[int]sched, error) {
 	rows, err := s.memory.database.Pool.Query(ctx, `select pid from pg_stat_activity where datname = current_database()`)
 	if err != nil {
@@ -133,7 +115,6 @@ func (s *runServer) postgresSched(ctx context.Context) (map[int]sched, error) {
 	return backends, rows.Err()
 }
 
-// backendsSince sums what each backend of now that before holds too ran since before.
 func backendsSince(now, before map[int]sched) (sched, int) {
 	var sum sched
 	n := 0
@@ -146,8 +127,6 @@ func backendsSince(now, before map[int]sched) (sched, int) {
 	return sum, n
 }
 
-// sampleActivity samples pg_stat_activity every speedActivityEvery on a connection of its own
-// until stop is closed. A client backend whose statement is one of fixed is the fixed read's.
 func (s *runServer) sampleActivity(ctx context.Context, fixed map[string]bool, stop <-chan struct{}) (activityCounts, error) {
 	counts := activityCounts{groups: map[string]map[string]int{}, statements: map[string]*statementSeen{}, running: map[string]*statementRun{}}
 	conn, err := s.memory.database.Pool.Acquire(ctx)
@@ -231,7 +210,6 @@ func (s *runServer) sampleActivity(ctx context.Context, fixed map[string]bool, s
 	}
 }
 
-// clientStatements are the statements the samples saw client backends of the server run.
 func (c activityCounts) clientStatements() map[string]bool {
 	statements := map[string]bool{}
 	for query, seen := range c.statements {
@@ -242,8 +220,6 @@ func (c activityCounts) clientStatements() map[string]bool {
 	return statements
 }
 
-// lines words what the samples saw, a line for each group and each statement most seen, so that
-// no line of the test's log grows past what its runner keeps of one.
 func (c activityCounts) lines() []string {
 	lines := []string{fmt.Sprintf("%d samples of pg_stat_activity, every %v", c.samples, speedActivityEvery)}
 	for _, group := range slices.Sorted(maps.Keys(c.groups)) {
@@ -290,7 +266,6 @@ func (c activityCounts) lines() []string {
 	return lines
 }
 
-// shares words each label's share of total, the largest first.
 func shares(labels map[string]int, total int) string {
 	keys := slices.SortedFunc(maps.Keys(labels), func(a, b string) int { return cmp.Or(cmp.Compare(labels[b], labels[a]), cmp.Compare(a, b)) })
 	words := make([]string, 0, len(keys))
@@ -300,9 +275,6 @@ func shares(labels map[string]int, total int) string {
 	return strings.Join(words, ", ")
 }
 
-// postgresPlaces is what Postgres may use of this machine, read from a backend of the test's
-// database: the CPUs the kernel lets it run on, its cgroup's CPU quota, and the settings that
-// bound its parallel plans, its commits and its memory.
 func (s *runServer) postgresPlaces(ctx context.Context) string {
 	var pid int
 	if err := s.memory.database.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
@@ -353,8 +325,6 @@ func (s *runServer) postgresPlaces(ctx context.Context) string {
 	return fmt.Sprintf("Postgres backend %d: %s", pid, strings.Join(words, "; "))
 }
 
-// cpuTimes is what the kernel counted of this test's CPUs (/proc/stat): their time running
-// anything, their idle time, and the time their hypervisor gave to others.
 type cpuTimes struct {
 	cpus               int
 	busy, idle, stolen time.Duration
@@ -368,8 +338,6 @@ func (c cpuTimes) String() string {
 	return fmt.Sprintf("this test's %d CPUs busy %v, idle %v, stolen %v", c.cpus, c.busy, c.idle, c.stolen)
 }
 
-// allowedCPUs is what /proc/stat counts of the CPUs this test may run on, which the server,
-// its agent and Postgres's backends share with it; a CPU it cannot read leaves it out.
 func allowedCPUs() cpuTimes {
 	status, _ := os.ReadFile("/proc/self/status")
 	allowed := map[string]bool{}
@@ -413,8 +381,6 @@ func allowedCPUs() cpuTimes {
 	return times
 }
 
-// probeRuns is what one fixed piece of work cost each time c29 ran it beside a window: the time
-// it took, and its thread's time on a CPU and waiting for one.
 type probeRuns struct {
 	took, ran, waited []time.Duration
 }
@@ -435,11 +401,8 @@ func (p probeRuns) String() string {
 		at(p.took, 0.5), at(p.took, 0.99), at(p.ran, 0.5), at(p.ran, 0.99), at(p.waited, 0.5), at(p.waited, 0.99))
 }
 
-// speedProbeEvery is how often c29 runs each fixed piece of work beside a sampled window.
 const speedProbeEvery = 20 * time.Millisecond
 
-// probePostgres runs one statement of fixed work on a connection of its own every
-// speedProbeEvery until stop is closed, with its backend's schedstat before and after each.
 func (s *runServer) probePostgres(ctx context.Context, stop <-chan struct{}) (probeRuns, error) {
 	var runs probeRuns
 	conn, err := s.memory.database.Pool.Acquire(ctx)
@@ -473,8 +436,6 @@ func (s *runServer) probePostgres(ctx context.Context, stop <-chan struct{}) (pr
 	}
 }
 
-// probeGo hashes 256 KiB on one thread of this test every speedProbeEvery until stop is closed,
-// with the thread's schedstat before and after each.
 func probeGo(stop <-chan struct{}) probeRuns {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -504,11 +465,8 @@ func probeGo(stop <-chan struct{}) probeRuns {
 	}
 }
 
-// rusageThread is Linux's RUSAGE_THREAD: getrusage of the calling thread alone.
 const rusageThread = 1
 
-// threadCPU is the CPU time of the calling thread. Its schedstat counts no time of the turn it
-// is in, so it cannot time work on itself.
 func threadCPU() time.Duration {
 	var usage syscall.Rusage
 	if syscall.Getrusage(rusageThread, &usage) != nil {

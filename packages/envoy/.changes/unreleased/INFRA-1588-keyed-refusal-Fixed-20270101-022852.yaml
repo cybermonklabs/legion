@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The answer to a write sent with an idempotency key keeps the code of its refusal for the server's own callers. Before, only the refusal's name was kept, so a refusal such as `EDIT_QUEUE_FULL` reached them as an unnamed failure.
+time: 2027-01-01T02:28:52Z
+custom:
+  Issue: INFRA-1588

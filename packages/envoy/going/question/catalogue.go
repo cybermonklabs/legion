@@ -168,8 +168,6 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 
 var pagingKeys = []string{"limit", "offset", "cursor"}
 
-// madeAlready gives the read of target that the answer made itself: of the same path, with the same
-// query or with a query of paging alone in both.
 func (a *answer) madeAlready(target string) (Read, bool) {
 	if read, made := a.made[target]; made {
 		return read, true
@@ -199,8 +197,6 @@ func onlyPaging(query string) bool {
 	return true
 }
 
-// madeBefore names the reads of the catalogue whose path takes no value that the answer made
-// already, so that the reads chosen go to what it has not read.
 func (r *catalogueReader) madeBefore() []string {
 	var names []string
 	for _, operation := range r.catalogue.Operations() {

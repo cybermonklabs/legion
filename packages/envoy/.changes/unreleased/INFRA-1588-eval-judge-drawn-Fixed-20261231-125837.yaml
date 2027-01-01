@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'going-eval run gives the judge the rows each table, chart or number of an answer drew, beside its words, so a fact the answer shows in a block counts as stated. When the line route answers a line the decision model did not choose in time, the person asks again, up to 3 times, and starts the run on the first chosen line; a try with no chosen line fails as line late, each line answer is recorded with the route''s time and its decision calls'' times, and the report gives the late share of line answers, a miss over 5%. The controls late-line and late-line-once hold every line call, or only a try''s first, 5 s. The write check pairs an issue event with the call row whose path names the issue, and reports a write the task did not ask for as asked for by nobody. Each try writes every going table of its database beside its record. A run spreads each kind through its tries in proportion. A server that exits while it starts now fails its start, where the runner waited on its health check without end.'
-time: 2026-12-31T12:58:37.000000Z
-custom:
-  Issue: INFRA-1588

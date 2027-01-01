@@ -35,10 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// init runs the stand-in agent when a server starts this binary as its agent. The agent of a
-// server that the memory tests serve from this binary (memoryTestServeEnv) is the real one, which
-// TestMain runs once every init has run, so the run bounds tests measure the agent production
-// runs.
 func init() {
 	if startedAsAgent() && !startedByMemoryServer() {
 		os.Exit(standInAgent())
@@ -49,9 +45,6 @@ func startedAsAgent() bool {
 	return len(os.Args) == 2 && os.Args[1] == agentwire.Subcommand && os.Getenv(agentwire.SocketSetting) != ""
 }
 
-// startedByMemoryServer says whether this process's parent is a server that the memory tests
-// serve from this binary. The agent's environment holds only its own settings, so it reads the
-// parent's.
 func startedByMemoryServer() bool {
 	return parentSetting(memoryTestServeEnv) == "1"
 }

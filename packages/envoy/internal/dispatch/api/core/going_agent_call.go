@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// call runs one call of the agent within the time the agent gives it. A final try's write ends
-// early enough in that time to store its outcome, and a final try that fails without an outcome is
-// stored as failed.
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	try := a.tryOf(ctx, request)
 	if request.Untried {

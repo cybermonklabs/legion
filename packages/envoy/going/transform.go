@@ -234,7 +234,6 @@ func (t Transform) keeps(row map[string]any, bound time.Time) bool {
 	value, _ := chainValue(row, t.Field)
 	text, isText := valueText(value)
 	operand := Operand(text)
-	// After a group, none names the group of the rows that hold no value, and no value of that text.
 	if group, isGroup := row[t.Field].(groupValue); isGroup && group.key.kind != groupNoValue && text == GroupNone {
 		isText = false
 	}
@@ -541,8 +540,6 @@ func fieldValue(row map[string]any, path string) (any, bool) {
 	return value, true
 }
 
-// chainValue is the value of a field as a step reads it: a claim is the name that it gives its
-// holder, and a group is what it shows.
 func chainValue(row map[string]any, field string) (any, bool) {
 	value, held := typedValue(row, field)
 	if group, isGroup := value.(groupValue); isGroup {
@@ -551,7 +548,6 @@ func chainValue(row map[string]any, field string) (any, bool) {
 	return value, held
 }
 
-// typedValue is chainValue with a claim and a group as the values that tell each from every other.
 func typedValue(row map[string]any, field string) (any, bool) {
 	value, held := fieldValue(row, field)
 	if claim, isObject := value.(map[string]any); isObject && field == FieldClaim {

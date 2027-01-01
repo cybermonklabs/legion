@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// overtakenWriteTries bounds the databases one row of the test makes: each try has its own, and the
-// test server's PostgreSQL stops when their files outgrow the memory they are kept in.
 const overtakenWriteTries = 8
 
 // An approval of a document change reads the document's record and not its text, so no install of a

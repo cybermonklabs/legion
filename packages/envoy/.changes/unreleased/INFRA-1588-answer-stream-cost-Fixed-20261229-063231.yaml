@@ -1,5 +1,0 @@
-kind: Fixed
-body: "The command bar's answer stream reads the answer's links again only when the text has grown by a share of its length, or after a pause, and names agent sessions once for each finished line. Its work now grows with the answer's length, not with its square: an answer of 32,000 characters with 50 cited sessions took more than 2 minutes and now takes under a second. The saved answer is the text that the link check judged, without a trim after it."
-time: 2026-12-29T06:32:31Z
-custom:
-  Issue: INFRA-1588

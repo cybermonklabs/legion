@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  GET /api/v1/users and GET /api/v2/users give each person's name, as GET /api/v1/people does, and
-  leave it out until a sign-in supplies a name claim. The command bar's planner reads the people it
-  may name through GET /api/v2/users, every page of it.
-time: 2026-12-30T12:03:59Z
-custom:
-    Issue: INFRA-1588

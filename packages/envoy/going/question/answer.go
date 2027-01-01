@@ -58,7 +58,6 @@ const (
 
 var issueKey = regexp.MustCompile(`(?i)\b` + text.IssueKeyShape + `\b`)
 
-// meWords are the words a person uses for themselves, which Dispatch answers with their own login.
 var meWords = regexp.MustCompile(`(?i)\b(me|my|mine|myself|i|i'm|im|i've)\b`)
 
 type meRead struct {
@@ -70,11 +69,8 @@ type userRead struct {
 	Name  *string `json:"name"`
 }
 
-// namesMe says whether the question speaks of the person who asks it.
 func (a *answer) namesMe() bool { return meWords.MatchString(a.request.Words) }
 
-// readMe reads who is asking, and their name, so that "me" and "my" in a question mean one person
-// to the judgments and to the writer.
 func (a *answer) readMe(ctx context.Context) error {
 	if !a.namesMe() {
 		return nil
@@ -106,7 +102,6 @@ func (a *answer) readMe(ctx context.Context) error {
 	return nil
 }
 
-// person is the words for the person who asks: their name and login where Dispatch holds a name.
 func (a *answer) person() string {
 	if a.meName != "" {
 		return a.meName + " (" + a.me + ")"
@@ -246,8 +241,6 @@ func unreadWhy(read Read) string {
 	return "Dispatch refused it"
 }
 
-// unread records a read that did not answer, so that the answer says what it could not read
-// and never says that Dispatch holds nothing because of it.
 func (a *answer) unread(label, why string) {
 	said := fmt.Sprintf("This read did not answer: %q, because %s. Say in a few words that this part was not read, and why, and answer from what the other reads hold. Never say that Dispatch holds nothing about it.", label, why)
 	if !slices.Contains(a.facts, said) {
@@ -388,8 +381,6 @@ func (a *answer) readScopeAsks(ctx context.Context) error {
 	return nil
 }
 
-// readFirst reads what every question about Dispatch needs first: the issue of the page it was
-// asked on, and a search for its words.
 func (a *answer) readFirst(ctx context.Context) error {
 	if a.request.Issue != "" {
 		var page issueRead
@@ -414,9 +405,6 @@ func (a *answer) readFirst(ctx context.Context) error {
 	return nil
 }
 
-// searchSubject searches Dispatch for the title of the one issue the question is about, where the
-// question's words do not hold it, so that what other issues say of its subject reaches the answer.
-// The hits on other issues come before those of the question's own words.
 func (a *answer) searchSubject(ctx context.Context, key string) error {
 	label, path, wanted := a.subjectSearch(key)
 	if !wanted {
@@ -440,8 +428,6 @@ func (a *answer) searchSubject(ctx context.Context, key string) error {
 	return nil
 }
 
-// subjectSearch is the search for the title of the issue key that searchSubject makes, where the
-// question's words do not hold its title.
 func (a *answer) subjectSearch(key string) (label, path string, wanted bool) {
 	issue, held := a.issues[key]
 	if !held {
@@ -456,9 +442,6 @@ func (a *answer) subjectSearch(key string) (label, path string, wanted bool) {
 		"/api/v2/search-results?" + query(map[string]string{"q": searched, "limit": strconv.Itoa(searchLimit)}), true
 }
 
-// readAhead makes side by side the first reads of the threads of the one issue a question is about,
-// and the search for its subject, so that the search adds no time of its own to the answer. Each get
-// of one of their paths that follows takes its read.
 func (a *answer) readAhead(ctx context.Context, issue issueRead, path string) error {
 	labels := []string{threadLabel("comments", issue.Key), threadLabel("asks", issue.Key), threadLabel("messages", issue.Key)}
 	paths := []string{threadPage(path+"/comments", commentsRead), threadPage(path+"/asks", asksRead), threadPage(path+"/messages", messagesRead)}
@@ -480,15 +463,12 @@ func (a *answer) readAhead(ctx context.Context, issue issueRead, path string) er
 
 func threadLabel(noun, key string) string { return "Read the " + noun + " of " + key }
 
-// threadPage is the first page of a thread, which newestOf reads first.
 func threadPage(path string, limit int) string {
 	return path + "?" + url.Values{"limit": {strconv.Itoa(limit)}}.Encode()
 }
 
 var pictureMark = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
 
-// subjectWords are the words of an issue's title that name its subject, in their order, without its
-// pictures and web addresses.
 func subjectWords(title string) []string {
 	var words []string
 	for _, word := range titleWord.FindAllString(strings.ToLower(webAddressIn.ReplaceAllString(pictureMark.ReplaceAllString(title, " "), " ")), -1) {
@@ -562,7 +542,6 @@ func (a *answer) citeSessions() {
 	}
 }
 
-// spoken is what a session wrote last among the comments and messages the answer read.
 type spoken struct {
 	kind  string
 	owner string
@@ -583,8 +562,6 @@ func (a *answer) heard(author actorRead, words spoken) {
 	a.said[author.ID] = words
 }
 
-// hearSessions reads the comments of an issue an agent session works on for what the sessions
-// wrote last, which the Agents page shows as each one's newest activity; it cites no comment.
 func (a *answer) hearSessions(ctx context.Context, issue issueRead, path string) error {
 	comments, err := newestOf[commentRead](ctx, a, threadLabel("comments", issue.Key), path+"/comments", "comments", issue.Key, commentsRead)
 	if err != nil {
@@ -598,14 +575,10 @@ func (a *answer) hearSessions(ctx context.Context, issue issueRead, path string)
 	return nil
 }
 
-// rosterLists says whether the roster the answer read lists the session; one it does not list, which
-// may no longer run, is named by its id, as its claims name it.
 func (a *answer) rosterLists(id string) bool {
 	return a.rosterRead == nil || slices.ContainsFunc(a.roster, func(row rosterRow) bool { return row.SessionID == id })
 }
 
-// sessionWork gives the open issues read whose claim the session holds and those whose route sends
-// their updates to it.
 func (a *answer) sessionWork(id string) (held, routed []string) {
 	for _, key := range slices.Sorted(maps.Keys(a.issues)) {
 		issue := a.issues[key]
@@ -622,8 +595,6 @@ func (a *answer) sessionWork(id string) (held, routed []string) {
 	return held, routed
 }
 
-// sayAgentsWork gives, for a question about what agents work on, which session holds which claim
-// and where each route sends updates, in one fact the answer cannot leave in the items.
 func (a *answer) sayAgentsWork() {
 	var said []string
 	for _, cited := range a.cites {
@@ -658,8 +629,6 @@ func (a *answer) sayAgentsWork() {
 	}
 }
 
-// sessionWhole gives, on the line of a session, what the Agents page shows of it: its state, the
-// claims it holds, the issues whose updates go to it, and its newest words.
 func (a *answer) sessionWhole(id string) string {
 	var parts []string
 	if at := slices.IndexFunc(a.roster, func(row rosterRow) bool { return row.SessionID == id }); at >= 0 {
@@ -697,14 +666,11 @@ type rosterRow struct {
 	LastActivity *string `json:"last_activity"`
 }
 
-// rosterList reads the roster in the order of session_id, each page after the last session it holds,
-// since a heartbeat moves a session in the roster's own order and a reader of pages could miss it.
 func rosterList() pageList[rosterRow] {
 	return pageList[rosterRow]{label: "Read the agent roster", path: "/api/v2/agents", limit: rosterPage, pages: rosterPages,
 		values: url.Values{"sort": {"session_id"}}, after: "after", key: func(row rosterRow) string { return row.SessionID }}
 }
 
-// rosterPages reads the agent roster once, for the sessions an answer names and for their titles.
 func (a *answer) rosterPages(ctx context.Context) (paged[rosterRow], error) {
 	if a.rosterRead != nil {
 		return *a.rosterRead, nil
@@ -717,8 +683,6 @@ func (a *answer) rosterPages(ctx context.Context) (paged[rosterRow], error) {
 	return read, nil
 }
 
-// routeWords says where an issue's route sends its updates, by the title of the session when the
-// roster gives it.
 func (a *answer) routeWords(issue issueRead) string {
 	if issue.Route == nil || *issue.Route == "" {
 		return "none, so updates go to no agent session"
@@ -726,8 +690,6 @@ func (a *answer) routeWords(issue issueRead) string {
 	return "updates go to " + a.sessionNamed(strings.TrimPrefix(*issue.Route, sessionRoute))
 }
 
-// readRouteTitles reads the roster when a route of the issues names a session whose title the
-// answer does not know yet.
 func (a *answer) readRouteTitles(ctx context.Context, issues ...issueRead) error {
 	for _, issue := range issues {
 		if issue.Route == nil || *issue.Route == "" || a.rosterRead != nil {
@@ -1078,9 +1040,6 @@ func (a *answer) readIssue(ctx context.Context, key string, deep, whole bool) er
 	return nil
 }
 
-// newestOf reads a thread that a route answers oldest first. It reads the first page, and, when
-// more rows follow it, the last page as well, so that the newest rows are the ones the answer
-// holds. It says how many rows it left out.
 func newestOf[T any](ctx context.Context, a *answer, label, path, noun, owner string, limit int) ([]T, error) {
 	var first list[T]
 	_, found, err := a.get(ctx, label, threadPage(path, limit), &first)
@@ -1114,8 +1073,6 @@ func (a *answer) readThread(ctx context.Context, kind string, issue issueRead) e
 	return a.readMessages(ctx, issue, path)
 }
 
-// readComments gives the comments of an issue newest first, so that what its thread says now comes
-// before what it said earlier, and is among the items that the answer checks first.
 func (a *answer) readComments(ctx context.Context, issue issueRead, path string) error {
 	comments, err := newestOf[commentRead](ctx, a, threadLabel("comments", issue.Key), path+"/comments", "comments", issue.Key, commentsRead)
 	if err != nil {
@@ -1223,7 +1180,6 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead, deep bool) e
 	return nil
 }
 
-// waits is 0 for an issue someone works on: it is claimed, or in progress, in testing or in review.
 func waits(issue issueRead) int {
 	if issue.Claim != nil || slices.Contains([]string{"in_progress", "testing", "needs_review"}, issue.Status) {
 		return 0
@@ -1231,8 +1187,6 @@ func waits(issue issueRead) int {
 	return 1
 }
 
-// childrenFact counts the sub-issues of a parent that are done and open, and names those of a kind
-// that are few. When the question is about the sub-issues, the check of the draft asks for them.
 func (a *answer) childrenFact(parent string, total int, children []issueRead) string {
 	var done, open, doneKeys, openKeys []string
 	for _, child := range children {
@@ -1368,11 +1322,6 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 
 var fileText = []string{".md", ".txt", ".csv", ".tsv", ".json", ".yaml", ".yml", ".toml", ".log", ".sql", ".go", ".ts", ".tsx", ".js", ".py", ".sh", ".html", ".css", ".xml", ".ini", ".conf", ".rs", ".proto"}
 
-// skipFile says why a file is not read as text: a picture, a name that is no text file,
-// or a body too large for the answer.
-// linesOf says what the whole lines of a file's read part are: how many there are, and the few
-// different lines they are, or the first and the last of them. Where Dispatch read only a part of the
-// file, it says that the rest was not read.
 func linesOf(content string, read int, cut bool) string {
 	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
 	if cut && !strings.HasSuffix(content, "\n") {
@@ -1520,8 +1469,6 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 	return nil
 }
 
-// hitIssues reads in one call the issues that search found, so that their items say who each is
-// with, as the items of every other read do.
 func (a *answer) hitIssues(ctx context.Context, targets []string) (map[string]issueRead, error) {
 	var keys []string
 	for _, found := range a.hits {
@@ -1716,11 +1663,6 @@ var (
 	projectGrouped = regexp.MustCompile(`(?i)\b(?:by|per|each|every|which|what|across|all)\s+(?:the\s+)?projects?\b`)
 )
 
-// sayScope tells the writer which project the items are of, where the words do not say it. It
-// answers false when the words name a project outright and Dispatch did not find it: nothing else
-// answers such a question. The decision model also takes a word such as Terraform or PDF for a
-// project, so without the word project before the name the items are those of every project, once
-// Dispatch has looked at all of them.
 func (a *answer) sayScope(ctx context.Context) (bool, error) {
 	grouped := projectGrouped.MatchString(a.request.Words)
 	if a.look.scope == pickOther {
@@ -1861,7 +1803,6 @@ func rowKey(row map[string]any) string {
 	return string(encoded)
 }
 
-// count asks the server how many rows a filtered list holds, with a read of one row.
 func (a *answer) count(ctx context.Context, base, label string, values url.Values) (int, bool, error) {
 	values.Set("limit", "1")
 	values.Set("offset", "0")

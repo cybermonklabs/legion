@@ -67,8 +67,6 @@ export interface Bar {
   readonly lineAnswer: { current: (words: string) => Promise<{ line: string }> };
   readonly linesAsked: LineAsked[];
   readonly onClose: Mock<() => void>;
-  // The live feed starts again without its whole replay, as when the person loses a project:
-  // the page reads each query again, a query read in the last second once that second is over.
   readonly readAll: () => Promise<void>;
   readonly readFault: { current: unknown };
   readonly readHold: { current: Promise<void> | undefined };

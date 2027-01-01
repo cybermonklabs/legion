@@ -44,8 +44,6 @@ func gradeEnd(ctx context.Context, record *tryRecord, task eval.Task, check answ
 
 const drawnHeading = "What the answer drew beside its words:"
 
-// drawnText is what the blocks of an answer draw beside its words, as the person sees them: each
-// block's kind and title, then a row to a line with the value of each column the block shows.
 func drawnText(blocks []json.RawMessage) string {
 	var text strings.Builder
 	for _, raw := range blocks {

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A command-bar run stops within seconds when its person signs out, or can no longer see something the run read. Its event stream ends within seconds of the sign-out.
-time: 2026-12-29T07:27:22Z
-custom:
-  Issue: INFRA-1588

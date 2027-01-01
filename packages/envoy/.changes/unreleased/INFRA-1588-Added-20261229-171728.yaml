@@ -1,5 +1,0 @@
-kind: Added
-body: "A person keeps an approval mode for new command-bar conversations: `GET /api/v2/me/approval-mode` answers `{\"mode\": \"ask\"}` until they save another, and `PUT /api/v2/me/approval-mode` saves `ask` or `auto_review`; any other mode is 400 `RUN_MODE_UNKNOWN`. `POST /api/v2/going-runs` with no `mode` now takes the mode of the run it continues, else the person's saved mode, where it took `ask` before. A mode the start names still wins."
-time: 2026-12-29T17:17:28Z
-custom:
-  Issue: INFRA-1588

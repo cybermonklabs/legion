@@ -47,9 +47,6 @@ function chainOf(facts: TurnFacts, asked: Asked, id: string | undefined, waits?:
   while (next !== undefined && !chain.some((link) => link.id === next)) {
     const run = facts.runs.get(next);
     if (run === undefined) {
-      // A run this card did not send, such as the question the bar gave the panel, is still the
-      // run the words continue: it is in the chain, though its words and the runs before it are
-      // not known here.
       chain.push({ asked: UNSENT_HERE, id: next });
       break;
     }
@@ -89,8 +86,6 @@ export function heardOf(
       if (!later && !notCarried.includes(words)) notCarried.push(words);
     }
   }
-  // The turns shown above a run this card did not send are the turns that run continued, as the
-  // conversation it came from holds them: the words carry them with it.
   const last = chain.at(-1);
   const unsentAt =
     last?.asked === UNSENT_HERE && last.id !== undefined ? above.indexOf(last.id) : -1;

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The command bar plans every write a person asks for in one request. When the words ask for more than one write, it reads them change by change, up to four, and a write already chosen can make a later change too. Before, a later write such as "start it" after a claim and a comment was often lost. The reason a person gives for a change of an issue becomes a comment beside it. "Close DEMO-12" plans the issue change; the state route is planned only when the words take the sub-issues or the parent along, or unlink the sub-issues. No row plans a trial-only write (`dry_run`), so an approved row always writes.
-time: 2026-12-31T16:54:12Z
-custom:
-  Issue: INFRA-1588

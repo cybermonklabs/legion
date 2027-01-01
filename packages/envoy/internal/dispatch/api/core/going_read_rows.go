@@ -43,9 +43,6 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 	}
 	body, readable := goingReadBody(answer)
 	if !readable {
-		// No open read answers anything but one JSON value, and a list cut where no whole row can
-		// be told apart may hold a row whose session the filter cannot find: the person is given
-		// the answer only while they see every project.
 		viewer, err := s.goingReadViewer(ctx, reader)
 		if err != nil || access.SeesEveryRow(viewer) {
 			return answer, err
@@ -56,8 +53,6 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 		return goingRowsWithheld(), nil
 	}
 	if answer.Cut {
-		// The whole rows before the cut stand for the answer, which stays marked cut: its broken last
-		// row reaches nobody.
 		if answer.Body, err = json.Marshal(body); err != nil {
 			return agentwire.CallAnswer{}, fmt.Errorf("write the whole rows before the cut: %w", err)
 		}
@@ -73,8 +68,6 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 		}
 	}
 	names := slices.Concat(goingRowNames(body, nil), goingRowNames(addressed, nil))
-	// A page that holds only some of the read's rows counts, in its total, rows of other pages that
-	// the filter never sees.
 	page, _ := body.(map[string]any)
 	before, _ := page["items"].([]any)
 	total, counted := goingPageNumber(page, "total")
@@ -128,8 +121,6 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 		after, _ := page["items"].([]any)
 		switch {
 		case partial:
-			// The person's count is unknown: the answer may say how many rows it holds, and that more
-			// may follow, never a total.
 			delete(page, "total")
 			page["has_more"] = offset+int64(len(before)) < total
 		case len(after) < len(before):
@@ -156,7 +147,6 @@ func goingReadBody(answer agentwire.CallAnswer) (any, bool) {
 	decoder.UseNumber()
 	var body any
 	if err := decoder.Decode(&body); err == nil {
-		// A second value after the first would reach the agent unjudged.
 		return body, len(bytes.TrimSpace(answer.Body[decoder.InputOffset():])) == 0
 	}
 	if !answer.Cut {
@@ -166,9 +156,6 @@ func goingReadBody(answer agentwire.CallAnswer) (any, bool) {
 }
 
 func goingRowsBeforeCut(cut []byte) (any, bool) {
-	// A list the body limit cut is read row by row: a list, or a frame whose rows are its "items".
-	// Each row before the cut is whole, the broken last one is dropped, and a cut that falls
-	// anywhere else leaves nothing that can be told whole.
 	decoder := json.NewDecoder(bytes.NewReader(cut))
 	decoder.UseNumber()
 	opened, err := decoder.Token()
@@ -332,7 +319,6 @@ func (s *Server) goingHiddenNames(ctx context.Context, viewer model.Viewer, name
 	}
 	slices.Sort(hidden)
 	hidden = slices.Compact(hidden)
-	// The statement answers "" while the person may not see some private project.
 	if len(hidden) == 0 || hidden[0] != "" {
 		return nil, true, nil
 	}

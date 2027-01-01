@@ -1,5 +1,0 @@
-kind: Added
-body: "A person can list their own command-bar conversations, newest first (`GET /api/v2/going-conversations`), and read one with its turns, step notes, frames, plans and whether each turn can still be undone (`GET /api/v2/going-conversations/{id}`). Another person's conversations answer nothing. A conversation, and Undo of its changes, now last seven days from its last saved turn (its newest words or result), not from when its newest run was asked."
-time: 2026-12-28T23:53:11Z
-custom:
-  Issue: INFRA-1588

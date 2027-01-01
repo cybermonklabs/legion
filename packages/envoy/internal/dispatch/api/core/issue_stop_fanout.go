@@ -12,35 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A stop of an issue reaches its open descendants at every depth, across projects (R36). Each
-// project's daemon walks its own tree from its own store, and that walk cannot see a descendant
-// another project's daemon records: `stopTreesBeneath` reads `RootsBeneath(ctx, tx, issue.Project,
-// ...)` and writes local records only. Dispatch is the one writer that sees every project, so it is
-// the one that tells each daemon which of its issues a stop reached.
-//
-// The walk below is the subtree walk of issueMapWalkStatement — recursive, capped at
-// parentDepthCapSQL, guarded against cycles by its path. It passes through every row, closed ones
-// included, because R36 names open descendants at every depth. A done row is passed through and
-// never notified.
-//
-// Every open descendant gets its own notice, whatever its project and whatever the cause. Dispatch
-// cannot know which rows a daemon's own walk will reach, so it infers no reach from a shared
-// project:
-//   - the stopped issue's own daemon walks only through rows it records (`rootsBeneathSQL` joins
-//     recorded rows), so an intermediate it never recorded, such as one with no legion label,
-//     hides every row beneath it from that walk;
-//   - a notified issue's daemon walks beneath it only when it records the issue and the issue is
-//     in the workflow (`stopReached` returns before any walk otherwise), which an icebox, backlog
-//     or triage row is not;
-//   - a cancelled close walks no tree at all: leaveCancelledChild ends the child's own work and
-//     the sessions of its own tree's members beneath it, and leaves every descendant's record in
-//     the workflow.
-//
-// So a daemon can reach one row twice, by its own walk and by the row's notice, in either order.
-// What it does with the second is measured by the daemon's tests, not assumed here.
-//
-// "Open" is `closed_at is null` and a status other than done: the verified-close guard counts an
-// icebox child as open for the same reason.
 const stopFanoutOpenSQL = `i.closed_at is null and i.status <> 'done'`
 
 var stopFanoutWalkStatement = `
@@ -59,9 +30,6 @@ var stopFanoutWalkStatement = `
 	)
 	select key from reached where is_open order by key`
 
-// stopCauseOf names the stop a write makes of its issue, if it makes one: a status move into the
-// backlog, a close as cancelled, or a removal of the legion label from a labelled issue. A write
-// that does none of those stops nothing and notifies nobody.
 func stopCauseOf(before, after model.Issue, cancelled bool) (string, bool) {
 	switch {
 	case cancelled && before.Status != after.Status && after.Status == "done":
@@ -92,8 +60,6 @@ func StopFanoutRecipients(ctx context.Context, q store.Queryer, key string) ([]s
 	return recipients, nil
 }
 
-// queueDescendantStops uses the stopping event's ledger so the notices commit
-// with the stop or roll back with it.
 func (s *Server) queueDescendantStops(
 	ledger *docs.Ledger, actor model.Actor, stopped, cause string, recipients []string,
 ) ([]*model.Event, error) {

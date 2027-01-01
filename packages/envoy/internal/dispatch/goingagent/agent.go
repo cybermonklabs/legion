@@ -72,31 +72,17 @@ type Proser interface {
 
 // Agent works on the runs one server hands it.
 type Agent struct {
-	// Wire reaches the server. It is the agent's only way to Dispatch.
-	Wire Wire
-	// Writer is the model that words a plan's new issues, and an answer where Proser is nil.
-	Writer Writer
-	// Proser is the model that words an answer as it streams.
-	Proser Proser
-	// Catalogue is the Dispatch API operations a plan's rows may call. The agent's main builds it
-	// from the route table the server mounts, in the same binary; nil plans with no operation.
-	Catalogue *goingapi.Catalogue
-	// Log says what the agent did. It names no person's words.
-	Log *slog.Logger
-	// Now reads the clock the agent dates its requests by.
-	Now func() time.Time
-	// Instance names this run of the agent to the server. An empty instance takes a new one.
-	Instance string
-	// Slots is the number of runs worked at once, RunSlots where it is zero.
-	Slots int
-	// RowTime bounds the tries of one change, RowTime where it is zero, and LastClaimTime the
-	// approved changes of a run's last claim, LastClaimTime where it is zero. Nothing else bounds
-	// a run's time: each call has a deadline of its own.
+	Wire          Wire
+	Writer        Writer
+	Proser        Proser
+	Catalogue     *goingapi.Catalogue
+	Log           *slog.Logger
+	Now           func() time.Time
+	Instance      string
+	Slots         int
 	RowTime       time.Duration
 	LastClaimTime time.Duration
-	// MemoryLimit is the agent's own ceiling in bytes, under which it claims no new run above
-	// claimMemory per cent. A zero limit reads the limit the process runs under.
-	MemoryLimit uint64
+	MemoryLimit   uint64
 
 	mu      sync.Mutex
 	held    map[attempt]*held

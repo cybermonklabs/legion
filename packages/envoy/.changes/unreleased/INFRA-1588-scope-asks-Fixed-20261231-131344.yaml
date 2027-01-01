@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A command-bar answer about one project whose row counts open asks now reads those asks, as the person, and gives each with its issue, its question and who it waits on. Before, the bar gave only the count, such as "QRB has 1 open ask", and said that it held no answer to what the ask was.
-time: 2026-12-31T13:13:44Z
-custom:
-  Issue: INFRA-1588

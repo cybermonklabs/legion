@@ -52,8 +52,6 @@ const (
 
 var statuses = []string{"triage", "backlog", "icebox", "todo", "in_progress", "testing", "needs_review", "retro", "done"}
 
-// A grouping whose held is set leaves out the items that do not hold its field, and held says so
-// of those it counts.
 type grouping struct {
 	field, per, words, held string
 	time                    bool
@@ -323,9 +321,6 @@ var (
 	labelNever  = map[string]bool{"un": true, "non": true, "mis": true, "re": true, "auto": true, "same": true, "top": true}
 )
 
-// wantsItems settles whether a request that names a group asks for the issues or for their counts.
-// The decision model takes open bugs by priority for a list of the bugs, and which bugs are open, per
-// priority for counts, so its wish decides only where the words do not.
 func (a *answer) wantsItems(wish float64) bool {
 	words := a.request.Words
 	counted := countNamed.MatchString(words)
@@ -338,10 +333,6 @@ func (a *answer) wantsItems(wish float64) bool {
 	return wish > sure
 }
 
-// labelOf puts the label that the decision model picked right where the words say otherwise. It
-// picks none for zebra-labelled issues where the issues it is shown carry no such label, and at
-// times a missing one for a question that asks which labels there are.
-// projectNamed is the project the request names whose name is the label, or nil.
 func (a *answer) projectNamed(label string) *projectRead {
 	for at, project := range a.projects {
 		if strings.EqualFold(project.Name, label) && a.namesProject(project) {
@@ -583,7 +574,6 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	itemsAsked, byGroup := l.items && l.shape != shapeChart, grouped
 	group, within := groupings[l.group], ""
 	groups, unheld := l.chain.Run(l.rows)
-	// No row holds the group's field where nobody holds a claim, so all the rows are one group.
 	byStatus := l.countsEachStatus()
 	if one := unheld != nil || len(groups) == 1; grouped && !byStatus && (unheld != nil || l.shape != shapeChart && (itemsAsked || one)) {
 		grouped, l.chain = false, l.filters()
@@ -668,8 +658,6 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	return nil
 }
 
-// oneGroup says where the items of a listing are when they are all in one group. A chart is refused
-// fewer than two points.
 func (a *answer) oneGroup(id string, row map[string]any) string {
 	group := groupings[id]
 	value := when(fmt.Sprint(row[groupColumn(id, group)]), a.request.Now)
@@ -679,8 +667,6 @@ func (a *answer) oneGroup(id string, row map[string]any) string {
 	return "are in one group " + group.words + ", " + value
 }
 
-// askColumns are the columns of a table of asks. A row whose ask waits on nobody holds no
-// waiting_on_person, and a table is refused a column that none of its rows holds.
 func askColumns(rows []map[string]any) []string {
 	columns := []string{"issue_key", "question", "state"}
 	if slices.ContainsFunc(rows, func(row map[string]any) bool { return row["waiting_on_person"] != nil }) {
@@ -689,9 +675,6 @@ func askColumns(rows []map[string]any) []string {
 	return columns
 }
 
-// countFact says how many items the answer is about. It gives a number only when the server
-// counted it: the list read was whole, or a count read of the same filters answers it. Where the
-// question's filters keep some of a whole read, it gives the whole too, or says that they keep all.
 func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any) error {
 	matched := len(rows)
 	if l.source.whole && (matched > 0 || !l.countable) {
@@ -753,8 +736,6 @@ func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any
 	return nil
 }
 
-// openCount says how many issues of the listing's project or parent are open, for a question that
-// asks that beside the items it limits. The number is the server's count, or the count of a whole read.
 func (a *answer) openCount(ctx context.Context, l listing) error {
 	of, values, whole := "open issues", url.Values{"open": {"true"}}, ""
 	if l.source.counted && l.source.of != "" {
@@ -790,13 +771,10 @@ func (a *answer) openCount(ctx context.Context, l listing) error {
 	return nil
 }
 
-// countsEachStatus says that the listing shows its issues by status, and Dispatch read only some of
-// them, so that one count of the server for each status gives the block its rows.
 func (l listing) countsEachStatus() bool {
 	return l.group == "status" && l.countable && !l.asks && !l.source.whole && len(l.source.steps) > 0 && (!l.items || l.shape == shapeChart)
 }
 
-// drawEachStatus draws the listing's issues by status from one count read of the server for each status.
 func (a *answer) drawEachStatus(ctx context.Context, l listing) error {
 	var refs []going.StepRef
 	counted := 0
@@ -838,7 +816,6 @@ func (a *answer) drawEachStatus(ctx context.Context, l listing) error {
 	return nil
 }
 
-// countedTotal is the total of the count read of the query that the answer made, if it made one.
 func (a *answer) countedTotal(query url.Values) (int, bool) {
 	values := url.Values{}
 	for key, held := range query {
@@ -856,8 +833,6 @@ func (a *answer) countedTotal(query url.Values) (int, bool) {
 	return *body.Total, true
 }
 
-// otherIssues are the issues of a whole read that the question's filters left out, each with its
-// status.
 func otherIssues(read, kept []map[string]any) (others, keys []string) {
 	held := map[string]bool{}
 	for _, row := range kept {
@@ -943,8 +918,6 @@ func (a *answer) sessionTitle(session string) string {
 	return "the agent session " + session
 }
 
-// authorNamed names the author of a comment, a message or an ask; a session by its title too where
-// the answer knows it, so that its words are said to be the words of the session the answer names.
 func (a *answer) authorNamed(author actorRead) string {
 	if author.Kind == "session" && (author.Origin == nil || author.Origin.SessionTitle == "") {
 		return a.sessionNamed(author.ID)
@@ -1060,8 +1033,6 @@ func rowsText(rows []map[string]any, now time.Time) string {
 
 var timeWords = regexp.MustCompile(`(?i)\b(yesterday|today|tomorrow|quarter|fortnight|ago|since|before|between|until|recent|recently|lately|earlier|latest|newest|oldest|q[1-4])\b`)
 
-// namesTime says whether the person's words name a time, so that an answer that holds the items
-// to no time says so.
 func (a *answer) namesTime() bool {
 	return len(namedDays(a.request.Words, a.request.Now.UTC())) > 0 || timeWords.MatchString(a.request.Words)
 }

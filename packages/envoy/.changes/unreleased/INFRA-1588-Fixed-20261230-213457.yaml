@@ -1,5 +1,0 @@
-kind: Fixed
-body: "The command bar edits a comment through PUT /api/v2/comments/{id}/body, sending as If-Match the ETag of the read it checked the row against, and its Undo does the same, so an edit someone makes between that check and the write is kept: the row fails with words that say the comment changed, and the Undo leaves the field kept. PATCH /api/v2/comments/{id}, which takes no precondition, is left out of the bar's catalogue."
-time: 2026-12-30T21:34:57Z
-custom:
-  Issue: INFRA-1588

@@ -1,5 +1,0 @@
-kind: Fixed
-body: |-
-  The command bar reads the issues that search finds in one call, so their items say who each is
-  with, as the items of every other read do. The answer about one issue is told, as a fact, where
-  the issue's updates go by its route.

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When the command bar cannot fill a read from a question's words, it now asks which value the person means, such as "Which sha do you mean?". Before, a read such as `GET /api/v2/ci-verification` answered "I cannot make this change from your words yet. Make it on its page.", which speaks of a change that nobody asked for.
-time: 2026-12-31T13:35:24Z
-custom:
-  Issue: INFRA-1588

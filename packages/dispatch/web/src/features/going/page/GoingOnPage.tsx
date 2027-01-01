@@ -63,8 +63,6 @@ function shownAtSide(id: string, atSide: AtSide): boolean {
   return atSide !== undefined && (atSide.id === id || atSide.earlier.includes(id));
 }
 
-// The person's conversations that the panel does not show, each with its chip's kind once read; the
-// most urgent first, and the newest first among those as urgent.
 function useRanked(
   mine: readonly KeptRun[],
   atSide: AtSide

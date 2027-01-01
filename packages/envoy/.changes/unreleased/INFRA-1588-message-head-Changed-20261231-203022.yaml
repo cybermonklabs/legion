@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A message row in the command bar's plan now opens with who reads it and how, "Message to ‹session› on DEMO-15 · as a steer" (or "as a BTW", "as an aside"), with the whole message under it; the reader and the delivery no longer repeat as values under the row, and you can still change them while you review. A plan of one message is titled "Send 1 message".
-time: 2026-12-31T20:30:22Z
-custom:
-  Issue: INFRA-1588

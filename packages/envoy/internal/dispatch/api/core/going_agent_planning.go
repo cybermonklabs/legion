@@ -265,8 +265,6 @@ func passingRefusal(refusal *apirefusal.AgentRefusal) bool {
 	return refusal.Code == apicode.AgentCallFailed.FrameName() || refusal.Code == apicode.AgentSignInUnavailable.FrameName()
 }
 
-// maySeeSources comes before each call of a model, whose input holds words of what the run read
-// and of the earlier answers it follows: a person who lost a source of the run ends it.
 func (a *AgentListener) maySeeSources(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) *apirefusal.AgentRefusal {
 	lease := a.leases.of(request.Run, request.LeaseToken)
 	if lease == nil {
@@ -283,8 +281,6 @@ func (a *AgentListener) maySeeSources(ctx context.Context, request agentwire.Cal
 	return nil
 }
 
-// grantCall answers the agent's check before a model request: the projects the model's words
-// name count as read, and the person must still see all that the run read.
 func (a *AgentListener) grantCall(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if lease := a.leases.of(request.Run, request.LeaseToken); lease != nil && len(request.Projects) != 0 {
 		lease.sources.passOnKeys(request.Projects)
@@ -301,7 +297,6 @@ func (a *AgentListener) grantCall(ctx context.Context, request agentwire.CallReq
 	return agentwire.CallAnswer{Status: http.StatusOK}, nil
 }
 
-// keepPlanSources counts the projects a proposal names as read, and keeps them before the plan.
 func (a *AgentListener) keepPlanSources(ctx context.Context, request agentwire.CallRequest) *apirefusal.AgentRefusal {
 	lease := a.leases.of(request.Run, request.LeaseToken)
 	if lease == nil || request.Proposal == nil {
@@ -319,8 +314,6 @@ func (a *AgentListener) keepPlanSources(ctx context.Context, request agentwire.C
 	return a.keepLeaseSources(ctx, request.Run, request.LeaseToken, lease)
 }
 
-// keepLeaseSources writes what the run read and has not saved into its read record, before the
-// words that came from it are kept.
 func (a *AgentListener) keepLeaseSources(ctx context.Context, run, token string, lease *goingLease) *apirefusal.AgentRefusal {
 	if !lease.sources.pending() {
 		return nil
@@ -336,8 +329,6 @@ func (a *AgentListener) keepLeaseSources(ctx context.Context, run, token string,
 	return a.S.GoingWorkerError(agentwire.CallCall, run, a.keepReadRecord(ctx, run, token, taken.MadeFrom, strings.Fields(taken.Mentioned)))
 }
 
-// keepFailed keeps an approved change whose final try failed as failed, with the words of the
-// refusal its tries met, so that the last try gives each change a result.
 func (a *AgentListener) keepFailed(run context.Context, request agentwire.CallRequest, try goingTry, refusal *apirefusal.AgentRefusal) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	code, told := try.refusal()
 	return a.keepFailedAs(run, request, code, told, refusal)

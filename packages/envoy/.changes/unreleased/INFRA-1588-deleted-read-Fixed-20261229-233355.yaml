@@ -1,5 +1,0 @@
-kind: Fixed
-body: "A command-bar answer made from a comment or a message stays withheld after the post is deleted, also when the run read the history of the deletion later. An answer made from a list that no restricted member may read, such as the people or the projects, is withheld from one, and what a person loses while Dispatch reads it for them is withheld too. No model is given words that the person of the run lost since they were read, also when a busy model is asked again: the run stops. A plan's summary is withheld with the rest of its words, and a change whose words its person loses while Dispatch writes it is not made."
-time: 2026-12-29T23:33:55Z
-custom:
-  Issue: INFRA-1588

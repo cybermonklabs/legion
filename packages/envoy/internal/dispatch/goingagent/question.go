@@ -25,12 +25,6 @@ var _ question.Run = questionWork{}
 // Question is the work as the answer of a question sees its run.
 func (w *Work) Question() question.Run { return questionWork{w} }
 
-// answerSettled answers a run that has no line, or the line ask. It first reads the line of its
-// words with the first line's judgment: words that ask for a change go on to a plan, and to an
-// answer after it when they also ask something. A run on the line ask whose line's questions are
-// not all answered asks the rest in the answer's first decision, as that decision reads the words
-// alone too; when they ask for a change, that answer ends before it shows anything, and the plan
-// comes first.
 func (w *Work) answerSettled(ctx context.Context) (string, error) {
 	ask, missing := w.lineAsk()
 	if w.run.Line != agentwire.LineAsk || len(missing) == 0 {
@@ -68,10 +62,6 @@ func (w *Work) answerSettled(ctx context.Context) (string, error) {
 	return agentwire.StateDone, nil
 }
 
-// settle takes the line of the run's words from the reading of the command bar's first line
-// judgment, records it on the run, and says what the answer does. A first line of do or file is
-// do. A run with no line whose words the judgment could not read goes on as do, and a run asked as
-// ask stays ask.
 func (w *Work) settle(ctx context.Context, reading question.Reading) (string, question.Settled, error) {
 	if err := ctx.Err(); err != nil {
 		return "", question.Settled{}, err
@@ -94,7 +84,6 @@ func (w *Work) settle(ctx context.Context, reading question.Reading) (string, qu
 	return line, question.Settled{Answers: reading.Asked != nil && reading.Asked.Asks, ThenPlan: true}, nil
 }
 
-// lineRequest is the run's words on its page, as the command bar's line route reads them.
 func (w *Work) lineRequest() changeplan.Request {
 	request := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
 	if page := w.run.Page; page != nil {
@@ -103,10 +92,6 @@ func (w *Work) lineRequest() changeplan.Request {
 	return request
 }
 
-// lineReading is the reading of the first line of the run's words on its page. It reads the
-// answers the run holds, those the line route read for the same words on the same page or the
-// run's own, and asks AskLine's decision once for any question they miss, holding its answers
-// for the plan.
 func (w *Work) lineReading(ctx context.Context) (question.Reading, error) {
 	ask, missing := w.lineAsk()
 	return w.lineRead(ctx, ask, missing)
@@ -149,8 +134,6 @@ func (w *Work) holdLine(found map[string]agentloop.Decision, asked map[string]ag
 	}
 }
 
-// asksToo says whether the words of a run on the line do also ask something to answer, from its
-// first line, and false when the run already answered it.
 func (w *Work) asksToo(ctx context.Context) (bool, error) {
 	if w.run.Answered || w.run.Shown {
 		return !w.run.Answered, nil
@@ -162,10 +145,6 @@ func (w *Work) asksToo(ctx context.Context) (bool, error) {
 	return reading.Asked != nil && reading.Asked.Asks, nil
 }
 
-// planThenAnswer plans the change the run's words ask for first, then answers what they also ask
-// with the model calls the plan left, and then keeps the plan. The plan keeps its calls: the
-// answer bounds itself by the calls left, an answer that finds none left is not given, and one
-// that the run's bound of calls ends leaves the plan kept.
 func (w *Work) planThenAnswer(ctx context.Context, asks bool) (string, error) {
 	outcome, err := w.plan(ctx)
 	if err != nil {

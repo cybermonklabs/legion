@@ -35,7 +35,6 @@ func choice(options map[string]string, format string, args ...any) agentloop.Que
 	return agentloop.Question{Type: "choice", Instructions: fmt.Sprintf(format, args...), Criteria: criteria}
 }
 
-// The aspects of a question that choose its reads. Each is a yes or no about the person's words.
 const (
 	aspectThis       = "this"
 	aspectChildren   = "children"
@@ -87,8 +86,6 @@ var aspects = map[string]string{
 	aspectCount:      "Does `request` ask how many of something there are?",
 }
 
-// knowledgeAspects are the aspects that say, before Dispatch reads anything, whether a question asks what
-// general knowledge answers, what Dispatch or GitHub holds, or both.
 var knowledgeAspects = map[string]string{
 	aspectGeneral: "Does `request`, read with the `earlier` turns of its conversation that it follows on from, ask in whole or in part for what general knowledge answers and no record of Dispatch or GitHub holds, such as what a term or an idea means, how something works or a fact about the world, " +
 		"or for text written for the person to read, such as a draft, a rewrite or a translation? Answer no when it asks only what Dispatch or GitHub holds or how the person's work goes.",
@@ -110,15 +107,8 @@ func (l firstLook) listsAsks() bool {
 	return l.askListing && (!l.listing || l.askListingNoul > l.listingNoul)
 }
 
-// generalOnly says that general knowledge alone answers the question, so Dispatch reads nothing.
 func (l firstLook) generalOnly() bool { return l.general && !l.records }
 
-// lookAtSubject starts the answer's first typed decision, which reads the words alone and so runs
-// beside the first reads: whether the question asks what general knowledge answers, what Dispatch
-// or GitHub holds, or both, and in the same decision the questions of the request's Settle. The
-// function it returns waits for it and gives what Settle read. A run with no call to spare for it
-// reads the question as one about Dispatch, and Settle reads no answers. An answer without Settle
-// whose request holds answers to each of the decision's questions takes them and makes no call.
 func (a *answer) lookAtSubject(ctx context.Context) func() (Settled, error) {
 	questions := make(map[string]agentloop.Question, len(knowledgeAspects))
 	for id, words := range knowledgeAspects {
@@ -259,9 +249,6 @@ func misanswered(questions map[string]agentloop.Question, found decisions) strin
 	return ""
 }
 
-// judgeGeneral keeps the sentences of an answer that speak of general knowledge alone, where the
-// question asks for some: a number of theirs needs no item. Only a sentence with a number is
-// judged, since its number is all that the checks would refuse.
 func (a *answer) judgeGeneral(ctx context.Context, text string) error {
 	a.general = nil
 	if !a.look.general {
@@ -306,7 +293,6 @@ func (a *answer) judgeGeneral(ctx context.Context, text string) error {
 	return nil
 }
 
-// ofRecords is the text without the sentences of general knowledge alone.
 func (a *answer) ofRecords(text string) string {
 	for _, written := range slices.Sorted(maps.Keys(a.general)) {
 		text = strings.ReplaceAll(text, written, "")

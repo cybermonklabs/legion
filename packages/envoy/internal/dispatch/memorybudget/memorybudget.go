@@ -26,16 +26,10 @@ const AgentCeilingMost = 4 << 30
 
 // Split shares one container's memory limit between the server and its agent process.
 type Split struct {
-	// Container is the container's memory limit in bytes, 0 where it has none.
-	Container int64
-	// AgentCeiling is the memory in bytes above which the server kills its agent process: the
-	// smaller of AgentCeilingMost and a sixth of Container.
+	Container    int64
 	AgentCeiling int64
-	// AgentLimit is the agent process's own Go memory limit in bytes, three quarters of its ceiling.
-	AgentLimit int64
-	// Server is the server's Go memory limit in bytes: nine tenths of what Container leaves after
-	// AgentCeiling, and 0 where Container is 0.
-	Server int64
+	AgentLimit   int64
+	Server       int64
 }
 
 // SplitOf shares a container memory limit of container bytes, 0 for none.

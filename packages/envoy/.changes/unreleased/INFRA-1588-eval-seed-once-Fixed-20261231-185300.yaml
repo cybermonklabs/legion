@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'going/eval''s tests write the seed once for the package, into a template each test clones (storetest.MainEager with a Filled template), where eight tests wrote it each. WriteSeed writes the issues, their role holders and their spec rows in one statement for each table and every event in one statement. It marks the session pairs filled only where the migrations have not.'
-time: 2026-12-31T18:53:00.000000Z
-custom:
-  Issue: INFRA-1588

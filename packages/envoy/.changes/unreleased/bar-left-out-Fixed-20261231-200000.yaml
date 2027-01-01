@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The command bar names the sub-issues of each kind, done or open, when they are few. When a first
-  draft gives the status of an issue the question is about without who it is with, leaves out where
-  the updates of the one issue asked about go, or leaves out the few issues named beside a count,
-  the answer is written once more with them.

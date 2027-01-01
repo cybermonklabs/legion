@@ -1411,10 +1411,6 @@ go_tagged_test(
 ]
 
 # keep
-# One part for each run-bounds test: each measures one server alone, and their times (on a pod
-# of 8 CPUs, 2026-12-29, the slowest run measured of each: 258 s, 110 s, 221 s) would fill one
-# part's deadline. Each case cap is about twice that time, and each deadline the cap and a
-# minute for the binary's start.
 [
     go_test_part(
         name = name,

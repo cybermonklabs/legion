@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A command-bar run whose plan waits for its person now counts the time and tokens that its turn
-  spent, as a run that ends does.
-time: 2026-12-30T01:49:20Z
-custom:
-  Issue: INFRA-1588

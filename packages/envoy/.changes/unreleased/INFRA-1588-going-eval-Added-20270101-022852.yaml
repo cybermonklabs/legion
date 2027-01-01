@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `going-eval run` runs the command bar's eval tasks against a served Dispatch, with a database copy, a server and a stand-in for Envoy for each try. It approves or rejects each plan as the task says, grades the end state and the answer, and reports each kind against its floor.
+time: 2027-01-01T02:28:52Z
+custom:
+  Issue: INFRA-1588

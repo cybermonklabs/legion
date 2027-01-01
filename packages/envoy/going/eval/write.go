@@ -221,9 +221,6 @@ func (w *seedWriter) earliest() time.Time {
 	return first
 }
 
-// writeIssues writes the seed's issues, their role holders and their spec documents' rows, a
-// parent before its children, in one statement for each table: the triggers of each row run as
-// they do for a row written alone, and each statement trigger runs once for all of them.
 func (w *seedWriter) writeIssues(ctx context.Context) error {
 	creator, err := w.actorJSON(w.creator())
 	if err != nil {
@@ -350,8 +347,6 @@ func (w *seedWriter) writeIssues(ctx context.Context) error {
 	`, specRows, creator)
 }
 
-// insertRows runs statement once with rows, a JSON array of objects, as its first argument and
-// more as the rest: it writes nothing where rows is empty.
 func insertRows[T any](ctx context.Context, tx pgx.Tx, what, statement string, rows []T, more ...any) error {
 	if len(rows) == 0 {
 		return nil
@@ -421,11 +416,6 @@ func relatesComment(link Link) Comment {
 	return Comment{ID: "relates-" + link.From + "-" + link.To, Owner: link.From, Body: fmt.Sprintf("Related to dispatch://%s.", link.To)}
 }
 
-// writeSessionPairs places each session in the projects it acted in, as a deployment's backfill of
-// session_projects leaves them: the project of each issue it claims, holds a role on or is routed
-// to, and of each message, comment and ask it wrote. It then marks the fill finished, where the
-// migrations have not marked it already. Without the marker, while any project is private, the agent
-// roster shows nobody's session but the viewer's own.
 func (w *seedWriter) writeSessionPairs(ctx context.Context) error {
 	first := map[[2]string]time.Time{}
 	place := func(session, reference string, at time.Time) {
@@ -470,8 +460,6 @@ func (w *seedWriter) writeSessionPairs(ctx context.Context) error {
 	return nil
 }
 
-// projectOfReference answers the project of an issue key, of a project's document reference
-// (PROJECT/artifact/slug) or of an issue's document reference (KEY/artifact/slug).
 func projectOfReference(reference string) string {
 	head, _, _ := strings.Cut(reference, "/artifact/")
 	if project, _, err := issueNumber(head); err == nil {
@@ -688,8 +676,6 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 	return nil
 }
 
-// writeEvent adds an event to those writeEvents writes, numbered after the events of the same
-// issue or document before it.
 func (w *seedWriter) writeEvent(_ context.Context, where owner, kind, actor, payload string, at time.Time) error {
 	key := "artifact:"
 	if where.issue != nil {
@@ -705,8 +691,6 @@ func (w *seedWriter) writeEvent(_ context.Context, where owner, kind, actor, pay
 	return nil
 }
 
-// writeEvents writes the events the steps before it added, in the order they were added, in one
-// statement.
 func (w *seedWriter) writeEvents(ctx context.Context) error {
 	return insertRows(ctx, w.tx, "the events", `
 		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)

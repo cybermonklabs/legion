@@ -63,8 +63,6 @@ func AgentOf(s *api.ServerForTest, ctx context.Context) (*goingagent.Agent, *cor
 	return agent, listener
 }
 
-// depsWriter writes with the server's writer as it is at the call, so that a test may set the
-// writer after it made the agent.
 type depsWriter struct{ s *api.ServerForTest }
 
 func (d depsWriter) Write(ctx context.Context, bound changeplan.Bound, system, input string) (changeplan.Written, error) {
@@ -75,8 +73,6 @@ func (d depsWriter) Write(ctx context.Context, bound changeplan.Bound, system, i
 	return writer.Write(ctx, bound, system, input)
 }
 
-// depsProser streams an answer with the server's answerer as it is at the call, and writes it with
-// the server's writer where the answerer does not stream.
 type depsProser struct{ s *api.ServerForTest }
 
 func (d depsProser) Prose(ctx context.Context, bound going.Bound, system, input string, onText func(string) error) (going.Prosed, error) {

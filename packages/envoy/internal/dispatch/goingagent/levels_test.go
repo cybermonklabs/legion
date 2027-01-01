@@ -55,7 +55,6 @@ func (b *boundProser) Prose(_ context.Context, bound going.Bound, _, _ string, o
 	return going.Prosed{Words: "three", Tokens: b.tokens, Paced: b.paced}, onText("three")
 }
 
-// levelWire answers each prose grant with the bound of a Fast run and every other call with 200.
 func levelWire(prose *atomic.Int32, bound *agentwire.ProseBound) *fakeWire {
 	wire := &fakeWire{}
 	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {

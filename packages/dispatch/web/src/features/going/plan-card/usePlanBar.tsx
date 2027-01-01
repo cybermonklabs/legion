@@ -83,7 +83,6 @@ export const ASK_OPTION_ID = "search-option-ask";
 
 export type RunLine = "ask" | "do";
 
-// A run's line. A run with none settles Ask or Do itself, as its first judgment.
 type LineOf = RunLine | undefined;
 
 export interface StepRow extends OfferRow {
@@ -381,7 +380,6 @@ function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   return `Not kept: ${said.join("; ")}.`;
 }
 
-// Where the newest turn's question stands below the top of the view.
 function newestOffset(view: HTMLElement): number | undefined {
   const turn = view.querySelector<HTMLElement>("[data-plan-turn]");
   if (turn === null) return undefined;
@@ -792,10 +790,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     placedAt.current = newestOffset(view);
     placedTop.current = view.scrollTop;
   }, []);
-  // The person scrolled away when both the view and the newest question moved from where the view
-  // put them. The browser also scrolls the view when the content above the question grows, but it
-  // keeps the question where it was; and the content above can settle by a pixel while the view
-  // stays where it was put. Neither is a move of the person's, and the view still follows.
   const onViewScroll = useCallback(() => {
     const view = viewRef.current;
     if (view === null || placedAt.current === undefined) return;
@@ -1251,7 +1245,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         continues: shown.ticket.continues,
         earlier: shown.earlier,
         from: shown.ticket,
-        // Words in place of words that went as Do go on as Do; the run settles the line of others.
         line: shown.ticket.line === "do" ? "do" : undefined,
         typed: shown.ticket.typed,
         words,
@@ -1260,8 +1253,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     }
     setDraft("");
     const place = input.followsPage === true ? input.place : shown.place;
-    // Words on a waiting plan, words that correct a change still at work, and the answer to the
-    // planner's own question go on with the change. The run settles the line of other words.
     const wentAsDo = (run?.line ?? shown.ticket.line) === "do";
     const plans = phase === "review" || (wentAsDo && (phase === "working" || phase === "question"));
     next(

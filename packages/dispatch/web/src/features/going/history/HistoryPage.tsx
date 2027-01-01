@@ -242,8 +242,6 @@ function continueInPanel(conversation: GoingConversationRead, login: string): vo
   const turns = conversation.turns ?? [];
   const newest = turns.at(-1);
   if (newest === undefined) return;
-  // The newest turn's place, never the first one's: null when it had none, or when Dispatch hides
-  // it because the person can no longer read it.
   const context = conversation.latest_context;
   keepAtSide({
     draft: "",

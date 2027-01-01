@@ -333,8 +333,6 @@ const (
 	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."
 )
 
-// ownerRow is the row of one owner kind's lock: the owner lock is one row for each owner kind
-// (owner-lock/issue, owner-lock/artifact, owner-lock/project).
 func ownerRow(kind, guards string) Row {
 	return Row{
 		Name: "owner-lock/" + kind, Key: pair(literal(int64(OwnerLockNamespace)), hashInput(kind+":")),

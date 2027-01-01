@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  `GET /api/v1/going/capability` answers `can_answer`: true when this server
-  answers the questions a command-bar run asks, that is when both the
-  decision model and the command bar's model group are set and its answer
-  code is mounted. A page offers Ask only when it is true.
-time: 2026-12-29T03:44:50Z
-custom:
-  Issue: INFRA-1588

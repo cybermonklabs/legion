@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  going-eval run runs the command bar's eval tasks against a served Dispatch, one database copy, server and fake Envoy per try, approves or rejects each plan as the task says, grades the end state and the answer, and reports each floor of R13; a build whose writes it cannot check fails the run as could not check, a task that needs a message or a comment on a build whose plan rows hold no send or text class is counted as not on this build, and so is a document task on a build where up to three document requests plan no document row. When the first search hit is on top, the person takes the Ask row the bar shows above the hits. A try whose first line the decision model did not choose in time is marked line_late, and its failure says so. --chat-tokens-per-minute gives each server the command bar's tokens a minute that production sets. The controls are --control all-ask and --control unapproved-message; the control of a plan executor that makes no change is a server built that way, given as --server-bin.
-time: 2026-12-30T03:07:46.000000Z
-custom:
-  Issue: INFRA-1588

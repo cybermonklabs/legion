@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The command bar's agent runs in a process of its own, `envoy-dispatch agent`, which the server starts, supervises and starts again. It holds no Dispatch data and no Dispatch secret: it reads and writes through the server, as the person, over the server's private socket.
+  The agent's memory ceiling is the smaller of 4 GiB and a sixth of the container's limit, and the server kills it above that. The server's own Go memory limit is 90% of what remains. A `GOMEMLIMIT` in the environment still wins for the server.
+  `/metrics` adds the agent's runs, slots, memory, kills and Go runtime figures (`envoy_dispatch_agent_*`, `envoy_dispatch_api_*`).
+  `DISPATCH_WEB_SEARCH_KIND` (`parallel`, `ceramic` or `model`), `DISPATCH_WEB_SEARCH_ENDPOINT` and `DISPATCH_WEB_SEARCH_KEY_FILE` name the web search service. With none set the agent has no web search and works without it.
+time: 2027-01-01T02:28:52Z
+custom:
+  Issue: INFRA-1588

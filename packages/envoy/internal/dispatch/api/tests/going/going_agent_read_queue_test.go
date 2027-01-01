@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// queued waits until q holds n reads waiting.
 func queued(t *testing.T, q *core.AgentReadQueueForTest, n int) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -41,8 +40,6 @@ func queued(t *testing.T, q *core.AgentReadQueueForTest, n int) {
 	}
 }
 
-// specReadPlaces is R16's bound on the agent's reads the server serves at once. The tests name it
-// themselves, so that a change of agentReadPlaces fails them.
 const specReadPlaces = 2
 
 // TestTheAgentsReadsTakeAtMostTwoPlacesInTurn: the server serves at most two of the agent's
@@ -171,7 +168,6 @@ func TestTheServerServesAtMostTwoOfTheAgentsReadsAtOnce(t *testing.T) {
 	}
 }
 
-// raise sets most to now where now is more.
 func raise(most *atomic.Int32, now int32) {
 	for {
 		seen := most.Load()

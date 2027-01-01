@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The command bar is an agent. Ctrl+K takes a question, a change, a new issue or a search in the person's own words, and the first line says which of the four Enter will do (`POST /api/v2/going-lines`).
+  A question is answered in the bar, with links, tables and charts, from every record of Dispatch the person may read, from GitHub in the repositories their projects map to, from web pages and from web search. The answer names what it was made from. It shows no image, no HTML and no address that its sources or the person's words do not hold. It is withheld when the reader can no longer see a source, or when the source was deleted.
+  A change becomes a plan, one row for each write, each with its value before and after. The person can edit a value, refuse a row, approve the rest and undo what was made. A row whose change cannot be undone says so.
+  The answer opens in a side panel that stays beside the page, takes follow-up questions, and knows the page's issue, ticked rows, selected text and agent session.
+  Conversations are kept for seven days after their last turn, in a History at `/command-bar` that only their person can see. A plan that waits is also in the person's Inbox.
+time: 2027-01-01T02:28:52Z
+custom:
+  Issue: INFRA-1588

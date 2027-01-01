@@ -34,7 +34,6 @@ function lineIs(bar: Bar, line: string, decided = true): void {
   bar.lineAnswer.current = () => Promise.resolve({ decided, line });
 }
 
-// A first run that the server ran as Ask and that ended with its answer.
 async function answered(bar: Bar): Promise<void> {
   await startRun(bar);
   await give(bar, "run-1", "reply", {

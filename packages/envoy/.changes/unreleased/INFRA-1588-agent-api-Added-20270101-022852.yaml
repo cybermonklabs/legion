@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  New routes for the command bar: `GET /api/v2/going-conversations` (with `state=waiting`) and `GET /api/v2/going-conversations/{id}`, `GET` and `PUT /api/v2/me/approval-mode`, and `POST /api/v2/going-lines`.
+  `POST /api/v2/artifacts/{id}/block-edits` replaces top-level blocks of a document by id, against the version the caller read; it answers the body that puts them back, and refuses a document that has moved with 409 `DOCUMENT_VERSION_MOVED`.
+  `POST /api/v2/going-runs` takes the page's ticked issues, selected text and blocks, and agent session in `context`; with no `mode` it takes the mode of the run it continues, else the person's saved mode.
+  `GET /api/v2/me/inbox` lists waiting plans as entries of kind `plan` (`type=plan`, `counts.plans_waiting`). `GET /api/v1/going/capability` answers `can_answer` and `can_change`. `GET /api/v1/users` and `GET /api/v2/users` give each person's name. A list of asks can keep to the person each ask waits on.
+time: 2027-01-01T02:28:52Z
+custom:
+  Issue: INFRA-1588

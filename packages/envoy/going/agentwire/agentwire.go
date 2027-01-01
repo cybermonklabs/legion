@@ -263,41 +263,34 @@ type Budget struct {
 }
 
 type ClaimedRun struct {
-	ID           string          `json:"id"`
-	Conversation string          `json:"conversation"`
-	Continues    string          `json:"continues,omitempty"`
-	Words        string          `json:"words"`
-	Context      json.RawMessage `json:"context,omitempty"`
-	Kind         string          `json:"kind,omitempty"`
-	Line         string          `json:"line,omitempty"`
-	Decider      bool            `json:"decider,omitempty"`
-	Level        string          `json:"level"`
-	Mode         string          `json:"mode"`
-	Shape        int             `json:"shape"`
-	BudgetUsed   Budget          `json:"budget_used"`
-	CallLimit    int             `json:"call_limit,omitempty"`
-	LeaseToken   string          `json:"lease_token"`
-	LeaseEndsAt  time.Time       `json:"lease_ends_at"`
-	History      []SavedStep     `json:"history"`
-	Rows         []PlanRun       `json:"rows,omitempty"`
-	Turns        []Turn          `json:"turns"`
-	Person       string          `json:"person"`
-	Replied      bool            `json:"replied,omitempty"`
-	Answered     bool            `json:"answered,omitempty"`
-	Shown        bool            `json:"shown,omitempty"`
-	Plan         string          `json:"plan,omitempty"`
-	Page         *RunPage        `json:"page,omitempty"`
-	Earlier      []EarlierTurn   `json:"earlier,omitempty"`
-	// LineAnswers are the answers of the first line's typed decision that the command bar's line
-	// route read for the run's words on its page, by question, where the server still holds them:
-	// the run takes them as its own first line and asks that decision no more.
-	LineAnswers map[string]agentloop.Decision `json:"line_answers,omitempty"`
-	// LastClaim says that this claim of a run's approved changes is its last: a change not
-	// written now ends the run, so each change gets its own share of the turn and a final try.
-	LastClaim bool `json:"last_claim,omitempty"`
-	// RowsWait says that rows of the run's plan other than Rows wait for the person: once Rows are
-	// written, the run waits for them.
-	RowsWait bool `json:"rows_wait,omitempty"`
+	ID           string                        `json:"id"`
+	Conversation string                        `json:"conversation"`
+	Continues    string                        `json:"continues,omitempty"`
+	Words        string                        `json:"words"`
+	Context      json.RawMessage               `json:"context,omitempty"`
+	Kind         string                        `json:"kind,omitempty"`
+	Line         string                        `json:"line,omitempty"`
+	Decider      bool                          `json:"decider,omitempty"`
+	Level        string                        `json:"level"`
+	Mode         string                        `json:"mode"`
+	Shape        int                           `json:"shape"`
+	BudgetUsed   Budget                        `json:"budget_used"`
+	CallLimit    int                           `json:"call_limit,omitempty"`
+	LeaseToken   string                        `json:"lease_token"`
+	LeaseEndsAt  time.Time                     `json:"lease_ends_at"`
+	History      []SavedStep                   `json:"history"`
+	Rows         []PlanRun                     `json:"rows,omitempty"`
+	Turns        []Turn                        `json:"turns"`
+	Person       string                        `json:"person"`
+	Replied      bool                          `json:"replied,omitempty"`
+	Answered     bool                          `json:"answered,omitempty"`
+	Shown        bool                          `json:"shown,omitempty"`
+	Plan         string                        `json:"plan,omitempty"`
+	Page         *RunPage                      `json:"page,omitempty"`
+	Earlier      []EarlierTurn                 `json:"earlier,omitempty"`
+	LineAnswers  map[string]agentloop.Decision `json:"line_answers,omitempty"`
+	LastClaim    bool                          `json:"last_claim,omitempty"`
+	RowsWait     bool                          `json:"rows_wait,omitempty"`
 }
 
 // RunPage is the page the person had open when they asked: its path, the issue and project it
@@ -461,16 +454,9 @@ type CallRequest struct {
 	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`
 	Prose      bool             `json:"prose,omitempty"`
-	// Untried marks the Last call of an approved change that a run's last try reached after its
-	// time ran out. The server keeps the change as failed for that reason and does not try it.
-	Untried bool `json:"untried,omitempty"`
-	// WithinMS bounds a call of an approved change: the server ends it within so many
-	// milliseconds. The write of a Last call ends early enough in that time for the server to
-	// store its outcome, and the server keeps the change as failed when the call itself failed.
-	WithinMS int64 `json:"within_ms,omitempty"`
-	// Projects are the keys of listed projects that the words a model is given next name. The
-	// server counts each that it listed for the run as read.
-	Projects []string `json:"projects,omitempty"`
+	Untried    bool             `json:"untried,omitempty"`
+	WithinMS   int64            `json:"within_ms,omitempty"`
+	Projects   []string         `json:"projects,omitempty"`
 }
 
 type DecisionRequest struct {

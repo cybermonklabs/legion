@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A clock time that the command bar's answer writes with no zone gets the zone that every record
-  it read gives that time, where all of them give it in UTC or with one offset, as "11:30 UTC". A
-  time in a chip, a link or a quote is left as written. A draft that names an agent session the
-  roster no longer lists only by its title is written again once, naming the session by its id.

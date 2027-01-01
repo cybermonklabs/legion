@@ -539,10 +539,6 @@ test("a follow-up to the question the bar gave the panel carries that turn and s
 
 test("a follow-up's answer that grows past the view's end keeps the new question at the top of the view", async () => {
   const shell = openShell();
-  // A browser scrolls a view no further than its content reaches: while the new turn holds only
-  // its question, the view cannot bring it to the top. When the turn above then grows (its table
-  // is drawn), the browser moves the view by as much to keep what is shown in place, and says so
-  // with a scroll event, though the person scrolled nothing.
   let reach = 300;
   let above = 800;
   const scrolled = new WeakMap<Element, number>();

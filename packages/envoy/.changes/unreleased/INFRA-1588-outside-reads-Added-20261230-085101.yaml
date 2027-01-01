@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  The command bar's agent answers a question from GitHub, a web page or a web search when the decision model judges that the question needs it. It reads a GitHub pull request, issue, commit, file or repository that the person's words name, or that the project's repository and a number in the words name; a web page whose address is in the person's words or in what Dispatch holds; or the web, searched with the person's own words. A request that names what to read is not also searched. Each read is a step of the run that says what was read, without the text. The answer links what it used. Where the server makes no such read (no search service, a repository no project the person can read maps, an internal address), the answer says so and goes on with what Dispatch holds. A GitHub read is made from the project whose repository it read, so its answer is withheld from a person who cannot read that project. An earlier answer that read GitHub or the web is left out of the words a later plan is made from.
-time: 2026-12-30T08:51:01Z
-custom:
-  Issue: INFRA-1588

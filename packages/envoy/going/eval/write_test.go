@@ -29,8 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// seededTemplate is a database that holds the seed, written once for the package: each test that
-// reads the seed clones it (storetest.OpenFilled) instead of writing the seed itself.
 var seededTemplate = storetest.Filled{Key: "going/eval seed", Fill: func(ctx context.Context, database *store.Store) error {
 	seed, err := LoadSeed(Files)
 	if err != nil {
@@ -372,8 +370,6 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 	}
 }
 
-// readerOf is a person who may read the project's rows: its owner where the project is private,
-// else the first person of the seed.
 func readerOf(seed *Seed, key string) string {
 	for _, project := range seed.Projects {
 		if project.Key == key && project.Private() {

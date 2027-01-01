@@ -138,8 +138,6 @@ func (w *Work) readAnswer(ctx context.Context, path string) (agentwire.CallAnswe
 	return answer, nil
 }
 
-// offer keeps the projects a list of projects gave, by key and name. The server counts one as read
-// once the words a model is given name it.
 func (w *Work) offer(path string, answer agentwire.CallAnswer) {
 	asked, err := url.Parse(path)
 	if err != nil || asked.Path != projectsPath || answer.Status != http.StatusOK {
@@ -159,8 +157,6 @@ func (w *Work) offer(path string, answer agentwire.CallAnswer) {
 	}
 }
 
-// namedProjects gives the keys of the listed projects whose key or name the words hold, as whole
-// words.
 func (w *Work) namedProjects(words string) []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()

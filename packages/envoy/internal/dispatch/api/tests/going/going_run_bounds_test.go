@@ -30,11 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// runLeaseTerm is goingrun's lease term, which this package cannot read.
 const runLeaseTerm = 30 * time.Second
 
-// heldDecisions stands in for the decision model. It takes each call and answers none of them,
-// counts the calls it holds at once, and keeps the body of each call.
 type heldDecisions struct {
 	entered  chan struct{}
 	inFlight atomic.Int32
@@ -80,8 +77,6 @@ func holdDecisions(t *testing.T, served ...*api.ServerForTest) *heldDecisions {
 	return h
 }
 
-// staleWire is an agent's way to its server that says each time the server refuses a request of
-// the agent's for a lease that is no longer its.
 type staleWire struct {
 	goingagent.Wire
 	stale chan struct{}
@@ -143,8 +138,6 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 		t.Fatalf("the first owner's prose call runs under %+v; want its own live lease", old)
 	}
 
-	// The prose call is held for longer than a lease term. The lease stays live only if its
-	// renewal goes on beside the call.
 	held, start := time.Now(), testserver.ReadRunLease(t, w, id)
 	for time.Since(held) < runLeaseTerm+10*time.Second {
 		testwait.Span(t, time.Second, "a renewal sends no signal that a test can wait for, so the test reads the lease each second")
@@ -156,7 +149,6 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 		t.Fatalf("the lease ends at %s, as it did at the start of the call; want it renewed during the call", renewed.Ends)
 	}
 
-	// Renewal now cannot reach the database, the lease ends, and a second owner takes the run.
 	blocker, err := w.Db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +182,6 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 		t.Errorf("after the first owner stopped, the run is %+v; want it at work under the second owner's lease", lease)
 	}
 
-	// The same requests, sent under each lease: the old one is refused, the current one is taken.
 	next := testserver.RunCount(t, w, `select coalesce(max(step), 0) + 1 from going_run_steps where run_id = $1::uuid`, id)
 	step := agentwire.StepRequest{Run: id, LeaseToken: old.Token, Step: next, Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: "Late"}
 	read := agentwire.CallRequest{Run: id, LeaseToken: old.Token, Step: next + 1, Call: 1, Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch,
@@ -214,10 +205,10 @@ func TestAStoppedPlannerMakesEachChangeOnce(t *testing.T) {
 	t.Parallel()
 	titles := []string{"Paint the hull", "Check the anchor chain", "Replace the bilge pump", "Test the navigation beacon",
 		"Inspect the life rafts", "Service the main engine", "Renew the harbour permit"}
-	const stoppedAt = 3 // the change at which the first planner stops
+	const stoppedAt = 3
 	for _, tc := range []struct {
 		point string
-		made  int // the changes made when the first planner has stopped
+		made  int
 	}{
 		{"before a write", stoppedAt - 1},
 		{"during a write", stoppedAt - 1},
@@ -255,7 +246,7 @@ func TestAStoppedPlannerMakesEachChangeOnce(t *testing.T) {
 					crash()
 					core.WriteJSON(out, http.StatusInternalServerError, lost)
 				case "during a write":
-					routes.ServeHTTP(out, r) // waits in the issue's insert until the crash ends its request
+					routes.ServeHTTP(out, r)
 				default:
 					routes.ServeHTTP(httptest.NewRecorder(), r)
 					crash()
@@ -350,7 +341,6 @@ func TestAStoppedPlannerMakesEachChangeOnce(t *testing.T) {
 
 func TestEachBoundOfABackgroundRun(t *testing.T) {
 	t.Parallel()
-	// R16's numbers. The test names them itself, so that a change of the code's constants fails it.
 	const specRunPlaces, specCallSlots, testHold = 4, 16, 3 * time.Second
 	started := func(t *testing.T, mux http.Handler, login string) {
 		t.Helper()
@@ -392,9 +382,6 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		}
 		return counts
 	}
-	// settle waits for the calls that the runs at work make, and then for a span with no further
-	// call. Each wake sends a planner that waits for its claim back to the database at once, so
-	// the span does not pass only because a planner still sleeps in its claim wait.
 	settle := func(t *testing.T, model *heldDecisions, servers []*api.ServerForTest, calls int) {
 		t.Helper()
 		for range calls {

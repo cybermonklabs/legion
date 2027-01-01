@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'Command bar: a follow-up question is given every reply of the turn before it, not the last one alone.'
-time: 2026-12-29T18:13:59.000000Z
-custom:
-  Issue: INFRA-1588

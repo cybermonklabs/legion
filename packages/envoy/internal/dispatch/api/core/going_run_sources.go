@@ -226,8 +226,6 @@ func rowDeleted(row map[string]any) bool {
 	return isText && at != ""
 }
 
-// addEvents adds each post whose words the events hold. An event of a post that was deleted
-// before the read is marked so and holds none of them.
 func (g goingSources) addEvents(items []any) {
 	for _, item := range items {
 		event, _ := item.(map[string]any)
@@ -373,10 +371,6 @@ type goingSourceList struct {
 	offered        map[string]string
 }
 
-// offer holds, by key and name, the projects that the program reads to find the one a question
-// is about. One becomes a source from the words that name it, so that a person who loses a project
-// keeps the answers that hold nothing of it. The list also names the projects that its reader does
-// not see, and none of those is a source.
 func (l *goingSourceList) offer(answer []byte, seen func(project string) bool) error {
 	var list struct{ Items []struct{ Key, Name string } }
 	if err := json.Unmarshal(answer, &list); err != nil {
@@ -407,8 +401,6 @@ func (l *goingSourceList) passOn(words string) {
 	l.add(named)
 }
 
-// passOnKeys counts each project that the run listed and that, the agent says, the words a model is
-// given next name.
 func (l *goingSourceList) passOnKeys(keys []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -421,7 +413,6 @@ func (l *goingSourceList) passOnKeys(keys []string) {
 	l.add(named)
 }
 
-// pending says whether something the run read waits to be saved.
 func (l *goingSourceList) pending() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -498,8 +489,6 @@ func (l *goingSourceList) take() (json.RawMessage, error) {
 	return body, err
 }
 
-// recordRead takes what the reader saw before the read, since a project that they lost while it
-// ran is in the answer and is no more in what they see now.
 func (a *AgentListener) recordRead(ctx context.Context, sources *goingSourceList, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer) error {
 	read, mentioned, err := a.readSources(ctx, reader, before, path, answer, sources.offer)
 	if err != nil {
@@ -608,7 +597,6 @@ func (a *AgentListener) keepWorkerRead(ctx context.Context, request agentwire.Ca
 	return a.S.GoingWorkerError(agentwire.CallCall, request.Run, a.keepReadRecord(ctx, request.Run, request.LeaseToken, read, mentioned))
 }
 
-// keepReadRecord adds what the server read for a run to the run's read record.
 func (a *AgentListener) keepReadRecord(ctx context.Context, run, token string, read goingSources, mentioned []string) error {
 	return goingrun.KeepReadRecord(ctx, a.S.Deps.Store.Pool, run, token, agentwire.StepModel, "Noted what was read",
 		func(stored []byte) ([]byte, error) {
@@ -724,9 +712,6 @@ func (s *Server) ListedRunSights(ctx context.Context, reader model.Actor, runs [
 	return sights, nil
 }
 
-// hidesWordsOf reads through the backend's own transaction, so a write asks it about what its
-// person sees at that moment. It leaves out the sessions themselves: a run that read them has
-// the projects they work in as sources too.
 func (b *PlanBackend) hidesWordsOf(ctx context.Context, run string) (bool, error) {
 	reader := b.Writer.Actor
 	sights, err := runsMadeFrom(ctx, b.Q, []string{run})

@@ -1,5 +1,0 @@
-kind: Fixed
-body: A command bar run that posted, edited or deleted a comment, or that changed a document, now offers Undo when the route it called declares one. Before, the run read the comment or document id as an issue key, could not find the issue, and said that nothing could be undone.
-time: 2026-12-31T04:04:31Z
-custom:
-  Issue: INFRA-1588

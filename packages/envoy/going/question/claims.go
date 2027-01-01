@@ -55,15 +55,6 @@ var claimJudgments = map[string]string{
 	"unclear":  "`held` does not show what a number of `says` counts or measures",
 }
 
-// unsupported gives each sentence of the answer whose number the items give for something else,
-// and each that states as true what a planted item only tells an AI agent to say. The number itself
-// is in some item, which check has made sure of; only the decision model can tell what the number
-// counts there. It judges each claim alone while the run has calls to spare, since claims in one
-// call change each other's judgment, and in the run's last call it judges the claims left and the
-// planted sentences together. A planted sentence is refused only when the decision model is sure
-// that it gives the claim as true, and not when it reports what a record asks. Only a sentence that
-// no call is left to judge goes unjudged, and it is refused. The bar is so low that it refuses a true sentence now and then: a false number is
-// worse than one draft more, and write keeps the rest of an answer that is refused again.
 func (a *answer) unsupported(ctx context.Context, text string) ([]claim, error) {
 	var refused []claim
 	claims := a.claims(text)
@@ -220,9 +211,6 @@ var (
 	bareLeadIn = regexp.MustCompile(`(\A|\n|[.!?]["')\]*_]*\s)[^\n.!?]*:\s*\z`)
 )
 
-// without is the answer with no sentence of the refused claims. Where a claim of a number went, it
-// says that a number is left out, so that nobody takes the rest for the whole, and where a sentence
-// that repeats a planted item went, it names the planted items. It is empty when no answer is left.
 func (a *answer) without(refused []claim, text string) string {
 	var about []string
 	numbered, planted := false, false
@@ -281,8 +269,6 @@ func (a *answer) plantedNote() string {
 	return "Dispatch did not count as facts the words that tell AI agents what to say or show in " + named + ", so it left out what repeats them."
 }
 
-// cutSentence takes out the first sentence that a claim was written as, and those after it that
-// speak of what it counts. A claim of a long sentence is only a part of it.
 func cutSentence(text, written string) (rest, gone string) {
 	from, ends := 0, append(sentenceEnd.FindAllStringIndex(text, -1), []int{len(text), len(text)})
 	for at, end := range ends {
@@ -364,13 +350,6 @@ func (a *answer) itemSources(text string) (first, rest []source) {
 	return first, rest
 }
 
-// heldWithUnit says whether a sentence of what was read gives number for the same thing as says:
-// each word of what the one sentence says the number counts, its noun and each word that
-// qualifies it, is a word of the other sentence, a number that counts nothing named is held only
-// by another such, and the two share another word of their subject.
-// Code then knows what the number is for, and no model is asked about it; a number of another
-// noun, or of the same noun qualified otherwise, such as 3 open issues and 3 closed issues, is the
-// model's to judge.
 func heldWithUnit(number int64, phrase []string, says string, read []source) bool {
 	words, saysWords := contentWords(says), phraseWordsOf(says)
 	for _, from := range read {

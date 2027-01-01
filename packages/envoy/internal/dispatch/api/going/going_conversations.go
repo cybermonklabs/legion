@@ -42,13 +42,12 @@ type goingConversationRead struct {
 
 type goingConversationTurn struct {
 	goingrun.Run
-	Context  *goingrun.Context        `json:"context"`
-	Steps    []goingrun.TurnStep      `json:"steps"`
-	Frames   []goingConversationFrame `json:"frames"`
-	Plan     *goingplan.Plan          `json:"plan"`
-	Undoable bool                     `json:"undoable"`
-	// Reversals is what Undo did to each change of the turn, as the read of its run gives it.
-	Reversals []goingplan.UndoLine `json:"reversals,omitempty"`
+	Context   *goingrun.Context        `json:"context"`
+	Steps     []goingrun.TurnStep      `json:"steps"`
+	Frames    []goingConversationFrame `json:"frames"`
+	Plan      *goingplan.Plan          `json:"plan"`
+	Undoable  bool                     `json:"undoable"`
+	Reversals []goingplan.UndoLine     `json:"reversals,omitempty"`
 }
 
 type goingConversationFrame struct {

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The command bar fills a path of two names side by side, such as `/repositories/{owner}/{repo}`, from words that name both as `owner/name`, such as "acme/widgets". Before, a question about a repository always ended in "Which repository do you mean?". `GET /api/v2/me/marks` now says that it lists the marks `GET /api/v2/me/marks/{kind}/{id}` reads, so the bar can offer the person's own marks for that read.
-time: 2026-12-31T13:57:22Z
-custom:
-  Issue: INFRA-1588

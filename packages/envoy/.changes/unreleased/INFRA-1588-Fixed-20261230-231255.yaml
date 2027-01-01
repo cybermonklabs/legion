@@ -1,5 +1,0 @@
-kind: Fixed
-body: "A command-bar run no longer withholds a plan, a reply or an event because a word in its text, such as API, is the key of a project its reader cannot see; an issue key, and a project key that a field holds as its whole value, still count. What the person typed, in the request, in an earlier request of the conversation or as a title at the approval, no longer withholds their own plan, and an approval with such a title no longer answers 400. The list of all projects that the planner reads no longer counts as read, so losing a project that the run did not use no longer takes away its plan or its Undo. A key in text the run read now counts the same whether an issue holds it or not, so a reply no longer tells a hidden issue from a missing one."
-time: 2026-12-30T23:12:55Z
-custom:
-  Issue: INFRA-1588

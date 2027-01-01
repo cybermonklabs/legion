@@ -14,8 +14,6 @@ var (
 	firstHit  = going.Hit{Kind: "issue", ID: "DEMO-7", Title: "Board: drag to reorder columns", Href: "/issues/DEMO-7"}
 )
 
-// pageAsked runs the card for words asked on the page of DEMO-1, with DEMO-7 as the search's
-// first hit, and gives back what the model was asked and the keys the run named.
 func pageAsked(t *testing.T, words string, hits ...going.Hit) (string, [][]string) {
 	t.Helper()
 	search := &reads{hits: hits, named: map[string]going.Hit{pageIssue.ID: pageIssue}}

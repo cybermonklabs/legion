@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  An answer in the Ctrl-K bar no longer says "Dispatch holds no answer to this" under a table or a chart it drew from what it read, or after a read that did not answer. The rules say so, the answer is refused and written again when it says it, and the answer Dispatch writes for itself says what it drew and which read did not answer.
-  A question that says "me", "my" or "I" is now answered for the person who asks. Dispatch reads who they are and their name, gives both to its judgments and to the writer, and offers them among the assignees a listing can keep to. When Dispatch cannot read who is asking, the answer says so and never answers for somebody else.
-time: 2026-12-29T10:35:27Z
-custom:
-  Issue: INFRA-1588

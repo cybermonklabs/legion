@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// boundProse stands in for the command-bar model and keeps the bound of each call it takes.
 type boundProse struct {
 	titles string
 	fault  agentloop.Fault

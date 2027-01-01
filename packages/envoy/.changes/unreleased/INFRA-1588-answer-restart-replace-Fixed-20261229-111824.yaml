@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When a run of the Ctrl-K bar's answer starts again after it has already shown part of an answer, the answer now takes back what the person sees before it writes again. The replace frame goes first, before the blocks and before the text, and it says `{"blocks":true}` so that a reader takes back the tables and charts of the earlier try as well. The replace frames that take back words alone are unchanged, and send `{}`.
-time: 2026-12-29T11:18:24Z
-custom:
-  Issue: INFRA-1588

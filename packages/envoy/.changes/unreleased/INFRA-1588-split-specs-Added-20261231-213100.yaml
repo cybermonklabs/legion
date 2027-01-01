@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Each new issue that the command bar plans, such as one part of a split, now carries a short spec when your words or the issue's text say more of it than its title. The spec holds only what they say, shows closed under the issue's row, and you can change it before you approve. A new issue whose words give only a title gets no spec. When the bar refuses a title it wrote for the File line, the run now says why before it asks for one.
-time: 2026-12-31T21:31:00Z
-custom:
-  Issue: INFRA-1588

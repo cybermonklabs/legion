@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A command-bar question can read any read of the bar's catalogue, so a question about saved views, broadcasts, members or another record that the bar's own reads do not cover gets an answer from Dispatch rather than "Dispatch holds nothing on this". A typed decision picks the group of reads and the read, and the values come from the words, the page and the records read before.
-  A question about the person asking or about the agents no longer ends its run: it reads GET /api/v2/users and GET /api/v2/agents. A read of a route of Dispatch that Dispatch refuses, cannot answer now or answers too large is a step of the run, and the answer says that this part could not be read and goes on. A read of a path that is no route of Dispatch is still refused, and Dispatch makes no call for it.
-time: 2026-12-31T06:46:54Z
-custom:
-  Issue: INFRA-1588
