@@ -30,7 +30,14 @@ import {
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import { artifactRowQuery, issueDocumentAsksQuery, myAsksKey, myInboxKey } from "../../api/queries";
+import {
+  artifactQueryOptions,
+  artifactRowQuery,
+  issueDocumentAsksQuery,
+  myAsksKey,
+  myInboxKey,
+} from "../../api/queries";
+import { APP_QUERY_DEFAULTS } from "../../api/query-client";
 import type {
   Agent,
   Anchor,
@@ -3733,10 +3740,45 @@ test("a document that cannot be read falls back to the card, with Open page at t
   }
 });
 
-function seedAllButArtifact(client: QueryClient): void {
+function seedWithVersionsAlone(client: QueryClient): void {
   seedDocument(client, document());
   client.removeQueries({ exact: true, queryKey: artifactRowQuery("artifact-1").queryKey });
 }
+
+function seedAllButArtifact(client: QueryClient): void {
+  seedWithVersionsAlone(client);
+  client.removeQueries({ exact: true, queryKey: artifactQueryOptions("artifact-1").queryKey });
+}
+
+test("a document that the page holds with its versions is drawn at once, read again, and kept when that read fails", async () => {
+  const read = Promise.withResolvers<ArtifactV2>();
+  getArtifact.mockReturnValue(read.promise);
+  const row = artifactRowQuery("artifact-1").queryKey;
+  const { client, runtime, view } = renderPane({
+    ask: decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] }),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (seeded) => {
+      seedWithVersionsAlone(seeded);
+      seeded.setQueryDefaults(row, { staleTime: APP_QUERY_DEFAULTS.staleTime });
+      void seeded.invalidateQueries({
+        exact: true,
+        queryKey: artifactQueryOptions("artifact-1").queryKey,
+        refetchType: "none",
+      });
+    },
+  });
+  try {
+    await drawnAt(runtime, "ship_it");
+    expect(getArtifact).toHaveBeenCalledWith("artifact-1");
+    expect(client.getQueryState(row)?.fetchStatus).toBe("fetching");
+    await act(async () => read.reject(new Error("the document is unread")));
+    await waitFor(() => expect(client.getQueryState(row)?.status).toBe("error"));
+    expect(view.container.querySelector('[data-block-id="ship_it"]')).not.toBeNull();
+    expect(screen.queryByText("Could not open the document.")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("a decision whose document cannot be read says so in its card with Retry, which draws the document and keeps the words typed meanwhile", async () => {
   const user = userEvent.setup();

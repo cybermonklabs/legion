@@ -1847,7 +1847,14 @@ test("API client corrects a document's title with one keyed write", async () => 
 });
 
 test("API client reads a document's text and its blocks in one request", async () => {
-  const block = { from: 0, id: "b1", to: 6, type: "heading" };
+  const block = {
+    from: 0,
+    id: "b1",
+    references: { asks: 0, comments: 0 },
+    to: 6,
+    token: "sha256:heading",
+    type: "heading",
+  };
   const text = { markdown: "# Note\n", token: "sha256:note", unsettled: true };
   const stub = stubFetch(() =>
     Response.json({ blocks: [block], id: "artifact-1", latest_version: 3, ...text })
@@ -1872,6 +1879,19 @@ test("API client fails a read of the text or the blocks of an artifact that hold
   await expect(api.getArtifactBlocks("artifact-1")).rejects.toThrow(
     "the document answered no blocks"
   );
+});
+
+test("API client fails a read of blocks when one lacks its id, token or references", async () => {
+  const whole = { id: "b1", references: { asks: 0, comments: 0 }, token: "sha256:heading" };
+  for (const missing of ["id", "token", "references"] as const) {
+    const block = { from: 0, to: 6, type: "heading", ...whole, [missing]: undefined };
+    const stub = stubFetch(() => Response.json({ blocks: [block], id: "artifact-1" }));
+
+    await expect(
+      createApiClient(stub.fetch).getArtifactBlocks("artifact-1"),
+      `a block without its ${missing}`
+    ).rejects.toThrow("the document answered a block without its id, token or references");
+  }
 });
 
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {

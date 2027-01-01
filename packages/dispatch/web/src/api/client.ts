@@ -834,9 +834,16 @@ export function commentBodyRequest(
   };
 }
 
+function isWholeBlock(block: NonNullable<ArtifactV2["blocks"]>[number]): block is ArtifactBlock {
+  return block.id !== undefined && block.token !== undefined && block.references !== undefined;
+}
+
 function blocksOf({ blocks }: ArtifactV2): ArtifactBlock[] {
   if (blocks === undefined) throw new Error("the document answered no blocks");
-  return blocks as ArtifactBlock[];
+  if (!blocks.every(isWholeBlock)) {
+    throw new Error("the document answered a block without its id, token or references");
+  }
+  return blocks;
 }
 
 function textWithBlocks(document: ArtifactV2): ArtifactText {
