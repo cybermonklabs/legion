@@ -1,10 +1,13 @@
 /** @stack real The pages and the sign-in are the real Dispatch; the going run, its answer and the
  *  capability are fixed at the HTTP boundary, so these rows measure the panel at the side. */
 import type { GoingPlan } from "@legion/contracts/dispatch-api-v2";
-import { createIssue, createProject } from "./api";
+import { createAsk, createIssue, createProject } from "./api";
+import { asTester } from "./ask-card";
 import { setDecisions } from "./fake-decider-helpers";
 import { panel } from "./going-agent-helpers";
 import { bar, box, openBar, storedRun } from "./going-plan-helpers";
+import { inboxList, readingView } from "./inbox-pane";
+import { withIssuePage } from "./issue-page-option";
 import { modKey } from "./keyboard-palette";
 import { expect, type Page, test } from "./test";
 
@@ -168,6 +171,126 @@ for (const height of [520, 900]) {
       "the panel's box"
     ).toBeInViewport();
     await expect(side.getByTestId("plan-run"), "the answer").toBeInViewport({ ratio: 0.5 });
+  });
+}
+
+/** The elements of the page column (`main-content`) whose drawn right edge passes the docked
+ *  panel's left edge, and how many elements it measured. Each box is cut by the ancestors that
+ *  clip what they hold, as a scrollable region does; the column itself cuts nothing, so a page
+ *  that runs on under the panel cannot hide there. */
+async function underThePanel(page: Page): Promise<{ measured: number; over: string[] }> {
+  return page.evaluate(() => {
+    const column = document.getElementById("main-content");
+    const side = document.getElementById("going-side-panel");
+    if (column === null || side === null) return { measured: 0, over: [] };
+    const edge = side.getBoundingClientRect().left;
+    const unseen = (style: CSSStyleDeclaration) =>
+      style.clipPath.includes("inset(50%") || style.clip === "rect(0px, 0px, 0px, 0px)";
+    const over: string[] = [];
+    let measured = 0;
+    for (const element of column.querySelectorAll("*")) {
+      const style = getComputedStyle(element);
+      if (style.display === "contents" || style.visibility === "hidden" || unseen(style)) continue;
+      const drawn = element.getBoundingClientRect();
+      if (drawn.width === 0 || drawn.height === 0) continue;
+      let left = drawn.left;
+      let right = drawn.right;
+      let hidden = false;
+      let fixed = style.position === "fixed";
+      for (let up = element.parentElement; up !== null && up !== column && !fixed; ) {
+        const held = getComputedStyle(up);
+        if (unseen(held)) {
+          hidden = true;
+          break;
+        }
+        if (held.overflowX !== "visible") {
+          const around = up.getBoundingClientRect();
+          left = Math.max(left, around.left);
+          right = Math.min(right, around.right);
+        }
+        fixed = held.position === "fixed";
+        up = up.parentElement;
+      }
+      if (hidden || right - left < 0.5) continue;
+      measured += 1;
+      if (right > edge + 0.5) {
+        const words = (element.getAttribute("aria-label") ?? element.textContent ?? "").trim();
+        over.push(
+          `${element.tagName.toLowerCase()} "${words.slice(0, 40)}" to ${Math.round(right)} px, the panel from ${Math.round(edge)} px`
+        );
+      }
+    }
+    return { measured, over };
+  });
+}
+
+/** How far the names of the issue page's views reach, and where its Keys button starts. */
+async function viewRowEnds(page: Page): Promise<{ keys: number; names: number }> {
+  return page.getByTestId("issue-presets").evaluate((views) => {
+    const row = views.parentElement ?? views;
+    const names = [...row.querySelectorAll("[data-preset-name]")].map(
+      (name) => name.getBoundingClientRect().right
+    );
+    const keys = [...row.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "Keys"
+    );
+    return {
+      keys: keys?.getBoundingClientRect().left ?? Number.NaN,
+      names: Math.max(...names),
+    };
+  });
+}
+
+for (const width of [1440, 1280]) {
+  test(`beside the docked conversation at ${width} px the Inbox draws one pane, the issue page folds its views, and nothing of the page draws under the panel`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width });
+    await createProject({ default_assignee: "alice", key: "CORE", name: "Core" });
+    const quasar = await createIssue({
+      assignee: "alice",
+      force: true,
+      project: "CORE",
+      spec: "# Quasar log\n",
+      title: "Quasar log",
+    });
+    const ask = await createAsk(
+      quasar.key,
+      {
+        options: [{ label: "Keep" }, { label: "Dim" }],
+        question: "Should the ferry keep its lamps lit through the night watch?",
+        urgency: "high",
+      },
+      asTester
+    );
+    await withIssuePage(page.context(), "alice");
+    await fixedRun(page, `${quasar.key} is open.`, [quasar.key]);
+
+    await page.goto(`/?item=${ask.id}`);
+    await expect(inboxList(page), "the list beside the reading pane, with no panel").toBeVisible();
+    await askInTheBar(page, "what is open in Core");
+    await expect(panel(page), "the docked conversation").toHaveAttribute("data-width", "side");
+    await expect(panel(page).getByTestId("plan-run")).toContainText(`${quasar.key} is open`);
+    await expect(
+      readingView(page),
+      "the open item, in the one pane the column holds"
+    ).toBeVisible();
+    await expect(inboxList(page), "no list beside the open item").toBeHidden();
+    const inbox = await underThePanel(page);
+    expect(inbox.measured, "the Inbox's elements measured").toBeGreaterThan(20);
+    expect(inbox.over, "the Inbox's elements under the panel").toEqual([]);
+
+    await page.goto(`/issues/${quasar.key}`);
+    await expect(panel(page), "the conversation beside the issue").toHaveAttribute(
+      "data-width",
+      "side"
+    );
+    await expect(page.getByTestId("issue-presets"), "the issue page's views").toBeVisible();
+    const ends = await viewRowEnds(page);
+    expect(ends.names, "the views end before the Keys button").toBeLessThanOrEqual(ends.keys);
+    const issue = await underThePanel(page);
+    expect(issue.measured, "the issue page's elements measured").toBeGreaterThan(20);
+    expect(issue.over, "the issue page's elements under the panel").toEqual([]);
   });
 }
 
