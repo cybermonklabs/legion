@@ -404,6 +404,48 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 	})
 }
 
+// An attempt of a direct message is the session's that took it, though the message is addressed to
+// another and that session has written nothing in the conversation. Its reply is stored, on /api/v1 and
+// on /api/v2, while the listener answers no read of the recipient's successors and after the listener
+// names another session as the recipient's successor. A session that did not take the attempt is asked
+// of the listener as ever.
+func TestASessionAnswersTheAttemptItTookWithoutTheListener(t *testing.T) {
+	t.Parallel()
+	const replaced, taker, other = "ses_handover_a", "ses_handover_b", "ses_handover_other"
+	for name, listener := range map[string]struct {
+		become func(*apitest.RoleRouteListener)
+		asked  int
+	}{
+		"the listener is down":                    {(*apitest.RoleRouteListener).Silence, http.StatusServiceUnavailable},
+		"the listener names another as successor": {func(l *apitest.RoleRouteListener) { l.Replace(replaced, other) }, http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := testserver.NewRoleRouteReplies(t)
+			sent := []model.Message{rig.Direct(t, replaced, "Is the cache warm?"), rig.Direct(t, replaced, "Is the queue drained?")}
+			listener.become(rig.Listener)
+			if response := rig.ReplyMessage(t, sent[0], taker, map[string]any{"body": "Not mine yet."}, false); response.Code != listener.asked {
+				t.Fatalf("a reply of a session that took no attempt: status=%d body=%s, want %d", response.Code, response.Body.String(), listener.asked)
+			}
+			for index, reply := range []func(model.Message, map[string]any) *httptest.ResponseRecorder{
+				func(message model.Message, body map[string]any) *httptest.ResponseRecorder {
+					return rig.ReplyMessage(t, message, taker, body, false)
+				},
+				func(message model.Message, body map[string]any) *httptest.ResponseRecorder {
+					return rig.ReplyMessageV2(t, message, taker, body)
+				},
+			} {
+				message := sent[index]
+				apitest.SeedExec(t, rig.Database, "the attempt is taken", `update comment_deliveries set session_id = $2 where comment_id = $1`, message.ID, taker)
+				answered := apitest.WantStatus(t, "the reply of the session that took the attempt", reply(message, map[string]any{"body": "It is."}), http.StatusCreated)
+				stored := apitest.DecodeBody[apitest.RoleRouteMessageReply](t, answered)
+				if session, _, replyID := rig.MessageAttempt(t, message); stored.Author.ID != taker || session != taker || replyID == nil || *replyID != stored.ID {
+					t.Errorf("the attempt is %s's with reply %v, and the stored reply is %+v, want %s's attempt with its reply", session, replyID, stored, taker)
+				}
+			}
+		})
+	}
+}
+
 // A successor answers the replaced session's delivery only on a credential that acts for the
 // principal the listener names the successors for (actsForSuccessorPrincipal), in the form that
 // names the token's kind and scope (ciphertoken.Caller.Principal): the listener names them by the

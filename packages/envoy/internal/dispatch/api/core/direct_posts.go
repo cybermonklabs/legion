@@ -159,18 +159,20 @@ func DirectPostOwner(ctx context.Context, q Queryer, id string) (direct bool, se
 	return direct, session, head, err == nil, err
 }
 
-const spokeInDirectConversation = `
-		select exists (
+const wroteInDirectConversation = `exists (
 			select 1 from comments
 			where (id = $1 or reply_to = $1) and author->>'kind' = 'session' and author->>'id' = $2`
 
-const spokeInDirectConversationStatement = spokeInDirectConversation + `)`
+const spokeInDirectConversationStatement = `select ` + wroteInDirectConversation + `)`
 
-var seenToSpeakInDirectConversationStatement = spokeInDirectConversation + `
-			  and (` + access.PostClause("comments", "$3") + ` or exists (
-				select 1 from comment_deliveries named
-				where named.comment_id = $4 and named.attempt = $5
-				  and (named.target = 'session:' || $2 or named.session_id = $2))))`
+const ownAttemptOfPost = `) or exists (
+			select 1 from comment_deliveries
+			where comment_id = $3 and attempt = $4 and (target = 'session:' || $2 or session_id = $2))`
+
+const mayAnswerInDirectConversationStatement = `select ` + wroteInDirectConversation + ownAttemptOfPost
+
+var seenToAnswerInDirectConversationStatement = `select ` + wroteInDirectConversation + `
+			  and ` + access.PostClause("comments", "$5") + ownAttemptOfPost
 
 func SpokeInDirectConversation(ctx context.Context, q Queryer, owner, head, session string) (bool, error) {
 	if owner == session {
@@ -181,19 +183,22 @@ func SpokeInDirectConversation(ctx context.Context, q Queryer, owner, head, sess
 	return wrote, err
 }
 
-// SeenToSpeakInDirectConversation is SpokeInDirectConversation by the posts that viewer may read, or by
-// every post where the attempt of post with that number is addressed to session or taken by it.
+// SeenToSpeakInDirectConversation is SpokeInDirectConversation by the posts that viewer may read. It
+// also holds of the session that the attempt of post with that number is addressed to, or that took it.
 // Attempt 0 is no attempt.
 func SeenToSpeakInDirectConversation(
 	ctx context.Context, q Queryer, owner, head, session, post string, attempt int, viewer model.Viewer,
 ) (bool, error) {
-	if owner == session || access.SeesEveryRow(viewer) {
-		return SpokeInDirectConversation(ctx, q, owner, head, session)
+	if owner == session {
+		return true, nil
 	}
-	var wrote bool
-	err := q.QueryRow(ctx, seenToSpeakInDirectConversationStatement,
-		head, session, access.VisibilityArgument(viewer), post, attempt).Scan(&wrote)
-	return wrote, err
+	statement, args := mayAnswerInDirectConversationStatement, []any{head, session, post, attempt}
+	if !access.SeesEveryRow(viewer) {
+		statement, args = seenToAnswerInDirectConversationStatement, append(args, access.VisibilityArgument(viewer))
+	}
+	var speaks bool
+	err := q.QueryRow(ctx, statement, args...).Scan(&speaks)
+	return speaks, err
 }
 
 func (s *Server) InDirectConversation(r *http.Request, owner, head, session string) (in, successor bool, err error) {

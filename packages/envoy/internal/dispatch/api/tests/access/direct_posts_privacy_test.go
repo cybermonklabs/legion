@@ -997,18 +997,19 @@ func TestAnAnswerInTheNameOfAHiddenSessionIsRefusedAlikeWhereverItWrote(t *testi
 	}
 }
 
-// TestAHiddenSessionAnswersTheAttemptThatIsItsOwn: an agent of a private project that is hidden from
-// the caller wrote in a conversation with an agent of the public project, and an attempt there is
-// addressed to it or was taken by it. Each route that answers a direct post stores the answer that the
-// caller sends in its name, for that attempt. Each route that takes one takes the attempt that is
-// addressed to it, and gives the other the 409 of a post that is written to another session. The
-// capability check's judge leaves nothing of these to the call. An attempt that the post has not is the
-// 403 of a session outside the conversation, and the judge leaves it to the call.
+// TestAHiddenSessionAnswersTheAttemptThatIsItsOwn: in a conversation with an agent of the public
+// project, an attempt is addressed to an agent of a private project that is hidden from the caller, or
+// was taken by it. Whether that agent wrote in the conversation or not, each route that answers a
+// direct post stores the answer that the caller sends in its name, for that attempt. Each route that
+// takes one takes the attempt that is addressed to it, and gives the other the 409 of a post that is
+// written to another session. The capability check's judge leaves nothing of these to the call. An
+// attempt that the post has not is the 403 of a session outside the conversation, and the judge leaves
+// it to the call.
 func TestAHiddenSessionAnswersTheAttemptThatIsItsOwn(t *testing.T) {
 	t.Parallel()
 	f := newDirectPostSight(t)
 	f.placeHiddenWriter(t)
-	plant := func(t *testing.T, addressed bool) string {
+	plant := func(t *testing.T, addressed, wrote bool) string {
 		t.Helper()
 		seed := func(what, statement string, args ...any) {
 			t.Helper()
@@ -1021,7 +1022,9 @@ func TestAHiddenSessionAnswersTheAttemptThatIsItsOwn(t *testing.T) {
 		seed("the post", `
 			insert into comments (id, direct_session_id, author, body) values ($1, $2, jsonb_build_object('kind', 'user', 'id', $3::text), $4)`,
 			post, directSeenAgent, apitest.BrokerTestPerson, directSeenWord+" in the conversation of another.")
-		f.hiddenWriterWrites(t, post)
+		if wrote {
+			f.hiddenWriterWrites(t, post)
+		}
 		seed("the post's mention", `insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')`, post, target)
 		if addressed {
 			seed("the intent of the attempt, which no relay sends yet", `
@@ -1043,9 +1046,12 @@ func TestAHiddenSessionAnswersTheAttemptThatIsItsOwn(t *testing.T) {
 		f.listingClass(t, "a member's token of the public project", apitest.SightSeen),
 	} {
 		for _, route := range routes {
-			for name, addressed := range map[string]bool{"addressed to it": true, "taken by it": false} {
+			for name, attempt := range map[string]struct{ addressed, wrote bool }{
+				"addressed to it": {true, true}, "addressed to it, which wrote nothing": {true, false},
+				"taken by it": {false, true}, "taken by it, which wrote nothing": {false, false},
+			} {
 				t.Run(caller.Name+"/"+route.Name()+"/an attempt "+name, func(t *testing.T) {
-					post := plant(t, addressed)
+					post := plant(t, attempt.addressed, attempt.wrote)
 					if left := f.leftToTheCall(t, caller, route, post, own); left != "" {
 						t.Errorf("the judge leaves %q to the call, want nothing", left)
 					}
@@ -1061,7 +1067,7 @@ func TestAHiddenSessionAnswersTheAttemptThatIsItsOwn(t *testing.T) {
 						apitest.WantStatus(t, "the answer", answer, http.StatusCreated)
 						by = f.read(t, "who wrote the stored answer", `
 							select coalesce((select author->>'id' from comments where id = d.reply_id), '') from comment_deliveries d where d.comment_id = $1`, post)
-					case addressed:
+					case attempt.addressed:
 						apitest.WantStatus(t, "the take", answer, http.StatusOK)
 						by = f.read(t, "who took the attempt", `
 							select coalesce(session_id, '') from comment_deliveries where comment_id = $1 and accepted_at is not null`, post)
