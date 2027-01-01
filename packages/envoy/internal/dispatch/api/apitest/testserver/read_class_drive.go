@@ -51,10 +51,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Statement:    apitest.StatementOf(`\bfrom\s+workflow_task_attempts\s+a\s+join\s+workflow_task_slots\s+t\b.*\bwhere\s+a\.team_project\s*=\s*\$1\b`),
 		ProvenDaemon: true,
 	},
-	"GET /api/v1/projects/{key}/related": {
-		Target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
-		Statement: apitest.StatementOf(`\btext_lexemes\s+as\s*\(`),
-	},
 	"GET /api/v1/github/app-installation/{owner}/{repo}": {Target: "/api/v1/github/app-installation/$githubOwner/$githubRepo",
 		Statement: apitest.StatementOf(`\bfrom\s+github_rate_limits\s+where\s+scope\b`)},
 	"GET /api/v1/repositories/{owner}/{repo}/snippet": {

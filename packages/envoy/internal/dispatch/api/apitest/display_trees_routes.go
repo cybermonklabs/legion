@@ -325,9 +325,6 @@ var NoTextAtPath = map[string]map[string]string{
 		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
 		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
 	},
-	"GET /api/v1/projects/{key}/related": {
-		"other_projects.[].snippet": noSnippetAcrossProjects,
-	},
 	RelatedRead: {
 		"other_projects.[].snippet": noSnippetAcrossProjects,
 	},

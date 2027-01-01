@@ -937,7 +937,6 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 			hiddenRowsReader, hiddenRowsNarrow),
 	)
 	check := map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}
-	checkQuery := url.Values{"title": {hiddenRowsCheckTitle}, "text": {hiddenRowsCheckText}}.Encode()
 	related := func(name, method, target string, body any) hiddenRowsRead {
 		return hiddenRowsRead{name: name, reader: hiddenRowsReader,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
@@ -952,7 +951,7 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 	}
 	reads = append(reads,
 		related("the related-item check, POST /api/v1/projects/{key}/related", http.MethodPost, "/api/v1/projects/HOME/related", check),
-		related("the related-item check, GET /api/v1/projects/{key}/related", http.MethodGet, "/api/v1/projects/HOME/related?"+checkQuery, nil),
+		related("the related-item check of one project, POST /api/v2/projects/{key}/related-searches", http.MethodPost, "/api/v2/projects/HOME/related-searches", check),
 		related("the related-item check, POST /api/v2/projects/{key}/related-searches", http.MethodPost, "/api/v2/projects/HOME/related-searches?include=other_projects", check),
 		answerer("the answerer's search of HOME", hiddenRowsOtherReaders),
 		answerer("the answerer's search of HOME, beside the full searches", hiddenRowsFullReaders),
