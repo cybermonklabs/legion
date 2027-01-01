@@ -169,7 +169,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		key    string
 		seeded bool
 	}
-	var issues []issueFixture
+	var linkedIssue string
 	for _, name := range []string{"first", "second"} {
 		key := create("Count parity for " + name + " issue")
 		host := create("Sources for " + name + " issue")
@@ -242,9 +242,16 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 					name, who.name, n, before[who.name], added)
 			}
 		}
-		issues = append(issues, issueFixture{key: key, seeded: true})
+		if linkedIssue == "" {
+			linkedIssue = key
+		}
 	}
-	issues = append(issues, issueFixture{key: create("An issue without incoming links")})
+	// Both linked issues have the same reference fixture. The visibility checks above
+	// exercise both. The response matrix covers a linked issue and an empty one.
+	issues := []issueFixture{
+		{key: linkedIssue, seeded: true},
+		{key: create("An issue without incoming links")},
+	}
 	var now time.Time
 	if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		t.Fatalf("read the database's time: %v", err)
@@ -263,6 +270,14 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 						}
 						if past {
 							target = testserver.WithAsOf(t, target, cut)
+							body := read(who, target, trees, func(statement, toKind string, _ []string, _ bool) string {
+								t.Errorf("GET %s as %s (trees %v): historical read invoked the %s backlink count", target, who.name, trees, toKind)
+								return statement
+							})
+							if count(body) != nil {
+								t.Errorf("GET %s as %s (trees %v): historical answer has a count: %s", target, who.name, trees, body)
+							}
+							continue
 						}
 						oracle := read(who, target, trees, before)
 						got := read(who, target, trees, nil)
@@ -272,12 +287,10 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 						if noCount && count(got) != nil {
 							t.Errorf("GET %s as %s: no-count answer has a count: %s", target, who.name, got)
 						}
-						control := read(who, target, trees, twice)
-						if issue.seeded && !past && control == oracle {
-							t.Errorf("GET %s as %s (trees %v): doubled counts did not change the answer: %s", target, who.name, trees, control)
-						}
-						if past && control != oracle {
-							t.Errorf("GET %s as %s (trees %v): past read changed under doubled counts", target, who.name, trees)
+						if issue.seeded {
+							if control := read(who, target, trees, twice); control == oracle {
+								t.Errorf("GET %s as %s (trees %v): doubled counts did not change the answer: %s", target, who.name, trees, control)
+							}
 						}
 					}
 				}
