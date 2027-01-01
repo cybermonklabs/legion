@@ -1403,6 +1403,38 @@ test("a bound report cannot be submitted as a production check, retro or merge",
   expect(routes).toEqual([]);
 });
 
+test("a report's pull request refusal names each field to remove and each value to correct", async () => {
+  const { ops, routes } = runtime(implementer);
+  const head = "a".repeat(40);
+  const complete = (pullRequest: unknown) =>
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Joined left and right and opened the pull request.",
+      task_report: {
+        run: "00000000-0000-4000-8000-000000000009",
+        launch: 1,
+        binding_id: "00000000-0000-4000-8000-000000000010",
+        phase: "implementing",
+        report_write_route: "reports",
+      },
+      report: JSON.stringify({ head, pull_request: pullRequest }),
+    });
+  const fields =
+    "The report's pull_request takes only repository (owner/name), number, repository_id, pull_id and merge_commit, with each GitHub ID a positive integer.";
+
+  await expect(
+    complete({ repository: "acme/widgets", number: 70, head, state: "open" })
+  ).rejects.toThrow(`${fields} Remove head and state.`);
+  await expect(complete({ repository: "acme/widgets", number: 0, head })).rejects.toThrow(
+    `${fields} Remove head. Correct number.`
+  );
+  await expect(complete({ repository: "widgets", number: 70, pull_id: -1 })).rejects.toThrow(
+    `${fields} Correct repository and pull_id.`
+  );
+  await expect(complete("acme/widgets#70")).rejects.toThrow(`${fields} Correct pull_request.`);
+  expect(routes).toEqual([]);
+});
+
 const CHECK_OPENED = "2026-10-19T06:00:00.123456Z";
 
 const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";
