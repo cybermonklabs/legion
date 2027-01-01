@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,7 +108,6 @@ type UnansweredRelay struct {
 	answersAhead              time.Duration
 	overcounts                bool
 	overcounted               int
-	seen                      []string
 }
 
 func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRelay {
@@ -204,13 +202,6 @@ func (r *UnansweredRelay) Sent() int {
 	return r.sends
 }
 
-// Seen lists each request on the relay's subject since HoldNext: when it came, whether the relay held it, and its body.
-func (r *UnansweredRelay) Seen() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.seen)
-}
-
 // OvercountPending has the relay raise each pending count of a consumer that the server gives, in the answer to its
 // create and in each delivery, for as long as over is set. nats.go ends a KV watch's first read by that count
 // (jetstream/kv.go, WatchFiltered), so such a watch gets its entries and no end marker.
@@ -256,7 +247,6 @@ func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.sends = 0
 	r.to = ""
 	r.release = release
-	r.seen = nil
 }
 
 func (r *UnansweredRelay) rewrites(subject string) bool {
@@ -284,7 +274,6 @@ func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to
 		return true, "", nil
 	}
 	release, r.release = r.release, nil
-	r.seen = append(r.seen, time.Now().Format("15:04:05.000000")+" held="+strconv.FormatBool(release != nil)+" "+strings.TrimSpace(string(payload)))
 	return false, "", release
 }
 

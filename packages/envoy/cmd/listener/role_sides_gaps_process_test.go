@@ -171,8 +171,7 @@ func TestAListenerProcessForwardsNothingToAHolderThatItReadBeforeTheRoleWentToTh
 	})
 	select {
 	case early := <-answered:
-		t.Fatalf("UNKNOWN: the send was answered %d %s before the listener learned who holds the role\nrelay requests since the hold:\n%s\nlistener lines:\n%s",
-			early.status, early.body, strings.Join(relay.Seen(), "\n"), listener.Output.String())
+		t.Fatalf("UNKNOWN: the send was answered %d %s before the listener learned who holds the role", early.status, early.body)
 	default:
 	}
 	close(release)
