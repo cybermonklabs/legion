@@ -25,6 +25,14 @@ driver() {
     STORE_DSN=postgres://127.0.0.1:1/none DISPATCH_E2E_SERVER_BIN="$watch/bin/bun" bash "$here/$1.sh"
 }
 
+# verification.sh gives roles through the fake broker of the loopback harness, so it refuses any
+# other server before its first request (require_role_holder_harness in lib.sh). Its run names
+# that harness; the stand-in curl answers it all the same.
+harness_driver() {
+  export DISPATCH_E2E_PORT=1 FAKE_BROKER_PORT=2 DISPATCH_URL=http://127.0.0.1:1
+  driver "$@"
+}
+
 lines_run() {
   local script=$1 calls=$2 lines
   shift 2
@@ -109,9 +117,10 @@ outside_agent_public() {
 }
 
 for driver in block-coverage create-document file-views lens-invocation lens-trigger node-author \
-  node-state-values node-visibility page-reads-replay premortem-conversion premortem-risks verification; do
+  node-state-values node-visibility page-reads-replay premortem-conversion premortem-risks; do
   count watched_run "$driver" 503 none driver "$driver"
 done
+count watched_run verification 503 none harness_driver verification
 for name in outside_agent_tailnet outside_agent_public; do
   for answer in 200 503 TERM; do count watched_run "$name" "$answer" folder "$name"; done
 done
