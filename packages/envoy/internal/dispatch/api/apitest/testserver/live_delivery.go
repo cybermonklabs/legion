@@ -4,7 +4,9 @@ package testserver
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,6 +43,7 @@ func (c *commitObservationContext) Value(key any) any {
 		c.recorderKey = key
 	}
 	if key == c.recorderKey && c.committed.Load() && c.observed.CompareAndSwap(false, true) {
+		fmt.Printf("DBG advance at %s\n%s\n", time.Now().Format(time.RFC3339Nano), debug.Stack())
 		c.clock.Advance(c.delay)
 	}
 	return c.Context.Value(key)
@@ -59,6 +62,7 @@ func (CommitObservationTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, 
 
 func (CommitObservationTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	if observed, _ := ctx.Value(observedCommitKey{}).(*commitObservationContext); observed != nil && data.Err == nil {
+		fmt.Printf("DBG commit ended at %s\n%s\n", time.Now().Format(time.RFC3339Nano), debug.Stack())
 		observed.committed.Store(true)
 	}
 }
