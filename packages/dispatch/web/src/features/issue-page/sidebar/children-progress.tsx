@@ -65,7 +65,7 @@ function Count({
       aria-label={name}
       className={`inline-flex items-center gap-2 ${pageInkText}`}
       data-testid={testId}
-      role="img"
+      role="presentation"
       {...pageChrome}
     >
       {children}
