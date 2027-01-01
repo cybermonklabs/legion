@@ -260,9 +260,11 @@ const (
 )
 
 const (
-	ScopeProject       WriteScope = "project"
-	ScopeSession       WriteScope = "session"
-	ScopeDeployment    WriteScope = "deployment"
+	ScopeProject    WriteScope = "project"
+	ScopeSession    WriteScope = "session"
+	ScopeDeployment WriteScope = "deployment"
+	// ScopeProjectInBody is for a write whose body says which project it is of. The handler checks that
+	// project itself, also for a token that holds one project.
 	ScopeProjectInBody WriteScope = "project-in-body"
 	ScopeNoWrite       WriteScope = "no-write"
 )
@@ -410,11 +412,21 @@ type SightClass int
 
 const (
 	SightUnset SightClass = iota
+	// SightPath is for an address that names a thing. A caller who may not see the thing gets the answer for
+	// one that does not exist. The server checks it, once the row's ProjectOf says what the address names. A
+	// new kind of thing in a project first needs its ProjectPath here, and its row in SightRows and its
+	// statement in ReadSightRow, in api/core/sightkit/sight.go.
 	SightPath
+	// SightFiltered is for a list that leaves out what its caller may not see, and whose total does not count
+	// it. The handler does both, as the example at core.SnapshotViewerOf shows.
 	SightFiltered
 	SightUntilPrivate
+	// SightOpenOnly is for an answer to full members alone: a restricted member gets 403. The handler still
+	// leaves out the rows of a project that the caller does not see.
 	SightOpenOnly
+	// SightOwn is for the caller's own things alone, which the handler sees to.
 	SightOwn
+	// SightDeployment is for an answer about the deployment, which holds nothing of a project.
 	SightDeployment
 	SightProjectSettings
 )
