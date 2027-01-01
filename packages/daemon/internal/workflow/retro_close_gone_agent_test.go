@@ -20,10 +20,10 @@ func TestARetroAfterACloseOnAnAgentWhoseClaimAlreadyFailedEndsAtTheClose(t *test
 		startQueued bool
 		wantEnded   bool
 	}{
-		{name: "the agent's claim is exhausted", state: "exhausted", wantEnded: true},
+		// The store keeps an exhausted claim as failed, so "failed" stands for both.
 		{name: "the agent's claim is failed", state: "failed", wantEnded: true},
 		{name: "the control: the agent's claim is queued", state: "queued"},
-		{name: "the control: the agent's claim is exhausted with a start still queued", state: "exhausted", startQueued: true},
+		{name: "the control: the agent's claim is failed with a start still queued", state: "failed", startQueued: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

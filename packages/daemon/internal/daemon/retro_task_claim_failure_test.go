@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 	"time"
@@ -307,60 +308,69 @@ func TestAnOwnersRetroAfterTheCloseEndsWhenTheOwnersClaimFails(t *testing.T) {
 	}
 }
 
-// TestABootEndsTheRetroAnEarlierReleaseLeftOpenOnAFailedClaim holds the boot replay's end of a retro that an earlier
-// release left open: that release applied the failure of the retro's agent, and its workflow returned before the
-// retro's end for an architect's claim or a claim that works no step. The replay applies no applied fact again, so it
-// ends such a retro by a fact of its own (retroOnlyEventID), which ends only the retro and tells nobody. A claim that
-// failed before its retro opened ends nothing.
+// TestABootEndsTheRetroAnEarlierReleaseLeftOpenOnAFailedClaim holds the boot's end of a retro that an earlier release
+// left open on a failed claim. That release applied the failure of the retro's agent and returned before the retro's
+// end, for an architect's claim or a claim that works no step, or opened the retro at a close after the claim had
+// failed. No fact ends such a retro any more, so the workflow's boot ends it (workflow's endRetrosOfFailedAgents),
+// stopped by its agent's going and telling nobody. A second boot changes nothing. A claim that launched again since
+// keeps its retro.
 func TestABootEndsTheRetroAnEarlierReleaseLeftOpenOnAFailedClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name                 string
 		role                 claim.Role
 		failedBeforeTheRetro bool
+		relaunched           bool
 		wantEnded            bool
 	}{
 		{name: "the implementer's claim works the retro after the close", role: claim.RoleImplementer, wantEnded: true},
 		{name: "the owner's claim works the owner's retro", role: claim.RoleArchitect, wantEnded: true},
-		{name: "the control: the claim failed before the retro opened", role: claim.RoleImplementer, failedBeforeTheRetro: true},
+		{name: "the claim failed before the retro opened", role: claim.RoleImplementer, failedBeforeTheRetro: true, wantEnded: true},
+		{name: "the control: the claim launched again since", role: claim.RoleImplementer, relaunched: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newFailedRetroAgentRig(t, tc.role, false, true)
 			failed := r.failTheAgent(false)
-			id := terminalEventID(failed, failed.State)
-			applyFact(t, r.st.Pool(), terminalSource, id, intake.ClaimFailedOf(failed, r.sup.deps.Limits))
+			applyFact(t, r.st.Pool(), terminalSource, terminalEventID(failed, failed.State), intake.ClaimFailedOf(failed, r.sup.deps.Limits))
 			before := r.retro()
 			if before.ended {
 				t.Fatalf("the retro is %+v after the earlier release applied its agent's failure, want it open", before)
 			}
 			if tc.failedBeforeTheRetro {
-				failed.FailedAt = before.openedAt.Add(-time.Minute)
-			}
-			died := r.workerDied()
-			for boot := 1; boot <= 2; boot++ {
-				restarted := &workflowRuntime{pool: r.st.Pool(), records: r.records, bootStore: r.st, handlers: []intake.Handler{r.engine},
-					log: quietLogger(), limits: r.sup.deps.Limits}
-				if err := restarted.replayTerminal(r.ctx, []supervise.Claim{failed}, bootTimeout); err != nil {
-					t.Fatalf("boot %d: replay the failed claim: %v", boot, err)
+				if _, err := r.st.Pool().Exec(r.ctx, `update claims set failed_at = $2 where token = $1`, string(r.agent),
+					before.openedAt.Add(-time.Minute)); err != nil {
+					t.Fatal(err)
 				}
 			}
-			retroOnly := retroOnlyEventID(failed)
-			applied, err := intake.Applied(r.ctx, r.st.Pool(), terminalSource, []string{retroOnly})
-			if err != nil {
-				t.Fatal(err)
+			if tc.relaunched {
+				if _, err := r.st.Pool().Exec(r.ctx, `update claims set state = 'queued', failed_at = null where token = $1`, string(r.agent)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			died := r.workerDied()
+			var afterFirst failedRetroRow
+			for boot := int64(1); boot <= 2; boot++ {
+				if _, err := intake.ApplyFact(r.ctx, r.st.Pool(), "daemon", fmt.Sprintf("boot:legion:%d", boot), intake.DaemonBooted{Boot: boot},
+					r.engine); err != nil {
+					t.Fatalf("boot %d: %v", boot, err)
+				}
+				if boot == 1 {
+					afterFirst = r.retro()
+				}
 			}
 			got := r.retro()
+			if got != afterFirst {
+				t.Fatalf("the second boot changed the retro from %+v to %+v, want it unchanged", afterFirst, got)
+			}
 			if !tc.wantEnded {
-				if applied[retroOnly] || got.ended {
-					t.Fatalf("after two boots the fact %s is applied: %t and the retro is %+v; want neither: the claim failed before the retro "+
-						"opened", retroOnly, applied[retroOnly], got)
+				if got.ended {
+					t.Fatalf("after two boots the retro of a claim that launched again is %+v, want it open", got)
 				}
 				return
 			}
-			if !applied[retroOnly] || !got.ended || got.outcome != string(record.RetroOutcomeStopped) || got.endedBy != string(record.RetroEndAgentGone) {
-				t.Fatalf("after two boots the fact %s is applied: %t and the retro of the %s's claim is %+v; want it applied and the retro "+
-					"ended stopped by its agent's going", retroOnly, applied[retroOnly], tc.role, got)
+			if !got.ended || got.outcome != string(record.RetroOutcomeStopped) || got.endedBy != string(record.RetroEndAgentGone) {
+				t.Fatalf("after two boots the retro of the %s's failed claim is %+v; want it ended stopped by its agent's going", tc.role, got)
 			}
 			if gotDied := r.workerDied() - died; gotDied != 0 {
 				t.Fatalf("the boots queued %d worker-died notices for the failure an earlier release applied, want none", gotDied)

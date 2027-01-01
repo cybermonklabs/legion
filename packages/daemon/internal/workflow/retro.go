@@ -513,6 +513,41 @@ func (e *Engine) endRetroOfFailedClaim(ctx context.Context, tx pgx.Tx, issue rec
 	return e.endRetrosOfGoneAgent(ctx, tx, issue, worker)
 }
 
+// endRetrosOfFailedAgents ends, at each boot, the open retros whose agent's claim failed with no start queued to launch
+// it again, stopped by its agent's going. No fact ends such a retro any more: an earlier release applied the claim's
+// failure before it ended the retro, or opened the retro on a claim that had already failed. The boot runs after the
+// daemon's replay of the claims' terminal facts, and a second boot finds no such retro open.
+func (e *Engine) endRetrosOfFailedAgents(ctx context.Context, tx pgx.Tx) error {
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return err
+	}
+	agents, err := e.store.FailedRetroAgents(ctx, tx, project)
+	if err != nil {
+		return err
+	}
+	for _, agent := range agents {
+		issue, err := e.store.Issue(ctx, tx, agent.Issue)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			continue
+		}
+		run, err := e.store.RoleRun(ctx, tx, agent.Agent, *issue, agent.Role)
+		if err != nil {
+			return err
+		}
+		if run.Claim == nil || !supervise.IsGone(run.Claim.State) || run.StartQueued() {
+			continue
+		}
+		if err := e.endRetrosOfGoneAgent(ctx, tx, *issue, agent.Agent); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // endRetrosOfGoneAgent ends each open retro of issue whose agent is worker, stopped by its agent's going.
 func (e *Engine) endRetrosOfGoneAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, worker claim.Token) error {
 	open, err := e.store.OpenRetrosOfIssue(ctx, tx, issue.Key)

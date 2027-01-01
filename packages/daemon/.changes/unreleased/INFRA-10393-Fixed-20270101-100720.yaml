@@ -6,9 +6,9 @@ body: |-
   the failure of an owner's claim, or of a claim that also served a production check or a step,
   returned before the retro's end. The failure still restarts the owner, closes the check and
   loses the step as before. A retro that opens at the close on an agent whose claim already
-  failed, with no start queued for it, now ends at the close. At the boot the daemon also ends the retros that an earlier
-  release left open this way, when their agent's claim failed after the retro opened or has no
-  failure time.
+  failed, with no start queued for it, now ends at the close. At each boot the workflow also ends
+  the open retros that earlier releases left this way: those whose agent's claim is failed with
+  no start queued.
 time: 2027-01-01T10:07:20Z
 custom:
     Issue: INFRA-10393

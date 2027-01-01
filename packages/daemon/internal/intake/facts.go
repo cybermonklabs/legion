@@ -1061,9 +1061,8 @@ type ClaimFailed struct {
 
 	StartRow int64 `json:",omitzero"`
 
-	// RetroOnly says that the fact only ends the open retro the claim works, and something else handles the rest of the
-	// failure: the task observation of a claim in task custody (the daemon's failsAnOpenRetro), or an earlier release
-	// that applied the same failure before it ended the retro (the boot replay's retroOnlyEventID).
+	// RetroOnly says that the fact only ends the open retro the claim works, and the claim's task observation handles the
+	// rest of the failure: the claim is in task custody (the daemon's failsAnOpenRetro).
 	RetroOnly bool `json:",omitzero"`
 }
 

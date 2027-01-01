@@ -157,12 +157,6 @@ func (w *workflowRuntime) applyTerminalOf(ctx context.Context, c supervise.Claim
 
 const terminalSource = "supervise"
 
-// retroOnlyEventID keys the fact that only ends the open retro of a failed claim whose failure an earlier release
-// applied before it ended the retro (replayTerminal).
-func retroOnlyEventID(c supervise.Claim) string {
-	return terminalEventID(c, supervise.StateFailed) + ":retro"
-}
-
 // An exhausted claim's fact is keyed as the failed claim it is stored as, so that a daemon of the previous
 // release, which reads the claim as failed, finds the fact applied at its boot and applies none again.
 func terminalEventID(c supervise.Claim, state supervise.ClaimState) string {
