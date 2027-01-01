@@ -82,6 +82,7 @@ func (run statesRun) updatedAt() time.Time {
 }
 
 type statesPull struct {
+	id          int64
 	number      int
 	repo        string
 	head        string
@@ -194,7 +195,7 @@ func (g *statesGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	windowRequest := g.window != nil && maker != statesMakerDaemon &&
 		(path == "/graphql" || strings.HasPrefix(path, "/repos/acme/legion/") ||
 			strings.HasPrefix(path, "/repos/acme/infra/") || path == "/repos/acme/legion" || path == "/repos/acme/infra") &&
-		!strings.HasSuffix(path, "/installation") && !statesCIResultsListing.MatchString(path)
+		!strings.HasSuffix(path, "/installation") && !statesCIResultsListing.MatchString(path) && !statesPullCIRead.MatchString(path)
 	if !handled && windowRequest {
 		recorder := httptest.NewRecorder()
 		req.Body = io.NopCloser(bytes.NewReader(body))
@@ -402,6 +403,8 @@ var statesObjectRead = regexp.MustCompile(`^/repos/[^/]+/[^/]+/(check-runs|check
 
 var statesWorkflowRunRead = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/runs/([0-9]+)(/attempts/([0-9]+))?$`)
 
+var statesPullCIRead = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/actions/(workflows/ci\.yaml/runs|runs/([0-9]+)/attempts/1/jobs)$`)
+
 var statesWorkflowRunsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/runs$`)
 
 func (g *statesGitHub) installationAnswer(method, path string, query url.Values) (int, any) {
@@ -422,6 +425,9 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 	}
 	if statesCIResultsListing.MatchString(path) {
 		return http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}}
+	}
+	if match := statesPullCIRead.FindStringSubmatch(path); match != nil {
+		return g.pullCIAnswer(match[1], match[3], query)
 	}
 	later := query.Get("page") != "" && query.Get("page") != "1"
 	if match := statesCommitRead.FindStringSubmatch(path); match != nil {
@@ -561,6 +567,33 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 	return http.StatusNotFound, map[string]any{"message": "Not Found"}
 }
 
+func (g *statesGitHub) pullCIAnswer(repo, runID string, query url.Values) (int, any) {
+	if runID == "" {
+		head := query.Get("head_sha")
+		held, branch := g.heldAt(head)
+		if query.Get("event") != "pull_request" {
+			held = nil
+		}
+		runs := []any{}
+		for _, run := range held {
+			object := statesWorkflowRunObject(head, branch, run)
+			object["created_at"], object["repository"] = object["run_started_at"], statesRepository(repo)
+			runs = append(runs, object)
+		}
+		return http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs}
+	}
+	id, _ := strconv.ParseInt(runID, 10, 64)
+	head, run, _, held := g.heldRun(func(run statesRun) bool { return run.workflowRunID() == id })
+	if !held {
+		return http.StatusNotFound, map[string]any{"message": "Not Found"}
+	}
+	return http.StatusOK, map[string]any{"total_count": 1, "jobs": []any{map[string]any{
+		"id": run.id, "run_id": id, "run_attempt": 1, "name": run.name, "head_sha": head, "status": run.status, "conclusion": run.conclusion,
+		"check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", g.url, repo, run.id),
+		"steps":         []any{map[string]any{"name": "Build and test", "status": run.status, "conclusion": run.conclusion}},
+	}}}
+}
+
 func (r *statesProof) checkStandInPullLifecycle() {
 	g := startStatesGitHub(r.t)
 	g.pull(statesPull{number: 1})
@@ -581,11 +614,11 @@ func (r *statesProof) checkStandInPullLifecycle() {
 	r.note("GitHub's stand-in lists open #1 alone and reports merged #2 as closed")
 }
 
-const statesRepositoryID = 4242
+var statesRepositoryIDs = map[string]int{liveRepo: 4242, "acme/legion": 1, "acme/infra": 2}
 
 func statesRepository(full string) map[string]any {
 	owner, name, _ := strings.Cut(full, "/")
-	return map[string]any{"id": statesRepositoryID, "full_name": full, "name": name, "owner": map[string]any{"login": owner}, "default_branch": "main"}
+	return map[string]any{"id": statesRepositoryIDs[full], "full_name": full, "name": name, "owner": map[string]any{"login": owner}, "default_branch": "main"}
 }
 
 func statesPullObject(pull statesPull) map[string]any {
@@ -602,6 +635,9 @@ func statesPullObject(pull statesPull) map[string]any {
 		"user": map[string]any{"login": "check-states-author"},
 		"base": map[string]any{"ref": "main", "repo": statesRepository(repo)},
 		"head": map[string]any{"ref": pull.branch, "sha": pull.head, "repo": statesRepository(repo)},
+	}
+	if pull.id != 0 {
+		object["id"] = pull.id
 	}
 	if state == "closed" {
 		object["closed_at"] = pull.updatedAt.UTC().Format(time.RFC3339)

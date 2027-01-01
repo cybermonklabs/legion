@@ -3348,7 +3348,7 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 		return nil
 	}
 	for _, pull := range snapshot.PullRequests {
-		if pull.State != "open" || taskMergeOrRetroRuns(snapshot, pull) {
+		if pull.State != "open" || taskMergerRuns(snapshot, pull) {
 			continue
 		}
 		for _, set := range snapshot.Checks {
@@ -3368,22 +3368,13 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 	return nil
 }
 
-// taskMergeOrRetroRuns reports whether a launched retro, or a running merger of the pull request, decides the response
-// to a CI failure on it. A merger holds the failure as Dispatch's mergerHolds does: while its latest launch has a
-// session and is not retired. A merger whose launch names another pull request decides nothing for this one.
-func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) bool {
+func taskMergerRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) bool {
 	return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
-		if !attempt.Current || attempt.Report != nil || len(attempt.Launches) == 0 {
+		if !attempt.Current || attempt.Report != nil || len(attempt.Launches) == 0 || claim.Role(attempt.Definition.Role) != claim.RoleMerger {
 			return false
 		}
 		launch := attempt.Launches[len(attempt.Launches)-1]
-		switch claim.Role(attempt.Definition.Role) {
-		case claim.RoleRetro:
-			return true
-		case claim.RoleMerger:
-			return !launch.Retired && launch.Session != "" && taskPlacementOnPull(launch.Placement, pull)
-		}
-		return false
+		return !launch.Retired && launch.Session != "" && taskPlacementOnPull(launch.Placement, pull)
 	})
 }
 
