@@ -1,4 +1,3 @@
-import { PaletteScope } from "@legion/design/ui";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -10,7 +9,7 @@ import type { Definition } from "../../api/types";
 import { floatLayer } from "../../components/float-layer";
 import { boxInSight, focusNoScroll } from "../../components/focus-place";
 import { PanelCard } from "../../components/PanelCard";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { pageHairBg, pageHairBorder } from "../../theme/classes";
@@ -430,5 +429,5 @@ export function DefinePopover({
       )}
     </PanelCard>
   );
-  return <PaletteScope name={tooltips ? null : "page"}>{popup}</PaletteScope>;
+  return <PagePalette>{popup}</PagePalette>;
 }

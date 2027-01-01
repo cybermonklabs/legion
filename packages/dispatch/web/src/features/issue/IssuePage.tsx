@@ -27,13 +27,14 @@ import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { PageError } from "../../components/PageError";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
-import { usePageAddress } from "../../lib/page-address";
+import { useNavigationState, usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
+import { opensIssueDocumentQuote } from "../conversation/composer-model";
 import { holdsSpecDocument } from "../conversation-tree/tree-here";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
@@ -333,7 +334,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     conversationPage.threads === undefined &&
     (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
   const { pathname } = usePageAddress();
-  const conversationTree = conversationPage.tree;
+  const navigation = useNavigationState();
+  const conversationTree =
+    route.kind === "conversation" && opensIssueDocumentQuote(navigation)
+      ? false
+      : conversationPage.tree;
   const treeViews = conversationPage.views;
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);

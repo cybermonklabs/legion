@@ -526,7 +526,9 @@ test("a blocked-by save the reader stopped says it may have been saved, and Save
       patchIssue.mock.calls.at(-1)?.[2].key,
       "Save asked the stopped save again under its key"
     ).not.toBe(stoppedKey);
-    await act(async () => saved.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"] })));
+    await act(async () =>
+      saved.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"], needs: ["CORE-9"] }))
+    );
     await waitFor(() =>
       expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
     );
@@ -580,7 +582,7 @@ test("a blocked-by save that fails without Dispatch's answer says the page's lin
 test("a blocked-by that is set can be changed and cleared from the panel", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-2"] });
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-2"], needs: ["CORE-2"] });
   const { unmount } = renderDetails();
 
   try {
@@ -665,7 +667,7 @@ test("the blocked-by editor refuses Cancel and Escape while the save is out", as
       "an Escape the editor held while its save is out went on to the page's keys"
     ).toEqual([true, true]);
 
-    saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"] }));
+    saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"], needs: ["CORE-9"] }));
     await waitFor(() =>
       expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
     );
@@ -817,6 +819,7 @@ test("Details open with Development closed reads no GitHub link, title or Blocks
   getIssue.mockResolvedValue({
     ...issue,
     blocked_by: ["CORE-3"],
+    needs: ["CORE-3"],
     external_links: [
       { kind: "github_pr", url: "https://github.com/acme/web/pull/7" },
       { url: "https://github.com/acme/web/issues/8" },
@@ -1038,6 +1041,26 @@ test("Escape on the blocked-by Save or Cancel closes its editor alone, with the 
   }
 });
 
+test("the issues an issue waits on are drawn from its needs, and from blocked_by where it holds no needs", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const { queryClient, unmount } = renderDetails();
+
+  try {
+    await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) });
+    drawIssue(getIssue, queryClient, { ...issue, blocked_by: null, needs: ["CORE-2"] });
+    await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) });
+    within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-2" });
+
+    drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-3"], needs: null });
+    await waitFor(() =>
+      within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-3" })
+    );
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
 test("leaving the blocked-by editor gives the focus back to its Add or Edit", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -1086,12 +1109,12 @@ test("on a closed issue, leaving the blocked-by editor hands the focus to the fi
       "Escape in the blocked-by editor of a closed issue that waits on none did not give the focus to Development's heading"
     ).toBe(screen.getByRole("button", { name: MARGIN_SECTION_NAMES.development }));
 
-    drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-3"] });
+    drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) })
     );
     await screen.findByLabelText("Issues CORE-1 waits on");
-    drawIssue(getIssue, queryClient, { ...closedIssue, blocked_by: ["CORE-3"] });
+    drawIssue(getIssue, queryClient, { ...closedIssue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
     await user.keyboard("{Escape}");
     expect(
       document.activeElement,
@@ -1135,7 +1158,7 @@ test("a blocked-by save that lands after a live update took away the control the
     );
 
     await act(async () => {
-      saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
+      saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] }));
       await saving.promise;
     });
     await waitFor(() =>
@@ -1147,7 +1170,7 @@ test("a blocked-by save that lands after a live update took away the control the
       "the save landing took the focus off the page's body a live update had left it on"
     ).toBe(document.body);
   } finally {
-    saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
+    saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] }));
     unmount();
     restore();
   }
@@ -1374,7 +1397,7 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
 
 test("Blocked by keeps the titles it drew while the names read of a changed list is out", async () => {
   const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
   const added = buildDispatchReference({ key: "CORE-4", kind: "issue" });
@@ -1394,7 +1417,11 @@ test("Blocked by keeps the titles it drew while the names read of a changed list
       expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Fix the build")
     );
 
-    drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-3", "CORE-4"] });
+    drawIssue(getIssue, queryClient, {
+      ...issue,
+      blocked_by: ["CORE-3", "CORE-4"],
+      needs: ["CORE-3", "CORE-4"],
+    });
     await blockedBy().findByRole("link", { name: "CORE-4" });
     await waitFor(() => expect(titleReads(titles, added)).toBe(1));
     expect(
@@ -1453,7 +1480,7 @@ test("Details' Blocks says nothing while its read is out, and None once it answe
 
 test("a refresh that fails over an answer a row of Details holds keeps that answer drawn and says no failure", async () => {
   const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(WAITER_REFERENCES);
   const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
@@ -1514,7 +1541,7 @@ test("a refresh that fails over an answer a row of Details holds keeps that answ
 test("a read that fails again in the same words is said again, while Retry keeps the focus", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
@@ -1568,7 +1595,7 @@ test("a read that fails again in the same words is said again, while Retry keeps
 test("a read that failed on its first load keeps its Retry, with the focus, while the read is out, and hands the focus on in its row once it answers", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(
     new ApiError(500, { code: "INTERNAL", error: "read failed" })
@@ -1777,7 +1804,7 @@ test("Blocks read again on an event, not by its Retry, leaves the focus its Retr
 test("while the Blocked by editor is open, the titles' Retry hands its focus to the first issue the row waits on", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
@@ -1823,7 +1850,7 @@ test("while the Blocked by editor is open, the titles' Retry hands its focus to 
 test("on a closed issue, the titles' Retry hands its focus to the first issue the row waits on", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...closedIssue, blocked_by: ["CORE-3"] });
+  getIssue.mockResolvedValue({ ...closedIssue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
@@ -1871,7 +1898,7 @@ test("on a closed issue, the titles' Retry hands its focus to the first issue th
 test("the titles' Retry whose read failed again leaves its focus on the page's body when the titles answer later on an event", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
@@ -2801,7 +2828,7 @@ test("closing References or Details takes an open Referenced by list, and its re
 test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blocks' titles, Referenced by or project again", async () => {
   const user = userEvent.setup();
   const { getIssue, getMyState, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
   const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
   const waiter = buildDispatchReference({ key: "CORE-12", kind: "issue" });
   const titles = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
@@ -2972,6 +2999,7 @@ test("the add control is not drawn on a closed issue, nor when every property ha
       advances: [{ id: "PRI-7", inherited: false }],
       assignee: "alice",
       blocked_by: ["CORE-3"],
+      needs: ["CORE-3"],
       components: {
         mode: "inherit",
         ids: ["api"],
@@ -3057,6 +3085,7 @@ const orphan: IssueDetails = {
   advances: [{ id: "PRI-7", inherited: false }],
   assignee: "alice",
   blocked_by: ["CORE-3"],
+  needs: ["CORE-3"],
   components: {
     mode: "inherit",
     ids: ["api"],
@@ -3082,6 +3111,7 @@ test("removing the last label draws Add, whose Labels the row's control now answ
     advances: [{ id: "PRI-7", inherited: false }],
     assignee: "alice",
     blocked_by: ["CORE-3"],
+    needs: ["CORE-3"],
     components: {
       mode: "inherit",
       ids: ["api"],
@@ -3155,6 +3185,7 @@ test("Advances opens the priorities' picker with the focus in its search box, an
     advances: [],
     assignee: "alice",
     blocked_by: ["CORE-3"],
+    needs: ["CORE-3"],
     components: {
       mode: "inherit",
       ids: ["api"],
@@ -3224,6 +3255,7 @@ test("Add lists no entry whose control is disabled, and lists it again once it i
     advances: [],
     assignee: "alice",
     blocked_by: ["CORE-3"],
+    needs: ["CORE-3"],
     components: {
       mode: "inherit",
       ids: ["api"],
@@ -3287,6 +3319,7 @@ const advancesOnly: IssueDetails = {
   advances: [],
   assignee: "alice",
   blocked_by: ["CORE-3"],
+  needs: ["CORE-3"],
   components: {
     mode: "inherit",
     ids: ["api"],
@@ -3966,6 +3999,7 @@ test("Add lists Repository on an empty repository row and presses None, which op
     advances: [{ id: "PRI-7", inherited: false }],
     assignee: "alice",
     blocked_by: ["CORE-3"],
+    needs: ["CORE-3"],
     components: {
       mode: "inherit",
       ids: ["api"],
@@ -6742,8 +6776,10 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
   [
     "Blocked by's link, that blocker taken away in another session",
     {
-      after: { issue: { ...issue, blocked_by: ["CORE-3"] } },
-      before: { issue: { ...issue, blocked_by: ["CORE-2", "CORE-3"] } },
+      after: { issue: { ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] } },
+      before: {
+        issue: { ...issue, blocked_by: ["CORE-2", "CORE-3"], needs: ["CORE-2", "CORE-3"] },
+      },
       focused: async () =>
         within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", { name: "CORE-2" }),
     },
@@ -6752,7 +6788,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     "Blocked by's last link, that blocker taken away in another session",
     {
       after: { issue: { ...issue, blocked_by: [] } },
-      before: { issue: { ...issue, blocked_by: ["CORE-2"] } },
+      before: { issue: { ...issue, blocked_by: ["CORE-2"], needs: ["CORE-2"] } },
       focused: async () =>
         within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", { name: "CORE-2" }),
     },

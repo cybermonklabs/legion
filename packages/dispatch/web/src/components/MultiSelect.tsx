@@ -1,9 +1,7 @@
 import {
   type IconName,
-  Listbox,
   type ListboxSearchProps,
   PaletteEnd,
-  PaletteScope,
   type RestoreFocus,
   scrollToShow,
   shownSpan,
@@ -34,7 +32,15 @@ import {
 } from "../theme/shell-classes";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
-import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
+import {
+  ChoiceRows,
+  choicesMatching,
+  FieldChoice,
+  FieldClear,
+  FieldFailure,
+  FieldSearch,
+  useKeptFoot,
+} from "./field-list";
 import {
   armHeldControl,
   armPickFrom,
@@ -46,7 +52,7 @@ import {
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
 import { TruncatedText } from "./TruncatedText";
-import { useTooltips } from "./tooltips";
+import { PagePalette, useTooltips } from "./tooltips";
 
 function fold(value: string | undefined): string {
   return (value ?? "").trim().toLocaleLowerCase();
@@ -265,9 +271,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const searchText = query.trim();
   const needle = normalizeValue(searchText);
   const labelOf = (option: string) => optionLabel(option) ?? option;
-  const visibleOptions = open
-    ? options.filter((option) => normalizeValue(labelOf(option)).includes(needle))
-    : [];
+  const visibleOptions = open ? choicesMatching(options, labelOf, normalizeValue, searchText) : [];
   const visibleDisabledOption =
     open && disabledOption !== undefined && normalizeValue(disabledOption.label).includes(needle)
       ? disabledOption
@@ -448,9 +452,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     if (focusLost()) inputRef.current?.focus();
   });
 
-  const [footKept, setFootKept] = useState(false);
-  const drawsFoot = open && clearable && (selected.length > 0 || footKept);
-  if (drawsFoot !== footKept) setFootKept(drawsFoot);
+  const drawsFoot = useKeptFoot(open && clearable, selected.length);
   const [head, setHead] = useState<HTMLLabelElement | null>(null);
   const footRef = useRef<HTMLDivElement>(null);
   const rowsShown = () => {
@@ -694,7 +696,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   return (
     <>
       {anchorRef === undefined ? ownTrigger : null}
-      <PaletteScope name={tooltips ? null : "page"}>
+      <PagePalette>
         {open ? (
           <PanelPopover
             anchorRef={anchorRef ?? triggerRef}
@@ -716,44 +718,31 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           >
             <PaletteEnd>
               <FieldSearch headRef={setHead} input={searchBox} />
-              <Listbox aria-label={`${label} options`} id={listboxId} multiple={!single}>
-                {visibleDisabledOption === undefined ? null : (
-                  <FieldChoice
-                    active={false}
-                    aria-disabled="true"
-                    held
-                    mark={single ? "check" : "box"}
-                    onMouseDown={(event) => event.preventDefault()}
-                    selected={isPicked(visibleDisabledOption.value)}
-                    words={visibleDisabledOption.label}
-                  />
-                )}
-                {visibleOptions.map((option) => {
-                  const words = labelOf(option);
-                  const detail = optionDetail?.(option);
-                  const spokenDetail = optionDetailLabel?.(option) ?? detail;
-                  return (
-                    <FieldChoice
-                      active={activeRow === option}
-                      {...(spokenDetail === undefined
-                        ? {}
-                        : { "aria-label": `${words}, ${spokenDetail}` })}
-                      detail={detail}
-                      disabled={disabled}
-                      id={optionId(option)}
-                      key={option}
-                      mark={single ? "check" : "box"}
-                      onClick={(event) => choose(option, event.detail > 0)}
-                      onClickCapture={(event) => noteFocusedRow(event, option)}
-                      onMouseDown={(event) => event.preventDefault()}
-                      selected={isPicked(option)}
-                      shortcut={optionShortcut?.(option)}
-                      whole={wholeWords}
-                      words={words}
-                    />
-                  );
-                })}
-                {note === undefined ? null : <FieldEmpty>{note}</FieldEmpty>}
+              <ChoiceRows
+                active={activeRow}
+                detailOf={optionDetail}
+                disabled={disabled}
+                held={
+                  visibleDisabledOption === undefined
+                    ? undefined
+                    : {
+                        selected: isPicked(visibleDisabledOption.value),
+                        words: visibleDisabledOption.label,
+                      }
+                }
+                labelOf={labelOf}
+                list={{ "aria-label": `${label} options`, id: listboxId, multiple: !single }}
+                mark={single ? "check" : "box"}
+                note={note}
+                onChoose={(option, event) => choose(option, event.detail > 0)}
+                onChooseCapture={(option, event) => noteFocusedRow(event, option)}
+                optionId={optionId}
+                picked={isPicked}
+                shortcutOf={optionShortcut}
+                spokenDetailOf={optionDetailLabel}
+                values={visibleOptions}
+                whole={wholeWords}
+              >
                 {createValue === undefined ? null : (
                   <FieldChoice
                     active={activeRow === createValue}
@@ -768,7 +757,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                     words={createLabel(createValue)}
                   />
                 )}
-              </Listbox>
+              </ChoiceRows>
               {props.afterOptions === undefined ? null : (
                 <div ref={afterOptionsRef}>{props.afterOptions}</div>
               )}
@@ -777,24 +766,20 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 <FieldClear
                   disabled={disabled}
                   footRef={footRef}
-                  held={selected.length === 0}
+                  label={label}
                   onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
                   onPress={() => {
                     if (activeRow !== undefined) setActiveValue(activeRow);
                     awaiting.current = { cleared: true };
                     props.onChange([]);
                   }}
-                  words={
-                    selected.length === 0
-                      ? `No ${label.toLocaleLowerCase()} picked`
-                      : `Clear ${label.toLocaleLowerCase()}`
-                  }
+                  picked={selected.length}
                 />
               )}
             </PaletteEnd>
           </PanelPopover>
         ) : null}
-      </PaletteScope>
+      </PagePalette>
     </>
   );
 }

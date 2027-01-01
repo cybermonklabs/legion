@@ -1,6 +1,6 @@
 import { ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, type RefObject, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
@@ -111,21 +111,20 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
     read.replaced &&
     read.error instanceof ApiError &&
     (read.error.status === 403 || read.error.status === 404);
-  useDocumentTitle("Finished · Dispatch", !denied && (read.replaced || page === undefined));
+  const loading = page === undefined && !read.replaced;
+  useDocumentTitle("Finished · Dispatch", loading);
   if (denied) {
     return <NotFoundPage reads={[read]} />;
   }
-  if (read.replaced) {
-    return <PageError message="Could not load this project's finished issues." reads={[read]} />;
-  }
-  if (page === undefined) {
+  if (loading) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  const step = asked.offset < page.offset ? "previous" : "next";
+  const step = page !== undefined && asked.offset < page.offset ? "previous" : "next";
   return (
     <ProjectPageContent
       finishedPages={{
-        page,
+        heading,
+        page: read.replaced ? undefined : page,
         read,
         setOffset: (offset) => {
           pageChange.current = { from: document.activeElement };
@@ -133,18 +132,11 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
         },
         step: query.data === undefined ? step : undefined,
       }}
-      headingRef={heading}
     />
   );
 }
 
-function ProjectPageContent({
-  finishedPages,
-  headingRef,
-}: {
-  finishedPages?: FinishedIssuePage;
-  headingRef?: RefObject<HTMLHeadingElement | null>;
-}): ReactNode {
+function ProjectPageContent({ finishedPages }: { finishedPages?: FinishedIssuePage }): ReactNode {
   const address = usePageAddress();
   const navigate = useNavigate();
   const [issueView, setIssueView] = useUserPreference<IssueView>(
@@ -308,8 +300,8 @@ function ProjectPageContent({
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
-            ref={headingRef}
-            tabIndex={headingRef === undefined ? undefined : -1}
+            ref={finishedPages?.heading}
+            tabIndex={finishedPages === undefined ? undefined : -1}
             title={project.name}
           >
             {project.name}

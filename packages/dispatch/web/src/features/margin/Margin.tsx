@@ -134,7 +134,7 @@ export function Margin({
             onClick={(event) => {
               armOnPress(event);
               if (model.composer !== undefined) {
-                grantComposeFocus(model.composer.anchor.artifact);
+                grantComposeFocus(model.composer.artifact);
               }
               onCollapsedChange?.(false);
             }}

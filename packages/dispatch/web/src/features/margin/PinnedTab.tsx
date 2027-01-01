@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { PageRead } from "../../api/page-error";
 import type { DispatchEvent } from "../../api/types";
+import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
 import { useErrorControl } from "../../components/PageError";
 import { PinButton } from "../../components/PinButton";
@@ -38,14 +39,11 @@ export function PinnedTab({
 }: PinnedTabProps): ReactNode {
   const control = useErrorControl(reads, undefined, alsoReads);
   const refused = reads.filter(({ replaced }) => replaced);
+  const loading = asks?.kind === "loading" || reads.some((read) => read.kind === "loading");
   return (
     <div className="pt-3">
       {asks === undefined ? null : <RefreshFailed reads={[asks]} what="this issue's asks" />}
-      {asks?.kind === "loading" ? (
-        <p className={`text-sm ${textMutedOnSurface}`} role="status">
-          Loading pinned asks…
-        </p>
-      ) : null}
+      {loading ? <LoadingLine className="text-sm">Loading pinned items…</LoadingLine> : null}
       {conversations.map((conversation) => (
         <article className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={conversation.id}>
           <div className="flex items-start justify-between gap-2">
@@ -110,7 +108,8 @@ export function PinnedTab({
           reads={refused}
           retryRef={control}
         />
-      ) : (asks === undefined || asks.kind === "current") &&
+      ) : !loading &&
+        (asks === undefined || asks.kind === "current") &&
         pinnedIds.length === 0 &&
         conversations.length === 0 ? (
         <p className={`text-sm ${textMutedOnSurface}`}>No pinned items.</p>

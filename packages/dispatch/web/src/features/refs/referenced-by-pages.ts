@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "r
 
 import { api } from "../../api/client";
 import { lastReadContext, onRemoveReaderReads } from "../../api/query-client";
-import { backgroundRead, readingAs, sameRead } from "../../api/read-purpose";
+import { backgroundRead, promote, readingAs, sameRead } from "../../api/read-purpose";
 import { referencedByRowKey } from "./referenced-by-keys";
 import { drawnKinds } from "./referenced-by-kinds";
 
@@ -74,6 +74,7 @@ export const referencedByPagesQuery = (reference: string, surface: ReferencedByS
       owner.countAfter(sent, readCountAfter(client, reference, surface, sent));
       return { ...(await page), sent };
     },
+    meta: { readsBeside: 1 },
     queryKey: ["referenced-by", reference, surface] as const,
   });
 
@@ -532,6 +533,8 @@ class ReferencedByReads implements ReferencedByRead {
       retry: false,
       window: reach,
     });
+    const query = this.#client.getQueryCache().get(this.hashes[0]);
+    if (query !== undefined && query.state.fetchStatus !== "idle") promote(lastReadContext(query));
     void this.#run();
   }
 

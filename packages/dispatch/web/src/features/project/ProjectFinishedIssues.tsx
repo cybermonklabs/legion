@@ -5,10 +5,11 @@ import type {
 } from "@legion/contracts/dispatch-api-v2";
 import { durationText } from "@legion/contracts/elapsed-text";
 import { LEGION_PLAN_RATING_MOST } from "@legion/contracts/legion-roles";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { Link } from "react-router-dom";
 
 import type { PageRead } from "../../api/page-error";
+import { PageError } from "../../components/PageError";
 import { ReadStepButton } from "../../components/ReadStepButton";
 import { readOut } from "../../components/read-button";
 import {
@@ -20,6 +21,7 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { linkText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 
@@ -88,18 +90,28 @@ function FinishedIssueRow({ issue }: { issue: FinishedIssue }): ReactNode {
 }
 
 export interface FinishedIssuePage {
-  page: PageOfFinishedIssue;
+  heading: RefObject<HTMLHeadingElement | null>;
+  page: PageOfFinishedIssue | undefined;
   read: PageRead;
   setOffset: (offset: number) => void;
   step: "next" | "previous" | undefined;
 }
 
 export function ProjectFinishedIssues({
+  heading,
   page,
   read,
   setOffset,
   step,
 }: FinishedIssuePage): ReactNode {
+  const errorLeft = useFocusHandOff(() => heading.current);
+  if (page === undefined) {
+    return (
+      <div ref={errorLeft}>
+        <PageError message="Could not load this project's finished issues." reads={[read]} />
+      </div>
+    );
+  }
   const issues = page.items ?? [];
   const nextOffset = page.offset + page.limit;
   const busy = step !== undefined && readOut(read);

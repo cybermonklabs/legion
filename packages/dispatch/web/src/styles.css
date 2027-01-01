@@ -654,6 +654,11 @@ html[data-issue-page-drawn]
 
 .dispatch-markdown pre {
   border-radius: 6px;
+  font-size: var(--text-xs);
+}
+
+.dispatch-markdown pre code {
+  font-size: inherit;
 }
 
 [data-node-words] .dispatch-markdown pre {
@@ -1468,9 +1473,17 @@ html[data-issue-page-drawn]
   > [data-dispatch-ask-question]
   > :not([data-ask-saved-question])
   .dispatch-markdown
-  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
+  :is(p, ul, ol, blockquote):not(:where(th > p, td > p)) {
   font-size: inherit;
   line-height: inherit;
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > :not([data-ask-saved-question])
+  .dispatch-markdown
+  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
   margin-top: var(--block-text-gap-before, 0);
   margin-bottom: var(--block-text-gap, 16px);
 }

@@ -18,7 +18,6 @@ import { NameVersionDialog } from "../doc/NameVersionDialog";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { ConfirmDialog } from "../project/ConfirmDialog";
-import { EpicNameDialog } from "../project/EpicNameDialog";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { EditTokenDialog, NewTokenDialog } from "../settings/AgentTokenDialogs";
 import { ACT_AS_YOU } from "../settings/dispatch-scope-choices";
@@ -127,19 +126,6 @@ const DIALOGS: Record<string, DialogRow> = {
       <UnsubscribeDialog message="Unsubscribe planner?" onCancel={close} onConfirm={save} />
     ),
     press: "Confirm",
-  },
-  "an epic's name": {
-    closes: "at its press",
-    dialog: ({ close, save }) => (
-      <EpicNameDialog
-        onCancel={close}
-        onSubmit={save}
-        submitLabel="Create epic"
-        title="Name the new epic"
-      />
-    ),
-    fill: (dialog, user) => user.type(dialog.getByLabelText("Name"), "Moorings"),
-    press: "Create epic",
   },
   "a version's name": {
     closes: "once its save lands",

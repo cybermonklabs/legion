@@ -32,7 +32,7 @@ async function closeFinished(
 ): Promise<void> {
   const notifications = await registration.getNotifications();
   if (signal.aborted || !notifications.some(({ tag }) => tag.startsWith("ask-"))) return;
-  const inbox = await readingAs(backgroundRead(), () => api.getInbox());
+  const inbox = await readingAs(backgroundRead(), () => api.getInbox(signal));
   if (signal.aborted) return;
   const waiting = new Set(waitingOnYou(inbox, login).map(({ id }) => `ask-${id}`));
   const candidates = new Map<string, unknown>();
