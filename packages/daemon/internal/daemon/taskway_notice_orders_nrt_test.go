@@ -772,6 +772,13 @@ func TestNrtNoticeOrders(t *testing.T) {
 		w.check()
 		seen := map[string]bool{}
 		for _, f := range w.failures {
+			seen[f.kind] = true
+		}
+		if seen["cause"] && !seen["retaken"] {
+			w.fail("cause-without-retaken", "the cause is wrong, and no send repeated a taken key")
+		}
+		seen = map[string]bool{}
+		for _, f := range w.failures {
 			if seen[f.kind] {
 				continue
 			}
