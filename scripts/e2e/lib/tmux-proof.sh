@@ -374,8 +374,6 @@ airlock_guard() {
 
 record() { daemon_state | jq -c --arg key "$1" '.issues[$key]'; }
 
-dispatch_steps() { dispatch_get "issues/$1/steps"; }
-
 
 dispatch_events() {
   local key=$1 after=0 page all='[]' count
@@ -690,7 +688,7 @@ proof_rig() {
 
 
   start_dispatch
-  dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "${proof_name^} proof $project" '{key:$key,name:$name}')" >/dev/null
+  dispatch_human POST /api/v2/projects "$(jq -cn --arg key "$project" --arg name "${proof_name^} proof $project" '{key:$key,name:$name}')" >/dev/null
   dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
   stop_pid "$dispatch_pid"
   start_dispatch "DISPATCH_PARENT_STATUS_RULE_PROJECTS=$project"

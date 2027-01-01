@@ -155,7 +155,8 @@ const (
 
 // ResultCommitStands is where one result's commit stands against what its check compared with:
 // CommitAtBasis with the basis it matched, CommitOtherCommit, or CommitUnknown with the reason
-// (ReasonRepositoryUnreadable, ReasonNoGitHubReader, ReasonReadFailed). It says nothing about the check's words,
+// (ReasonRepositoryUnreadable, ReasonNoGitHubReader, ReasonReadFailed). A commit that is the head of
+// an open and of a merged pull request matches the open one. It says nothing about the check's words,
 // which displaymodel.CheckResult.CheckWordsMoved answers on its own. Repo is the `owner/repo` of the linked
 // repository an other_commit or unknown answer is about: the one the result's commit is taken to
 // be of (displaymodel.CheckResult.CommitRepo), one the check's issue links a pull request in and does not
@@ -344,7 +345,9 @@ type CheckCI struct {
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the
 // result, the issue it was recorded on (Issue, which is the check's issue only when the result
-// was recorded there) and the check it proves.
+// was recorded there) and the check it proves. RequestID, AttemptID and Ran are the result's own
+// (displaymodel.CheckResult), each left out where the result has none, so a result an older
+// client recorded carries the payload of the release before.
 type CheckResultEventPayload struct {
 	ResultID        string `json:"result_id"`
 	Issue           string `json:"issue"`
@@ -356,6 +359,9 @@ type CheckResultEventPayload struct {
 	Verdict         string `json:"verdict"`
 	Role            string `json:"role"`
 	CommitSHA       string `json:"commit_sha"`
+	RequestID       string `json:"request_id,omitempty"`
+	AttemptID       string `json:"attempt_id,omitempty"`
+	Ran             *bool  `json:"ran,omitempty"`
 }
 
 // CheckResultRetractedEventPayload is the payload of result.retracted, appended on the check's

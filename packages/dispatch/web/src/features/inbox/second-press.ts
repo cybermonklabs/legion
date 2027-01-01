@@ -13,13 +13,14 @@ type Act =
   | { readonly touch: boolean; readonly x: number; readonly y: number };
 
 interface Run {
-  acted: Act;
-  last: Act;
+  acts: readonly [Act, ...Act[]];
 }
 
 interface Presses {
   run?: Run;
-  sent?: { readonly item: string; readonly repeats: boolean; at: number } | undefined;
+  sent?:
+    | { readonly item: string; left?: Act | undefined; readonly repeats: boolean; at: number }
+    | undefined;
 }
 
 const pressesOf = new WeakMap<QueryClient, Presses>();
@@ -40,11 +41,11 @@ function pressesIn(queryClient: QueryClient): Presses {
   pressesOf.set(queryClient, presses);
   const note = (act: Act): void => {
     const { run } = presses;
-    if (run !== undefined && (isSameAct(run.last, act) || isSameAct(run.acted, act))) {
-      run.last = act;
+    if (run?.acts.some((known) => isSameAct(known, act)) === true) {
+      run.acts = [act, ...run.acts];
       return;
     }
-    presses.run = { acted: act, last: act };
+    presses.run = { acts: [act] };
     presses.sent = undefined;
   };
   window.addEventListener(
@@ -63,9 +64,10 @@ function pressesIn(queryClient: QueryClient): Presses {
         note({ ctrl: ctrlKey || metaKey, key });
         return;
       }
-      if (sent === undefined || run === undefined || !("key" in run.last)) return;
+      const last = run?.acts[0];
+      if (sent === undefined || last === undefined || !("key" in last)) return;
       const now = performance.now();
-      if (run.last.key === key && now - sent.at < SECOND_PRESS_MS) sent.at = now;
+      if (last.key === key && now - sent.at < SECOND_PRESS_MS) sent.at = now;
     },
     true
   );
@@ -89,7 +91,7 @@ function useItemPresses(item: string) {
     const presses = pressesIn(queryClient);
     const start = (repeats: boolean): void => {
       const { run } = presses;
-      if (run !== undefined) run.acted = run.last;
+      if (run !== undefined) run.acts = [run.acts[0]];
       presses.sent = { at: performance.now(), item, repeats };
     };
     const isSecond = (repeats: boolean): boolean => {
@@ -104,8 +106,17 @@ function useItemPresses(item: string) {
     return {
       came: () => {
         const { run, sent } = presses;
-        if (run !== undefined && sent === undefined) run.acted = run.last;
-        came.current = { at: performance.now(), by: run };
+        const at = performance.now();
+        const left = sent?.left;
+        if (
+          sent?.item === item &&
+          left !== undefined &&
+          run !== undefined &&
+          run.acts[0] !== left
+        ) {
+          presses.sent = { at, item, repeats: false };
+        }
+        came.current = { at, by: run };
       },
       cancel: (fn: () => void) => {
         if (isSecond(false)) return;
@@ -114,6 +125,12 @@ function useItemPresses(item: string) {
       },
       cancelled: () => start(false),
       isSecond: () => isSecond(true),
+      leave: () => {
+        const { run, sent } = presses;
+        if (sent?.item !== item) return;
+        sent.at = performance.now();
+        sent.left = run?.acts[0];
+      },
       press: (fn: () => void) => {
         if (isSecond(true)) return;
         start(true);
@@ -130,7 +147,7 @@ function useItemPresses(item: string) {
   }, [item, queryClient]);
   useLayoutEffect(() => {
     press.came();
-    return press.restart;
+    return press.leave;
   }, [press]);
   return press;
 }

@@ -94,17 +94,13 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 	}
 	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
-	if sub.checksSight() && sub.epoch != h.Server.SocketAccess.Epoch() {
-		h.awaitReadLocked(g, sub, now)
-		return true
-	}
 	h.answerJoinedLocked(g, sub, now)
 	return true
 }
 
 func (h *DeliveryHub) answerJoinedLocked(g *hubGeneration, sub *deliverySub, now time.Time) {
 	switch view := sub.view; {
-	case answeredByAReadAlone(view.spec.kind, sub.missesProject):
+	case sub.checksSight() && sub.epoch != h.Server.SocketAccess.Epoch(), answeredByAReadAlone(view.spec.kind, sub.missesProject):
 		h.awaitReadLocked(g, sub, now)
 	case view.computing || view.immediate:
 	case view.body != nil && !view.dirty:
@@ -176,7 +172,7 @@ type DeliveryHub struct {
 	Clock    HubClock        `json:"-" dispatch:"private"`
 	Lifetime context.Context `json:"-" dispatch:"private"`
 
-	hubTestHooks
+	hooks hubTestHooks
 
 	running duty.Work
 	inbox   atomic.Pointer[hubInbox]
@@ -207,7 +203,7 @@ type hubGeneration struct {
 	known                bool
 	heard                int64
 
-	generationTestHooks
+	hooks generationTestHooks
 }
 
 type HubClock interface {
@@ -380,6 +376,7 @@ func (h *DeliveryHub) holdSubs(g *hubGeneration, views ...*deliveryView) error {
 	if err != nil {
 		return err
 	}
+	h.hooks.note(deliveryHubNote{what: "readers read"})
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()

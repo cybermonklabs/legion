@@ -1588,7 +1588,7 @@ func TestADroppedStatementCountsOnTheRequestPoolItRanOn(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	system := servingPool(t, database)
-	requests, err := OpenRequestPool(context.Background(), system)
+	requests, err := openRequestPoolAtItsShare(context.Background(), system)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}
@@ -2102,17 +2102,10 @@ func requirePlaceHeld(t *testing.T, pool *pgxpool.Pool, handler uint64, in, whil
 	t.Helper()
 	began := fmt.Sprintf("pgconn.(*PgConn).asyncClose in goroutine %d\n", handler)
 	testwait.Until(t, "pgx's close of the connection, at whose end the pool frees the place, to wait on the server "+while, func() (string, bool) {
-		var closing string
-		for _, trace := range goroutinetest.Traces() {
-			if strings.Contains(trace, began) {
-				closing = trace
-			}
-		}
 		if taken := pool.Stat().TotalConns(); taken != 1 {
 			t.Fatalf("the pool counts %d connections %s, want 1", taken, while)
 		}
-		header, frames, _ := strings.Cut(closing, "\n")
-		return closing, strings.Contains(header, " [IO wait") && strings.Contains(frames, in)
+		return goroutinetest.AnyWaitsAt(began, "IO wait", in)
 	})
 }
 

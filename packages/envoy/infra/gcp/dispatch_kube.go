@@ -771,6 +771,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.requireOutsideTaskArchitectSession {
 		appEnv = append(appEnv, valueEnv("DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION", "on"))
 	}
+	if s.forwardMergeManualResults {
+		appEnv = append(appEnv, valueEnv("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS", "on"))
+	}
 	if len(s.issueCreateOutageProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
 	}
@@ -803,6 +806,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		corev1.EnvVarArgs{Name: pulumi.String(core.EnvNATSURLs), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
 	if s.ownReplyInbox {
 		appEnv = append(appEnv, valueEnv("ENVOY_MACHINE_ID", s.hostname))
+	}
+	if s.roleService {
+		appEnv = append(appEnv, valueEnv("DISPATCH_ROLE_DELIVERY", "service"))
 	}
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))

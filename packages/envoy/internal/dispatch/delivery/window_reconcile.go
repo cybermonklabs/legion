@@ -384,9 +384,14 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	})
 }
 
-// Refresh first repairs stale mergeability across its repositories: at most windowMergeableReads
-// candidates, the stalest of their last read and last repair attempt first (readStaleMergeability).
-// It then reads what events and issue links left due between complete passes, in this order:
+// Refresh first applies each force push owed, when it starts, to one of its repositories
+// (markOwedBaseMoves), which needs no GitHub read, so the branch's saved file lists stop counting at
+// the next wake and no failed read keeps them in use. It waits at most two seconds for each such
+// repository's base lock, so a lock another session holds keeps no other repository from its
+// reads; a failure is logged and leaves the push owed. It then repairs stale mergeability across
+// its repositories: at most windowMergeableReads candidates, the stalest of their last read and
+// last repair attempt first (readStaleMergeability). It then reads what events and issue links left
+// due between complete passes, in this order:
 //
 //   - directly (readDirect), with the writers-only read of every pass, each open pull request that
 //     holds an approval a review event recorded and no writers-only read has answered
@@ -435,6 +440,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	var cost windowPassCost
 	var stopped []string
 	var catchUp []windowFileBatch
+	r.markOwedBaseMoves(ctx)
 	if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
 		errs = append(errs, err)
 	}
@@ -887,9 +893,9 @@ func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowR
 	}
 	cost.uncomputed = nil
 	defer func() { cost.mergeableLeft += len(cost.uncomputed) }()
-	seen, err := r.readOpen(ctx, repo, recovery, cost, repairs)
-	var retainedErr error
 	checkMode := r.approvalCheck.CheckMode(rules.required)
+	seen, err := r.readOpen(ctx, repo, recovery, checkMode, cost, repairs)
+	var retainedErr error
 	if _, limited := githubapp.AsRateLimit(err); ctx.Err() == nil && seen != nil && !limited {
 		retainedErr = r.readRetained(ctx, repo, seen, checkMode, cost, repairs)
 	}
@@ -1288,7 +1294,7 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recovery *windowFileRecoveryBatch, cost *windowPassCost, repairs *windowRepairBatch) (seen map[int]bool, err error) {
+func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recovery *windowFileRecoveryBatch, checkMode bool, cost *windowPassCost, repairs *windowRepairBatch) (seen map[int]bool, err error) {
 	const start = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner `
 	const pullsSelection = `pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{`
 	const end = `}}}rateLimit{cost}}`
@@ -1333,6 +1339,12 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 				recovery.baseChanged = true
 			}
 		}
+		var passOver map[int]bool
+		if !every {
+			if passOver, err = r.passOverOwed(ctx, answered, pulls.Nodes, checkMode, repairs); err != nil {
+				failed = append(failed, err)
+			}
+		}
 		for _, pull := range pulls.Nodes {
 			if recovery != nil && pull.BaseRef == recovery.branch && pull.ReadinessBaseOID != recovery.base {
 				recovery.baseMismatches++
@@ -1359,15 +1371,19 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 				recovery.collect(pull, started)
 			}
 			if !every && !pull.approved() && !pull.Reviews.PageInfo.HasNextPage {
-				if repairs.owed[pull.Number].canReuseMergeability(pull) && strings.EqualFold(answered.full, answered.gitHubName()) {
+				debt, owed := repairs.owed[pull.Number]
+				if debt.canReuseMergeability(pull) && strings.EqualFold(answered.full, answered.gitHubName()) {
 					target := windowMergeableTarget{repo: answered.full, number: pull.Number, head: pull.Head, base: pull.BaseRef}
 					if err := r.writeMergeableTarget(ctx, target, pull.Mergeable, started); err != nil {
 						failed = append(failed, fmt.Errorf("store #%d's mergeability: %w", pull.Number, err))
 					} else {
 						repairs.record(answered, pull, started)
 					}
+					continue
 				}
-				continue
+				if !owed || debt.mergeabilityOnlyAtHeldHead || passOver[pull.Number] {
+					continue
+				}
 			}
 			wrote, err := r.readPull(ctx, answered, pull, started, cost)
 			if !wrote && err == nil {
@@ -1405,15 +1421,8 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 }
 
 func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, seen map[int]bool, checkMode bool, cost *windowPassCost, repairs *windowRepairBatch) error {
-	statement, args := windowRetainedHead, []any{repo.full, mergewindow.UnreadReviews}
-	if checkMode {
-		statement += "\n\t\tunion " + windowCheckModeSelect("$3", "$4", false)
-		args = append(args, mergewindow.UnreadApprovalCheck, r.approvalCheck.Name)
-	}
-	if slices.Contains(r.every, repo.full) {
-		statement += windowRetainedOpenArm
-	}
-	rows, err := r.pool.Query(ctx, statement+windowRetainedTail, args...)
+	statement, args := r.windowRetained(repo, checkMode)
+	rows, err := r.pool.Query(ctx, statement, args...)
 	if err != nil {
 		return err
 	}
@@ -1424,9 +1433,59 @@ func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, see
 	return r.readDirectWithRepairs(ctx, repo, slices.DeleteFunc(retained, func(n int) bool { return seen[n] }), cost, repairs)
 }
 
+func (r *WindowReconcile) windowRetained(repo windowRepo, checkMode bool) (string, []any) {
+	statement, args := windowRetainedHead, []any{repo.full, mergewindow.UnreadReviews}
+	if checkMode {
+		statement += "\n\t\tunion " + windowCheckModeSelect("$3", "$4", false)
+		args = append(args, mergewindow.UnreadApprovalCheck, r.approvalCheck.Name)
+	}
+	if slices.Contains(r.every, repo.full) {
+		statement += windowRetainedOpenArm
+	}
+	return statement + windowRetainedTail, args
+}
+
+func (r *WindowReconcile) passOverOwed(ctx context.Context, repo windowRepo, nodes []windowGitHubPull, checkMode bool, repairs *windowRepairBatch) (map[int]bool, error) {
+	var numbers []int
+	updated := map[int]*time.Time{}
+	for _, pull := range nodes {
+		debt, owed := repairs.owed[pull.Number]
+		if owed && !debt.mergeabilityOnlyAtHeldHead && pull.Refused == "" && pull.Number > 0 && !pull.approved() && !pull.Reviews.PageInfo.HasNextPage {
+			numbers, updated[pull.Number] = append(numbers, pull.Number), pull.UpdatedAt
+		}
+	}
+	if len(numbers) == 0 {
+		return nil, nil
+	}
+	statement, args := r.windowRetained(repo, checkMode)
+	passOver := map[int]bool{}
+	var number int
+	var retained bool
+	var eventAt *time.Time
+	rows, err := r.pool.Query(ctx, `
+		with retained as (`+statement+`)
+		select n.number, n.number in (select number from retained), f.event_at
+		from unnest($`+strconv.Itoa(len(args)+1)+`::integer[]) n(number)
+		left join pull_request_window_facts f on f.repo = $1 and f.number = n.number`, append(args, numbers)...)
+	if err == nil {
+		_, err = pgx.ForEachRow(rows, []any{&number, &retained, &eventAt}, func() error {
+			at := updated[number]
+			passOver[number] = retained || eventAt != nil && (at == nil || eventAt.After(*at))
+			return nil
+		})
+	}
+	if err != nil {
+		for _, n := range numbers {
+			passOver[n] = true
+		}
+		return passOver, fmt.Errorf("read which owed pull requests of the list this pass reads directly or holds a later event of: %w", err)
+	}
+	return passOver, nil
+}
+
 const (
 	windowRetainedHead = `
-		select number from pull_request_reviews where repo = $1 and state = 'APPROVED'
+		select r.number from pull_request_reviews r where r.repo = $1 and (r.state = 'APPROVED' or ` + unconfirmedReview + `)
 		union select number from pull_request_window_facts where repo = $1 and (queued or $2 = any(unread))`
 	windowRetainedTail = `
 		except select number from pull_request_heads where lower(repo) = lower($1) and state <> 'open'

@@ -15,6 +15,7 @@ export type KeymapScope =
   | "agent-live"
   | "answers"
   | "ask"
+  | "threads"
   | "tree";
 
 export type ShortcutEffect = "moves the reader" | "moves nothing";
@@ -282,6 +283,12 @@ export function isEditableTarget(target: EventTarget | null): boolean {
     return false;
   }
   return target.tagName === "SELECT" || target.matches(LIST_TRIGGER);
+}
+
+const PAGE_KEY_TAKERS = "input, [role='checkbox']";
+
+export function takesPageKeys(element: Element | null): boolean {
+  return element?.matches(PAGE_KEY_TAKERS) === true;
 }
 
 export interface KeymapOptions {

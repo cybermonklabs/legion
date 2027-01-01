@@ -6,6 +6,7 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryAttemptState,
   failedSendText,
+  HIDDEN_DELIVERY_CAUSE,
   POSSIBLY_DELIVERED_CAUSES,
 } from "@legion/contracts/dispatch-api-constants";
 
@@ -290,7 +291,8 @@ export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPa
 }
 
 export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
-  const possiblyDelivered = cause != null && POSSIBLY_DELIVERED_CAUSES.includes(cause);
+  const possiblyDelivered =
+    cause === HIDDEN_DELIVERY_CAUSE || (cause != null && POSSIBLY_DELIVERED_CAUSES.includes(cause));
   if (surface === "mention") {
     return possiblyDelivered
       ? "Retry sends it again, so the session can get it twice."

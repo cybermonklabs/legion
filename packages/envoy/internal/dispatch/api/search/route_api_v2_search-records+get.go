@@ -34,8 +34,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with none, as its answer's query.broadened says), the shape of its statement, fallback_reason (no_embedder, " +
 			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
-			"whether that read found hits or none; null where its meaning half did not fall back). A search canceled " +
-			"while embedding has fallback_reason embed_cancelled, status canceled and no answer. degraded is the " +
+			"whether that read found hits or none, and at a past time also where the ranking of its words ended at that " +
+			"bound, whatever its embedding did; null where its meaning half did not fall back). A search canceled " +
+			"while embedding has status canceled, no answer and fallback_reason embed_cancelled, or meaning_timeout where " +
+			"the ranking of its words had ended at that bound before. degraded is the " +
 			"mark of the page it found: embedder_unavailable, meaning_timeout, indexes_building or meaning_partial, kept where a " +
 			"later read of the search failed; null where it found no page or its page carried none. degraded_cause is the mark's cause: " +
 			"beside meaning_partial, graph_missing, graph_cold, reach_failed, graph_held or filter_budget, the first in that order " +
@@ -74,7 +76,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with no kind, project or item count. They hold full item wall times, including settings and any rollback, not sums over connections, " +
 			"and can overlap the other steps. The two round times start no earlier than conn 0's join after its count and embedding wait; " +
 			"where helpers already merged, round 1 is zero. Count, rounds and page do not overlap; their sum is at most statement, " +
-			"which stays the whole time less bm25_read and embed_wait. Add neither the parts nor the maxima to statement. " +
+			"which stays the whole time less bm25_read, words_read and embed_wait. Add neither the parts nor the maxima to statement. " +
 			"A count within a page query is not timed separately. A keyword-only or built-in search has the same count and page steps, " +
 			"but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
 			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
@@ -85,9 +87,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Completed steps are appended as they end, except embed, whose place is reserved at its start; total_us, " +
 			"embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
-			"search embeds beside its bm25_read step, or at a past time beside the ranking of its words, which is " +
-			"no step of its own, so the two overlap, and its embed_wait step is how long it then waited for the " +
-			"embedding), " +
+			"search embeds beside its bm25_read step, or at a past time beside its words_read step, so the two " +
+			"overlap, and its embed_wait step is how long it then waited for the embedding; words_read ranks the " +
+			"texts by the query's words, and a search at a past time has it where it runs by meaning, names no " +
+			"status, author or start time, and holds a word to rank by), " +
 			"less_embed_us (total_us less the time it waited for its embedding: its embed_wait step where it has " +
 			"one, embed_us otherwise), status (ok, failed, timed_out or " +
 			"canceled), http_status (the status the route answered, 499 where the request's access-log line names " +

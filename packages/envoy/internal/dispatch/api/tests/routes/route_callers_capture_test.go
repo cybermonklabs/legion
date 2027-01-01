@@ -569,7 +569,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				}
 				t.Run(mount.Name()+", "+server.String(), func(t *testing.T) {
 					t.Parallel()
-					world := newCallerWrites(t, server, service, iap)
+					world := newCallerWrites(t, server, service, iap, callerQuiet)
 					run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
 				})
 			}
@@ -578,7 +578,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			}
 			t.Run("reads, "+server.String(), func(t *testing.T) {
 				t.Parallel()
-				world := newCallerReads(t, server, service, iap)
+				world := newCallerReads(t, server, service, iap, callerQuiet)
 				for _, mount := range reads {
 					t.Run(mount.Name(), func(t *testing.T) {
 						run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))

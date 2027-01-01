@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -164,8 +163,7 @@ func (rig *copiesRig) publish(t *testing.T, role, sender, message, holder string
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", string(body)))
+	recorder := answeredByTheGiveUp(t, rig.mux, postJSON("/v1/messages/publish", string(body)))
 	var answer struct {
 		EventID string `json:"event_id"`
 		Holder  string `json:"holder"`

@@ -52,7 +52,8 @@ has replied to you and you have not read it.
    **Answer**. If the question is unclear, type what you need to know and choose
    **Ask back** instead. [The Inbox and asks](/legion/dispatch/inbox-and-asks/) explains both.
 3. **Open its issue.** Choose the issue name at the top of the ask, or press `o` on a focused row.
-   Read the Spec tab, then press `?` to see every keyboard shortcut on that page.
+   Read its spec: choose **Spec** above its Conversation, or press `t` and then `s`. Then press `?`
+   to see every keyboard shortcut on that page.
 
 ## Install Dispatch
 

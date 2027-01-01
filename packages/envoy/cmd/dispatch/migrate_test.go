@@ -85,7 +85,7 @@ func migrateSQL(t *testing.T, db *store.Store, sql string, args ...any) {
 func migrateRead[T any](t *testing.T, db *store.Store, sql string, args ...any) T {
 	t.Helper()
 	var value T
-	if err := db.Pool.QueryRow(testwait.Context(t), sql, args...).Scan(&value); err != nil {
+	if err := db.Pool.QueryRow(testwait.ReadingContext(t), sql, args...).Scan(&value); err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}
 	return value
@@ -933,7 +933,7 @@ func TestMigrateEndsOnARemovedOrInvalidSettingBeforeItOpensTheDatabase(t *testin
 	database := "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"
 	for _, row := range []struct{ name, value, class string }{
 		{removedSettings[0].Name, "a-removed-value", "removed"},
-		{"DISPATCH_MAX_LIVE_ROOMS", "not-a-count", "invalid"},
+		{"DISPATCH_MAX_DOC_CONNECTIONS", "not-a-count", "invalid"},
 	} {
 		t.Run(row.class, func(t *testing.T) {
 			env := migrateEnv(t, database)

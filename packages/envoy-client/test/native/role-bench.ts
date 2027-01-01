@@ -1,6 +1,6 @@
 import type { CanonicalScope } from "@legion/contracts/envoy-native";
-import type { HostWord, RoleGiven, RoleHost, RoleName } from "../../src/native/host";
-import { RoleMail } from "../../src/native/role-mail";
+import type { HostWord, MailHost, RoleGiven, RoleName } from "../../src/native/host";
+import { NativeMail } from "../../src/native/native-mail";
 import { Timeline } from "./role-mail-runs/timeline";
 import { CaseService, type Verb } from "./role-service";
 
@@ -26,7 +26,7 @@ export function rightsTo(...projects: readonly string[]): CanonicalScope {
 }
 
 export interface Program {
-  readonly mail: RoleMail;
+  readonly mail: NativeMail;
   readonly crash: () => void;
   readonly break: () => void;
   readonly comeBack: () => void;
@@ -77,7 +77,7 @@ export class Bench {
       if (rights === undefined) throw new Error("a call without rights");
       return { session, process, rights, connected: () => connected };
     };
-    const mail = new RoleMail({
+    const mail = new NativeMail({
       session,
       process,
       host: this.#host(),
@@ -170,7 +170,7 @@ export class Bench {
       .filter(({ verb }) => verbs.length === 0 || verbs.includes(verb));
   }
 
-  #host(): RoleHost {
+  #host(): MailHost {
     return {
       give: (given) => {
         this.given.push(given);

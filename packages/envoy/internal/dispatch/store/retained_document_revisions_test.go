@@ -262,7 +262,7 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 
 	migrateAbove(t, database, release, latestVersion)
 	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	retainedRevisionKeys(t, database, document, "", "deployment")
@@ -293,7 +293,7 @@ func TestTheKeyFillFinishesEveryDocumentRevision(t *testing.T) {
 	for _, table := range retainedDocumentRevisionTables {
 		changeRow(t, database, `set session_replication_role = replica; update public.`+table+` set project_key = null, owner = null, parties = null; reset session_replication_role`)
 	}
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	retainedRevisionKeys(t, database, stored, "SEEDA", "")

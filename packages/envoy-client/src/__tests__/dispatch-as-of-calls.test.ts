@@ -1020,6 +1020,9 @@ function callProblem(call: Call): string | undefined {
   if (instant(sent) !== instant(CUT)) {
     return `${call.text}: as_of=${sent} is not the cut ${CUT}`;
   }
+  if (call.text.includes("versions=latest")) {
+    return `${call.text}: a read of the past left versions out`;
+  }
   return undefined;
 }
 

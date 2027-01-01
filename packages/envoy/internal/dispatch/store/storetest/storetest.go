@@ -307,14 +307,14 @@ func templateLocking(end time.Time, bounded bool) pgmigrate.Locking {
 }
 
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
-// directory laid out as the embedded one (store.Store.MigrateSet), on production's lock
+// directory laid out as the embedded one (MigrateSet), on production's lock
 // discipline, and then runs each of templateSteps on it, in order (runTemplateSteps): a build of
 // OpenAtSendRequestKeyColumn's template and of the question revision templates, over the sets of
 // their database histories. It closes its pool before it returns, so the database is left with no
 // connection.
 func migrateWith(databaseURL string, set fs.FS) error {
 	return migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
-		return database.MigrateSet(ctx, set)
+		return MigrateSet(ctx, database, set)
 	})
 }
 
@@ -418,7 +418,11 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 	var closed closedConnections
 	var held heldConnections
 	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
-		for _, connection := range opened.Pool.AcquireAllIdle(ctx) {
+		idle, err := idleConnections(ctx, opened.Pool)
+		if err != nil {
+			return err
+		}
+		for _, connection := range idle {
 			closed.record(connection.Conn())
 			connection.Release()
 		}

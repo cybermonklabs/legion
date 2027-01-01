@@ -87,8 +87,12 @@ type Deps struct {
 	Instance        uuid.UUID
 	Publisher       Publisher
 	SessionCopyForm subjectnames.SessionCopyForm
-	// Broker wakes the outbox for every event this process commits.
+	// Broker appends the outbox's own events. Without Events it also wakes the outbox for every event
+	// this process commits.
 	Broker *events.Broker
+	// Events wakes the outbox after every commit of an event, whichever process made it: cmd/dispatch
+	// passes its listener hub's wake on events.EventsChannel. With nil the outbox listens on that
+	// channel itself.
 	Events <-chan struct{}
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
@@ -1364,6 +1368,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // because ctx ended - a recipient read the process's stop cancelled (loadLookups) - marks its event
 // resolveLost, which releases it as a send the stop cut off does (settleEvent). An event whose list
 // ends at a recipient read that failed is incomplete (unansweredRecipients, batchEvent.incomplete).
+// At the end a session's copy goes from the list where the session's person may not see the event's
+// project now, and keeps the error that its send then fails with where that could not be read
+// (leaveOutUnseenCopies).
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) error {
 	var resolvable []*batchEvent
 	dependencySources := make(map[string]struct{})
@@ -1476,6 +1483,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
 	}
+	leaveOutUnseenCopies(ctx, deps, resolvable)
 	return nil
 }
 

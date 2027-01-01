@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -210,7 +208,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	if err != nil {
 		return PersonNodes{}, false, err
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return PersonNodes{}, false, err
 	}
@@ -226,9 +224,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	if !shown {
 		return response, login == caller.ID, nil
 	}
-	if s.BetweenPersonPageReads != nil {
-		s.BetweenPersonPageReads()
-	}
+	s.Hooks.beforePersonPageRows()
 	query := personNodesQuery
 	if !access.SeesEveryRow(*reader.Viewer) {
 		query = personNodesHidingQuery

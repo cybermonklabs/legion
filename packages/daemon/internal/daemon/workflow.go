@@ -753,8 +753,6 @@ func (w *workflowRuntime) recoveryMirrorTransaction(ctx context.Context, what st
 	return store.TransactScoped(attempt, w.pool, what, treelock.Exclusive(), write)
 }
 
-// takeDispatchRefill takes the project's refill mark for the boot whose listing is listed. A row
-// that a read of this boot wrote above the sequence the listing shows stays (TakeDispatchRefill).
 func (w *workflowRuntime) takeDispatchRefill(ctx context.Context, tx pgx.Tx, listed []dispatch.IssueSummary) (bool, error) {
 	seqs := make(map[string]int64, len(listed))
 	for _, summary := range listed {

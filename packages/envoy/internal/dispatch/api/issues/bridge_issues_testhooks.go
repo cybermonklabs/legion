@@ -21,6 +21,8 @@ const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
 
 const DefaultIssueStreamRunForTest = defaultIssueStreamRun
 
+type DecisionReadingForTest = decisionReading
+
 func EntryJSONErrForTest(v *entryJSON) error { return v.err }
 
 type EntryJSONFieldsForTest struct {
@@ -44,8 +46,6 @@ var IssueChildrenStatementAtCutForTest = issueChildrenStatementAtCut
 var IssueChildrenStatementForTest = issueChildrenStatement
 
 type IssueCollaboratorsForTest = issueCollaborators
-
-type IssueCollaboratorsV2ForTest = issueCollaboratorsV2
 
 const IssueCommentCountStatementForTest = issueCommentCountStatement
 
@@ -82,6 +82,8 @@ type IssueMapCardFieldsForTest struct {
 }
 
 type IssueMapCardForTest = issueMapCard
+
+type IssueMapHeadForTest = issueMapHead
 
 type IssueMapLaneForTest = issueMapLane
 
@@ -139,6 +141,12 @@ func IssueStreamReadForTest(v *IssueStream) int { return v.read }
 func IssueStreamReaderForTest(v *IssueStream) *IssueBlock { return v.Reader }
 
 var IssueSummaryJoinsForTest = issueSummaryJoins
+
+type IssueTreeTextSourceFieldsForTest struct{ Trees bool }
+
+func NewIssueTreeTextSourceForTest(f IssueTreeTextSourceFieldsForTest) *IssueTreeTextSource {
+	return &IssueTreeTextSource{Trees: f.Trees}
+}
 
 type IssueTreeQueryForTest = IssueTreeQuery
 

@@ -95,7 +95,7 @@ accounts {
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
       {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.DIRECT.GET.KV_envoy_fanout"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}
-      {"accounts": ["FANOUT"], "service": "private.*.notifications.legion.*.wake"}
+      {"accounts": ["FANOUT", "ROLE"], "service": "private.*.notifications.legion.wake"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}
@@ -121,7 +121,6 @@ accounts {
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_groups.group.*"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_outcomes.>"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.notice.*.*"}
-      {"accounts": ["ROLE"], "service": "private.*.notifications.legion.wake"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX.>"}
@@ -261,7 +260,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.wake"}}
-      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.*.wake"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.wake"}}
     ]
   }
   # Catch-up's storage identity alone, the only account the visibility record crosses from, since any requester beside it could aim an answer at that subject.

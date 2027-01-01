@@ -736,9 +736,10 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // service user holds under a step), built for the reviewed rows' projects, beside ClickHouse's and
 // the reviewed rows' session's. An operation the list marks as one that does not cross, a lane that
 // stays in the kind's account, is admitted too and crosses through no service import at all. The three
-// barrier publishes alone are admitted by no grant: the listener's denies them. No issued grant of a
-// listener admits a subject of a protected family that another client writes, such as a role's kept
-// session or daemon lane, and no service import carries one out of its account. Only the reviewed
+// barrier publishes and a project's instructions alone are admitted by no grant: the listener's denies
+// them. No issued grant of a listener admits a subject of a protected family that another client
+// writes, such as a role's kept session or daemon lane, and no service import carries one out of its
+// account. Only the reviewed
 // operations are checked: no operation is read off a grant's wildcards, since notifications.> is no
 // evidence of a publisher. The control rows drop from the proof-frontier grant the pull of its
 // durable, which crosses, and from the edge listener's its project's role lanes, which do not, and
@@ -761,7 +762,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	}
 	operations := reviewed.SupportedOperations()
 	require.NotEmpty(t, operations)
-	barriers := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier"}
+	refused := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier", "notifications.legion.p1.input.v1.x"}
 	refusedToListeners := []string{
 		"notifications.envoy.kept.session.p1.s1",
 		"notifications.envoy.kept.daemon.p1.r1",
@@ -776,12 +777,13 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 		"notifications.envoy.catchup.visibility",
 		"notifications.envoy.agentinput.cut",
 		"notifications.envoy.context.p1",
+		"notifications.legion.p1.input.v1.x",
 	}
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	for step, tag := range stepTags {
 		t.Run(step, func(t *testing.T) {
-			require.ElementsMatch(t, barriers, ungranted(operations, grants, step), "operations at %s that their kind's grant does not admit", step)
+			require.ElementsMatch(t, refused, ungranted(operations, grants, step), "operations at %s that their kind's grant does not admit", step)
 			layout, err := natslayout.Declared(natslayout.Step(step), natslayout.Inputs{})
 			require.NoError(t, err)
 			var streams []string
@@ -829,7 +831,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 				grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool { return server.SubjectMatchesFilter(dropped, entry) })
 				narrowed[kind] = append(narrowed[kind], grant)
 			}
-			require.ElementsMatch(t, append(slices.Clone(barriers), dropped), ungranted(operations, narrowed, "containment"), kind)
+			require.ElementsMatch(t, append(slices.Clone(refused), dropped), ungranted(operations, narrowed, "containment"), kind)
 		}
 	})
 }

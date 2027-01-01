@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -139,6 +140,75 @@ func TestTheCloudHandlerMasksACredentialOfEveryFormInEveryPlaceOfALine(t *testin
 				}
 			})
 		}
+	}
+}
+
+func TestALoggerOfAWriterMasksACredentialOfEveryForm(t *testing.T) {
+	t.Parallel()
+	for _, planted := range credentialformtest.Planteds(t) {
+		t.Run(planted.Name, func(t *testing.T) {
+			t.Parallel()
+			var output bytes.Buffer
+			logger := NewWithWriter("test-machine", &output)
+			for name, log := range map[string]func(text string){
+				"Warn":        func(text string) { logger.Warn(text, slog.String("text", text)) },
+				"DeliveryLog": func(text string) { logger.DeliveryLog(slog.LevelInfo, text, "session", text, "event", "delivered") },
+				"Slog":        func(text string) { logger.Slog().Error(text, "error", errors.New(text)) },
+			} {
+				entry := func(text string) map[string]any {
+					output.Reset()
+					log(text)
+					members := loggerEntry(t, &output)
+					delete(members, slog.TimeKey)
+					delete(members, "ts")
+					return members
+				}
+				got, want := entry("asked with "+planted.Text+" once"), entry("asked with "+credentialform.Mark+" once")
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s writes %v\nwant %v, the same members with the credential masked", name, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestATextLineIsMaskedWhateverItsQuotationMarks(t *testing.T) {
+	t.Parallel()
+	for _, planted := range credentialformtest.Planteds(t) {
+		for _, line := range []string{
+			"asked with %s once\n",
+			"asked \"with %s once\n",
+			"a \"quoted\" word, one \" alone and %s\n",
+			"no newline behind %s",
+			"%s\nand a second line\n",
+		} {
+			var output bytes.Buffer
+			written := strings.Replace(line, "%s", planted.Text, 1)
+			n, err := MaskText(&output).Write([]byte(written))
+			if err != nil || n != len(written) {
+				t.Errorf("%s in %q: Write answers %d, %v, want %d and no error", planted.Name, line, n, err, len(written))
+			}
+			if want := strings.Replace(line, "%s", credentialform.Mark, 1); output.String() != want {
+				t.Errorf("%s in %q is written as %q, want %q", planted.Name, line, output.String(), want)
+			}
+		}
+	}
+	for _, ordinary := range append(slices.Clone(credentialformtest.Ordinary), "", "\n", `one " alone`) {
+		var output bytes.Buffer
+		if _, err := MaskText(&output).Write([]byte(ordinary)); err != nil || output.String() != ordinary {
+			t.Errorf("%q holds no credential and is written as %q (%v)", ordinary, output.String(), err)
+		}
+	}
+}
+
+func TestATextLineOfAKeyThatIsCutKeepsItsNewline(t *testing.T) {
+	t.Parallel()
+	var output bytes.Buffer
+	logger := log.New(MaskText(&output), "", 0)
+	logger.Print("the key is " + "-----BEGIN " + "RSA PRIVATE KEY-----\nNotASecret")
+	logger.Print("the next line")
+	if want := "the key is " + credentialform.Mark + "\nthe next line\n"; output.String() != want {
+		t.Errorf("the log holds %q, want %q", output.String(), want)
 	}
 }
 

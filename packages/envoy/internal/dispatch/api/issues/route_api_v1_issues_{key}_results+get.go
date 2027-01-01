@@ -26,6 +26,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
 		"Each serves reference appears as the block writes it, in the block's order. The field is absent where the block names none. " +
 		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
+		"A read leaves out the results of the issues that its caller does not see; pass_stands is judged on every result, and names its evidence among the results shown. " +
 		"Each check carries repo, the repository of its own issue as the read resolves it (the issue's own repository, the nearest one above it, or its project's default), which a basis of that repository does not name, so a client reads it here in place of a read of the issue. " +
 		"A result that another issue records against the check does not change it. repo is absent where the issue resolves to no repository, where that resolve did not answer, and at a cut. " +
 		"results=standing keeps each check's newest result and the evidence its state uses, with result_count for its complete history. " +

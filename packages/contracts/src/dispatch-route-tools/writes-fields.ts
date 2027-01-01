@@ -319,7 +319,7 @@ export const issueFieldWrites = ({
         expected_sequence: z
           .number({ int: true, min: 1 })
           .describe(
-            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'. " +
+            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'. " +
               "A fold requires this value on the first attempt. If the reply is lost, repeat the same fold with the original value. " +
               "Dispatch refuses a stale sequence with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
               "With include_children or unlink_children, Dispatch checks the sequence again at each step. If another writer changes the issue, Dispatch names any steps already committed. " +
@@ -367,7 +367,7 @@ export const issueFieldWrites = ({
       description:
         "Make an issue wait for the named issues. Concurrent writes to other links are preserved. " +
         "The result lists all blockers, the keys added, and the keys already present. " +
-        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers in total. ` +
+        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers that you can see. ` +
         "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +

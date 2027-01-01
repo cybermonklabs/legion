@@ -364,6 +364,13 @@ func (j *Journal) Locked() bool {
 	return j.lock != nil
 }
 
+// Run returns the key of the run that the journal is in, or of the last one.
+func (j *Journal) Run() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.Run
+}
+
 // Conversation gives the recorded conversation, or false when there is none.
 func (j *Journal) Conversation() (Conversation, bool) {
 	j.mu.Lock()

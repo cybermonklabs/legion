@@ -245,11 +245,14 @@ require (
 //   holds a commit whose observer events could not be built, marked LoggedUpdate.Unobserved: no
 //   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
 //   (internal/dispatch/docs/websocket.go, classifyDrained).
+// - What a cut leaves of a text or an array holds about twice its own size at most, and a map holds
+//   room only for its own entries. So the limit on open documents counts a document's items and
+//   stored rows, and no deleted text (internal/dispatch/docs/roomlimit.go).
 //
 // packages/daemon/go.mod, packages/envoy/infra/go.mod and tools/go.mod hold this replace for their
 // builds with no workspace; moving the fork's version changes all four lines: Go refuses a
 // workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.36
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.37.1
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the

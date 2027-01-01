@@ -207,12 +207,11 @@ func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 		unheld := context.WithoutCancel(ctx)
 		defer queue.Rollback(unheld)
 		defer receipts.Rollback(unheld)
-		var waits, early bool
+		var waits bool
 		var unread error
 		if err := testwait.InHelper(t.Name(), "the requeue to wait for the receipt's lock", func() bool {
 			select {
 			case <-returned:
-				early = true
 				return true
 			default:
 			}
@@ -222,7 +221,7 @@ func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 			t.Errorf("the requeue was never seen waiting for the receipt's lock: %v", errors.Join(err, unread))
 			return
 		}
-		if early {
+		if !waits {
 			t.Error("the requeue returned while the receipt's lock was held, and was never seen waiting for it")
 			return
 		}

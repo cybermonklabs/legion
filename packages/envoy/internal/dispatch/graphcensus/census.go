@@ -154,7 +154,7 @@ type StoreReport struct {
 	// Projects is the project census (ProjectCensus): for each kind whose nodes carry a project
 	// or parties, its rows with no node, with a node naming neither, and with a node naming
 	// another than the row's. Every count of it refuses the census. ProjectIncomplete names the
-	// first of those rows (ProjectComplete), as many as the census names differences of a kind.
+	// first of those rows, as many as the census names differences of a kind.
 	Projects          []ProjectKindReport
 	ProjectIncomplete []string
 	// Absent is true where the database is no store this build can census (storeAbsence), and
@@ -187,7 +187,7 @@ type StoreReport struct {
 	// ReadSeq is the read sequence the census saw: the highest graph_tuples.seq its snapshot
 	// holds, which is graph_tuples.seq at the commit the census read, and 0 for a store that
 	// holds no tuple or is Absent. R29 of the parent change's specification has a query, a census
-	// and an approval each record the read sequence it saw, so storeCensus reads it inside the
+	// and an approval each record the read sequence it saw, so StoreCensus reads it inside the
 	// census's own repeatable-read transaction, in the snapshot every kind is read in. Read on
 	// any other snapshot, it could name a tuple a write committed after the census's snapshot was
 	// taken, which none of the census's counts saw.
@@ -309,14 +309,6 @@ func (r *StoreReport) Refused() bool {
 // dangling-citation counter reads its returning set through: nil where the caller has none, and
 // then a census whose restore owes a return of the main shape ends in ErrNoReturnDeclined.
 func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined) (*StoreReport, error) {
-	return storeCensus(ctx, databaseURL, sizing, declined, nil)
-}
-
-// storeCensus is StoreCensus with afterKind, which runs once each kind has been read and before
-// anything after it is, on the census's own context, and whose error ends the census. Only a
-// test passes one: it is how a test commits a write between two of the census's reads and asks
-// whether the reads after it still answer the snapshot the first one took. Nil runs nothing.
-func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
 	conn, err := store.Connect(ctx, databaseURL, applicationName)
 	if err != nil {
 		return nil, err
@@ -342,7 +334,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&report.ReadSeq); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence: %w", err)
 		}
-		if report.Kinds, err = censusOfKinds(ctx, tx, afterKind); err != nil {
+		if report.Kinds, err = censusOfKinds(ctx, tx); err != nil {
 			return nil, err
 		}
 		if report.StoreOnly, err = readStoreOnly(ctx, tx); err != nil {
@@ -361,7 +353,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		}
 		if report.ProjectFindings() > 0 {
 			limit := reportedDifferences
-			if report.ProjectIncomplete, err = projectIncomplete(ctx, tx, &limit); err != nil {
+			if report.ProjectIncomplete, err = ProjectIncomplete(ctx, tx, &limit); err != nil {
 				return nil, err
 			}
 		}
@@ -579,8 +571,7 @@ func readStoreOnly(ctx context.Context, tx pgx.Tx) ([]StoreOnlyReport, error) {
 	})
 }
 
-// censusOfKinds reads every kind of projections in order, running afterKind after each.
-func censusOfKinds(ctx context.Context, tx pgx.Tx, afterKind func(ctx context.Context, kind string) error) ([]KindReport, error) {
+func censusOfKinds(ctx context.Context, tx pgx.Tx) ([]KindReport, error) {
 	var kinds []KindReport
 	// A kind's names are read before the first kind that binds them and kept for every kind after
 	// it that binds the same ones, as the page kind binds the role kind's. The stored authors are
@@ -615,10 +606,8 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx, afterKind func(ctx context.Co
 			return nil, err
 		}
 		kinds = append(kinds, kind)
-		if afterKind != nil {
-			if err := afterKind(ctx, held.name); err != nil {
-				return nil, err
-			}
+		if err := runAfterKind(ctx, held.name); err != nil {
+			return nil, err
 		}
 	}
 	return kinds, nil

@@ -40,8 +40,9 @@ var proxyTitles = map[int]string{
 	812: "UTF-8 and HUB-99 in medlar names", 813: "VAULT-99: civet draft", 814: "gharial delivery", 815: "VAULT-1: civet patch", 816: "gharial branch",
 	817: "VAULT-1: civet report", 818: "gharial draft", 819: "HUB-1: quince draft", 820: "heron draft",
 	822: "okapi report", 823: "tanager draft", 824: "VAULT-1: numbat report", 825: "siskin report", 826: "VAULT-1: tamarin draft",
+	834: "markhor files", 835: "kowari comment", 836: "tuatara review", 837: "zebu slash", 838: "dugong issue", 839: "potoroo query",
 	901: "lemur import", 902: "lemur report", 903: "medlar report", 904: "medlar branch", 905: "gharial import", 906: "medlar link", 907: "VAULT-1: jerboa draft",
-	908: "VAULT-1: caracal draft",
+	908: "VAULT-1: caracal draft", 918: "medlar files", 919: "medlar comment",
 }
 
 var proxyIssueTitles = map[int]string{823: "VAULT-1: tanager draft"}

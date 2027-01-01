@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,15 +95,37 @@ func (r *ListenerCIRig) Webhook(owner, repo string, number int, sha, name string
 
 func (r *ListenerCIRig) RunWebhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
 	r.T.Helper()
+	r.RecordRun(webhookRun(owner, repo, number, sha, name, id, status, conclusion, observedAt))
+	r.WorkflowRun(owner, repo, number, sha, id, CiWorkflowPath, "pull_request", id, 1, CiAttemptStartedAt)
+}
+
+// TryWebhook writes what Webhook writes, and can run on a goroutine that is not the test's: it
+// returns the first error, in the words that Webhook fails the test with, and fails no test.
+func (r *ListenerCIRig) TryWebhook(ctx context.Context, owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) error {
+	run := webhookRun(owner, repo, number, sha, name, id, status, conclusion, observedAt)
+	if _, err := r.Store.Record(ctx, run); err != nil {
+		return fmt.Errorf("record %s/%s#%s's run %d: %w", run.Owner, run.Repo, run.Number, run.CheckRunID, err)
+	}
+	if _, err := r.Store.RecordSuiteEvent(ctx, workflowRunEvent(owner, repo, number, sha, id, CiWorkflowPath, "pull_request", id, 1, CiAttemptStartedAt)); err != nil {
+		return fmt.Errorf("fold %s/%s#%d's workflow run %d: %w", owner, repo, number, id, err)
+	}
+	if status == "completed" {
+		if _, err := r.Store.RecordSuite(ctx, CiSuiteCompleted(owner, repo, number, sha, id, conclusion, observedAt)); err != nil {
+			return fmt.Errorf("fold %s/%s#%d's check suite %d: %w", owner, repo, number, id, err)
+		}
+	}
+	return nil
+}
+
+func webhookRun(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) contracts.CIObservation {
 	completedAt := ""
 	if status == "completed" {
 		completedAt = observedAt
 	}
-	r.RecordRun(contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+	return contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
 		CheckName: contracts.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
 		Status: status, Conclusion: conclusion, ObservedAt: observedAt, CompletedAt: completedAt,
-		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(id, 10)})
-	r.WorkflowRun(owner, repo, number, sha, id, CiWorkflowPath, "pull_request", id, 1, CiAttemptStartedAt)
+		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(id, 10)}
 }
 
 func (r *ListenerCIRig) SuiteEnds(owner, repo string, number int, sha string, suite uint64, conclusion, observedAt string) {
@@ -135,11 +158,15 @@ func (r *ListenerCIRig) RecordRun(observation contracts.CIObservation) {
 
 func (r *ListenerCIRig) WorkflowRun(owner, repo string, number int, sha string, suite uint64, path, event string, runID uint64, attempt int, runStartedAt string) {
 	r.T.Helper()
-	if _, err := r.Store.RecordSuiteEvent(testnats.Context(r.T), contracts.SuiteEventObservation{Owner: owner, Repo: repo,
-		Number: strconv.Itoa(number), SHA: sha, SuiteID: strconv.FormatUint(suite, 10), Event: event, Path: path,
-		RunID: strconv.FormatUint(runID, 10), Attempt: attempt, RunStartedAt: runStartedAt}); err != nil {
+	if _, err := r.Store.RecordSuiteEvent(testnats.Context(r.T), workflowRunEvent(owner, repo, number, sha, suite, path, event, runID, attempt, runStartedAt)); err != nil {
 		r.T.Fatalf("fold %s/%s#%d's workflow run %d: %v", owner, repo, number, runID, err)
 	}
+}
+
+func workflowRunEvent(owner, repo string, number int, sha string, suite uint64, path, event string, runID uint64, attempt int, runStartedAt string) contracts.SuiteEventObservation {
+	return contracts.SuiteEventObservation{Owner: owner, Repo: repo,
+		Number: strconv.Itoa(number), SHA: sha, SuiteID: strconv.FormatUint(suite, 10), Event: event, Path: path,
+		RunID: strconv.FormatUint(runID, 10), Attempt: attempt, RunStartedAt: runStartedAt}
 }
 
 func (r *ListenerCIRig) Overflow(owner, repo string, number int, sha string) {

@@ -117,6 +117,7 @@ var removedSettings = []removedSetting{
 	{"DISPATCH_REPO_PROJECTS", "a project's default repository: `PUT /api/v1/projects/{key}/default-repository`, or Settings → Projects"},
 	{"DISPATCH_DEFAULT_PROJECT", "an import names its project in the create's `project`"},
 	{"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE", "the task progress reconciliation runs when its owed table's notification wakes it, so there is no tick to shorten; a test waits on its worker's owed round instead"},
+	{"DISPATCH_MAX_LIVE_ROOMS", "the limit on open documents is in bytes, a share of the process's memory limit, and no Dispatch setting changes it"},
 	{"DISPATCH_PARENT_STATUS_RULE", "the parent-status rule holds in the projects that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, separated by commas"},
 }
 
@@ -193,6 +194,7 @@ const (
 
 var testSettingNames = []string{
 	"DISPATCH_TEST_HOOKS",
+	"DISPATCH_TEST_APPLICATION_NAME",
 	"DISPATCH_TEST_EXTRA_LEASE_CALLER",
 	"DISPATCH_TEST_SETTLE_DELAY",
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD",

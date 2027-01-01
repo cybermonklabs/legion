@@ -873,12 +873,12 @@ export function createLegionTool(deps: {
         "The child stays open for verified close. You can return a child parked by your session to `todo` if it can run and the parent is unchanged. " +
         "To request verified close for a child you own, use `close_root`.\n" +
         "  - If the child has unfinished work you need to cancel, use the current parent's proven session. " +
-        "Read the child's `last_seq` with `dispatch api --path /api/v1/issues/<child>`. " +
+        "Read the child's `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`. " +
         "Send `dispatch api --method POST --path /api/v2/issues/<child>/close --body-file <file>`. " +
         "Give the JSON body a new UUID `request_id`, the `last_seq` as `expected_revision`, and a nonblank `reason`. " +
         "Dispatch records a cancellation when it finds unfinished work and no open child. " +
         "Cancellation leaves the child's tasks in the plan and supplies no delivery or passing result.\n" +
-        "  - To fold a child, read its `last_seq` with `dispatch api --path /api/v1/issues/<child>`. From the current parent's proven session run " +
+        "  - To fold a child, read its `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`. From the current parent's proven session run " +
         "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
         "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
         "For each issue that waits on this child, change its blocker before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
@@ -908,7 +908,7 @@ export function createLegionTool(deps: {
         "- Use the ranked Dispatch issue board as your work list. Read the relevant issues and plans directly. " +
         "Use the `person-request` label to find open board requests from people, not as a list of all work.\n" +
         "- Change an issue's status in Dispatch with `dispatch issue-update --issue <KEY> --status <STATUS>`. " +
-        "For a conditional write, read `last_seq` with `dispatch api --path /api/v1/issues/<KEY>` and pass `--expected-sequence <last_seq>`. " +
+        "For a conditional write, read `last_seq` with `dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'` and pass `--expected-sequence <last_seq>`. " +
         "A new root is eligible for admission only when it is `todo` and has the `legion` label. " +
         "For backlog or icebox, follow the controller's role and deployment instructions and cite the reason on the issue. " +
         "When Dispatch accepts your `done`, `backlog`, `icebox` or `triage` write, Legion applies the exit and drops the issue's queued status writes. " +

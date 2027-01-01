@@ -587,12 +587,14 @@ var rawValues = map[string]reflect.Type{
 	"ArtifactApprovalWithTrees.kind":            reflect.TypeFor[string](),
 	"ArtifactReviewRead.carries_version":        reflect.TypeFor[*int](),
 	"ArtifactReviewRead.kind":                   reflect.TypeFor[string](),
+	"CommentReadV2.deleted_at":                  reflect.TypeFor[*time.Time](),
 	"LogPageOfEvent.items[]":                    reflect.TypeFor[dispatch.Event](),
 	"PageOfScopedEvent.items[]":                 reflect.TypeFor[dispatch.Event](),
 	"IssueCloseState.close_request_id":          reflect.TypeFor[*string](),
 	"IssueListItemV2.created_at":                timeType,
 	"IssueListItemV2.resolved_priority":         reflect.TypeFor[*int](),
 	"IssueReadV2.created_at":                    timeType,
+	"IssueReadV2.parent":                        reflect.TypeFor[*string](),
 	"IssueReadV2.resolved_priority":             reflect.TypeFor[*int](),
 	"TaskImportContinuation":                    reflect.TypeFor[dispatch.TaskImportContinuation](),
 	"TaskWorkflowImport":                        reflect.TypeFor[dispatch.TaskWorkflowImport](),
@@ -615,8 +617,7 @@ const (
 
 var fieldExceptions = map[exception]map[string][]string{
 	undeclared: {
-		"INFRA-1253 reads it, and no Dispatch answers it yet":           {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
-		"a tester's decision brings it, and no Dispatch answers it yet": {"TaskAttempt checks_not_passed tested_commit"},
+		"INFRA-1253 reads it, and no Dispatch answers it yet": {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
 		"the Go type also reads the answer that has it, and the daemon sends none": {
 			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
 			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at",
@@ -644,14 +645,13 @@ var fieldExceptions = map[exception]map[string][]string{
 			"IssueCloseState close_sequence",
 			"IssueListItemV2 cancelled_close_seq rank_revision",
 			"IssueReadV2 cancelled_close_seq rank_revision",
-			"IssueWorkflowSnapshot attempts checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
+			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
 			"LaunchEnd binding_id",
 			"OpeningGitHubReference kind",
 			"PlanRecord attempts plan_group production_check_role text_edit_base_version",
 			"PlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
 			"PreparedPullCheckResult prepared_placement_supported pull",
 			"ProjectV2 default_repository",
-			"TaskAttempt check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run",
 			"TaskCheck ci_case",
 			"TaskDependencyResult attempt evidence repository revision task_key",
 			"TaskNeed task_key",
@@ -659,6 +659,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"TaskRelease closed_at retired_without_end scope_end_census",
 			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required take_repository team_run",
 			"WorkflowAskRead waiting_on",
+			"WorkflowAttemptRead check_serial checks_not_passed custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
 			"WorkflowIssueAskRead waiting_on",
 			"WorkflowIssueWaitRead deadline",
 			"WorkflowNotice attempt original_session sequence session source_event_id thread_version",
@@ -670,11 +671,13 @@ var fieldExceptions = map[exception]map[string][]string{
 		"one of the two answers of the route has it":                                {"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread"},
 	},
 	nullReadsAsZero: {
-		"no close is refused with an empty code":               {"IssueCloseRecord code"},
-		"no disposition is empty":                              {"IssueCloseState disposition"},
-		"no issue has an empty key":                            {"Event issue_key", "ScopedEvent issue_key"},
-		"no version has the number 0":                          {"ArtifactV2 latest_version"},
-		"the total is null only for a read with changed_after": {"IssueListPageV2 total"},
+		"no close is refused with an empty code":                             {"IssueCloseRecord code"},
+		"no disposition is empty":                                            {"IssueCloseState disposition"},
+		"no issue has an empty key":                                          {"Event issue_key", "ScopedEvent issue_key"},
+		"no version has the number 0":                                        {"ArtifactV2 latest_version"},
+		"the total is null only for a read with changed_after":               {"IssueListPageV2 total"},
+		"legion tree-waits refuses a comment of no issue as another issue's": {"CommentReadV2 issue_key"},
+		"no pull request is of the empty repository":                         {"IssueReadV2 resolved_repo"},
 	},
 	neverNil: {
 		"the daemon makes the list before it fills it":         {"TaskOpenInput ended"},
@@ -694,6 +697,21 @@ const (
 
 var ownReasons = []string{besideActor, untilExported, exportedUnused, holdsActor}
 
+var documentedCommandReads = map[string]documentedCall{
+	"tree-waits issue": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(dispatch.ReadPath[dispatch.TreeIssue](ctx, c, dispatch.TreeIssuePath(callIssue)))
+		},
+		routes: []string{"GET /api/v2/issues/{key}"},
+	},
+	"tree-waits comment": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(dispatch.ReadPath[dispatch.TreeNote](ctx, c, dispatch.TreeNotePath(callUUID)))
+		},
+		routes: []string{"GET /api/v2/comments/{id}"},
+	},
+}
+
 var ownStructs = map[string][]string{
 	holdsActor: {
 		"dispatch.Actor",
@@ -701,6 +719,8 @@ var ownStructs = map[string][]string{
 		"dispatch.Comment",
 		"dispatch.Event",
 		"dispatch.EventActor",
+		"dispatch.TreeIssue",
+		"dispatch.TreeNote",
 		"dispatch.WorkflowAsk",
 		"dispatch.WorkflowAskResolution",
 		"dispatch.WorkflowPeople",
@@ -749,6 +769,7 @@ var ownStructs = map[string][]string{
 		"dispatch.WorkflowApprovalBasis",
 		"dispatch.WorkflowApprovalInput",
 		"dispatch.WorkflowAskAnswer",
+		"dispatch.WorkflowAttempt",
 		"dispatch.versionBlockAnswer",
 		"unnamed AskAnswerWithTrees",
 		"unnamed BlockAttributeValue",
@@ -764,7 +785,6 @@ var ownStructs = map[string][]string{
 		"dispatch.TaskReleaseOpen",
 		"dispatch.TaskTake",
 		"dispatch.WorkflowAdmission",
-		"dispatch.WorkflowAttempt",
 		"dispatch.WorkflowCIFailure",
 		"dispatch.WorkflowCheck",
 		"dispatch.WorkflowCheckSet",
@@ -899,7 +919,7 @@ func (n *namedExceptions) check(t *testing.T) {
 	}
 	for _, at := range slices.Sorted(maps.Keys(rawValues)) {
 		if !n.raw[at] {
-			t.Errorf("rawValues names %s, which no call meets: delete it", at)
+			t.Errorf("rawValues names %s, which no call decodes raw: delete it", at)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(n.owned)) {
@@ -919,8 +939,10 @@ func (n *namedExceptions) check(t *testing.T) {
 func TestEachCallMatchesDispatchsDocument(t *testing.T) {
 	document, named := readAPIDocument(t), nameExceptions(t)
 	document.named = named
-	for _, name := range slices.Sorted(maps.Keys(documentedCalls)) {
-		t.Run(name, func(t *testing.T) { checkCall(t, document, named, documentedCalls[name]) })
+	for _, calls := range []map[string]documentedCall{documentedCalls, documentedCommandReads} {
+		for _, name := range slices.Sorted(maps.Keys(calls)) {
+			t.Run(name, func(t *testing.T) { checkCall(t, document, named, calls[name]) })
+		}
 	}
 	named.check(t)
 }

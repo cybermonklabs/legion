@@ -362,13 +362,13 @@ func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 		Name:  vwsContainer,
 		Image: r.image,
 		Command: []string{
-			vwsdBinary, "pod", "--device", vwsDiskDevice, "--run", vwsRunDir, "--owner", owner,
+			VWSDBinary, "pod", "--device", vwsDiskDevice, "--run", vwsRunDir, "--owner", owner,
 			"--git-cache", l.virtual.GitCache, "--git-cache-ca-file", vwsGitCacheCAFile,
 			"--git-token-file", ProvisionDir + "/" + provisionTokenKey, "--repo", l.spec.Repository.String(),
 		},
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		StartupProbe: &corev1.Probe{
-			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{vwsdBinary, "status", "--run", vwsRunDir}}},
+			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{VWSDBinary, "status", "--run", vwsRunDir}}},
 			PeriodSeconds:    1,
 			FailureThreshold: 120,
 		},

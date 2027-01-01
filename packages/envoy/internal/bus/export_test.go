@@ -36,6 +36,11 @@ const (
 	RecoveryMaxBackoff   = recoveryMaxBackoff
 )
 
+// InfoOf is a server's answer about stream, with fields besides its type and the stream's name.
+func InfoOf(stream, fields string) string {
+	return `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + stream + `"},` + fields + `}`
+}
+
 var RunEventWorkName = runtime.FuncForPC(reflect.ValueOf((*Client).runEventWork).Pointer()).Name()
 
 var CallbackLinesWriterName = runtime.FuncForPC(reflect.ValueOf((*callbackLines).writeHeld).Pointer()).Name()
