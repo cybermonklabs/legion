@@ -127,7 +127,7 @@ func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 			if err := windowSuccessor(t, successor, successorLease, successor.Pass); err != nil {
 				t.Fatalf("the successor's pass: %v", err)
 			}
-			latest, err := ReadWindow(ctx, r.pool, repo)
+			latest, err := readWindowOf(ctx, r.pool, repo)
 			if err != nil || latest.Repository == nil || latest.Repository.BaseSHA != "base" {
 				t.Fatalf("the successor's repository = %+v, %v; want its read of main at base", latest.Repository, err)
 			}
@@ -146,7 +146,7 @@ func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 			if got, want := windowQueueBasis(t, r, 8), `queued=true unread=false basis="queued"`; got != want {
 				t.Errorf("the PR that joined the queue = %s, want %s", got, want)
 			}
-			after, err := ReadWindow(ctx, r.pool, repo)
+			after, err := readWindowOf(ctx, r.pool, repo)
 			if err != nil || after.Repository == nil {
 				t.Fatalf("read the repository after the former holder's pass: %+v, %v", after.Repository, err)
 			}
@@ -455,7 +455,7 @@ func TestAQueueEntryWithNoPullRequestMarksTheQueuedRowsUnread(t *testing.T) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("a queue entry with no pull request failed the read of the repository: %v", err)
 	}
-	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	read, err := readWindowOf(t.Context(), r.pool, "acme/widgets")
 	if err != nil || read.Repository == nil || !slices.Equal(read.MergeGroups, []string{"group-9"}) {
 		t.Fatalf("after a partial queue: repository %+v, groups %v, %v; want the read recorded and group-9", read.Repository, read.MergeGroups, err)
 	}
@@ -498,7 +498,7 @@ func TestADestroyedMergeGroupStaysDestroyed(t *testing.T) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("Pass: %v", err)
 	}
-	if read, err := ReadWindow(t.Context(), r.pool, "acme/widgets"); err != nil || len(read.MergeGroups) != 0 {
+	if read, err := readWindowOf(t.Context(), r.pool, "acme/widgets"); err != nil || len(read.MergeGroups) != 0 {
 		t.Fatalf("the merge groups after a queue read that listed a group destroyed during it = %v, %v; want none", read.MergeGroups, err)
 	}
 }
@@ -654,7 +654,7 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		if gotReads != reads+2 {
 			t.Fatalf("complete pass and the following refresh made %d queue reads, want 2", gotReads-reads)
 		}
-		window, err := ReadWindow(ctx, r.pool, "acme/widgets")
+		window, err := readWindowOf(ctx, r.pool, "acme/widgets")
 		if err != nil {
 			t.Fatal(err)
 		}
