@@ -1299,6 +1299,7 @@ func TestACIFailureSettlesWhenItsAttemptCloses(t *testing.T) {
 	t.Parallel()
 	r, issue, sessions := newCIFailureReceiptRig(t)
 	checker := checkFailureSession(t, sessions, "ci-closed-"+r.project, issue, "tester")
+	architect := checkFailureSession(t, sessions, "ci-architect-"+r.project, issue, claim.RoleArchitect)
 	role := ciFailureClaim(t, r, issue, claim.RoleTester)
 	attempt := "00000000-0000-4000-8000-000000000002"
 	recordCIFailureReceiptLaunch(t, r, issue, issue+"/plan-md#tester-1@1", attempt, role, checker.session)
@@ -1319,12 +1320,19 @@ func TestACIFailureSettlesWhenItsAttemptCloses(t *testing.T) {
 	setHead(reloadFailureHead)
 	publishCIFailureReceipt(r, issue, reloadFailureHead)
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 1)
+	if unsent := ciFailureReceiptRows(t, r, issue, " and first_publish is null"); unsent != 1 {
+		t.Fatalf("found %d unsent notices before closing the attempt, want 1", unsent)
+	}
 	r.restart(func() { closed.Store(true) })
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
-	if testwait.Holds(liveSettle, testwait.Poll, func() bool { return checker.framesOf(ciFailureSummary(reloadFailureHead)) != 0 }) {
-		t.Fatalf("closed attempt received %d notices, want 0", checker.framesOf(ciFailureSummary(reloadFailureHead)))
-	}
-	t.Log("closed attempt received 0 notices after the row settled")
+	publishCIFailureReceipt(r, issue, reloadFailureHead)
+	summary := ciFailureSummary(reloadFailureHead)
+	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the current CI failure to reach a recipient", func() bool {
+		return architect.framesOf(summary) != 0 || checker.framesOf(summary) != 0
+	})
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+	requireCIFailureReceiptCount(t, r, sessions, checker, 0)
+	requireCIFailureReceiptCount(t, r, sessions, architect, 1)
 }
 
 func TestACIFailureDiscardRequiresTheCurrentLease(t *testing.T) {

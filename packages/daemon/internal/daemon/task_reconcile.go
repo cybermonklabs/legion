@@ -2881,7 +2881,9 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 				continue
 			}
 		}
-		held[role] = append(held[role], slot)
+		if slot.ClosedAt == nil {
+			held[role] = append(held[role], slot)
+		}
 	}
 	if implementers := held[claim.RoleImplementer]; len(implementers) > 0 {
 		return claim.RoleImplementer, taskHeadHolders(snapshot, pull, check, live, definitions, implementers)
@@ -2901,7 +2903,7 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 		}
 	}
 	if slots := delivering(slices.DeleteFunc(others, func(slot dispatch.WorkflowTaskSlot) bool {
-		return slot.Cancelled || !taskSlotOnPull(snapshot, slot, pull)
+		return slot.Cancelled || slot.ClosedAt != nil || !taskSlotOnPull(snapshot, slot, pull)
 	})); len(slots) > 0 {
 		return claim.RoleArchitect, slots
 	}
