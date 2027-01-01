@@ -36,6 +36,7 @@ type IssueComment struct {
 
 type CommentReads struct {
 	CreatedAt time.Time           `json:"-" dispatch:"private"`
+	Started   time.Time           `json:"-" dispatch:"private"`
 	Project   string              `json:"-" dispatch:"private"`
 	Parties   []string            `json:"-" dispatch:"private"`
 	Item      ItemReads           `json:"-" dispatch:"private"`
