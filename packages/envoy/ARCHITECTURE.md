@@ -987,11 +987,17 @@ The four share one module, which pins their dependency versions, and one image; 
   A new route is a `/api/v2` row file, or a `route_api_internal_` file where the call stands under `/api/internal` alone, and only a test hook is a new `/api/v1` file.
   Its caller answers stand in `internal/dispatch/api/testdata/caller_answers/<subject>.json`, or in that folder's `frozen.json` for a `v1legacy` route, and a capture with `-capture-caller-module=<subject>` writes that file alone.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
-  `internal/dispatch/api/testdata/v2-routes/` holds one empty file for each `/api/v2` route, so a pull request that adds a route shows it as a new file.
-  `internal/dispatch/api/testdata/v2-address-faults/` names in the same form the routes that break a rule for addresses, such as the rule against action words, and a test refuses any other.
+  The file of a route that goes moves to `testdata/v1-ended/`.
+  `internal/dispatch/routes/v2/final/` holds one empty file for each route that `/api/v2` is meant to have, served yet or not, and a new one there needs a person's yes.
+  `internal/dispatch/routes/v2/going/` holds one file for each other route that `/api/v2` still serves, whose one line says what takes its place: the final routes, each with the query that it needs, or `for programs:` and a route below `/api/internal`, or `none`.
+  The file of a route that goes moves to `ended/` beside them, and the route then answers `410 API_ROUTE_ENDED`, which names what took its place.
+  A test refuses a served `/api/v2` route that is in neither folder, a served route of either version that has ended, and an allowed one that is not served and has no such file, so a deleted route does not come back unseen.
+  `internal/dispatch/routes/v2/going-allowed.txt` names the routes that may be in `going/`, the `/api/v1` routes that may still be served, and the addresses below `/api/` of neither version, such as `/api/csp-reports`.
+  Tests refuse any other, also one that `cmd/dispatch` mounts itself, so a new route has to be in `final/`, or below `/api/internal`.
+  A route that goes leaves its line in that list, so only a new name changes the list.
+  `internal/dispatch/api/testdata/v2-address-faults/` names the final routes that break a rule for addresses, such as the rule against action words, and a test refuses any other.
   An `/api/v1` address that no route serves answers `410 API_V1_ENDED`, which gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
-  An `/api/v2` route that goes leaves a file in `internal/dispatch/routes/v2/ended/` that names what took its place, and its address answers `410 API_ROUTE_ENDED` with that name.
-  For both answers, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
+  For this answer and that of an ended `/api/v2` route, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
   `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
 - `/api/internal` holds the calls that only Dispatch's own programs make: the Legion daemon, the secrets broker and the other servers that are deployed beside it.
