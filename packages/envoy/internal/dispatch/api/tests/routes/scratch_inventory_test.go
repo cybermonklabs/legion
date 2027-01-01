@@ -33,10 +33,16 @@ func scratchDocument(t *testing.T) []byte {
 	return files[index].Bytes
 }
 
-// Each inventory test runs over every composed route with the scratch module's rows beside the table's. It fails
-// on a composed route that no row covers, and sends its requests to the scratch module's routes.
-func TestAScratchModuleRouteNeedsNoCentralList(t *testing.T) {
-	t.Parallel()
+type scratchWalk struct {
+	test string
+	walk func(*testing.T)
+}
+
+// The inventory tests run over every composed route with the scratch module's rows beside the table's.
+// Each fails on a composed route that no row covers, and sends its requests to the scratch module's
+// routes. They are three tests because one would pass the 60 seconds that a test may take.
+func walkWithScratch(t *testing.T, walks func(hooked, served routeInventory, routes []core.Route) []scratchWalk) {
+	t.Helper()
 	module := []apptest.Option{apptest.WithModule(scratchInventory), apptest.WithSet(inventoryops.Operations)}
 	hooked := composed(t, module...)
 	served := composed(t, append(module, apptest.WithoutTestHooks())...)
@@ -51,47 +57,68 @@ func TestAScratchModuleRouteNeedsNoCentralList(t *testing.T) {
 		}
 		return inventory.with(t, scratchInventoryRows)
 	}
-	hookedInventory, servedInventory := withRows(hooked), withRows(served)
-
-	walks := []struct {
-		test string
-		walk func(*testing.T)
-	}{
-		{"TestV2RouteTour", func(t *testing.T) { v2RouteTour(t, hookedInventory) }},
-		{"TestV2RouteTourRefusalsAreListedOnTheirOperations", func(t *testing.T) { v2RouteTourRefusalsAreListedOnTheirOperations(t, hookedInventory, 0, 1) }},
-		{"TestV2Refusals", func(t *testing.T) { v2Refusals(t, hookedInventory) }},
-		{"TestEveryResolvingIDRouteAnswersTheNotFoundItNames", func(t *testing.T) { everyResolvingIDRouteAnswersTheNotFoundItNames(t, hookedInventory) }},
-		{"TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter", func(t *testing.T) {
-			everyReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t, hookedInventory)
-		}},
-		{"TestEveryGETThatWritesMakesItsWrite", func(t *testing.T) { everyGETThatWritesMakesItsWrite(t, hookedInventory) }},
-		{"TestEveryCreateStoresItsNode", func(t *testing.T) { everyCreateStoresItsNode(t, hookedInventory) }},
-		{"TestEveryV2CreateStoresItsNode", func(t *testing.T) { everyV2CreateStoresItsNode(t, hookedInventory) }},
-		{"TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen", func(t *testing.T) {
-			everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, hookedInventory)
-		}},
-		{"TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends", func(t *testing.T) { aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, hookedInventory) }},
-		{"TestTheStoreAddsNoReachAndNoReadChangesShape", func(t *testing.T) { theStoreAddsNoReachAndNoReadChangesShape(t, servedInventory) }},
-		{"TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken", func(t *testing.T) {
-			EveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t, served)
-		}},
-		{"TestTheV1ConditionalReadsAnswerAnETagAndA304", func(t *testing.T) { TheV1ConditionalReadsAnswerAnETagAndA304(t, served) }},
-		{"TestASlugPathOfItsOwnKindReachesItsDocument", func(t *testing.T) { ASlugPathOfItsOwnKindReachesItsDocument(t, served) }},
-		{"TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne", func(t *testing.T) {
-			ASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t, served)
-		}},
-		{"TestTheGoingTableHoldsOnlyRowsItCanCall", func(t *testing.T) { TheGoingTableHoldsOnlyRowsItCanCall(t, served) }},
-	}
 	var called []string
-	for _, each := range walks {
-		called = append(called, each.test)
+	each := walks(withRows(hooked), withRows(served), served)
+	for _, one := range each {
+		called = append(called, one.test)
 	}
 	t.Logf("the inventory tests called over %d composed routes with the test hooks and %d without:\n\t%s",
 		len(hooked), len(served), strings.Join(called, "\n\t"))
-	for _, each := range walks {
-		t.Run(each.test, func(t *testing.T) {
+	for _, one := range each {
+		t.Run(one.test, func(t *testing.T) {
 			t.Parallel()
-			each.walk(t)
+			one.walk(t)
 		})
 	}
+}
+
+// The tour of each /api/v2 route and the refusals it meets.
+func TestAScratchModuleRouteIsTouredFromNoCentralList(t *testing.T) {
+	t.Parallel()
+	walkWithScratch(t, func(hooked, _ routeInventory, _ []core.Route) []scratchWalk {
+		return []scratchWalk{
+			{"TestV2RouteTour", func(t *testing.T) { v2RouteTour(t, hooked) }},
+			{"TestV2RouteTourRefusalsAreListedOnTheirOperations", func(t *testing.T) { v2RouteTourRefusalsAreListedOnTheirOperations(t, hooked, 0, 1) }},
+			{"TestV2Refusals", func(t *testing.T) { v2Refusals(t, hooked) }},
+			{"TestEveryResolvingIDRouteAnswersTheNotFoundItNames", func(t *testing.T) { everyResolvingIDRouteAnswersTheNotFoundItNames(t, hooked) }},
+		}
+	})
+}
+
+// What a read writes, and its answer as of a cut.
+func TestAScratchModuleReadIsWalkedFromNoCentralList(t *testing.T) {
+	t.Parallel()
+	walkWithScratch(t, func(hooked, _ routeInventory, routes []core.Route) []scratchWalk {
+		return []scratchWalk{
+			{"TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter", func(t *testing.T) {
+				everyReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t, hooked)
+			}},
+			{"TestEveryGETThatWritesMakesItsWrite", func(t *testing.T) { everyGETThatWritesMakesItsWrite(t, hooked) }},
+			{"TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen", func(t *testing.T) {
+				everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, hooked)
+			}},
+			{"TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends", func(t *testing.T) { aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, hooked) }},
+			{"TestTheV1ConditionalReadsAnswerAnETagAndA304", func(t *testing.T) { TheV1ConditionalReadsAnswerAnETagAndA304(t, routes) }},
+		}
+	})
+}
+
+// The node that a create stores, and the rules that hold a path or a credential.
+func TestAScratchModuleWriteIsWalkedFromNoCentralList(t *testing.T) {
+	t.Parallel()
+	walkWithScratch(t, func(hooked, served routeInventory, routes []core.Route) []scratchWalk {
+		return []scratchWalk{
+			{"TestEveryCreateStoresItsNode", func(t *testing.T) { everyCreateStoresItsNode(t, hooked) }},
+			{"TestEveryV2CreateStoresItsNode", func(t *testing.T) { everyV2CreateStoresItsNode(t, hooked) }},
+			{"TestTheStoreAddsNoReachAndNoReadChangesShape", func(t *testing.T) { theStoreAddsNoReachAndNoReadChangesShape(t, served) }},
+			{"TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken", func(t *testing.T) {
+				EveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t, routes)
+			}},
+			{"TestASlugPathOfItsOwnKindReachesItsDocument", func(t *testing.T) { ASlugPathOfItsOwnKindReachesItsDocument(t, routes) }},
+			{"TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne", func(t *testing.T) {
+				ASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t, routes)
+			}},
+			{"TestTheGoingTableHoldsOnlyRowsItCanCall", func(t *testing.T) { TheGoingTableHoldsOnlyRowsItCanCall(t, routes) }},
+		}
+	})
 }

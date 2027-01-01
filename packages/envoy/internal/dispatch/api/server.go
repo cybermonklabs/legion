@@ -85,9 +85,9 @@ import (
 // in its part, in deps_<module>.go.
 type DepsInput struct {
 	Store *store.Store
-	// System and Requests are Deps.System and Deps.Requests. Each is Store where the caller names none.
-	System, Requests *store.Store
-	Identity         identity.Identity
+	// Requests is Deps.Requests. It is Store where the caller names none.
+	Requests *store.Store
+	Identity identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
 	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
 	// personal token's live in one cache and every writer that ends a credential drops its entry
@@ -264,7 +264,6 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	deps := core.Deps{
 		Store:                    input.Store,
-		System:                   input.System,
 		Requests:                 input.Requests,
 		Identity:                 input.Identity,
 		IdentityCache:            identityCache,
@@ -626,7 +625,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	if splitting := requestkit.IndexesSplittingReaders(store.MeaningGraphKinds, searchkit.SearchRowNodeKinds, graphstore.Visibilities(), requestkit.RowVisibilityAdmitted); len(splitting) > 0 {
 		panic("api.Register: the search indexes would hold rows that only some readers of their project may read: " + strings.Join(splitting, "; "))
 	}
-	deps.System, deps.Requests = cmp.Or(deps.System, deps.Store), cmp.Or(deps.Requests, deps.Store)
+	deps.Requests = cmp.Or(deps.Requests, deps.Store)
 	set := deps.ProcessRoles
 	if set == 0 {
 		set = roles.All

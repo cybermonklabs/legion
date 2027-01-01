@@ -170,6 +170,10 @@ func RequestKeyClaimCreatedAtForTest(v *wirekit.RequestKeyClaim) *time.Time {
 	return wirekit.RequestKeyClaimCreatedAtForTest(v)
 }
 
+func RequestKeyClaimKeyForTest2(v *wirekit.RequestKeyClaim) string {
+	return wirekit.RequestKeyClaimKeyForTest2(v)
+}
+
 func RequestKeyClaimLoginForTest(v *wirekit.RequestKeyClaim) string {
 	return wirekit.RequestKeyClaimLoginForTest(v)
 }

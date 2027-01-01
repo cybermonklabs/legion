@@ -723,8 +723,9 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // those records (bus.TransferReplyPrefix), its own account replies, for storeWords as
 // Listener takes them, and the listener's side of the endpoints for the Dispatch of its
 // machine id: their requests in the endpoints' queue group and the answers, but no request, which
-// Dispatch alone makes. It holds no call on a session's presence record: no session
-// registers at this listener, and no program ends one through it.
+// Dispatch alone makes. It reads the sessions' presence records, which say whether the recipient of a
+// message runs on the new path, and writes none: no session registers at this listener, and no program
+// ends one through it.
 //
 // Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
 // in Dispatch cannot take a role from an agent at work.
@@ -737,7 +738,7 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 		copied = append(copied, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
 	}
 	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return slices.Contains(unused, entry) })
-	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads())
+	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads(), KVRead(native.PresenceBucket))
 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	served := dispatchEndpointsServed(machineID)
@@ -1371,6 +1372,22 @@ func otherDeclaredStreams() []string {
 	return append([]string{bus.Stream}, otherProtectedBuckets()...)
 }
 
+// FanoutSignCalls are the operator's calls for envoy-infra fanout sign, which checks a slice's note of a
+// lost message: it gives each server the lead of the log or of the mailboxes in turn, reads messages there
+// by number, and reads and ends the note. They reach no other key of native.FanoutBucket.
+func FanoutSignCalls() []string {
+	return []string{
+		jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
+		jsAPI + "STREAM.LEADER.STEPDOWN." + native.MailboxStream,
+		jsAPI + "STREAM.MSG.GET." + bus.Stream,
+		jsAPI + "STREAM.MSG.GET." + native.MailboxStream,
+		jsAPI + "DIRECT.GET." + kvStream + native.FanoutBucket + "." + fanoutSigns,
+		fanoutSigns,
+	}
+}
+
+const fanoutSigns = kvSubjects + native.FanoutBucket + ".sign.*"
+
 func operatorReleased() []string {
 	publish := []string{
 		jsAPI + "INFO",
@@ -1382,6 +1399,7 @@ func operatorReleased() []string {
 	for _, bucket := range copiedBuckets() {
 		publish = append(publish, jsAPI+"STREAM.INFO."+kvStream+bucket)
 	}
+	publish = append(publish, FanoutSignCalls()...)
 	publish = append(publish, CatchupOperatorCalls()...)
 	return append(publish,
 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
@@ -1467,11 +1485,11 @@ func Operator(phase OperatorPhase) Permissions {
 
 // HeldClientsOperator is the grant of the administrator's login in the account CLIENTS while the hold
 // row reads held at a layout step: Operator(prepare) without the deletes of the role service's stores
-// (RoleServiceStores). The two differ because a hold must not let this login delete a store that a
-// move reads: under a hold, the operator user of the account that holds the store has the deletes
-// (OperatorHeldIn).
+// (RoleServiceStores) and without the write on fan-out's notes of a loss (FanoutSignCalls). The two differ
+// because a hold must not let this login delete a store that a move reads, or write a store of fan-out:
+// under a hold, the operator user of the account that holds the store has both (OperatorHeldIn).
 func HeldClientsOperator() Permissions {
-	return operatorGrant(OperatorPhasePrepare, operatorPrepare())
+	return operatorGrant(OperatorPhasePrepare, slices.DeleteFunc(operatorPrepare(), func(call string) bool { return call == fanoutSigns }))
 }
 
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {

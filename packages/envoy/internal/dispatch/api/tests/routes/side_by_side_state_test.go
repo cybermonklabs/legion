@@ -252,7 +252,9 @@ func TestTheRecorderNamesEachStepAWorldToursWithout(t *testing.T) {
 	tour := []testserver.TourStep{
 		{Method: http.MethodGet, Pattern: "/asks", Name: "by its author", Setup: setup},
 		{Method: http.MethodGet, Pattern: "/asks", Name: "of an agent no project holds", Setup: setup, Unowned: true},
-		{Method: http.MethodGet, Pattern: "/asks", Name: "in a world of its own", SetupIsolated: func(*testing.T) (*testserver.RouteTour, testserver.TourRequest) { return nil, testserver.TourRequest{} }},
+		{Method: http.MethodGet, Pattern: "/asks", Name: "in a world of its own", SetupIsolated: func(*testing.T, testserver.RegisterServer) (*testserver.RouteTour, testserver.TourRequest) {
+			return nil, testserver.TourRequest{}
+		}},
 		{Method: http.MethodGet, Pattern: "/notes", Name: "of a route the run leaves out", Setup: setup},
 	}
 	toured := map[bool]bool{}

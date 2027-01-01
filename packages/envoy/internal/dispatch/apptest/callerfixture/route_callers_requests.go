@@ -56,7 +56,7 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 	for name, drive := range apitest.GetWriteDrives {
 		add(name, callerGET(drive))
 	}
-	written := callerWrites()
+	written := CallerWrites()
 	for name, request := range written {
 		add(name, request)
 	}
