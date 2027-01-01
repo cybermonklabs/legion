@@ -13,13 +13,7 @@ import (
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type CliBindingForTest = CliBinding
-
-type DataCheckForTest = dataCheck
-
 var DecodedV2ForTest = DecodedV2
-
-const DelegationResolveForTest = DelegationResolveForAPI
 
 var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
 
@@ -112,8 +106,6 @@ var RouteRowPolicyForTest = RouteRow.policy
 func RuleCallerViewerForTest(v *RuleCaller) model.Viewer { return v.Viewer }
 
 var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
-
-const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
 
 const ServerTransactionBoundForTest = ServerTransactionBound
 
