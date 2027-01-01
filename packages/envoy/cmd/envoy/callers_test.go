@@ -829,8 +829,13 @@ func programRefuses(args []string) (bool, string) {
 // (programRefuses). Each exception is a row where the contract's policy differs from the program.
 // The repository's texts come from the process's one read of the repository (readRepository).
 func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
+	const bareRole = "the contract reads a bare group name in a span as a mention; since base 2535d44 the program refuses the bare call with a usage error"
 	exceptions := map[string]string{
 		"c5-lower-case-word": "an unknown path fails with --help too (decision 70), where envoy prints the group's help",
+		"r2-A67":             bareRole,
+		"d3-N10":             bareRole,
+		"c-group-mentions":   bareRole,
+		"c-bare-role-shell":  "the check reads a bare envoy role in a shell command as the group too, a stated limit (byBareRole); since base 2535d44 the program refuses the bare call with a usage error",
 	}
 	type source struct {
 		id, path string

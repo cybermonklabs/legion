@@ -25,6 +25,7 @@ const (
 	byData     = "data that no program runs: a heredoc body, a JSON or YAML string value"
 	byFileType = "a file type outside the four places"
 	byUsage    = "a placeholder where a subcommand goes (an upper-case word, ..., or an opaque word), which passes with the words after it"
+	byBareRole = "envoy role with no word after it in a shell command, which the check reads as the group and which envoy refuses with a usage error"
 )
 
 type callerCase struct {
@@ -626,6 +627,7 @@ var callerCases = []callerCase{
 	pass("c-yaml-values", "deploy/a.yaml", "values: [-i, envoy, get, --output=json]\n"),
 	pass("c-json-in-string", "src/a.ts", "const data = \"[\\\"-i\\\", \\\"envoy\\\", \\\"get\\\", \\\"--output=json\\\"]\""),
 	limited(byVariable, "c-which-unknown", "scripts/a.py", "subprocess.run([shutil.which(\"envoy\"), \"unknown\", \"--flag\"])"),
+	limited(byBareRole, "c-bare-role-shell", "scripts/a.sh", "#!/bin/sh\nenvoy role\n"),
 	pass("c-python-name-current", "scripts/example.py", "ENVOY = \"envoy\"\nsubprocess.run([ENVOY, \"session\", \"list\", \"--json\"])\n"),
 }
 
