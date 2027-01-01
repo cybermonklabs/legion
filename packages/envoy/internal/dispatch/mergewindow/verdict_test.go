@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -51,9 +52,10 @@ var verdictPhaseNames = [...]string{
 }
 
 type verdictSiblingProfile struct {
-	start time.Time
-	spent [verdictPhaseCount]time.Duration
-	calls [verdictPhaseCount]int
+	workerStats func() (conflicts.RepositoryStats, bool)
+	start       time.Time
+	spent       [verdictPhaseCount]time.Duration
+	calls       [verdictPhaseCount]int
 }
 
 func (p *verdictSiblingProfile) begin() time.Time {
@@ -86,6 +88,20 @@ func startVerdictSiblingProfile(t *testing.T) *verdictSiblingProfile {
 			fmt.Fprintf(&phases, " %s_ns=%d %s_calls=%d", name, profile.spent[phase].Nanoseconds(), name, profile.calls[phase])
 		}
 		t.Logf("cold verdict small leaf: case=%q start_ns=%d end_ns=%d%s", t.Name(), profile.start.Sub(coldVerdictEpoch).Nanoseconds(), end.Sub(coldVerdictEpoch).Nanoseconds(), phases.String())
+		if profile.workerStats == nil {
+			return
+		}
+		stats, ok := profile.workerStats()
+		if !ok {
+			t.Logf("cold verdict Git commands: case=%q commands=null", t.Name())
+			return
+		}
+		encoded, err := json.Marshal(stats.Git)
+		if err != nil {
+			t.Logf("encode cold verdict Git command counters: %v", err)
+			return
+		}
+		t.Logf("cold verdict Git commands: case=%q commands=%s", t.Name(), encoded)
 	})
 	return profile
 }
@@ -158,6 +174,9 @@ func newVerdictRig(t *testing.T) *verdictRig {
 	rig := newVerdictRigOn(t, database)
 	profile.record(began, verdictSetupHarness)
 	rig.profile = profile
+	if profile != nil {
+		profile.workerStats = rig.h.ConflictWorkerStats
+	}
 	return rig
 }
 

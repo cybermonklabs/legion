@@ -700,25 +700,26 @@ type headRow struct {
 // the one the evaluator loads its snapshots by, and, with ReadsHeads, the one the reconcile writes
 // head rows by.
 type Harness struct {
-	t             *testing.T
-	Store         *store.Store
-	Origin        *Origin
-	GitHub        *GitHub
-	CI            *CIRecords
-	Clock         *clocktest.Fake
-	Evaluator     *mergewindow.Evaluator
-	Attributor    *delivery.Attributor
-	client        *githubapp.Client
-	work          string
-	mu            sync.Mutex
-	heads         map[int]*headRow
-	reviews       int
-	approvalCheck mergewindow.ApprovalCheck
-	Counter       *githubtest.Counter
-	reader        cievents.Reader
-	readsOnClock  bool
-	readsHeads    bool
-	mergeBot      bool
+	ConflictWorkerStats func() (conflicts.RepositoryStats, bool)
+	t                   *testing.T
+	Store               *store.Store
+	Origin              *Origin
+	GitHub              *GitHub
+	CI                  *CIRecords
+	Clock               *clocktest.Fake
+	Evaluator           *mergewindow.Evaluator
+	Attributor          *delivery.Attributor
+	client              *githubapp.Client
+	work                string
+	mu                  sync.Mutex
+	heads               map[int]*headRow
+	reviews             int
+	approvalCheck       mergewindow.ApprovalCheck
+	Counter             *githubtest.Counter
+	reader              cievents.Reader
+	readsOnClock        bool
+	readsHeads          bool
+	mergeBot            bool
 }
 
 // Option configures a Harness NewHarness builds.
@@ -778,11 +779,15 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	t.Helper()
 	cieventstest.ServeForTest(t, database.Pool)
 	origin := NewOrigin(t)
-	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
+	workerHandler := conflicts.NewHandler(t.TempDir(), origin.URL(), 4)
+	worker := httptest.NewServer(workerHandler)
 	t.Cleanup(worker.Close)
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"}}
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{heads: map[string]cievents.Head{}, absent: map[string]bool{}, refused: map[string]bool{}},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
+	h.ConflictWorkerStats = func() (conflicts.RepositoryStats, bool) {
+		return conflicts.Stats(workerHandler, Repo)
+	}
 	h.reader = h.CI
 	for _, option := range options {
 		option(h)

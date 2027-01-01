@@ -500,3 +500,51 @@ func (o *argvOrigin) git(t *testing.T, stdin string, args ...string) string {
 	}
 	return strings.TrimSpace(string(out))
 }
+
+func TestFreshConflictCloneFetchesWithoutObjectProbe(t *testing.T) {
+	t.Parallel()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := newArgvOrigin(t, git)
+	base := origin.commit(t, "fixture base", map[string]string{"base.txt": "base\n"}, nil)
+	root := t.TempDir()
+	open := func() (*handler, *repository) {
+		t.Helper()
+		h := NewHandler(root, origin.url(), 1).(*handler)
+		t.Cleanup(func() { EndMaintenance(h) })
+		repo, err := h.repository("o/r")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h, repo
+	}
+	freshHandler, fresh := open()
+	fetched, err := fresh.fetchMissing(t.Context(), remote{}, []string{base})
+	if err != nil || !fetched {
+		t.Fatalf("fetch into a fresh clone: ran=%t error=%v, want a successful fetch", fetched, err)
+	}
+	freshStats, ok := Stats(freshHandler, "o/r")
+	if !ok || freshStats.Git["init"].Calls != 1 || freshStats.Git["fetch"].Calls != 1 {
+		t.Fatalf("the fresh clone's command counts are %+v, want one init and one fetch", freshStats.Git)
+	}
+	out, err := (&gitRunner{repo: fresh, dir: fresh.dir}).local(t.Context(), "cat-file", "-t", "--", base)
+	if err != nil || strings.TrimSpace(string(out)) != "commit" {
+		t.Fatalf("read fetched object: type=%q, error=%v, want the fixture commit", out, err)
+	}
+	restartedHandler, restarted := open()
+	fetched, err = restarted.fetchMissing(t.Context(), remote{}, []string{base})
+	if err != nil || fetched {
+		t.Fatalf("read through a restarted worker with the commit already on disk: fetched=%t error=%v", fetched, err)
+	}
+	restartedStats, ok := Stats(restartedHandler, "o/r")
+	if !ok || restartedStats.Git["cat-file"].Calls != 1 || restartedStats.Git["fetch"].Calls != 0 {
+		t.Fatalf("the restarted clone's command counts are %+v, want one object probe and zero fetches", restartedStats.Git)
+	}
+	t.Logf("fresh conflict clone: init=1 fetch=1 verified_commit=true object_probes=%d", freshStats.Git["cat-file"].Calls)
+	t.Log("existing conflict clone: object_probes=1 fetch=0")
+	if probes := freshStats.Git["cat-file"].Calls; probes != 0 {
+		t.Errorf("fresh empty conflict clone probed for existing objects %d times before fetching; want zero", probes)
+	}
+}
