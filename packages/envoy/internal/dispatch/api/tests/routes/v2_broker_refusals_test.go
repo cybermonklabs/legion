@@ -28,23 +28,22 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-var operatorRefusalsDispatchNeverGets = map[string][]string{
-	"GET /v1/person-signins":                                {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
-	"POST /v1/person-signins/{id}/revoke":                   {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
-	"GET /v1/launcher-credentials":                          {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
-	"POST /v1/launcher-credentials/{id}/revoke-by-approver": {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+var routesTheBrokersOperatorCallsToo = []string{
+	"GET /v1/launcher-credentials",
+	"GET /v1/person-signins",
+	"POST /v1/launcher-credentials/{id}/revoke-by-approver",
+	"POST /v1/person-signins/{id}/revoke",
 }
 
-func (r brokerReference) leaveOutWhatDispatchNeverGets(t *testing.T) {
+func (r brokerReference) leaveOutWhatOnlyTheOperatorGets(t *testing.T) {
 	t.Helper()
-	for route, refusals := range operatorRefusalsDispatchNeverGets {
-		for _, refusal := range refusals {
-			if !r.Refusals[route][refusal] {
-				t.Errorf("%s no longer answers %s, which only the broker's operator got and Dispatch's documents leave out: take it out of operatorRefusalsDispatchNeverGets", route, refusal)
+	for _, route := range routesTheBrokersOperatorCallsToo {
+		for _, member := range []string{"current", "hold_id", "message", "restore_gen"} {
+			carried := "service_ended " + member
+			if !r.Members[route][carried] {
+				t.Errorf("%s no longer answers the broker's operator %s: take it out of this list", route, carried)
 			}
-			delete(r.Refusals[route], refusal)
-			_, code, _ := strings.Cut(refusal, " ")
-			maps.DeleteFunc(r.Members[route], func(carried string, _ bool) bool { return strings.HasPrefix(carried, code+" ") })
+			delete(r.Members[route], carried)
 		}
 	}
 }
@@ -52,7 +51,7 @@ func (r brokerReference) leaveOutWhatDispatchNeverGets(t *testing.T) {
 func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	reference := readBrokerReference(t)
-	reference.leaveOutWhatDispatchNeverGets(t)
+	reference.leaveOutWhatOnlyTheOperatorGets(t)
 	var calls []access.BrokerCallForTest
 	for _, route := range slices.Sorted(maps.Keys(testserver.V2BrokerCalls)) {
 		for _, call := range testserver.V2BrokerCalls[route] {
@@ -162,8 +161,8 @@ func readBrokerReference(t *testing.T) brokerReference {
 
 func decodeBrokerReference(data []byte) (brokerReference, error) {
 	var printed struct {
-		Routes map[string][]string `json:"routes"`
-		Bodies map[string][]string `json:"bodies"`
+		Routes map[string][]string            `json:"routes"`
+		Bodies map[string]map[string][]string `json:"bodies"`
 	}
 	if err := json.Unmarshal(data, &printed); err != nil {
 		return brokerReference{}, err
@@ -180,12 +179,12 @@ func decodeBrokerReference(data []byte) (brokerReference, error) {
 		reference.Refusals[route] = answered
 		var members map[string]bool
 		for _, refusal := range refusals {
-			answered[refusal] = true
-			_, code, ok := strings.Cut(refusal, " ")
+			status, code, ok := strings.Cut(refusal, " ")
 			if !ok {
 				return brokerReference{}, fmt.Errorf("%s: refusal %q has no status and code", route, refusal)
 			}
-			for _, field := range printed.Bodies[code] {
+			answered[status+" "+access.BrokerCodeName(code)] = true
+			for _, field := range printed.Bodies[route][code] {
 				if field == "code" || field == "error" {
 					continue
 				}
@@ -257,6 +256,14 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			body: `{"code":"ACCOUNT_TOKEN_EXPIRED","error":"the caller's identity token has expired","answer_id":"answer-2"}`,
 			want: apicode.AccountTokenExpired, message: "the secrets broker refused Dispatch's own ServiceAccount token: it has expired",
 			members: map[string]any{"answer_id": "answer-2"},
+		},
+		{
+			name: "Dispatch's own pod, which an operator has ended", v2Route: "GET /api/v2/credential-grants",
+			v2Path: "/api/v2/credential-grants", v1Method: http.MethodGet, v1Path: "/api/v1/credential-grants?approver=me",
+			call: access.BrokerGrantsCallForTest, status: http.StatusForbidden,
+			body: `{"code":"service_ended","error":"the operator has ended the pod","answer_id":"answer-15"}`,
+			want: apicode.ServiceEnded, message: "the secrets broker refused Dispatch's own ServiceAccount token: an operator has ended this pod of Dispatch or its account",
+			members: map[string]any{"answer_id": "answer-15"},
 		},
 		{
 			name: "a grant that keeps moving", v2Route: "DELETE /api/v2/credential-grants/{id}",
