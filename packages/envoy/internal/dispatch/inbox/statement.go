@@ -160,7 +160,7 @@ var askTypes = askrows.Judged(askrows.ID, askrows.Type)
 // rankOf is the highest-ranked priority, live now, that the issue issue names advances, its own or
 // inherited (priority_members), as a lateral of three columns: its id, its title and its rank. An
 // inherited one counts for the viewer where a parent that advances it itself is reached through parents
-// the viewer sees, as the v2 issue list counts it (api/core/issue_list_v2.go). Every issue between a
+// the viewer sees, as the v2 issue list counts it (api/issues/issue_list_v2.go). Every issue between a
 // member and the parent it inherits from is a member too, so a priority with no member hidden from the
 // viewer counts without the climb.
 func rankOf(issue string) string {

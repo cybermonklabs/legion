@@ -13628,7 +13628,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeBotRankAnswersTheInputsCompareRankOrdersBy"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeBotRankAnswersTheInputsCompareRankOrdersBy"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeBotShadowAStageDayIsNoPrintOnlyDay"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeBotShadowAStageDayIsNoPrintOnlyDay"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeBotStageAcceptanceRefusalStaysAReadinessReason"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeBotStageAcceptanceRefusalStaysAReadinessReason"]]
-//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeBotStagingAndTreeChecksRefuseInvalidReads"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeBotStagingAndTreeChecksRefuseInvalidReads"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeBotStagingRouteAnswersADayWithNoStagingWithAnEmptyList"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeBotStagingRouteAnswersADayWithNoStagingWithAnEmptyList"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay"]]
@@ -13643,8 +13642,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeBotTellerGivesCancellationRetryTimeWithoutAHeadHold"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeBotTellerGivesCancellationRetryTimeWithoutAHeadHold"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeBotTellerQuotesUntrustedEvidence"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeBotTellerQuotesUntrustedEvidence"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeBotTellerRollsBackAQueuedCommentFailure"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeBotTellerRollsBackAQueuedCommentFailure"]]
-//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeBotTreeChecksRouteAnswersEachRowOfTheDay"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeBotTreeChecksRouteAnswersEachRowOfTheDay"]]
-//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeBotTreeChecksRouteDoesNotExposeDispatchIntent"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeBotTreeChecksRouteDoesNotExposeDispatchIntent"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeWindowDecisionsRouteRefusesAsTheMergeBotDayReads"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeWindowDecisionsRouteRefusesAsTheMergeBotDayReads"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]]
@@ -15005,7 +15002,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestRoleHolderSetClearsASessionTheFoldHides"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestRoleHolderSetClearsASessionTheFoldHides"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestRoleHolderSetRefusesADoubledRole"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestRoleHolderSetRefusesADoubledRole"]]
-//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestRoleHolderV2ChecksRepairADriftedFold"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestRoleHolderV2ChecksRepairADriftedFold"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestRuleOneHoldsUnderConcurrentWrites"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestRuleOneHoldsUnderConcurrentWrites"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestStatusChangeAnswersMatchTheirFixtures"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestStatusChangeAnswersMatchTheirFixtures"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument"]]
@@ -15024,7 +15020,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestTheRepairTouchesOnlyTheListedProjects"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheRepairTouchesOnlyTheListedProjects"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestTheRepairWaitsForItsSetting"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheRepairWaitsForItsSetting"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestTheRepairWritesWhatAReopenWrites"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheRepairWritesWhatAReopenWrites"]]
-//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestTheRoleHolderPublicationsStillWriteTheLegacyFold"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheRoleHolderPublicationsStillWriteTheLegacyFold"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestTheRoleHolderReadsUseTheTableBySession"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheRoleHolderReadsUseTheTableBySession"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestTheRoleHoldersOfAnIssueReadInWorkflowOrder"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheRoleHoldersOfAnIssueReadInWorkflowOrder"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestTheRoleHoldersTableChecksTheRoleGrammar"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheRoleHoldersTableChecksTheRoleGrammar"]]
@@ -18157,18 +18152,11 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/duty:duty_test	go	["TestWorkBegunWhileCloseWaitsIsRefused"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestAThrottleDoublesTheNextReservationsWaitOnTheSameClock"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedClassifiesStatuses"]	300	-
-//packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedFailsWithoutACallWhenSignInFails"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedMarksACallThatRanOutOfTimeAnOutage"]	300	-
-//packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedNamesTheStatusOfAnErrorWithoutACode"]	300	-
-//packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedNeverFollowsARedirectWithTheCredential"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedOfZeroTextsAnswersNilWithoutACall"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedPlacesVectorsByIndexNotByPosition"]	300	-
-//packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedPrintsNoTokenOfTheEndpointOnAFailedCall"]	300	-
-//packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedPrintsTheFailureOfACleanEndpoint"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedRefusesAMalformedAnswer"]	300	-
-//packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedRefusesAnAnswerOverTheBodyCap"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedRefusesMoreThanTheBatchLimit"]	300	-
-//packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedSendsABearerTokenInTheKeylessForm"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedSendsAMaxInputCharsTextWhole"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestAzureEmbedTruncatesAnOverlongTextByRunes"]	300	-
@@ -19070,7 +19058,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	go	["TestDayGroupsAnswersOnlyThatUTCDaysGroupsOfTheRepositoryInJudgementOrder"]	300	-
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	go	["TestDayQueueReadsAnswersOnlyThatUTCDaysReadsOfTheRepositoryInOrder"]	300	-
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	go	["TestDayStagingLeftReadsTellStateForTheExactHeadAndStaging"]	300	-
-//packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	go	["TestDayTreeChecksReadsTheWholeStateWithinTheUTCDay"]	300	-
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	go	["TestEndStagingKeepsAPassInFlightOnlyForAStagingLandStarted"]	300	-
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	go	["TestEndStagingRefusesStaleStateAndRollsBackLeftFailure"]	300	-
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	go	["TestExcludedHeadsReadOnlyCurrentCandidatesWithoutExpiringOldFailures"]	300	-
@@ -21151,10 +21138,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestWindowingAnItemThatIsGoneWritesNothing"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestWithNoMomentTheFormsJudgeABackoffOnTheDatabasesClock"]	900	-
 //packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestAzureIdentityAndRoute"]	300	-
-//packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestAzureRerankPrintsNoTokenOfTheEndpointOnAFailedCall"]	300	-
 //packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestDocumentHead"]	300	-
 //packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestNewAzureRefusesAMisshapenConfig"]	300	-
-//packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestSelectedProviderCancellationAndRedirectRefusal"]	300	-
 //packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestSelectedProviderRequestAndCredentials"]	300	-
 //packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestSelectedProviderResponsePermutationAndFailures"]	300	-
 //packages/envoy/internal/dispatch/retry:retry_test	go	["TestABackoffDoublesFromItsBaseToItsCap"]	300	-
