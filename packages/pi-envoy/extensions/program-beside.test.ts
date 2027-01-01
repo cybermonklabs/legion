@@ -5,6 +5,7 @@ import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-cl
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
+import { ROLE_ASKED_ENTRY } from "../src/asked-role";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
@@ -26,7 +27,7 @@ import {
 import type { SessionContext } from "../test/stand-in-host";
 
 useExtensionHarness();
-restoreEnvironment(["ENVOY_INBOUND", "ENVOY_AGENT_SOCKET"]);
+restoreEnvironment(["ENVOY_INBOUND", "ENVOY_AGENT_SOCKET", "ENVOY_ROLE_TOPICS"]);
 
 const directory = temporaryDirectory("beside");
 const OFF = "inbound messages are off for this session: ENVOY_INBOUND is off";
@@ -115,6 +116,7 @@ describe("beside Envoy's own program", () => {
     "Legion's role is known here, and claimed, checked and given back by the program alone",
     inRow(async () => {
       process.env.ENVOY_INBOUND = "off";
+      process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [ROLE]: ["notifications.team.infra.all"] });
       const requests = listenerOfProgram();
       const agent = await startAgent("claim", requests);
 
@@ -125,6 +127,10 @@ describe("beside Envoy's own program", () => {
       agent.tick();
       await settle();
       expect(agent.told).toEqual([]);
+      // A note of a role that is still asked for would send this process to the listener at a later start.
+      expect(agent.fixture.entries).not.toContainEqual(
+        expect.objectContaining({ customType: ROLE_ASKED_ENTRY })
+      );
       await agent.stop();
       // It may read what the session follows.
       expect(requests.filter((request) => request !== `GET /v1/interests/${SESSION}`)).toEqual([]);
@@ -217,21 +223,27 @@ describe("beside Envoy's own program", () => {
       expect(subscribed.details).toEqual({
         added: ["notifications.team.infra.all"],
         already: ["notifications.team.legion.all"],
-        refused: ["notifications.github.example.private.pr.7"],
+        refused: [
+          {
+            topic: "notifications.github.example.private.pr.7",
+            reason: "repository_not_in_project",
+          },
+        ],
         warnings: ["one warning"],
-        registrationError: "not connected to Envoy: this holds from the next connection",
+        registration_error: "not connected to Envoy: this holds from the next connection",
       });
       const left = await agent.run("envoy_unsubscribe", { topics: ["team.infra.all"] });
-      expect(left.content[0]?.text).toContain("Not registered yet: not connected to Envoy");
+      expect(left.content[0]?.text).toContain("Could not register the removal: not connected");
       expect(left.details).toEqual({
         removed: ["notifications.team.infra.all"],
-        registrationError: "not connected to Envoy: this holds from the next connection",
+        kept: [],
+        registration_error: "not connected to Envoy: this holds from the next connection",
       });
       const all = await agent.run("envoy_unsubscribe");
       expect(all.details).toEqual({ removed: [], kept: [`notifications.agent.${SESSION}`] });
       // To the program no topics are all topics, and the tool names none.
       const none = await agent.run("envoy_unsubscribe", { topics: [] });
-      expect(none.details).toEqual({ removed: [] });
+      expect(none.details).toEqual({ removed: [], kept: [] });
       const inbox = await agent.run("envoy_inbox");
       expect(JSON.parse(inbox.content[0]?.text ?? "")).toEqual([message]);
 
