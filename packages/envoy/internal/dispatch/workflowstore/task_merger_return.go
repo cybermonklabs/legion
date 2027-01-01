@@ -127,7 +127,7 @@ func (w *TaskWorkflow) HeldWork(merger *TaskAttempt) *TaskAttempt {
 // the producer whose result binds a converted merger's pull request, also after a plan stops that
 // producer from merging by itself (pullProducer), when the merger no longer merges it.
 func (w *TaskWorkflow) mergerWork(merger *TaskAttempt) *TaskAttempt {
-	if source := w.MergedWork(merger); source != nil || !ConvertedMerger(merger) {
+	if source := w.MergedWork(merger); source != nil || !w.ConvertedMerger(merger) {
 		return source
 	}
 	return w.pullProducer(merger.Definition.Repository, merger.Definition.PullRequest)
