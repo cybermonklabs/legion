@@ -59,7 +59,7 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 		// The later of the sweep's wait and the end GitHub named (a Retry-After date, or its reset)
 		// on Dispatch's clock, which main's Dispatch held the App for (redeliver.AppHoldWait).
 		wait := redeliver.AppHoldWait(request.Wait, request.End, time.Now())
-		return answer, recordAppHold(ctx, a.limits, request.Primary, wait, request.Wait, a.report)
+		return answer, recordAppHold(ctx, a.limits, request.Primary, wait, request.Start, request.Until, a.report)
 	case bus.RedeliveryAttempt:
 		return answer, a.recordAttempt(ctx, request)
 	case bus.RedeliveryCalls:
@@ -97,19 +97,21 @@ func (a redeliveryAuthority) recordAttempt(ctx context.Context, request bus.Disp
 // it ran the sweep (githubapp's recordRESTLimit). It hands report the limit it recorded, for the
 // App's github_rate message (githubapp.AppLimitReport), as main's sweep's client reported the limit
 // it recorded at the refusal; a nil report reports nothing. A wait that has run out holds nothing,
-// and report still gets the limit, ended wait ago and begun whole (GitHub's whole wait) before
-// that, so that a limit Dispatch learns of late is reported as main reported each.
-func recordAppHold(ctx context.Context, limits *ratelimit.Store, primary bool, wait, whole time.Duration, report func(limitstate.Limit)) error {
+// and report still gets the limit as the sweep met it, from start to until on the sweep's clock,
+// so that a limit Dispatch learns of late keeps the start and end it had at the refusal, where main
+// reported it, and so its hold ID (limitstate.HoldOf names a hold by its start); main read them on
+// the database's clock. A limit with no start (an earlier build) is reported as begun at its end.
+func recordAppHold(ctx context.Context, limits *ratelimit.Store, primary bool, wait time.Duration, start, until time.Time, report func(limitstate.Limit)) error {
 	write, cause := limits.Record, githubrate.CauseSecondaryLimit
 	if primary {
 		write, cause = limits.RecordRESTPrimary, githubrate.CausePrimaryLimit
 	}
 	if wait <= 0 {
 		if report != nil {
-			end := time.Now().Add(wait)
-			report(limitstate.Limit{
-				Scope: githubapp.AppScope, Until: end, StartedAt: end.Add(-max(whole, 0)), Cause: cause, RESTOnly: primary,
-			})
+			if start.IsZero() || start.After(until) {
+				start = until
+			}
+			report(limitstate.Limit{Scope: githubapp.AppScope, Until: until, StartedAt: start, Cause: cause, RESTOnly: primary})
 		}
 		return nil
 	}

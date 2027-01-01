@@ -42,9 +42,11 @@ const (
 // is the end GitHub named for the limit, in seconds since the epoch, where it named one (a
 // Retry-After date, or X-RateLimit-Reset): Dispatch then holds the App at least until the end on
 // its own clock, as main's Dispatch did, and Wait is the wait until the end by GitHub's Date header
-// where GitHub sent one, if that is the later. For an
-// attempt, Failed is whether the sweep's read of GitHub failed, Kind is the githubreads.Kind of that
-// failure and Cause its words, which Dispatch logs and does not store (githubreads.Failure.Public).
+// where GitHub sent one, if that is the later. Start is when the sweep met the limit, on the
+// sweep's clock as Until is; zero from an earlier build. Dispatch reports a hold that has run out
+// as the limit from Start to Until, as main's Dispatch reported the limit it met at the refusal.
+// For an attempt, Failed is whether the sweep's read of GitHub failed, Kind is the
+// githubreads.Kind of that failure and Cause its words, which Dispatch logs and does not store (githubreads.Failure.Public).
 // For calls, Calls are GitHub calls the sweep sent, which Dispatch counts on its GitHub rate counter
 // as main's Dispatch counted the calls of the sweep it ran, and Batch names the request: a sweep
 // sends a request Dispatch did not answer again under its Batch, and Dispatch counts a Batch it
@@ -53,6 +55,7 @@ type DispatchRedeliveryRequest struct {
 	Operation RedeliveryOperation  `json:"operation"`
 	Hook      string               `json:"hook"`
 	Until     time.Time            `json:"until,omitempty"`
+	Start     time.Time            `json:"start,omitzero"`
 	Wait      time.Duration        `json:"wait,omitempty"`
 	End       int64                `json:"end,omitempty"`
 	Primary   bool                 `json:"primary,omitempty"`
