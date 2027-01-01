@@ -337,6 +337,12 @@ async function threadsHoldTheLargestIssue(
       })
       .toBeGreaterThanOrEqual(largest.replies);
     const opened = Date.now() - openedAt;
+    expect
+      .soft(
+        opened,
+        `the largest thread's replies drawn ${opened} ms after the press on its row, ${form === "line" ? "folded, then opened by their line" : "open"}`
+      )
+      .toBeLessThanOrEqual(OPEN_MS);
     const tasks = await longTasks(page, pressedAt);
 
     const longest = tasks.reduce((most, task) => Math.max(most, task.duration), 0);
