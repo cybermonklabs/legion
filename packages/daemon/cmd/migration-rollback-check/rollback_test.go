@@ -2089,6 +2089,9 @@ func gitRepositoryOf(t *testing.T, commits ...map[string]fixtureFile) string {
 		for name, file := range files {
 			path := filepath.Join(dir, name)
 			if file.removed {
+				if file != (fixtureFile{removed: true}) {
+					t.Fatalf("commit %d removes %s and also gives it content or a mode, which a removal ignores", i, name)
+				}
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
@@ -2450,7 +2453,7 @@ func TestTheRecordsCheckFailsOnlyWhenAReleaseOfMainHasAStaleRecord(t *testing.T)
 		{"the candidate deletes the recorded file that the previous release has", recorded(fixtureFile{content: probeSQL}),
 			recorded(fixtureFile{removed: true}), []string{lacks, stale}},
 		{"the candidate deletes the recorded file that the previous release has with mode 100755", recorded(fixtureFile{content: probeSQL, executable: true}),
-			recorded(fixtureFile{content: probeSQL, executable: true, removed: true}), []string{lacks, stale}},
+			recorded(fixtureFile{removed: true}), []string{lacks, stale}},
 		{"the candidate gives mode 100644 to the recorded file that the previous release has with mode 100755", recorded(fixtureFile{content: probeSQL, executable: true}),
 			recorded(fixtureFile{content: probeSQL}), []string{stale}},
 	} {
