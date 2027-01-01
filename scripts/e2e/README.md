@@ -176,6 +176,12 @@ If a database cannot be dropped, cleanup warns; that warning alone does not chan
 
   `go-github`, as above, with its exact-boundary deadline tests;
 
+## `dispatch-record-events/run.sh`
+
+| Mode | Builds | What it proves | The build that fails it |
+| --- | --- | --- | --- |
+| `core` | the head | One record per write that sets a field, none for a resend or a plan at or below the held version; its payload is the route's answer, and for a step the steps read's record plus `changed` but for `plan_document`, which the steps read fills from the plan in force and the event carries as null; a step's record is published once, on the record family alone, and a plan's once there and once as `workflow.task.dependency_changed` on the issue's own subject; no issue event list holds it, and `GET /api/v1/events/log` lists it with `issue_key` null; the issue's `last_seq` and `updated_at` do not move, alice's dot stays off, and four fenced writes sent at the sequence read before a step write answer 200; the record family alone rebuilds each run as the steps read gives it; a change of role holders still lights the dot | the branch before the record family, which publishes records on the issue subjects and moves `last_seq`; a build whose fence counts every event, which answers the fenced writes 409 |
+
 ## `envoy-session-delivery.sh`
 
 | window | disruption |
@@ -213,6 +219,12 @@ Every other process case, case c in case d's own target among them, starts its s
 After the high control stops gracefully and passes its unchanged-frozen-XID check, the low-threshold head (`seed-low`) starts and rechecks every Warm probe after restart as well.
 
 - All seven reference queues are empty: `refs_forms_owed`, `refs_decisions_forms_owed`, `refs_decisions_forms_seed_owed`, `refs_store_forms_owed`, `refs_result_forms_owed`, `refs_one_source_owed` and `refs_one_source_seed_owed`.
+
+## `issue-create-receiver.sh`
+
+The v1-only patch moves the ordinary create refusal into the v1 handler and leaves the outage check in the common handler.
+The actual CLI posts external creates to v2, so under this mutation its creates succeed as the direct v2 creates do, and their assertions fail too.
+The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDispatchCli` in `src/dispatch-cli.ts` → `executeDispatchTool` in `src/dispatch-execute.ts` → the issue command handler in `src/dispatch-commands/issues.ts` → `DispatchClient.issue` in `src/dispatch-http.ts` → `POST /api/v2/issues`.
 
 ## `leading-mark-reads.sh`
 
