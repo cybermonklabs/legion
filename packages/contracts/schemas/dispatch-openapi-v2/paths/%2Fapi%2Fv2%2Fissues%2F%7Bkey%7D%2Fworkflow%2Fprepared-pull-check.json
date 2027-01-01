@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Check whether the unique current same-repository open pull on the legacy task's branch contains every supplied saved input. Only the issue's own proved daemon may call this read. The daemon supplies the complete saved input map and checks the saved attempt before using the answer. If supplied, number and head must match the observed pull. Only reason prepared includes the pull and permits a prepared start.",
+    "description": "Check whether the unique current same-repository open pull on the legacy task's branch contains every supplied saved input. Only the issue's own proved daemon may call this read. The daemon supplies the complete saved input map and checks the saved attempt before using the answer. If supplied, number and head must match the observed pull. Only reason prepared includes the pull and permits a prepared start. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "postApiV2IssuesByKeyWorkflowPreparedPullCheck",
     "parameters": [
       {
@@ -132,6 +132,7 @@
       "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "RUN_REPORT_FORBIDDEN": 403,
       "RUN_REPORT_INPUT": 400,
