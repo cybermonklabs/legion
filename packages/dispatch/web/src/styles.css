@@ -1065,7 +1065,7 @@ html[data-issue-page-drawn]
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `left` inline beside a selection, and only this beats it. */
     left: 50% !important;
-    transform: translateX(-50%);
+    transform: translate(-50%, max(0px, 100% + var(--margin-sheet-height, 0px) + 16px - 100dvh));
     max-width: calc(100vw - 24px);
   }
 }
@@ -1158,10 +1158,6 @@ html[data-issue-page-drawn]
   font-weight: inherit;
   text-decoration-color: var(--color-page-bullet);
   text-underline-offset: 3px;
-}
-
-[data-tree-field="by"][data-fit-whom] [data-agent-attribution] {
-  display: none;
 }
 
 [data-node-words] a[data-row-chip] {

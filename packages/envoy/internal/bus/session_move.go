@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -32,15 +33,15 @@ const (
 // A relay may pull from the consumer, and gets a message that awaits an acknowledgement again only once
 // its ack wait has passed.
 func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subjects []string) (start SessionConsumerStart, serves bool, err error) {
-	info, err := s.Info(ctx, sessionID)
+	filters, err := s.filtersOf(sessionID, subjects)
+	if err != nil {
+		return SessionConsumerStart{}, false, err
+	}
+	info, err := s.standingInfo(ctx, sessionID)
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
 	state, err := s.streamState(ctx)
-	if err != nil {
-		return SessionConsumerStart{}, false, err
-	}
-	filters, err := s.filtersOf(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
@@ -53,6 +54,20 @@ func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subje
 	s.doubtEnd(ctx, sessionID, start, state)
 	start.Unsettled = s.unsettledEnd(sessionID)
 	return start, covers(info.Config, filters), nil
+}
+
+// standingInfo leaves an open replacement open. The consumer can have passed mail of a topic that it lacked,
+// and only the replacement holds the start before that mail. It does not show whether it ever lacked one:
+// another process can have written the topic to it since.
+func (s *SessionConsumers) standingInfo(ctx context.Context, sessionID string) (*jetstream.ConsumerInfo, error) {
+	if s.fresh == nil {
+		return s.Info(ctx, sessionID)
+	}
+	sel, err := s.freshSelected(ctx, sessionID, s.fresh.names.SelectStanding)
+	if err != nil && sel.Unsettled {
+		err = fmt.Errorf("%w: session %s", ErrSessionConsumerUnsettled, sessionID)
+	}
+	return sel.Info, err
 }
 
 func (s *SessionConsumers) filtersOf(sessionID string, subjects []string) ([]string, error) {
