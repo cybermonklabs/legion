@@ -40,6 +40,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from quality_set import Diagnostic, with_diagnostics
+
 SEARCH_QUALITY_VERSION = "1"
 SEARCH_USER_AGENT = f"dispatch-search-quality/{SEARCH_QUALITY_VERSION}"
 LIST_LIMIT = 200
@@ -339,6 +341,7 @@ _CLI_STATUSES = {
     "RATE_LIMITED": 503,
     "RECOVERY_UNREADABLE": 503,
     "REFERENCES_TIMEOUT": 503,
+    "REQUEST_BODIES_BUSY": 503,
     "REQUEST_ENDED": 503,
     "REQUEST_TIMEOUT": 503,
     "REWRITE_NO_MODEL": 503,
@@ -507,14 +510,30 @@ class DispatchUnanswered(RuntimeError):
         self.status = status
 
 
+def read_bearer(path):
+    """The bearer in the file at path, without surrounding white space. ValueError names what is wrong
+    with a file that holds none: it is empty, or the bearer holds a character outside printable ASCII.
+    OSError and UnicodeError say the file cannot be read."""
+    with open(path, encoding="utf-8") as handle:
+        token = handle.read().strip()
+    if not token:
+        raise ValueError("bearer file is empty")
+    if not all("!" <= character <= "~" for character in token):
+        raise ValueError("invalid bearer file contents")
+    return token
+
+
 def _token():
     path = os.environ.get("DISPATCH_TOKEN_FILE")
     if path:
-        with open(path) as handle:
-            token = handle.read().strip()
-        if not token:
-            raise RuntimeError("DISPATCH_TOKEN_FILE is empty")
-        return token
+        try:
+            return read_bearer(path)
+        except (OSError, UnicodeError) as error:
+            with_diagnostics(error, Diagnostic("DISPATCH_TOKEN_FILE", "cannot read bearer file"))
+            raise
+        except ValueError as error:
+            raise with_diagnostics(RuntimeError(f"DISPATCH_TOKEN_FILE: {error}"),
+                                   Diagnostic("DISPATCH_TOKEN_FILE", str(error))) from None
     token = os.environ.get("DISPATCH_TOKEN", "").strip()
     if not token:
         raise RuntimeError("DISPATCH_TOKEN is required when DISPATCH_TOKEN_FILE is not set")

@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -99,7 +98,7 @@ func TestASessionOnNativeHasTheNativeGrantAlone(t *testing.T) {
 func requireTheNativeGrantAlone(t *testing.T, a *session) {
 	t.Helper()
 	decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession,
-		Lists: listAnswer("a-list", nil, nil), Member: memberAnswer(rights.MemberFull, nil)}, nil, a.request(t, "nonce"))
+		Lists: listAnswer("a-list", nil, nil)}, nil, a.request(t, "nonce"))
 	require.NoError(t, err)
 	want, err := natsgrant.NativeSession("ses_a", roleContextID(t, a))
 	require.NoError(t, err)

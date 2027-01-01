@@ -93,6 +93,8 @@ type Service struct {
 	mailPlaces chan struct{}
 	handedOn   chan struct{}
 	keeper     *lists.Keeper
+	private    *topics.Private
+	listClock  clock.Clock
 	wanted     *duties.Wanted
 	old        *oldmail.Reader
 	keepDuty   func(ctx context.Context, settings duties.Settings, name string, work duties.Work)
@@ -133,6 +135,7 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		settings:      settings,
 		logger:        logger,
 		clock:         c,
+		listClock:     c,
 		registry:      metrics.New(),
 		token:         natscred.ServiceFile(settings.TokenFile, tokenFileSetting),
 		refused:       make(chan error, 1),
@@ -159,10 +162,12 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		Clock: c, Found: s.found, Wanted: s.wanted.Ask,
 		Done: func(d lists.Did) { s.series.lists.Inc(string(d)) },
 	})
+	s.private = topics.NewPrivate(logger)
 	s.old = oldmail.New(oldmail.Settings{Clock: c, Logger: logger, Places: s.requestPlaces, Bytes: settings.OldMailBytes, Silent: s.oldMailSilent})
 	s.calls = calls.New(calls.Settings{
-		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(c, logger), MayFollow: mayFollow, Found: s.found,
+		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: s.private, MayFollow: mayFollow, Found: s.found,
 		Walker: &chains.Walker{Clock: c, Old: s.old}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
+		Seen: s.seenOf,
 	})
 	return s
 }

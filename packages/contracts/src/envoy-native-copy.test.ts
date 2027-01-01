@@ -20,6 +20,7 @@ const body = {
   mention_dedupe_keys: { ses_a: "mention-a" },
   origin_subject: "notifications.dispatch.ACME.events",
   origin_project: "ACME",
+  protected_projects: ["HIDE", "PRIV"],
   body: '{ "event_id" : "message" }',
 };
 
@@ -74,6 +75,54 @@ describe("copy body", () => {
     expect(() => copy.encodeRemovalBody(body)).toThrow();
     for (const kind of ["project_removed", "gap", "future"])
       expect(() => copy.encodeCopyBody(kind as copy.CopyKind, body), kind).toThrow();
+  });
+  test("lists what it asks of its reader, sorted and each once", () => {
+    const keys = Array.from(
+      { length: copy.COPY_PROTECTED_PROJECTS_MAX + 1 },
+      (_, i) => `P${String(i).padStart(4, "0")}`
+    );
+    const full = keys.slice(1);
+    const held = [
+      [],
+      ["PRIV"],
+      full,
+      ["login:"],
+      ["login:ACME"],
+      ["HIDE", "PRIV", "login:ACME,CORE"],
+      [...full, "login:"],
+      [`login:${full.join(",")}`],
+      [...full.slice(1), "login:P0001"],
+    ];
+    for (const list of held) {
+      const listed = { ...body, protected_projects: list };
+      expect(copy.decodeCopyBody("message", copy.encodeCopyBody("message", listed))).toEqual(
+        listed
+      );
+    }
+    const refused = [
+      undefined,
+      null,
+      "PRIV",
+      ["PRIV", "HIDE"],
+      ["PRIV", "PRIV"],
+      ["priv"],
+      keys,
+      ["login:ACME", "HIDE"],
+      ["login:ACME", "login:CORE"],
+      ["login:CORE,ACME"],
+      ["login:ACME,ACME"],
+      ["login:acme"],
+      ["login:ACME,"],
+      ["login"],
+      [`login:${keys.join(",")}`],
+      [...full, "login:P0000"],
+    ];
+    for (const list of refused) {
+      const listed = { ...body, protected_projects: list };
+      const name = String(list).slice(0, 40);
+      expect(() => copy.encodeCopyBody("message", listed as never), name).toThrow();
+      expect(() => copy.decodeCopyBody("message", JSON.stringify(listed)), name).toThrow();
+    }
   });
   test("refuses fields that belong in a header", () => {
     for (const extra of [{ log_seq: "1" }, { kind: "message" }, { message_id: header.message_id }])

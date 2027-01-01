@@ -189,8 +189,8 @@ func TestASingleGetSaysWhatStandsThere(t *testing.T) {
 		{"an_entry", 290_000, nil, func(*box) {}, Here, 1},
 		{"an_entry_of_another_session", 290_000, nil, func(b *box) { b.holds(290_000, 0, ofAnother) }, Foreign, 1},
 		{"a_message_that_is_no_entry", 290_000, nil, func(b *box) { v := b.values[290_000]; v.Subject = "mailbox.x"; b.values[290_000] = v }, Foreign, 1},
-		{"a_header_that_cannot_be_read", 290_000, nil, func(b *box) { b.unreadable(290_000) }, Unread, 1},
-		{"a_broken_header", 290_000, nil, func(b *box) { b.hasHeader(290_000, "NATS/1.0\r\nName value\r\n\r\n") }, Unread, 1},
+		{"a_header_that_cannot_be_read", 290_000, nil, func(b *box) { b.unreadable(290_000) }, NoAnswer, 1},
+		{"a_broken_header", 290_000, nil, func(b *box) { b.hasHeader(290_000, "NATS/1.0\r\nName value\r\n\r\n") }, NoAnswer, 1},
 		{"a_number_below_the_first_one", 149_999, &oldReader{}, func(*box) {}, Below, 0},
 		{"nothing", 290_000, nil, func(b *box) { delete(b.values, 290_000) }, Absent, 20},
 		{"no_answer", 290_000, nil, func(b *box) { b.says[290_000] = silent }, NoAnswer, 1},
@@ -255,7 +255,7 @@ func TestALateCopyIsAskedForAtTheReaderBelowTheFirstNumberToo(t *testing.T) {
 		{"a_new_one_that_the_leader_lacks", 290_001, &oldReader{}, Absent, 1, missTries},
 		{"a_new_one_that_another_server_has", 290_001, has(290_001), Here, 1, missTries},
 		{"a_new_one_that_no_server_has", 290_001, &oldReader{says: answers(OldRun{})}, Nowhere, 1, missTries},
-		{"a_new_one_that_the_leader_cannot_read", 290_010, &oldReader{}, Unread, 1, 1},
+		{"a_new_one_that_the_leader_cannot_read", 290_010, &oldReader{}, NoAnswer, 1, 1},
 		{"a_new_one_that_another_server_can_read", 290_010, has(290_010), Here, 1, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -284,4 +284,23 @@ func TestALateCopyIsAskedForAtTheReaderBelowTheFirstNumberToo(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestEachQuestionThatAnotherReplicaReadsIsSaid(t *testing.T) {
+	t.Parallel()
+	says, heard := ErrElsewhere, 0
+	old := &oldReader{says: func(context.Context) (OldRun, error) { return OldRun{}, says }}
+	w := &Walker{Clock: clock.Real(), Old: old, Elsewhere: func() { heard++ }}
+	at := identity(lastOfAll, native.FanoutLoss{})
+	asks := func() {
+		w.ask(t.Context(), Question{Session: reader, Listed: []uint64{30}})
+		w.fromOld(t.Context(), at, reader, 30)
+		w.Entries(t.Context(), at, []Wanted{{Session: reader, Seq: 30}})
+	}
+	asks()
+	require.Equal(t, 3, heard, "a run, one number and several")
+	says = context.DeadlineExceeded
+	asks()
+	require.Equal(t, 3, heard, "the reader of this replica is silent")
+	require.Len(t, old.asked, 6)
 }

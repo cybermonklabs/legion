@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -553,19 +553,19 @@ func (w *filteredWorld) requireLaterFilteredSearch(t *testing.T, of filteredSear
 	requireFilteredPass(t, got, of.kind, core.MeaningFilteredCompleteForTest)
 }
 
-func (w *filteredWorld) cancelledSearch(t *testing.T, of filteredSearchOf) (filteredRan, apiMoveSearch.SearchRecordReadForTest, map[string]int64) {
+func (w *filteredWorld) cancelledSearch(t *testing.T, of filteredSearchOf) (filteredRan, search.SearchRecordReadForTest, map[string]int64) {
 	t.Helper()
 	w.mu.Lock()
 	w.searches++
 	w.exact, w.passRows, w.events = of.exact, cmp.Or(of.rows, filteredAmpleRows), nil
 	searches := w.searches
 	w.mu.Unlock()
-	kinds, known := apiMoveSearch.ParseSearchKindsForTest([]string{of.kind})
+	kinds, known := search.ParseSearchKindsForTest([]string{of.kind})
 	if !known {
 		t.Fatalf("no search kind %q", of.kind)
 	}
 	parameters := searchkit.SearchParameters{Text: fmt.Sprintf("%s fqrun%d", filteredQuery, searches), Project: of.project, Kinds: kinds,
-		Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: filteredReader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
+		Limit: search.SearchMaxLimitForTest, Viewer: filteredReader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
 	of.filter.set(&parameters)
 	before := searchDegradedCounts(t, w.registry)
 	ctx, cancel := context.WithCancel(core.WithHeldViewer(t.Context(), (*searchkit.SearchParametersViewerForTest(&parameters))))

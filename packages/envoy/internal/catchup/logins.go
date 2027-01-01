@@ -60,6 +60,7 @@ type login struct {
 type logins struct {
 	answer, store, nativeStore *login
 	renewBefore                time.Duration
+	unfollow                   func()
 
 	changed    chan nats.Status
 	lostBeside chan struct{}
@@ -100,6 +101,9 @@ func (p *logins) ends() time.Time {
 }
 
 func (p *logins) close() {
+	if p.unfollow != nil {
+		p.unfollow()
+	}
 	for _, l := range p.all() {
 		if l != nil {
 			l.Close()
@@ -201,6 +205,7 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 	p.gate = s.newGate(connections...)
 	s.knowsEnd(ctx, p.answer, p.answer.connection())
 	p.changed = p.answer.StatusChanged()
+	p.unfollow = s.private.Follow(p.conns(), s.listClock)
 	if err := s.begin(p); err != nil {
 		return nil, err
 	}

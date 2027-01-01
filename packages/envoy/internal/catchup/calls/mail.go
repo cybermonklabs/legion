@@ -66,8 +66,9 @@ type mailCall struct {
 	copies int
 	bytes  int
 
-	asksLate  bool
-	elsewhere atomic.Bool
+	asksLate       bool
+	elsewhere      atomic.Bool
+	againElsewhere atomic.Bool
 }
 
 func (m *mailCall) try(ctx context.Context) (native.SessionMailPage, error) {
@@ -287,9 +288,8 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 	m.walker = *m.settings.Walker
 	m.walker.Took = m.counts
 	m.elsewhere.Store(false)
-	if m.walker.Old != nil {
-		m.walker.Old = watchedOld{m.walker.Old, &m.elsewhere}
-	}
+	m.walker.Elsewhere = func() { m.elsewhere.Store(true) }
+	m.againElsewhere.Store(false)
 	page := m.store.OpenMailboxPage(at.Mailboxes)
 	entries, cancel := m.settings.Clock.WithDeadline(ctx, m.began.Add(readsFor))
 	defer cancel()
@@ -318,6 +318,7 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 		box.reads(entries, one, r.now)
 	}
 	var err error
+	m.walker.Elsewhere = func() { m.elsewhere.Store(true); m.againElsewhere.Store(true) }
 	if r.again, err = m.readAgain(entries, r.now, one, late, func() (copies.Viewer, error) { return m.viewer(ctx, at, true) }, r.all()); err != nil {
 		return nil, err
 	}
@@ -416,7 +417,7 @@ func (m *mailCall) viewer(ctx context.Context, at lists.State, named bool) (copi
 		}
 	}
 	return copies.Viewer{
-		Reader: readerOf(at, m.caller.Scope, known, m.here), Private: m.settings.Private.List(ctx, m.conns, m.store), MayFollow: m.settings.MayFollow,
+		Reader: readerOf(at, m.caller.Scope, known, m.here), Private: m.settings.Private.List(ctx, m.conns), MayFollow: m.settings.MayFollow,
 	}, nil
 }
 

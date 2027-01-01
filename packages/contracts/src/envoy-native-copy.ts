@@ -5,6 +5,7 @@ import {
   type Forms,
   type FormValue,
   formMaxBytes,
+  LOGIN_PROJECTS_PREFIX,
   listedWord,
   plainTextMaxBytes,
   readFormObject,
@@ -19,6 +20,7 @@ import {
 
 export const COPY_TEXT_MAX_BYTES = 1_000_000;
 export const COPY_MENTION_KEYS_MAX_BYTES = 16_384;
+export const COPY_PROTECTED_PROJECTS_MAX = 1_024;
 export const COPY_PUBLISHERS = [
   "agent",
   "dispatch",
@@ -246,6 +248,13 @@ export const COPY_WIRE_FORMS = {
       go: "OriginProject",
       kind: "project",
       doc: "The message's project, empty for one of none.",
+    },
+    {
+      name: "protected_projects",
+      go: "ProtectedProjects",
+      kind: "protected_projects",
+      max: COPY_PROTECTED_PROJECTS_MAX,
+      doc: `What the message asks of whoever gets its text, beside what its own project asks. Every entry has to hold. A project key is a private project, or one being prepared, that protects the message's item: the receiver must see it. One entry at most is "${LOGIN_PROJECTS_PREFIX}" with project keys behind it, sorted, each once, and with commas between them: the receiver's login must name at least one of them, public or private, and no login fulfils "${LOGIN_PROJECTS_PREFIX}" alone. The entries are sorted by their bytes, each once, with at most ${COPY_PROTECTED_PROJECTS_MAX} keys over all of them, and there are none where nothing is asked. They stand here because the body is without them, and no session is shown them.`,
     },
     {
       name: "body",

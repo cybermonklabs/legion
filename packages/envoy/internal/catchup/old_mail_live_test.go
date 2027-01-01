@@ -111,6 +111,40 @@ func TestOldMailComesFromTheReplicaThatMayReadIt(t *testing.T) {
 	require.Empty(t, h.gaps(session))
 }
 
+func TestASessionThatLacksMoreThanItsRowNamesGetsAllOnceAndInOrder(t *testing.T) {
+	const session = "ses_a"
+	h := startMailHub(t, session)
+	h.declaresTheReader()
+	without := h.run(runsAs{noOldMail: true})
+	h.session(session).signIn(ownTopic)
+	h.fanoutReads(session)
+	mail := seqsOf(h.fills(session, 300))
+	mail = append(mail, seqsOf(h.fills(session, 3))...)
+	row := h.rows[session]
+	require.Equal(t, mail[len(mail)-1], row.Copy)
+	require.Len(t, row.Steps, native.FanoutStepsMax)
+	require.Greater(t, slices.Min(row.Steps), mail[0], "the row does not reach down to the first one")
+
+	p := h.session(session).program(without)
+	for range 3 {
+		page, answered := p.asksOnce(0)
+		require.True(t, answered)
+		require.Empty(t, page.Copies, "not even the newest one comes")
+		require.Empty(t, page.Gaps)
+		require.GreaterOrEqual(t, page.RetryAfterMs, uint64(5000))
+	}
+	require.NoError(t, without.stop(t))
+
+	p = h.session(session).program(h.run(runsAs{duties: true}))
+	p.reads()
+	require.Equal(t, mail, p.got[session])
+	require.Empty(t, p.told)
+	p.handles()
+	p.connects()
+	p.reads()
+	require.Empty(t, p.got[session])
+}
+
 func TestAReaderWithoutItsConsumerIsAnAlarmAndLosesNothing(t *testing.T) {
 	const session, other = "ses_a", "ses_b"
 	h := startMailHub(t, session, other)

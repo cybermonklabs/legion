@@ -252,8 +252,37 @@ func TestACopyFromSlackIsOfNoProject(t *testing.T) {
 	}
 }
 
+func TestACopyIsHiddenFromWhoDoesNotSeeAProjectThatProtectsIt(t *testing.T) {
+	t.Parallel()
+	for project, want := range map[string]string{"OWN": "copy", "PRIV": "hidden"} {
+		entry := message(t, ownName, "agent")
+		entry.Body.ProtectedProjects.Projects = []string{project}
+		require.Equal(t, want, Judge(viewer("OWN"), entry).Disposition, project)
+	}
+}
+
+func TestACopyIsHiddenFromALoginThatItDoesNotAskFor(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		asked []string
+		want  string
+	}{{[]string{"OWN"}, "copy"}, {[]string{"OTHER", "OWN"}, "copy"}, {[]string{"OTHER"}, "hidden"}, {nil, "hidden"}} {
+		for _, entry := range []Entry{message(t, ownName, "agent"), tooLarge(t, ownName, "")} {
+			entry.Body.ProtectedProjects.Login = native.NewLoginEntry(row.asked, 0)
+			for name, v := range map[string]Viewer{"limited": viewer("OWN"), "full": ofFullMember(viewer("OWN")), "full, no private project": withList(ofFullMember(viewer("OWN")), whole())} {
+				require.Equal(t, row.want, Judge(v, entry).Disposition, "%s %s asks for %v", name, entry.Header.Kind, row.asked)
+			}
+		}
+	}
+}
+
 func TestACopyThatWasTooLargeIsOfTheProjectBesideIt(t *testing.T) {
 	t.Parallel()
+	protected := func(project string, projects ...string) Entry {
+		entry := tooLarge(t, ownName, project)
+		entry.Body.ProtectedProjects.Projects = projects
+		return entry
+	}
 	for _, row := range []struct {
 		name  string
 		v     Viewer
@@ -264,6 +293,9 @@ func TestACopyThatWasTooLargeIsOfTheProjectBesideIt(t *testing.T) {
 		{"another project", viewer("OWN"), tooLarge(t, ownName, "PRIV"), "hidden"},
 		{"another project, full member", ofFullMember(viewer("OWN")), tooLarge(t, teamLane, "PRIV"), "hidden"},
 		{"none", viewer("OWN"), tooLarge(t, ownName, ""), "copy"},
+		{"none, protected by an own project", viewer("OWN"), protected("", "OWN"), "copy"},
+		{"none, protected by another project", viewer("OWN"), protected("", "OWN", "PRIV"), "hidden"},
+		{"an own project, protected by another", viewer("OWN"), protected("OWN", "PRIV"), "hidden"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

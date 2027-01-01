@@ -45,10 +45,17 @@ func (w *Walker) Entries(ctx context.Context, mailbox stores.Identity, wanted []
 	ctx, cancel := w.Clock.WithTimeout(ctx, oldWithin)
 	defer cancel()
 	read, err := w.Old.Entries(ctx, mailbox, wanted)
-	if err != nil {
+	if w.unanswered(err) {
 		return nil
 	}
 	return read
+}
+
+func (w *Walker) unanswered(err error) bool {
+	if w.Elsewhere != nil && errors.Is(err, ErrElsewhere) {
+		w.Elsewhere()
+	}
+	return err != nil
 }
 
 // Question is what the reader has to know of one mailbox. Listed has the numbers above After, the newest first, and is a
@@ -103,7 +110,7 @@ func (w *Walker) ask(ctx context.Context, q Question) Run {
 	ctx, cancel := w.Clock.WithTimeout(ctx, oldWithin)
 	defer cancel()
 	answer, err := w.Old.Run(ctx, q)
-	if err != nil {
+	if w.unanswered(err) {
 		return waits
 	}
 	w.took(answer.Entries...)

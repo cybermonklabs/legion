@@ -2,7 +2,6 @@ package catchup_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -69,11 +68,7 @@ func TestThePageOfAnotherReplicaIsTheOnlyAnswer(t *testing.T) {
 	question := testwait.Receive(t, "the question to the reader", asked)
 	require.Equal(t, "envoy.catchup.v1.old_mail.service."+benchSession+"."+b.contextID, question.Subject)
 	require.Equal(t, []string{stating(t, native.RoleRequestAuthority{Scope: &benchScope})}, question.Header.Values(rolecaller.AuthorityHeader))
-	var body map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(question.Data, &body))
-	require.Len(t, body, 2)
-	require.JSONEq(t, string(bodyOf(t, native.SessionCallVerbMail, benchSession, id)), string(body["request"]))
-	require.JSONEq(t, strconv.Quote(b.replies+"."+id), string(body["reply"]))
+	require.Equal(t, string(bodyOf(t, native.SessionCallVerbMail, benchSession, id)), string(question.Data))
 
 	require.NoError(t, b.conn.Publish(b.replies+"."+id, pageText(t, id, benchPage)))
 	require.NoError(t, question.Respond([]byte("answered")))
@@ -233,17 +228,10 @@ func (a asker) sends(t *testing.T, contextID, body string) (word string, err err
 	return string(answer.Data), nil
 }
 
-func handedOnBody(t *testing.T, request, reply string) string {
-	t.Helper()
-	body, err := json.Marshal(map[string]any{"request": json.RawMessage(request), "reply": reply})
-	require.NoError(t, err)
-	return string(body)
-}
-
 func (a asker) asks(t *testing.T) (id, word string, err error) {
 	t.Helper()
 	id = benchID()
-	word, err = a.sends(t, a.b.contextID, handedOnBody(t, string(bodyOf(t, native.SessionCallVerbMail, benchSession, id)), a.b.replies+"."+id))
+	word, err = a.sends(t, a.b.contextID, string(bodyOf(t, native.SessionCallVerbMail, benchSession, id)))
 	return id, word, err
 }
 
@@ -313,7 +301,7 @@ func TestTheReaderOfOldMailSendsNoPageOnceALoginWasReplaced(t *testing.T) {
 	<-judging
 
 	id = benchID()
-	question := handedOnQuestion(t, b.contextID, handedOnBody(t, string(bodyOf(t, native.SessionCallVerbMail, benchSession, id)), b.replies+"."+id))
+	question := handedOnQuestion(t, b.contextID, string(bodyOf(t, native.SessionCallVerbMail, benchSession, id)))
 	question.Reply = b.replies + ".word"
 	require.NoError(t, b.conn.PublishMsg(question))
 	testwait.Receive(t, "the page to be judged", judging)
@@ -324,7 +312,7 @@ func TestTheReaderOfOldMailSendsNoPageOnceALoginWasReplaced(t *testing.T) {
 	requireWait(t, ms, calls.RetryMin, calls.RetryMax)
 }
 
-func TestTheReaderOfOldMailGoesByTheRightsAndTheAddressOfTheSession(t *testing.T) {
+func TestTheReaderOfOldMailGoesByTheRightsOfTheSession(t *testing.T) {
 	t.Parallel()
 	right := newRight()
 	b := startBench(t, benchWith{calls: givesMail(), prepare: right.on})
@@ -334,21 +322,14 @@ func TestTheReaderOfOldMailGoesByTheRightsAndTheAddressOfTheSession(t *testing.T
 	requireText(t, hear(t, b, id, native.DecodeSessionMailAnswer))
 	require.EqualValues(t, 1, b.calls.asked.Load())
 
-	own, reply := string(bodyOf(t, native.SessionCallVerbMail, benchSession, id)), b.replies+"."+id
+	own := string(bodyOf(t, native.SessionCallVerbMail, benchSession, id))
 	anotherScope := benchScope
 	anotherScope.Projects = []string{"BETA"}
 	anotherContext, err := anotherScope.ContextID(benchSession)
 	require.NoError(t, err)
-	another, err := native.SessionServiceReplyPrefix("ses_other", b.contextID)
-	require.NoError(t, err)
-	ofAnother, err := native.SessionServiceReplyPrefix(benchSession, anotherContext)
-	require.NoError(t, err)
 	for name, row := range map[string]struct{ contextID, body string }{
-		"rights that do not give the context": {anotherContext, handedOnBody(t, own, ofAnother+"."+id)},
-		"the address of another session":      {b.contextID, handedOnBody(t, own, another+"."+id)},
-		"the address of another request":      {b.contextID, handedOnBody(t, own, b.replies+"."+benchID())},
-		"no address":                          {b.contextID, handedOnBody(t, own, "")},
-		"a request of no valid form":          {b.contextID, handedOnBody(t, `{"request_id":7}`, reply)},
+		"rights that do not give the context": {anotherContext, own},
+		"a request of no valid form":          {b.contextID, `{"request_id":7}`},
 		"no question at all":                  {b.contextID, "mail"},
 	} {
 		word, err := other.sends(t, row.contextID, row.body)
@@ -359,7 +340,7 @@ func TestTheReaderOfOldMailGoesByTheRightsAndTheAddressOfTheSession(t *testing.T
 		require.Empty(t, b.answers, name)
 		require.EqualValues(t, 1, b.calls.asked.Load(), name)
 	}
-	require.NoError(t, b.conn.PublishRequest("envoy.catchup.v1.old_mail.service."+benchSession+"."+b.contextID, b.replies+"."+id, []byte(handedOnBody(t, own, reply))))
+	require.NoError(t, b.conn.PublishRequest("envoy.catchup.v1.old_mail.service."+benchSession+"."+b.contextID, b.replies+"."+id, []byte(own)))
 	word := testwait.Receive(t, "the word for a question without rights", b.answers)
 	require.NotContains(t, string(word.Data), benchText)
 	require.EqualValues(t, 1, b.calls.asked.Load())

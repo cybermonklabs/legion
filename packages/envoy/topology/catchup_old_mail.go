@@ -21,7 +21,6 @@ func CatchupOldMail() Consumer {
 			Replicas:      3,
 			MemoryStorage: true,
 		},
-		Owner:  "dispatch://INFRA-8632",
 		Source: "dispatch://INFRA-7053/comment/7c4b8ba4-e83a-4f57-8dbb-9b5a06ec6f78",
 	}
 }

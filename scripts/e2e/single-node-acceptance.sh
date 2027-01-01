@@ -915,7 +915,8 @@ Use only the supplied plan-md and verification-md, both version 1.
 For the architect: read plan-md version 1, then call the legion tool's register_plan with your
 issue, artifactId plan-md and version 1. Make no change to that plan, and write or register no other
 plan. If Legion refuses the plan, say so in one line and stop: do nothing more on the issue. Once
-the plan registers, register the issue's spec with register_gate as your role says.
+the plan registers, carry on as your role says. The spec needs no approval, and there is nothing to
+register for it: Dispatch reads the approval of the issue's documents itself.
 
 For every role: do your step's work as your role says, on your issue's own branches of $repo. Add
 no external link to the issue, and communicate with no one outside the issue.
@@ -951,8 +952,9 @@ instructions_for_control() {
 For the architect on the idle control (the issue has no plan-md): register nothing and write to no
 repository. Answer each notice and reminder with one line saying you are standing by.
 
-For the architect on the review control: read plan-md version 1 and register it unchanged, then
-register the issue's spec with register_gate. If registration is refused, report the reason and stop.
+For the architect on the review control: read plan-md version 1 and register it unchanged. If Legion
+refuses the plan, report the reason and stop. The spec needs no approval, and there is nothing to
+register for it: Dispatch reads the approval of the issue's documents itself.
 Do not merge or sign off; the driver closes the pull request.
 
 For the implementer: do the one task as your role says, on the branch in your brief. Report the
@@ -975,7 +977,7 @@ instructions_for_tree_stop() {
 This is a test project on a scratch Dispatch. Its issues hold no work: the driver moves one issue
 from under one root to under another, moves a root to backlog, and reads what Legion does.
 
-For every role on every issue: register no plan and no gate, write to no repository, branch or
+For every role on every issue: register no plan, write to no repository, branch or
 pull request, create no issue, change no issue's status, labels or parent, and communicate with no
 one outside the issue. Answer each notice, reminder and task with one line saying you are standing
 by.
@@ -1048,10 +1050,11 @@ two_merges_verification() {
   cat >"$work/verification.md" <<'EOF'
 # Verification
 
-:::check{#files-on-main run="At the default-branch merge commit named by your production check, read the files required for that merge from GitHub." when="after_merge"}
-For the left merge's look, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Use the left merge's first parent as the negative control: it does not contain the left file. Record `files-on-main` at the left merge's full commit SHA. Do not wait for, require, or record a failure for the right file on this look.
+:::check{#files-on-main run="Read the files delivered by each merge at its default-branch merge commit." when="after_merge"}
+The architect runs and records `files-on-main` or adds a task with role `design` to do both.
+At the left merge, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Use the left merge's first parent as the negative control: it does not contain the left file. Record `files-on-main` at the left merge's full commit SHA. The right file is only required after the right merge.
 
-For the right merge's look, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}` and `runs/{{ISSUE}}/right.txt` contains only `right {{ISSUE}}`. Record `files-on-main` at the right merge's full commit SHA. As the negative control, run this two-file check at the preceding left merge commit and verify that it rejects the missing right file. This control is not a failed result for the left look.
+At the right merge, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}` and `runs/{{ISSUE}}/right.txt` contains only `right {{ISSUE}}`. Record `files-on-main` at the right merge's full commit SHA. As the negative control, confirm that the two-file check at the preceding left merge rejects the missing right file.
 :::
 EOF
 }
@@ -1495,7 +1498,7 @@ EOF
 
   zero_start=$(counter_window_start)
   seq=$(dispatch_get "issues/$issue" | jq -er '.last_seq | numbers')
-  dispatch_human PATCH "issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
+  dispatch_human PATCH "/api/v2/issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
   until_true 300 "the daemon to queue the park of the idle issue" counter_park_queued "$zero_start"
   verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$zero_start")
   [ "$verdict" = "daemon writes: ZERO 0" ] || fail "a window with the daemon parking $issue reads '$verdict', not ZERO 0"
@@ -1597,7 +1600,7 @@ tree_stop_patch() {
   local key=$1 change=$2 seq attempt answer
   for attempt in 1 2 3 4 5; do
     seq=$(dispatch_get "issues/$key" | jq -er '.last_seq | numbers') || return 1
-    if answer=$(dispatch_human PATCH "issues/$key" "$(jq -cn --argjson seq "$seq" --argjson change "$change" '$change + {expected_sequence: $seq}')" 2>&1); then
+    if answer=$(dispatch_human PATCH "/api/v2/issues/$key" "$(jq -cn --argjson seq "$seq" --argjson change "$change" '$change + {expected_sequence: $seq}')" 2>&1); then
       printf '%s\n' "$answer" >>"$tree_stop_dir/patches.jsonl"
       return 0
     fi

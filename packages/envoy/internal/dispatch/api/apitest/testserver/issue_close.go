@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -33,25 +35,62 @@ type CloseRig struct {
 
 func NewCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, closeRigOptions(t))
+	return newCloseRig(t, project, closeRigOptions(t, nil, nil))
+}
+
+func NewCloseRigWithComparison(t *testing.T, project string, compare func(base, head string) (int, string)) CloseRig {
+	t.Helper()
+	options := ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", compare)
+	return newCloseRig(t, project, options)
 }
 
 // NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
 func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	options := closeRigOptions(t)
+	options := closeRigOptions(t, nil, nil)
 	options.ParentStatusRuleProjects = []string{project}
 	return newCloseRig(t, project, options)
 }
 
-func closeRigOptions(t *testing.T) TestServerOptions {
+// NewParkingCloseRig is NewCloseRig on the document service it also returns, whose writes a test can
+// park and which settles no document by its timer while the test runs.
+func NewParkingCloseRig(t *testing.T, project string) (CloseRig, *docs.Service) {
 	t.Helper()
-	return ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+	options := closeRigOptions(t, nil, nil)
+	options.DocumentTestHooks, options.BrowserPeers, options.Settle = true, true, time.Hour
+	rig := newCloseRig(t, project, options)
+	return rig, rig.Served.Deps.Docs.(ContentWriteRecorder).Service
+}
+
+// NewCloseRigServing is NewCloseRig whose GitHub also serves each repository that branches names,
+// with the default branch it names, such as the new name of a repository that GitHub renamed.
+// apitest.CloseRepo's default branch is main unless branches names another.
+func NewCloseRigServing(t *testing.T, project string, branches map[string]string) CloseRig {
+	t.Helper()
+	return newCloseRig(t, project, closeRigOptions(t, branches, nil))
+}
+
+// NewCloseRigServingAs is NewCloseRigServing whose GitHub answers the repository read of each name
+// with the full name and GitHub id that identity gives it, such as a GitHub that renamed
+// apitest.CloseRepo (RenamedRepository).
+func NewCloseRigServingAs(t *testing.T, project string, branches map[string]string, identity RepositoryIdentity) CloseRig {
+	t.Helper()
+	return newCloseRig(t, project, closeRigOptions(t, branches, identity))
+}
+
+func closeRigOptions(t *testing.T, branches map[string]string, identity RepositoryIdentity) TestServerOptions {
+	t.Helper()
+	defaults := map[string]string{apitest.CloseRepo: "main"}
+	for repo, branch := range branches {
+		defaults[repo] = branch
+	}
+	options, _ := ResultsGitHubBranchesOptions(t, defaults, identity, nil, func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
 			return http.StatusOK, "behind"
 		}
 		return http.StatusOK, "diverged"
 	})
+	return options
 }
 
 // NewCloseRigWithNoGitHubReader is NewCloseRig on a server that holds no GitHub reader: neither an
@@ -294,29 +333,6 @@ func (rig CloseRig) SeedAttemptAt(t *testing.T, task, attempt, receipt, pullRequ
 			(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request, pull_repository_id, pull_request_id)
 			values ($3, $1, $2, 1, 'The work.', 'pass', $4, '{}', $5::jsonb, $6, $7)`,
 			[]any{rig.Issue, attempt, receipt, commit, pullRequest, repositoryID, pullID}},
-		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.Issue, key, attempt}},
-	} {
-		apitest.SeedExec(t, rig.Database, step.what, step.query, step.args...)
-	}
-}
-
-func (rig CloseRig) SeedProductionCheck(t *testing.T, key, input, decision, commit string) {
-	t.Helper()
-	attempt := uuid.NewString()
-	for _, step := range []struct {
-		what, query string
-		args        []any
-	}{
-		{"the production check's attempt", `insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
-			values ($1, $2, $3, $3, gen_random_uuid(), $4, 'plan', 1, jsonb_build_object('id', $3::text, 'role', 'tester', 'type', 'production'))`,
-			[]any{rig.Issue, attempt, key, rig.Project}},
-		{"its input", `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2, $3, false)`,
-			[]any{rig.Issue, attempt, input}},
-		{"its launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
-			values ($1, $2, 1, $3, 'task', 0, (select coalesce(max(start_no), 0) + 1 from workflow_run_launches where issue_key = $1 and task = $3),
-			$4, gen_random_uuid())`, []any{rig.Issue, attempt, key, "session-" + attempt}},
-		{"its report", `insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
-			values (gen_random_uuid(), $1, $2, 1, 'The production check.', $3, $4, '{}', $3)`, []any{rig.Issue, attempt, decision, commit}},
 		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.Issue, key, attempt}},
 	} {
 		apitest.SeedExec(t, rig.Database, step.what, step.query, step.args...)

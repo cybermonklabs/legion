@@ -29,7 +29,6 @@ go_library(
         "task_merge_evidence.go",
         "task_merger_return.go",
         "task_plan.go",
-        "task_production_key.go",
         "task_pull_evidence.go",
         "task_rounds.go",
         "task_snapshot.go",
@@ -72,6 +71,7 @@ go_test(
         "commit_id_forms_test.go",
         "commits_test.go",
         "dependency_holder_test.go",
+        "dependent_plan_batch_test.go",
         "joined_delivery_test.go",
         "plans_join_test.go",
         "plans_oracle_test.go",
@@ -109,6 +109,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 

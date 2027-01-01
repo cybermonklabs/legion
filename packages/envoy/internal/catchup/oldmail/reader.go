@@ -65,8 +65,12 @@ func (r *Reader) Read(ctx context.Context, conns stores.Conns) error {
 	if err != nil {
 		return err
 	}
+	conn, err := conns.To(native.MailboxStream)
+	if err != nil {
+		return err
+	}
 	return r.reads(ctx, leader, &consumer{
-		conn: conns.Native, places: r.settings.Places, clock: r.settings.Clock,
+		conn: conn, places: r.settings.Places, clock: r.settings.Clock,
 		own: natsconn.NewOwnDeliveries(native.MailboxStream, topology.CatchupOldMailDurable, r.settings.Logger, r.settings.Clock),
 	})
 }

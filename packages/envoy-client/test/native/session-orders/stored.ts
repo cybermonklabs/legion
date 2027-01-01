@@ -2,7 +2,6 @@ import { envelopeText } from "../envelope-text";
 import { SESSION } from "../session-judge/context";
 import { SessionService } from "../session-mail/service";
 import type { Moment } from "../session-mail/types";
-import { refusesUnfit } from "./host-side";
 import { observesLists } from "./list-stores";
 import { HeldClock, hex } from "./wire";
 import type { World } from "./world";
@@ -62,7 +61,6 @@ function isStored(world: World, seq: bigint, id: string, project: string, mode?:
   world.last = seq;
   const copy = { store: world.store, seq, id, project, ...(mode === undefined ? {} : { mode }) };
   world.copies = [...world.copies, copy];
-  refusesUnfit(world);
 }
 
 export function readsFanout(world: World): boolean {

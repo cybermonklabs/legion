@@ -19,7 +19,7 @@ func TestAPageIsHandedOnUnlessItHasACopy(t *testing.T) {
 		name          string
 		page          native.SessionMailPage
 		here          bool
-		late          bool
+		late, given   bool
 		another, asks bool
 	}{
 		{name: "a_page_that_waits", page: native.SessionMailPage{RetryAfterMs: 8000}, another: true},
@@ -34,6 +34,7 @@ func TestAPageIsHandedOnUnlessItHasACopy(t *testing.T) {
 		{name: "a_late_question_beside_a_loss", page: native.SessionMailPage{Gaps: gaps}, late: true, another: true, asks: true},
 		{name: "a_late_question_beside_a_copy", page: native.SessionMailPage{Copies: copied}, late: true},
 		{name: "a_late_question_of_a_full_record", page: native.SessionMailPage{RetryAfterMs: 8000, Gaps: gaps, GapsFull: true}, late: true},
+		{name: "a_copy_to_give_again_that_is_read_elsewhere", page: native.SessionMailPage{}, given: true, another: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -42,6 +43,7 @@ func TestAPageIsHandedOnUnlessItHasACopy(t *testing.T) {
 				m.asked[session] = time.Unix(1, 0)
 			}
 			m.elsewhere.Store(!row.here)
+			m.againElsewhere.Store(row.given)
 			require.Equal(t, row.another, m.needsAnother(row.page))
 			require.Equal(t, row.asks, len(m.asked) != 0, "the minute's question is used up")
 		})

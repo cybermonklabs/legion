@@ -259,12 +259,6 @@ postgres_server(
 )
 
 postgres_server(
-    name = "server_dispatch_disk",
-    snapshot = ":dispatch_snapshot",
-    visibility = ["//visibility:public"],
-)
-
-postgres_server(
     name = "server_dispatch_cold_start",
     snapshot = ":dispatch_cold_start_snapshot",
     visibility = ["//visibility:public"],

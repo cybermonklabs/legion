@@ -2,7 +2,6 @@ package catchup
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -31,11 +30,6 @@ var (
 	oldMailPrefix = strings.TrimSuffix(natsgrant.CatchupOldMail, "*.*")
 )
 
-type handedOn struct {
-	Request json.RawMessage `json:"request"`
-	Reply   string          `json:"reply"`
-}
-
 func refusesHandOn(err error) bool {
 	subject, refused := bus.RefusedPublishSubject(err)
 	if !refused {
@@ -44,17 +38,9 @@ func refusesHandOn(err error) bool {
 	return strings.HasPrefix(subject, oldMailPrefix)
 }
 
-func (s *Service) handsOn(ctx context.Context, p *logins, msg *nats.Msg, caller calls.Caller, id string, page native.SessionMailPage) (native.SessionMailPage, error) {
-	replies, err := native.SessionServiceReplyPrefix(caller.Session, caller.ContextID)
-	if err != nil {
-		return page, err
-	}
-	question, err := json.Marshal(handedOn{Request: msg.Data, Reply: replies + "." + id})
-	if err != nil {
-		return page, err
-	}
+func (s *Service) handsOn(ctx context.Context, p *logins, msg *nats.Msg, caller calls.Caller, page native.SessionMailPage) (native.SessionMailPage, error) {
 	again, err := s.asksTheReader(ctx, p, &nats.Msg{
-		Subject: oldMailPrefix + caller.Session + "." + caller.ContextID, Data: question,
+		Subject: oldMailPrefix + caller.Session + "." + caller.ContextID, Data: msg.Data,
 		Header: nats.Header{rolecaller.AuthorityHeader: msg.Header.Values(rolecaller.AuthorityHeader)},
 	})
 	switch {
@@ -152,15 +138,8 @@ func handedOnIn(msg *nats.Msg) (caller calls.Caller, request native.SessionMailR
 	if err != nil {
 		return caller, request, "", err
 	}
-	var question handedOn
-	if err := json.Unmarshal(msg.Data, &question); err != nil {
-		return caller, request, "", fmt.Errorf("its form is wrong: %w", err)
-	}
-	if request, err = native.DecodeSessionMailRequest(question.Request); err != nil {
+	if request, err = native.DecodeSessionMailRequest(msg.Data); err != nil {
 		return caller, request, "", err
 	}
-	if question.Reply != replies+"."+request.RequestID {
-		return caller, request, "", errors.New("its reply address is not the one of its session's request")
-	}
-	return caller, request, question.Reply, nil
+	return caller, request, replies + "." + request.RequestID, nil
 }

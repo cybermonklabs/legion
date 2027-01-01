@@ -9,5 +9,5 @@
  	m.walker = *m.settings.Walker
 -	m.walker.Took = m.counts
  	m.elsewhere.Store(false)
- 	if m.walker.Old != nil {
- 		m.walker.Old = watchedOld{m.walker.Old, &m.elsewhere}
+ 	m.walker.Elsewhere = func() { m.elsewhere.Store(true) }
+ 	m.againElsewhere.Store(false)

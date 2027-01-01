@@ -38,7 +38,6 @@ go_test(
         "reader_live_test.go",
         "rig_test.go",
     ],
-    data = glob(["testdata/**"]),
     embed = [":oldmail"],
     deps = [
         "//packages/envoy/clock",

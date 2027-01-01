@@ -3,11 +3,15 @@
 package calls
 
 import (
+	"encoding/json"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup/chains"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -78,6 +82,90 @@ func TestWhatTheSessionHasNotConfirmedKeepsNoOldMailBack(t *testing.T) {
 	require.Empty(t, page.Gaps)
 	require.Len(t, page.GivenAgain, 1)
 	require.NotZero(t, page.RetryAfterMs)
+}
+
+func TestACopyToGiveAgainThatAnotherReplicaReadsIsHandedOn(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	s.holds(session, nil)
+	late, woken := s.holds(session, nil), s.holds(session, nil)
+	s.holds(session, nil)
+	s.saves(session, s.mail(session, nil))
+	for _, place := range []native.SessionPlace{late, woken} {
+		s.serversSay(place.Seq, single{s.entryAt(place.Seq), chains.Here})
+		require.NoError(t, s.js.DeleteMsg(native.MailboxStream, place.Seq))
+	}
+	comes := func(seq uint64) {
+		t.Helper()
+		s.readsElsewhere(true)
+		page, err := s.mailOf(s.context(), s.replica, session, nil)
+		require.ErrorIs(t, err, ErrElsewhere)
+		require.False(t, Gives(page))
+		require.Zero(t, page.RetryAfterMs)
+		s.readsElsewhere(false)
+		page = s.mail(session, nil)
+		require.Len(t, page.GivenAgain, 1)
+		require.Equal(t, seq, page.GivenAgain[0].Seq)
+		s.saves(session, page)
+	}
+
+	s.comesLate(session, late)
+	comes(late.Seq)
+	s.changeRecord(session, func(record *stores.Session) {
+		record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":1,"given_at":1}`, mailIdentity, woken.Seq, woken.Seq))
+	})
+	comes(woken.Seq)
+	s.tellsNothing(session)
+}
+
+func TestACopyToGiveAgainIsPassedOnlyWhereNoServerCanReadIt(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	first, broken := s.holds(session, nil).Seq, s.holds(session, damaged).Seq
+	last := s.holds(session, nil).Seq
+	whole := s.entryAt(first)
+	whole.Seq, whole.Header.MailboxBefore = broken, first
+	s.oldSays(session, chains.Lost{}, first, last)
+	s.old[session] = chains.OldRun{Entries: slices.Insert(s.old[session].Entries, 1, whole)}
+	page := s.mail(session, nil)
+	require.Equal(t, map[string][]uint64{session: {first, broken, last}}, seqsOf(page))
+	s.saves(session, page)
+	givesAgain := func() {
+		s.changeRecord(session, func(record *stores.Session) {
+			record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":1,"given_at":1}`, mailIdentity, broken, broken))
+		})
+	}
+	waits := func() {
+		t.Helper()
+		open := s.numbersIn(session).GivenAgain
+		require.NotNil(t, open)
+		require.Equal(t, broken, open.Next)
+	}
+
+	givesAgain()
+	s.readsElsewhere(true)
+	page, err := s.mailOf(s.context(), s.replica, session, nil)
+	require.ErrorIs(t, err, ErrElsewhere)
+	require.False(t, Gives(page))
+	waits()
+	s.readsElsewhere(false)
+	require.False(t, Gives(s.mail(session, nil)), "a server is silent")
+	waits()
+	s.serversSay(broken, single{whole, chains.Here})
+	page = s.mail(session, nil)
+	require.Len(t, page.GivenAgain, 1)
+	require.Equal(t, broken, page.GivenAgain[0].Seq)
+	s.saves(session, page)
+	require.Nil(t, s.numbersIn(session).GivenAgain)
+
+	givesAgain()
+	s.serversSay(broken, single{found: chains.Unread})
+	s.tellsNothing(session)
+	require.Nil(t, s.numbersIn(session).GivenAgain)
 }
 
 func TestANewLossAndTheOldMailComeInOneAnswer(t *testing.T) {

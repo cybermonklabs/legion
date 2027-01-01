@@ -29,6 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Fields shown as Markdown, including summary and text entries in proof, obey the body limits and cannot contain an ask block. " +
 			"Dispatch writes an accepted receipt, any handoff, and one workflow.report.accepted event together. " +
 			"A closed task or retired task launch can submit authenticated historical evidence. A retired step launch cannot submit a fresh report. " +
+			"A failing report from a retired launch of a generated or converted merger meets the merger's return rule as a live one does, so Dispatch refuses it with 409 RUN_REPORT_CONFLICT when no required check failed and no merge conflict stands at the pull request's head. " +
 			"An identical submission returns its original accepted or historical reply, including after the Idempotency-Key expires. " +
 			"Read the named receipt for its current disposition. A step correction names the latest returned receipt for the same launch in after_receipt.",
 		Handler: (&Server{Server: s}).putRunReport, Resource: "report", Kind: core.KindCollectionForAPI, Key: "{run}",

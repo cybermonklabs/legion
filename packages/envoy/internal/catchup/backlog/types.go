@@ -42,16 +42,15 @@ type Copy interface {
 // Request carries a row's descending list above After, not proof of the chain.
 // Whole says that the list reaches After; Old divides ordinary old numbers from the caller's newer ones.
 type Request struct {
-	SID      string   `json:"sid"`
-	Question uint64   `json:"question"`
-	After    uint64   `json:"after"`
-	Listed   []uint64 `json:"listed"`
-	Whole    bool     `json:"whole,omitempty"`
-	Old      uint64   `json:"old"`
-	Last     uint64   `json:"last"`
-	Mailbox  string   `json:"mailbox"`
-	Rowed    int64    `json:"rowed"`
-	Misfit   bool     `json:"misfit,omitempty"`
+	SID     string   `json:"sid"`
+	After   uint64   `json:"after"`
+	Listed  []uint64 `json:"listed"`
+	Whole   bool     `json:"whole,omitempty"`
+	Old     uint64   `json:"old"`
+	Last    uint64   `json:"last"`
+	Mailbox string   `json:"mailbox"`
+	Rowed   int64    `json:"rowed"`
+	Misfit  bool     `json:"misfit,omitempty"`
 }
 
 // Answer contains a page or a retry delay in milliseconds.

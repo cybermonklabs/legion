@@ -5,8 +5,8 @@
 # must fail: TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress/as-answered
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -42,6 +42,7 @@
- 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + oldMail,
+@@ -26,6 +26,7 @@
+ 	publish := []string{
  		kvSubjects + native.PresenceBucket + ".>",
  		jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + readServiceKey,
 +		native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>",

@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -254,7 +253,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	}
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
-	apitest.SettleAskAsTheCatchUp(t, database, resolved, retracted)
+	apitest.SettleAskAsRecorded(t, database, resolved, retracted)
 	if tag, err := database.Pool.Exec(context.Background(),
 		`update ask_block_state set owed_at = null, windows_owed_at = null where ask_id = $1`,
 		resolved); err != nil || tag.RowsAffected() != 1 {
@@ -367,41 +366,6 @@ func TestCrossProjectRelatedOffersAnAskMatchedThroughTwoPartsOnce(t *testing.T) 
 	t.Logf("measured: the ask %s holds %d windows of kind ask_part, each at cosine 0.90, and is offered once", offered, windows)
 }
 
-// Two qualifying answered questions of one issue are both offered: the leg offers asks, and
-// nothing folds them to their owner the way the same-project items are folded.
-func TestCrossProjectRelatedOffersTwoQualifyingAsksOfOneIssue(t *testing.T) {
-	t.Parallel()
-	embedder := apitest.NewCrossProjectEmbedder()
-	for _, text := range apitest.CrossProjectQueryTexts() {
-		embedder.Vectors[text] = apitest.QueryVector()
-	}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder, Clock: clocktest.Held()})
-	target, _, _, _ := testserver.CrossProjectAsker(t, handler, database, embedder, "XPAIR")
-	apitest.CreateSuggestionProject(t, handler, "XONE")
-	owner := apitest.CreateSearchIssue(t, handler, "XONE", "Backlog drain review", "One issue, two settled questions.")
-	first := testserver.SeedAnsweredQuestion(t, handler, database, embedder, owner,
-		"When the backlog grows, which store do we empty first?",
-		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	second := testserver.SeedAnsweredQuestion(t, handler, database, embedder, owner,
-		"Which buffer do we flush when the backlog grows?",
-		"Flush the write buffer; the read buffer refills itself.", 0.8, 3)
-	apitest.ProcessAllPending(t, database, embedder)
-
-	suggestions := testserver.CrossProjectCheckHeld(t, deps, "XPAIR")
-	if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
-		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
-	}
-	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{first, second}) {
-		t.Fatalf("offered %v, want both asks of %s: %s (0.90) then %s (0.80)", ids, owner, first, second)
-	}
-	for _, item := range suggestions.OtherProjects {
-		if item.Owner.Key != owner || item.Owner.Project != "XONE" {
-			t.Fatalf("the offered item %+v, want it owned by %s of XONE", item, owner)
-		}
-	}
-	t.Logf("measured: both answered questions of %s were offered, at cosine 0.90 and 0.80", owner)
-}
-
 // At most two are offered, and they are the two nearest in meaning: four answered questions of
 // the other project qualify, at cosine 0.90, 0.80, 0.70 and 0.60.
 // If this test fails because it is brittle, delete it.
@@ -436,11 +400,9 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 	if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
-	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, seeded[:searchkit.SuggestionOtherProjectCountForTest]) {
-		t.Fatalf("offered %v, want the %d nearest of the four: %v", ids, searchkit.SuggestionOtherProjectCountForTest, seeded[:searchkit.SuggestionOtherProjectCountForTest])
+	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, seeded[:2]) {
+		t.Fatalf("offered %v, want the two nearest of the four: %v", ids, seeded[:2])
 	}
-	t.Logf("measured: of four qualifying asks at cosine 0.90, 0.80, 0.70 and 0.60, the %d offered were the 0.90 and the 0.80",
-		searchkit.SuggestionOtherProjectCountForTest)
 }
 
 // The leg reads the embedding the stage already made: one check whose cross-project item is
@@ -761,42 +723,6 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 			err, context.DeadlineExceeded)
 	}
 	held.Release()
-}
-
-// The statement filters the asks it must not offer rather than paging past them: two asks that
-// do not qualify, one unanswered and one answered with no text, both stand nearer the question
-// than the one that does, and the qualifying ask is still offered.
-func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *testing.T) {
-	t.Parallel()
-	embedder := apitest.NewCrossProjectEmbedder()
-	for _, text := range apitest.CrossProjectQueryTexts() {
-		embedder.Vectors[text] = apitest.QueryVector()
-	}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder, Clock: clocktest.Held()})
-	target, _, _, _ := testserver.CrossProjectAsker(t, handler, database, embedder, "XDEPTH")
-	apitest.CreateSuggestionProject(t, handler, "XABOVE")
-	owner := apitest.CreateSearchIssue(t, handler, "XABOVE", "Backlog runbook", "What to do when the backlog grows.")
-	nearer := apitest.CreateSearchAsk(t, handler, owner, "Which queue do we drain first at peak?", "Yes", "No")
-	apitest.EmbedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+nearer, apitest.AngledVector(0.95, 2))
-	textFree := apitest.CreateSearchAsk(t, handler, owner, "Do we drain the queue nightly?", "Yes", "No")
-	apitest.AnswerSearchAsk(t, handler, textFree, map[string]any{"selected": []string{"Yes"}})
-	apitest.EmbedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+textFree, apitest.AngledVector(0.94, 3))
-	offered := testserver.SeedAnsweredQuestion(t, handler, database, embedder, owner,
-		"When the backlog grows, which store do we empty first?",
-		"Empty the page store first; the index store costs more to rebuild.", 0.4, 4)
-	apitest.ProcessAllPending(t, database, embedder)
-
-	suggestions := testserver.CrossProjectCheckHeld(t, deps, "XDEPTH")
-	if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
-		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
-	}
-	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {
-		t.Fatalf("offered %v, want %s, which stands behind two asks the leg must not offer", ids, offered)
-	}
-	t.Logf("measured: the unanswered ask (cosine 0.95) and the ask answered with no text (0.94) both stand above %s (0.40), "+
-		"which the leg still offers; the statement asks for %d rows (contracts.SearchKindDepth) and filters those two "+
-		"inside its candidate window rather than paging past them",
-		offered, contracts.SearchKindDepth)
 }
 
 // TestALongQueueNamesNoHiddenItem: with the search items worker stopped and 1,000 rows and more

@@ -45,7 +45,6 @@ go_test(
         "-test.skip",
         anchored(_PLAY_PARTS.values()),
     ],  # keep
-    data = glob(["testdata/**"]),
     embed = [":backlog"],
 )
 

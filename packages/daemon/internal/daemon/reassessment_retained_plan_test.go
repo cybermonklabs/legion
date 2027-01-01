@@ -190,7 +190,7 @@ func TestRetainedReassessmentFromTheReleasedPlanWriter(t *testing.T) {
 		receipt.Issue, receipt.Later, receipt.Artifact, receipt.LaterVersion)
 	plan := current.Plan
 	if plan.ArtifactID == nil || *plan.ArtifactID != receipt.Artifact || plan.Version == nil || *plan.Version != receipt.LaterVersion ||
-		plan.Generation != int64(receipt.Later) || plan.ProductionCheckRole != string(claim.RoleTester) {
+		plan.Generation != int64(receipt.Later) {
 		t.Fatalf("the current Dispatch plan lost its released selection: %+v, receipt %+v", plan, receipt)
 	}
 	if !receipt.Assessment.BoundAt.After(receipt.Assessment.OpenedAt) {

@@ -24,6 +24,8 @@ type Querier interface {
 
 var ErrCorruptVersion = errors.New("corrupt stored document version")
 
+var ErrLostVersion = errors.New("stored document version holds neither text nor a file")
+
 var ErrInvalidSchemaVersion = errors.New("document version schema_version must be at least 1")
 
 func CheckSchemaVersion(schemaVersion int) error {
@@ -330,6 +332,18 @@ func wrapReadError(err error) error {
 	return err
 }
 
+// IsLost is whether a version that has no text is no file either. IsFile alone does not tell the two apart.
+func IsLost(alias string) string {
+	p := colPrefix(alias)
+	return IsFile(alias) + " and " + p + "content is null and " + p + "sha256 is null"
+}
+
+func Lost(ctx context.Context, q Querier, artifactID string, number int) (lost bool, err error) {
+	err = q.QueryRow(ctx, `select `+IsLost("v")+` from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2`,
+		artifactID, number).Scan(&lost)
+	return lost, wrapReadError(err)
+}
+
 func Text(ctx context.Context, q Querier, artifactID string, number int) (Stored, error) {
 	return scanStored(q.QueryRow(ctx, `
 		select `+storedColumns+`
@@ -399,6 +413,14 @@ func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers [
 		return nil, wrapReadError(err)
 	}
 	return out, nil
+}
+
+// NewestNumber answers the highest version number of a document, and 0 where it has no version.
+func NewestNumber(ctx context.Context, q Querier, artifactID string) (number int, err error) {
+	if err = q.QueryRow(ctx, `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1::uuid`, artifactID).Scan(&number); err != nil {
+		return 0, fmt.Errorf("read the newest version of document %s: %w", artifactID, err)
+	}
+	return number, nil
 }
 
 func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadata, stored Stored, docUpdateVersion int64, err error) {

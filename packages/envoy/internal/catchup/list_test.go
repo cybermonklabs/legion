@@ -57,6 +57,7 @@ type fakeCalls struct {
 	receipt func(caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
 	refuse  func(caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
 	stands  func(session string) (native.HeartbeatMail, error)
+	follows func()
 	asked   atomic.Int64
 }
 
@@ -87,10 +88,23 @@ func (f *fakeCalls) Refuse(_ context.Context, _ stores.Conns, caller calls.Calle
 	return f.refuse(caller, request)
 }
 
-func (f *fakeCalls) MailStands(_ context.Context, _ stores.Conns, session string) (native.HeartbeatMail, error) {
+func (f *fakeCalls) MailStands(_ context.Context, _ stores.Conns, session string) (native.HeartbeatMail, *calls.Followed, error) {
 	f.asked.Add(1)
-	return f.stands(session)
+	mail, err := f.stands(session)
+	if f.follows == nil {
+		return mail, nil, err
+	}
+	return mail, &calls.Followed{}, err
 }
+
+func (f *fakeCalls) FollowUp(context.Context, stores.Conns, *calls.Followed) error {
+	f.follows()
+	return nil
+}
+
+func (f *fakeCalls) NamesStand(context.Context, *stores.Store, string) error { return nil }
+
+func (f *fakeCalls) GoThrough(context.Context, *stores.Store, string) error { return nil }
 
 type waveClock struct{ *clocktest.Fake }
 
@@ -174,6 +188,7 @@ func startBench(t *testing.T, with benchWith) *bench {
 
 	b.service = catchup.New(values, slog.New(slog.NewJSONHandler(b.logs, nil)), waveClock{b.clock})
 	b.service.AnswerBy(b.calls)
+	b.service.ListPrivateBy(clocktest.New(time.Now()))
 	if !with.asksEnd {
 		b.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
 	}
@@ -537,6 +552,8 @@ func TestEachCaseIsCountedAndWritesOneLineAMinute(t *testing.T) {
 	require.EqualValues(t, 4, counted(lists.StoreSettings))
 	require.EqualValues(t, 2, counted(lists.NumberWentBack))
 	require.EqualValues(t, 1, counted(lists.ListOld))
+	finds(lists.HandoverOld, "ses_a", line{Case: "handover_old", Session: "ses_a"})
+	require.EqualValues(t, 1, counted(lists.HandoverOld))
 }
 
 func TestARecordsStoreWithOtherSettingsIsNotReady(t *testing.T) {
@@ -579,14 +596,17 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 			<-ctx.Done()
 		})
 	}})
-	first, second, third := testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun), testwait.Receive(t, "the third duty", begun)
-	require.ElementsMatch(t, []string{"renewal", "lists", "backlog"}, []string{first.name, second.name, third.name})
+	first, second := testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun)
+	third, fourth := testwait.Receive(t, "the third duty", begun), testwait.Receive(t, "the fourth duty", begun)
+	require.ElementsMatch(t, []string{"renewal", "lists", "looks", "backlog"}, []string{first.name, second.name, third.name, fourth.name})
 	require.Regexp(t, `^[0-9a-f]{32}$`, first.settings.Holder)
 	require.Equal(t, first.settings.Holder, second.settings.Holder)
 	require.Equal(t, first.settings.Holder, third.settings.Holder)
+	require.Equal(t, first.settings.Holder, fourth.settings.Holder)
 	require.NotNil(t, first.work)
 	require.NotNil(t, second.work)
 	require.NotNil(t, third.work)
+	require.NotNil(t, fourth.work)
 
 	conns, release := first.settings.Hold()
 	require.Same(t, b.service.StorageLogin(), conns.Log)
@@ -603,11 +623,15 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 	require.Zero(t, b.metric(t, "envoy_catchup_lists_uncompared"), "a replica that lost the duty still tells of open lists")
 	first.settings.Ran("renewal")
 	require.EqualValues(t, b.clock.Now().Unix(), b.metric(t, `envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}`))
+	first.settings.Holds("looks", true)
+	require.EqualValues(t, 1, b.metric(t, `envoy_catchup_duty_held{duty="looks"}`))
+	require.Zero(t, b.metric(t, `envoy_catchup_lists_total{what="handed_over"}`))
 
 	require.NoError(t, b.stop())
 	require.Error(t, first.ctx.Err())
 	require.Error(t, second.ctx.Err())
 	require.Error(t, third.ctx.Err())
+	require.Error(t, fourth.ctx.Err())
 	require.Empty(t, begun)
 	require.NotContains(t, b.logs.String(), "ENVOY_CATCHUP_OLD_MAIL_GIB")
 }
@@ -621,7 +645,8 @@ func TestAReplicaWithoutMemoryForOldMailLeavesItToTheOthers(t *testing.T) {
 			<-ctx.Done()
 		})
 	}})
-	require.ElementsMatch(t, []string{"renewal", "lists"}, []string{testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun)})
+	first, second, third := testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun), testwait.Receive(t, "the third duty", begun)
+	require.ElementsMatch(t, []string{"renewal", "lists", "looks"}, []string{first, second, third})
 	require.NoError(t, b.stop())
 	require.Empty(t, begun)
 	require.Equal(t, 1, strings.Count(b.logs.String(), "ENVOY_CATCHUP_OLD_MAIL_GIB is not set"))
