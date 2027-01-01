@@ -479,58 +479,17 @@ func TestStagingLiveReadRecordsTheListedChecks(t *testing.T) {
 	}
 }
 
-// windowRepushLine says whether an output line is the UNKNOWN that a window gave, before it judged
-// how a push ended, for each push that another push of its staging followed.
-func windowRepushLine(line string) bool {
-	return strings.HasPrefix(line, "UNKNOWN: the journal does not record how push ") &&
-		strings.HasSuffix(line, " ended (its cancel and its completion), so why and when the bot tested its commit again is unread")
-}
-
-// windowFindings splits a window's output into its re-pushed pushes' UNKNOWN lines
-// (windowRepushLine) and its other FAIL and UNKNOWN lines.
-func windowFindings(text string) (fails, unknowns, repushes []string) {
+// windowFindings is a window's FAIL lines and its UNKNOWN lines.
+func windowFindings(text string) (fails, unknowns []string) {
 	for _, line := range strings.Split(text, "\n") {
 		switch {
-		case windowRepushLine(line):
-			repushes = append(repushes, line)
 		case strings.HasPrefix(line, "FAIL: "):
 			fails = append(fails, line)
 		case strings.HasPrefix(line, "UNKNOWN: "):
 			unknowns = append(unknowns, line)
 		}
 	}
-	return fails, unknowns, repushes
-}
-
-// checkWindowResult is checkResult for a window of the window fixture, whose staging S2 the bot
-// pushed twice. The UNKNOWN of each push that another push followed (windowRepushLine) stands
-// beside every other finding and, unless a failure decides, makes the exit 3. So where the output
-// holds such a line and exits 3, the check takes the exit the other lines give, as main.go does
-// (an UNKNOWN 3, else a FAIL 1, else 0), and holds it and the output to tc as checkResult does. A
-// PASS line is absent then, so tc.fault "PASS..." is not looked for.
-func checkWindowResult(t *testing.T, tc fixtureCase, code int, text string) {
-	t.Helper()
-	fails, unknowns, repushes := windowFindings(text)
-	if len(repushes) == 0 || code == 1 {
-		checkResult(t, tc, code, text)
-		return
-	}
-	if code != 3 || strings.Contains(text, "PASS") {
-		t.Fatalf("exit = %d, want 3 with no PASS beside the UNKNOWN of each re-pushed push: %s", code, text)
-	}
-	others := 0
-	switch {
-	case len(unknowns) > 0:
-		others = 3
-	case len(fails) > 0:
-		others = 1
-	}
-	if others != tc.code {
-		t.Fatalf("exit 3 with %d re-pushed pushes unread, and the other lines give exit %d, want %d: %s", len(repushes), others, tc.code, text)
-	}
-	if tc.fault != "" && !strings.HasPrefix(tc.fault, "PASS") && !strings.Contains(text, tc.fault) {
-		t.Errorf("output does not name %q: %s", tc.fault, text)
-	}
+	return fails, unknowns
 }
 
 // writeWindowChecksRecord writes the window fixture with the checks at each run's commit, read on
@@ -673,7 +632,7 @@ func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T)
 			path := writeWindowChecksRecord(t, tc.edit)
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
 }
@@ -825,7 +784,7 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
 }
@@ -908,7 +867,7 @@ func TestStagingWindowJudgesByTheRulesInForceAtTheVerdict(t *testing.T) {
 			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
 }

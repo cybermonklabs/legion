@@ -90,11 +90,32 @@ only once it waits for no listed check, so `passed` needs every listed check to 
 verdict beside an absent or running check fails. `lands`, `leaves`, `splits` and `unknown` need a
 listed check that failed: a check that ended with no result, or a list with no success, is no
 result for the bot, not a failure. The one exception is a run that ended at a job's time limit
-(cancelled, with a job `timed_out`), which the bot takes for the failure. Where the bot pushed a
-staging again, the journal does not yet record how the earlier push ended (its cancel, with the
-lost work and its time, and its run's completion), so each push that another push followed is
-UNKNOWN: whether the bot tested the commit again only once its wait for the listed checks had
-ended is unread.
+(cancelled, with a job `timed_out`), which the bot takes for the failure.
+
+Where the bot pushed a staging again, the journal records how each earlier push ended: the bot's
+sight of its run's end (`completed_at`) and its cancel, with the reason of the next push and each
+lost work with the time the bot stored it. The bot gave the push up at the earliest of those
+times, and the window judges each lost work by what the bot could see then (#20564
+`githubGroupTester.step`), with the listed checks of the push as they stood then:
+
+- `start` (the bot found no run of the push): the 10-minute start grace after the send had ended,
+  and no listed check ran then.
+- `workflow (X)`: GitHub's run of the push concluded X.
+- A job of the push's run: GitHub's job ended cancelled or failed. A job that ended in another way
+  fails where the listed checks then are read.
+- A read that failed (of the listed checks, the run's jobs or its failure evidence), or a listed
+  check that still waited then: the bot names these only once its wait for the listed checks
+  ended, twice the deployment's check wait after the end of the push's run. That end is the
+  earlier of `completed_at` and GitHub's `updated_at` of the completed run. A give-up before the
+  end fails. The journal does not yet record the check wait of a cancel, so a give-up after the
+  end is UNKNOWN. Where the journal holds no `completed_at`, a give-up before the start grace
+  ended fails; for a run the bot bound, one 6 hours or more after the send passes (the bot's run
+  limit), and one between is UNKNOWN.
+- `runs_again` (the reason of the next push): no listed check still waited then, and one had
+  failed.
+
+A push with no cancel, a cancel with no time, a work that names no job of the run and no listed
+check that still waited, and GitHub's runs of the push not read in full are UNKNOWN.
 
 New records keep their selectors.
 For older records, use the same selector flags with `--from-file`.

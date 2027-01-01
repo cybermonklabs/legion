@@ -377,10 +377,8 @@ func TestStagingWindowFromFile(t *testing.T) {
 				tc.edit(t, &w)
 			}
 			code, text := runStagingWindow(t, w)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
-			// Each re-pushed push gives its UNKNOWN beside the outcome (windowRepushLine), which is
-			// no finding of the case.
-			if fails, unknowns, _ := windowFindings(text); tc.code != 0 && len(fails)+len(unknowns) != 1 && !slices.Contains(severalFindings, tc.name) {
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+			if fails, unknowns := windowFindings(text); tc.code != 0 && len(fails)+len(unknowns) != 1 && !slices.Contains(severalFindings, tc.name) {
 				t.Errorf("%s gives %d findings, want its one fault alone: %s", tc.name, len(fails)+len(unknowns), text)
 			}
 		})
@@ -553,7 +551,7 @@ func TestStagingWindowReplaySelectors(t *testing.T) {
 			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", "testdata/staging/window-pass.json"}
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), append(args, tc.args...), &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
 }
@@ -887,12 +885,12 @@ func TestStagingWindowConfiguredRepository(t *testing.T) {
 				"--bot-login", bot.Login, "--bot-user-id", "901234", "--github-api", server.URL, "--record", record}
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), args, &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
 			stdout.Reset()
 			stderr.Reset()
 			replay := []string{"staging", "--from-file", record}
 			code = run(t.Context(), replay, &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
 			if tc.code == 0 {
 				stdout.Reset()
 				stderr.Reset()
@@ -941,14 +939,14 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 			args := append([]string{"staging", "--actions-config", config, "--shared-cache", setting, "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, legionBotFlags()...)
 			code := run(t.Context(), args, &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			stdout.Reset()
 			stderr.Reset()
 			replay := run(t.Context(), []string{"staging", "--from-file", record}, &stdout, &stderr)
 			if replay != code {
 				t.Fatalf("replay exit %d, want the live exit %d: %s%s", replay, code, &stdout, &stderr)
 			}
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, replay, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, replay, stdout.String()+stderr.String())
 			if tc.code != 0 {
 				return
 			}
@@ -1039,7 +1037,7 @@ func TestStagingWindowWithoutSharedCacheFlagJudgesUnderNone(t *testing.T) {
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z"}, tc.flags...)
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), append(append(args, legionBotFlags()...), "--github-api", server.URL, "--record", record), &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			data, err := os.ReadFile(record)
 			if err != nil {
 				t.Fatal(err)

@@ -111,9 +111,6 @@ func TestStagingPackageJobsInRunAndWindow(t *testing.T) {
 			}
 			o := options{actions: fixtureActions(t)}
 			for path, out := range map[string]result{"run": checkStaging(&record, o), "window": checkStagingWindow(&window, o)} {
-				// The window's staging S2 was pushed twice, and its push 1 is unread beside every
-				// outcome (windowRepushLine), which is no finding of the case.
-				out.unknown = slices.DeleteFunc(out.unknown, func(line string) bool { return windowRepushLine("UNKNOWN: " + line) })
 				if passed := len(out.failures)+len(out.unknown) == 0; passed != (tc.edit == nil || passesByItsChecks[tc.name]) {
 					t.Errorf("%s: passed=%v, failures=%q, unknown=%q", path, passed, out.failures, out.unknown)
 				}
@@ -883,7 +880,7 @@ func TestStagingJudgesCacheUseByTheSharedCacheSetting(t *testing.T) {
 				code := run(t.Context(), []string{"staging", "--from-file", path, "--actions-config", "testdata/staging/actions.json"}, &stdout, &stderr)
 				text := stdout.String() + stderr.String()
 				if fixture == "window-pass" {
-					checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+					checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
 				} else if code != tc.code || !strings.Contains(text, tc.fault) {
 					t.Fatalf("exit=%d output=%q, want exit %d with %q", code, text, tc.code, tc.fault)
 				}
