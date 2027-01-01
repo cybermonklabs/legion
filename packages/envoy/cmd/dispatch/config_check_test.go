@@ -152,6 +152,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_LISTEN_FD":                         {"invalid-secret", nil},
 	"DISPATCH_PPROF_PORT":                        {"invalid-secret", nil},
 	"DISPATCH_MAX_DOC_CONNECTIONS":               {"invalid-secret", nil},
+	"DISPATCH_OPEN_DOCUMENTS_LIMIT":              {"invalid-secret", nil},
 	"DISPATCH_OUTBOX_LANE_WINDOW":                {"invalid-secret", nil},
 	"DISPATCH_CONNECTION_BUDGET":                 {"invalid-secret", nil},
 	"DISPATCH_CONNECTION_PROCESSES":              {"invalid-secret", nil},
