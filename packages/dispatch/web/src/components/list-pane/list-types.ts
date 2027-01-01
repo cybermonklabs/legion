@@ -1,4 +1,4 @@
-import type { InboxDismissSeen } from "../../api/types";
+import type { InboxDismissSeen } from "@legion/contracts";
 
 export const ALL_GROUP_KEY = "all";
 

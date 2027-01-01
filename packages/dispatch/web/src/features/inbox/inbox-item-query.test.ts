@@ -1,8 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
+import type { MessageRead } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-
 import { api } from "../../api/client";
-import type { MessageRead } from "../../api/types";
 import { agentRow, replyRow } from "../threads/replies-fixture";
 import { answerEntry } from "./done-fixture";
 import { listRowItemQuery } from "./Inbox";

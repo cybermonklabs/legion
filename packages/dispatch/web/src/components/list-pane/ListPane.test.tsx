@@ -1,14 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
+import type { HandoffSummary } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { HandoffSummary } from "../../api/types";
 import { InboxAskWrites } from "../../features/inbox/Inbox";
 import { inboxRowOf } from "../../features/inbox/list-row";
 import {
