@@ -1,0 +1,5 @@
+# Words of the server's code that no scrubbed dump can hold as the server's own, one on each line.
+# TestTheCopyKeepsEveryWordOfTheServersCode names each word that is in neither list. It belongs here if the code
+# that writes it is newer than the newest scrubbed dump: the scrub of that dump then had no such word to keep.
+# Any other word belongs in copy_vocabulary.txt. Each scrubbed copy records that file, so a change of it asks for a
+# new scrub of every copy. With the next new scrub, move the words of this file there.

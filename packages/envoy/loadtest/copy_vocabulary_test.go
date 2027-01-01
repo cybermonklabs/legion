@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"maps"
@@ -219,10 +220,65 @@ func writeCopyWords(t *testing.T, path string, words map[string]bool) {
 	t.Logf("wrote %d words to %s", len(words), path)
 }
 
+// copyWordsSince holds the words that copy_vocabulary.txt need not hold. Its head says which these are.
+const copyWordsSince = "testdata/copy_words_since.txt"
+
+func copySinceWords(text string) map[string]bool {
+	words := map[string]bool{}
+	for line := range strings.Lines(text) {
+		if word := strings.TrimSpace(line); word != "" && !strings.HasPrefix(word, "#") {
+			words[word] = true
+		}
+	}
+	return words
+}
+
+// copyWordFailures holds the two lists to the words of the code: each word stands in one of them, and since
+// holds none that the code lacks.
+func copyWordFailures(code, kept, since map[string]bool) []string {
+	var failures []string
+	for _, word := range slices.Sorted(maps.Keys(code)) {
+		if !kept[word] && !since[word] {
+			failures = append(failures, fmt.Sprintf("the server's code, or the target server's, holds the word %q, which copy_vocabulary.txt lacks: the id rule would replace it in a private row. "+
+				"Add it there, which asks for a new scrub of every copy, or to %s where no scrubbed dump can hold it", word, copyWordsSince))
+		}
+	}
+	for _, word := range slices.Sorted(maps.Keys(since)) {
+		if kept[word] {
+			failures = append(failures, fmt.Sprintf("the word %q stands in copy_vocabulary.txt and in %s: delete it from the second", word, copyWordsSince))
+		}
+		if !code[word] {
+			failures = append(failures, fmt.Sprintf("no code holds the word %q of %s", word, copyWordsSince))
+		}
+	}
+	return failures
+}
+
+func TestAWordOfTheServersCodeStandsInOneList(t *testing.T) {
+	t.Parallel()
+	set := func(words string) map[string]bool {
+		held := map[string]bool{}
+		for word := range strings.FieldsSeq(words) {
+			held[word] = true
+		}
+		return held
+	}
+	for _, c := range []struct{ code, kept, since, want string }{
+		{"weir lock", "weir", "lock", ""},
+		{"weir lock", "weir", "", "lock"},
+		{"weir lock", "weir lock", "lock", "lock"},
+		{"weir", "weir", "lock", "lock"},
+	} {
+		failures := copyWordFailures(set(c.code), set(c.kept), copySinceWords("# lock\n"+c.since+"\n"))
+		if (c.want == "") != (len(failures) == 0) || len(failures) > 1 || c.want != "" && !strings.Contains(failures[0], `"`+c.want+`"`) {
+			t.Errorf("the code's words %q against %q and %q: %q, want a failure for %q", c.code, c.kept, c.since, failures, c.want)
+		}
+	}
+}
+
 // TestTheCopyKeepsEveryWordOfTheServersCode holds copy_vocabulary.txt, the words the id rule keeps
-// in a private row (copyServerVocabulary), to the words of the server's own values
-// (copyServerValues) and of the target server's, which copyTargetVocabulary records: it fails naming
-// each such word the file lacks.
+// in a private row (copyServerVocabulary), and copyWordsSince to the words of the server's own values
+// (copyServerValues) and of the target server's, which copyTargetVocabulary records.
 // LOADTEST_WRITE_VOCABULARY=1 writes the file, and where LOADTEST_SERVER_SOURCE names packages/envoy
 // of a checkout of the target server, it first records that server's words.
 func TestTheCopyKeepsEveryWordOfTheServersCode(t *testing.T) {
@@ -243,10 +299,12 @@ func TestTheCopyKeepsEveryWordOfTheServersCode(t *testing.T) {
 		writeCopyWords(t, "copy_vocabulary.txt", words)
 		return
 	}
-	for _, word := range slices.Sorted(maps.Keys(words)) {
-		if !copyServerVocabulary[word] {
-			t.Errorf("the server's code, or the target server's, holds the word %q, which copy_vocabulary.txt lacks: the id rule would replace it in a private row", word)
-		}
+	later, err := os.ReadFile(copyWordsSince)
+	if err != nil {
+		t.Fatalf("UNKNOWN: read the words of later code: %v", err)
+	}
+	for _, failure := range copyWordFailures(words, copyServerVocabulary, copySinceWords(string(later))) {
+		t.Error(failure)
 	}
 }
 

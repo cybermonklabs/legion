@@ -393,6 +393,7 @@ go_library(
         "copy_mask.go",
         "copy_multiple.go",
         "copy_multiply.go",
+        "copy_new_tables.go",
         "copy_owed_marks.go",
         "copy_parallel.go",
         "copy_private_ids.go",
@@ -2104,6 +2105,37 @@ go_test(
     )
     for name, case in _COPY_FILL_DUMP_PARTS.items()
 ]
+
+# gazelle:exclude copy_new_tables_test.go
+# keep
+go_test(
+    name = "loadtest_copy_new_tables_test",
+    size = "small",
+    srcs = [
+        "copy_new_tables_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
 
 # gazelle:exclude copy_mask_test.go
 # gazelle:exclude copy_rows_fixture_test.go
