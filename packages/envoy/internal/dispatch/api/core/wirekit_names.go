@@ -56,6 +56,7 @@ type (
 	ListAnswerBytes         = wirekit.ListAnswerBytes
 	ListAnswerCache         = wirekit.ListAnswerCache
 	ListAnswerKey           = wirekit.ListAnswerKey
+	ListReadBegun           = wirekit.ListReadBegun
 	LogPage[T any]          = wirekit.LogPage[T]
 	LoneCRWarner            = wirekit.LoneCRWarner
 	MessageRecovery         = wirekit.MessageRecovery

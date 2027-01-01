@@ -99,8 +99,8 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 - `search_text_versions` and `search_text_versions_spec`: the version of each item that held at the cut (`store.TextVersions.SQL`).
   A meaning arm at a cut takes the version of the highest `event_seq` of those that started at or before the cut, which is the same version.
 
-- `text_trees`: the tree of a text that the read shapes, by that text's sum.
-  A tree is a function of its text alone, so it is as true to the cut as its text.
+- `text_trees`: the tree of a text that the read shapes, by that text's sum and the block schema that the server serves now.
+  A tree is made from its text and that schema, so a read at a past time shows the words of that time in today's schema.
 
 ## Read-only tokens with a cut
 

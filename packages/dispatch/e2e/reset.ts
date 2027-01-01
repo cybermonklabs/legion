@@ -118,6 +118,9 @@ const tables = [
   "delivery_rank_project_revisions",
   "delivery_rank_order_wakes",
   "people",
+  "person_nodes",
+  "person_node_hours",
+  "person_node_notes",
   "priority_tuples",
   "priority_nodes",
   "workflow_tuples",
@@ -986,6 +989,11 @@ export function exclusiveBlock(
         END LOOP;
         IF cardinality(ended) > 0 THEN
           RAISE WARNING '${name}: ended the backends % an earlier row left running', ended;
+        END IF;
+        -- A server that removes the older search upkeep's tables takes search_upkeep_switched in
+        -- EXCLUSIVE mode before any other table, so under this lock no table listed below goes.
+        IF to_regclass('public.search_upkeep_switched') IS NOT NULL THEN
+          LOCK TABLE public.search_upkeep_switched IN ROW SHARE MODE;
         END IF;
         ${parts.prelude}
         LOOP
