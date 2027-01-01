@@ -228,6 +228,10 @@ export const STOPPED_BEFORE_CHANGES = "Stopped · nothing was changed";
 
 export const STOPPED = "Stopped";
 
+export const GONE_ONE = "Dispatch can no longer show this.";
+
+export const GONE_SEVERAL = "Dispatch can no longer show these earlier requests.";
+
 const HIDDEN_PLAN: EndWords = {
   action: "new",
   continueInDeep: false,

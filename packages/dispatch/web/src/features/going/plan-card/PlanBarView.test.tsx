@@ -929,7 +929,7 @@ test("Enter and Approve never approve a plan that Dispatch no longer has, and th
     expect(enterHint()).toBe("Enter to approve");
     bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
-    expect(runView().textContent).toContain("Dispatch no longer has this change.");
+    expect(runView().textContent).toContain("Dispatch can no longer show this.");
     expect(enterHint()).toBeUndefined();
     await tryToApprove(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);

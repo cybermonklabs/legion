@@ -157,7 +157,7 @@ test("a run the person may no longer read leaves only the line that says so: no 
     expect(runView().querySelectorAll("td").length).toBeGreaterThan(0);
     bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
     await bar.readAll();
-    expect(runView().textContent).toContain("Dispatch no longer has this change.");
+    expect(runView().textContent).toContain("Dispatch can no longer show this.");
     expect(runView().querySelectorAll("td")).toHaveLength(0);
     expect(answers()).toEqual([]);
     expect(runView().textContent).not.toContain("VLT-1");

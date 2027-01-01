@@ -1916,7 +1916,7 @@ test("a request sent alone after an earlier result names that result, and only i
   }
 });
 
-test("a request sent alone after a result whose run Dispatch deleted names that result's words, since no turn of it is left above", async () => {
+test("a request sent alone after a result whose run Dispatch deleted names the line left for it above, never its words", async () => {
   const bar = openBar();
   bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({ lines: [], run: "run-1" }));
   try {
@@ -1932,7 +1932,11 @@ test("a request sent alone after a result whose run Dispatch deleted names that 
     await sendWords(bar, "and set DEMO-16 to P2");
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
     expect(runView().querySelectorAll("[data-plan-earlier]")).toHaveLength(0);
-    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
+    expect(runView().querySelector("[data-plan-gone]")?.textContent).toBe(
+      "Dispatch can no longer show this."
+    );
+    expect(runView().textContent).not.toContain(ASKED);
+    expect(carriedLine()).toBe("Not carried: the turn above. This request does not include it.");
   } finally {
     bar.restore();
   }
@@ -2264,7 +2268,7 @@ test("the request typed again after Dispatch lost its run is carried, and no lin
     await planSeen(bar);
     bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
-    expect(runView().textContent).toContain("Dispatch no longer has this change.");
+    expect(runView().textContent).toContain("Dispatch can no longer show this.");
     bar.readFault.current = undefined;
     await sendWords(bar, ASKED);
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
@@ -2490,7 +2494,7 @@ test("the choices of a run that is gone leave the tab, and a fresh conversation 
       return made;
     });
     await give(bar, "run-1", "row", {});
-    expect(runView().textContent).toContain("Dispatch no longer has this change.");
+    expect(runView().textContent).toContain("Dispatch can no longer show this.");
     await typeWords(bar, "and DEMO-16 too");
     await bar.user.keyboard("{Enter}");
     await flush();
