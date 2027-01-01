@@ -148,7 +148,7 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	return m.launchBudgetSpent()
 }
 
-const launchFailureWindow = time.Hour
+const launchFailureWindow = 30 * time.Minute
 
 func (m *Machine) recordLaunchFailure() {
 	now := m.deps.Clock.Now()
