@@ -15,6 +15,7 @@ func runSessionList(cmd *cobra.Command, _ []string) error {
 	filter := sessionFilter(cmd)
 	filter.Local, _ = cmd.Flags().GetBool("local")
 	filter.Untitled = true
+	filter.IncludeUnresponsive = true
 	if all, _ := cmd.Flags().GetBool("all"); all {
 		list, err := ops.ListAllSessions(cmd.Context(), filter)
 		if err != nil {
