@@ -1,22 +1,33 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event cannot dispatch wheel or scroll events.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useNavigate } from "react-router-dom";
+import type { ReactNode } from "react";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
-import { issueStepsQuery } from "../../api/queries";
+import { issueStepsQuery, issueTimelineQuery } from "../../api/queries";
 import type {
   Artifact,
   ArtifactApproval,
   ArtifactBlock,
   GraphReferences,
   IssueSteps,
+  IssueTimeline,
 } from "../../api/types";
 import { theReaderIsScrolling } from "../doc/readers-scroll";
+import {
+  pullRequest,
+  timelineDocument,
+  timelineRead,
+  timelineTask,
+} from "../issue-page/timeline/timeline-fixture";
+import { TIMELINE_WORDS } from "../issue-page/timeline/timeline-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { useKeymapScope } from "../shell/keymap";
 import { stepRecord } from "../steps/step-record-fixture";
 import { PlanTab } from "./PlanTab";
 
@@ -86,11 +97,18 @@ const blocks: ArtifactBlock[] = [
   },
 ];
 
+interface TabOptions {
+  readonly children?: ReactNode;
+  readonly onOpenStep?: (stepId: string) => void;
+  readonly timeline?: IssueTimeline | Promise<IssueTimeline>;
+}
+
 function renderTab(
   artifact: Artifact | undefined,
   artifactBlocks: readonly ArtifactBlock[] | ApiError = blocks,
   path = "/",
-  navigation = false
+  navigation = false,
+  { children, onOpenStep, timeline = timelineRead() }: TabOptions = {}
 ) {
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks");
   if (artifactBlocks instanceof ApiError) getArtifactBlocks.mockRejectedValue(artifactBlocks);
@@ -106,24 +124,49 @@ function renderTab(
       gone: ref.endsWith("#b-gone"),
     })),
   }));
+  const getIssueTimeline = spyOn(api, "getIssueTimeline").mockImplementation(() =>
+    Promise.resolve(timeline)
+  );
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
-        {navigation ? <TestNavigation /> : null}
-        <PlanTab artifact={artifact} documentHasWords issueKey="CORE-1" />
+        <KeymapProvider>
+          <IssueScope />
+          {navigation ? <TestNavigation /> : null}
+          <PlanTab
+            artifact={artifact}
+            documentHasWords
+            issueKey="CORE-1"
+            {...(onOpenStep === undefined ? {} : { onOpenStep })}
+          >
+            {children}
+          </PlanTab>
+          <Address />
+        </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
   restore = () => {
     view.unmount();
+    getIssueTimeline.mockRestore();
     names.mockRestore();
     getReferences.mockRestore();
     getArtifactBlocks.mockRestore();
   };
-  return { client, getArtifactBlocks, getReferences, names };
+  return { client, getArtifactBlocks, getIssueTimeline, getReferences, names };
+}
+
+function IssueScope(): ReactNode {
+  useKeymapScope("issue");
+  return null;
+}
+
+function Address(): ReactNode {
+  const { hash, pathname, search } = useLocation();
+  return <output data-testid="address">{`${pathname}${search}${hash}`}</output>;
 }
 
 function TestNavigation() {
@@ -385,8 +428,8 @@ test("a plan that marks no tasks says so", async () => {
   expect(names).not.toHaveBeenCalled();
 });
 
-test("an issue with no plan document shows the command that makes one", () => {
-  const { getArtifactBlocks, names } = renderTab(undefined);
+test("an issue with no plan document shows the command that makes one", async () => {
+  const { client, getArtifactBlocks, names } = renderTab(undefined);
 
   const empty = screen.getByTestId("plan-empty");
   expect(empty.textContent).toContain("CORE-1 has no plan document.");
@@ -394,6 +437,9 @@ test("an issue with no plan document shows the command that makes one", () => {
   expect(within(empty).getByTestId("replacing-upload-note")).not.toBeNull();
   expect(getArtifactBlocks).not.toHaveBeenCalled();
   expect(names).not.toHaveBeenCalled();
+  await waitFor(() =>
+    expect(client.getQueryState(issueTimelineQuery("CORE-1").queryKey)?.status).toBe("success")
+  );
 });
 
 test("a Plan with 300 distinct pointers reads two bounded batches", async () => {
@@ -876,6 +922,250 @@ test("the Other task runs empty state is scoped when Plan cards have run history
     expect(other.queryByRole("table")).toBeNull();
     expect(history.isConnected).toBe(true);
   } finally {
+    listSteps.mockRestore();
+  }
+});
+
+const PLAN_DOCUMENT = { ...timelineDocument("plan-md", -3), name: "plan.md" };
+const PAGE_KEYS = ["Tab", "ArrowDown", "ArrowUp", "j", "k", "Home", "End", "f", "Escape", "/"];
+
+function taskBlock(id: string, needs: readonly string[], from: number): ArtifactBlock {
+  return {
+    attributes: needs.map((need) => ({
+      kind: "block[]",
+      name: "needs",
+      value: `dispatch://CORE-1/artifact/plan-md#b-${need}`,
+    })),
+    from,
+    id,
+    references: { asks: 0, comments: 0 },
+    to: from + 4,
+    token: `sha256:${id}`,
+    type: "plan_task",
+  };
+}
+
+function chart(): Promise<HTMLElement> {
+  return screen.findByRole("region", { name: TIMELINE_WORDS.chart });
+}
+
+function chartRows(): HTMLElement[] {
+  return [
+    ...screen
+      .getByRole("region", { name: TIMELINE_WORDS.chart })
+      .querySelectorAll<HTMLElement>("[data-timeline-task]"),
+  ];
+}
+
+test("the timeline stands under the plan's text and above its steps", async () => {
+  renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
+    children: <p data-testid="plan-text">How CORE-1 is built.</p>,
+    timeline: timelineRead([timelineTask("t1")]),
+  });
+  const drawn = await chart();
+  const steps = await screen.findByTestId("plan-tasks");
+  const following = Node.DOCUMENT_POSITION_FOLLOWING;
+  expect(screen.getByTestId("plan-text").compareDocumentPosition(drawn) & following).toBe(
+    following
+  );
+  expect(drawn.compareDocumentPosition(steps) & following).toBe(following);
+});
+
+test("the chart's rows stand in the order of the steps, also where a step comes before the step it needs", async () => {
+  renderTab(
+    plan(),
+    [taskBlock("t2", ["t1"], 0), taskBlock("t1", [], 5)],
+    "/issues/CORE-1/plan",
+    false,
+    {
+      timeline: timelineRead([
+        timelineTask("t9", { in_plan: false }),
+        timelineTask("t1"),
+        timelineTask("t2", { needs: ["t1"] }),
+      ]),
+    }
+  );
+  await chart();
+  const cards = await screen.findAllByTestId("plan-task");
+  expect(cards.map((card) => card.dataset.planTask)).toEqual(["t2", "t1"]);
+  await waitFor(() =>
+    expect(chartRows().map((row) => row.dataset.timelineTask)).toEqual(["t2", "t1", "t9"])
+  );
+});
+
+test("a press on a task's name opens its step, and a press on a task outside the plan opens its runs", async () => {
+  const user = userEvent.setup();
+  const onOpenStep = mock((_stepId: string) => {});
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] });
+  try {
+    renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
+      onOpenStep,
+      timeline: timelineRead([timelineTask("t1"), timelineTask("t9", { in_plan: false })]),
+    });
+    await chart();
+    await screen.findByTestId("plan-task");
+    const [planned, outside] = chartRows();
+    const name = within(planned as HTMLElement).getByText("Task t1");
+    expect(name.closest(".cursor-pointer")).not.toBeNull();
+    await user.click(name);
+    expect(onOpenStep.mock.calls).toEqual([["t1"]]);
+    await user.click(within(outside as HTMLElement).getByText("Task t9"));
+    expect(screen.getByTestId("address").textContent).toBe("/issues/CORE-1/plan?task=t9");
+    expect(onOpenStep).toHaveBeenCalledTimes(1);
+  } finally {
+    listSteps.mockRestore();
+  }
+});
+
+test("selecting words in a task's name, or pressing its track, opens nothing", async () => {
+  const onOpenStep = mock((_stepId: string) => {});
+  renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
+    onOpenStep,
+    timeline: timelineRead([timelineTask("t1")]),
+  });
+  await chart();
+  await screen.findByTestId("plan-task");
+  const [row] = chartRows();
+  const name = within(row as HTMLElement).getByText("Task t1");
+  const words = document.createRange();
+  words.selectNodeContents(name);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(words);
+  fireEvent.click(name);
+  window.getSelection()?.removeAllRanges();
+  fireEvent.click(row?.querySelector("[data-timeline-track]") as Element);
+  expect(onOpenStep).not.toHaveBeenCalled();
+  fireEvent.click(name);
+  expect(onOpenStep.mock.calls).toEqual([["t1"]]);
+});
+
+test("the chart takes no key from the page or the plan's text, and its rows keep their own keys", async () => {
+  const user = userEvent.setup();
+  const onOpenStep = mock((_stepId: string) => {});
+  renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
+    children: (
+      <div contentEditable data-testid="plan-text" suppressContentEditableWarning>
+        How CORE-1 is built.
+      </div>
+    ),
+    onOpenStep,
+    timeline: timelineRead([
+      timelineTask("t1", { outputs: [timelineDocument("notes-md", -1)] }),
+      timelineTask("t2"),
+    ]),
+  });
+  await chart();
+  await screen.findByTestId("plan-task");
+  for (const key of PAGE_KEYS) {
+    expect({ key, taken: !fireEvent.keyDown(document.body, { key }) }).toEqual({
+      key,
+      taken: false,
+    });
+    expect(document.activeElement).toBe(document.body);
+  }
+  const text = screen.getByTestId("plan-text");
+  text.focus();
+  for (const key of PAGE_KEYS) {
+    expect({ key, taken: !fireEvent.keyDown(text, { key }) }).toEqual({ key, taken: false });
+    expect(document.activeElement).toBe(text);
+  }
+
+  const [first, last] = chartRows() as [HTMLElement, HTMLElement];
+  act(() => first.focus());
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(last);
+  await user.keyboard("{Home}");
+  expect(document.activeElement).toBe(first);
+  await user.keyboard("{End}");
+  expect(document.activeElement).toBe(last);
+  await user.keyboard("{ArrowUp}");
+  expect(document.activeElement).toBe(first);
+  await user.keyboard("f");
+  expect(document.activeElement).toBe(first.querySelector("a[href]"));
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(first);
+  expect(fireEvent.keyDown(first, { key: "/" })).toBe(true);
+  await user.keyboard("{Enter}");
+  expect(onOpenStep.mock.calls).toEqual([["t1"]]);
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(document.body);
+});
+
+test.each([
+  {
+    artifact: plan(),
+    label: "a plan with no task and only its own document",
+    outputs: [PLAN_DOCUMENT],
+  },
+  { artifact: undefined, label: "an issue with no plan and nothing it made", outputs: [] },
+])("$label draws no chart", async ({ artifact, outputs }) => {
+  const { client } = renderTab(
+    artifact,
+    blocks.filter((block) => block.type !== "plan_task"),
+    "/issues/CORE-1/plan",
+    false,
+    { timeline: timelineRead([], { outputs }) }
+  );
+  await waitFor(() =>
+    expect(client.getQueryState(issueTimelineQuery("CORE-1").queryKey)?.status).toBe("success")
+  );
+  // The chart's own script has to have arrived before its absence says anything.
+  await act(async () => {
+    await import("../issue-page/timeline/Timeline");
+  });
+  expect(screen.queryByTestId("plan-timeline")).toBeNull();
+  expect(document.querySelector("[data-timeline]")).toBeNull();
+});
+
+test.each([
+  { artifact: plan(), label: "a plan with no task", outputs: [PLAN_DOCUMENT, pullRequest(41)] },
+  { artifact: undefined, label: "an issue with no plan", outputs: [pullRequest(41)] },
+])("$label draws the chart of its pull requests", async ({ artifact, outputs }) => {
+  renderTab(
+    artifact,
+    blocks.filter((block) => block.type !== "plan_task"),
+    "/issues/CORE-1/plan",
+    false,
+    { timeline: timelineRead([], { outputs }) }
+  );
+  const drawn = await chart();
+  expect(within(drawn).getByRole("link", { name: /#41 Change 41/ })).toBeDefined();
+});
+
+test("a task address lands on its card again once the chart above it has drawn", async () => {
+  const drawn = Promise.withResolvers<IssueTimeline>();
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: "CORE-1",
+    tasks: [
+      {
+        ...defaultFlow,
+        document: currentDocument,
+        task: "t1",
+        steps: [stepRecord({ id: "bound", plan_document: currentDocument, task: "t1" })],
+      },
+    ],
+  });
+  const landings: Element[] = [];
+  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+    this: Element
+  ) {
+    landings.push(this);
+  });
+  try {
+    renderTab(publishedPlan, blocks, "/issues/CORE-1/plan?task=t1", false, {
+      timeline: drawn.promise,
+    });
+    const card = await screen.findByTestId("plan-task");
+    await within(card).findByRole("table", { name: "Steps of task t1" });
+    const disclosure = card.querySelector("details");
+    await waitFor(() => expect(landings.at(-1)).toBe(disclosure as Element));
+    const beforeChart = landings.length;
+    drawn.resolve(timelineRead([timelineTask("t1")]));
+    await chart();
+    await waitFor(() => expect(landings.length).toBeGreaterThan(beforeChart));
+    expect(landings.at(-1)).toBe(disclosure as Element);
+  } finally {
+    scroll.mockRestore();
     listSteps.mockRestore();
   }
 });
