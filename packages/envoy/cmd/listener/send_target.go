@@ -101,25 +101,25 @@ func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, 
 	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, bound)
 	defer cancel()
 	entry, state, err := readEntry(ctx, d.clk(), d.sessions, sessionID, bound, notGone, read)
-	target, recordErr := sendTargetOf(d, sessionID, entry, state, err)
+	target := sendTargetOf(d, sessionID, entry, state, err)
 	if errors.Is(err, bus.ErrRefused) {
 		return target, err
 	}
-	if errors.Is(err, nats.ErrKeyNotFound) && recordErr == nil && !target.recorded && !d.known.BucketMissing() {
-		target.known, target.recorded, recordErr = d.known.Read(ctx, sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) && target.recordErr == nil && !target.recorded && !d.known.BucketMissing() {
+		target.known, target.recorded, target.recordErr = d.known.Read(ctx, sessionID)
 	}
-	if recordErr != nil {
-		return target, fmt.Errorf("read the known-session record of session %s: %w", sessionID, recordErr)
+	if target.recordErr != nil {
+		return target, fmt.Errorf("read the known-session record of session %s: %w", sessionID, target.recordErr)
 	}
 	return target, err
 }
 
-func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, entryErr error) (target sendTarget, recordErr error) {
-	target = sendTarget{soughtSession: soughtSession{entry: entry, state: state}, sessionID: sessionID, hasEntry: entryErr == nil}
+func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, entryErr error) sendTarget {
+	target := sendTarget{soughtSession: soughtSession{entry: entry, state: state}, sessionID: sessionID, hasEntry: entryErr == nil}
 	if errors.Is(entryErr, nats.ErrKeyNotFound) {
-		target.known, target.recorded, recordErr = d.known.Lookup(sessionID)
+		target.known, target.recorded, target.recordErr = d.known.Lookup(sessionID)
 	}
-	return target, recordErr
+	return target
 }
 
 func (t sendTarget) verdict(address, payload string) forwardVerdict {
