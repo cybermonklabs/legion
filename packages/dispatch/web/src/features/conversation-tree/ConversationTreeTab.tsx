@@ -136,7 +136,7 @@ function ReadersTree({
   reader,
 }: TreeTabProps & { readonly reader: string }): ReactNode {
   const read = useTreeAfterAsks(issueKey, visible);
-  const first = useReaderFirst(read.first !== undefined);
+  const first = useReaderFirst(read.first !== undefined, scrollerOf);
   const titles = useTreeTitles(issueKey, read.nodes);
   const maySettle = !isClosed && read.first?.may_settle === true;
   const mayWrite = !isClosed && read.first?.may_write === true;
@@ -337,7 +337,7 @@ function ReadersTree({
     if (element === null) return;
     setShowing(null);
     if (!showing.into) {
-      focusRow(showing.id, !first.scrolled());
+      focusRow(showing.id, !first.scrolled(element));
       return;
     }
     element.focus({ preventScroll: true });
@@ -423,7 +423,7 @@ function ReadersTree({
         target !== null && tree.rows.has(target) ? target : hereOf(tree, reader, maySettle);
       if (id !== undefined) {
         setSelected(id);
-        first.focusSoon((scroll) => focusRow(id, scroll && !theReaderCameBack()));
+        first.focusSoon(rowDomId(id), (scroll) => focusRow(id, scroll && !theReaderCameBack()));
       }
     }
   }, [

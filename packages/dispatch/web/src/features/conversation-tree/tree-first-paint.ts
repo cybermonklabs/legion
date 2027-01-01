@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useState } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
+import { READER_ACTS } from "../../components/reader-acts";
 import type { ConversationNode } from "./conversation-wire";
 import { type ConversationTreeRead, useConversationTree } from "./useConversationTree";
 
@@ -50,27 +51,51 @@ const READERS_CONTROL =
 
 const OPEN_LAYER = '[role="menu"], [role="dialog"], [role="alertdialog"], dialog';
 
+/** The keys that scroll the box they act in. */
+const SCROLLING_KEYS: Record<string, true> = {
+  " ": true,
+  ArrowDown: true,
+  ArrowUp: true,
+  End: true,
+  Home: true,
+  PageDown: true,
+  PageUp: true,
+};
+
 export interface ReaderFirst {
   /** The reader holds the focus in a control of the page or in an open menu or dialog. */
   readonly chose: () => boolean;
-  /** The reader scrolled while the tree waited. */
-  readonly scrolled: () => boolean;
+  /** The reader scrolled the box that holds `row` while the tree waited. */
+  readonly scrolled: (row: HTMLElement | null) => boolean;
   /** Gives the first focus in the next frame, unless the reader chose a control by then; it scrolls
-   *  only when the reader did not. */
-  readonly focusSoon: (focus: (scroll: boolean) => void) => void;
+   *  the row `rowId` names only when the reader did not scroll its box. */
+  readonly focusSoon: (rowId: string, focus: (scroll: boolean) => void) => void;
+}
+
+interface ReaderScroll {
+  readonly act: Event;
+  readonly box: Element;
 }
 
 /**
  * What the reader did while the tree waited for its first paint. The first focus and the landing on
  * an address take no focus from a control the reader chose after the tab opened, and pull back no
  * reader who scrolled. The focus stands nowhere on the body, where it stood when the tab opened, or
- * on a place the page focused out of the tab order. From the second frame after the first paint on,
- * both read nothing, so each later move of the focus acts as before.
+ * on a place the page focused out of the tab order. A scroll is the reader's when it moves the box
+ * that holds the tree (`boxOf` a row) after a wheel, a touch, a scrolling key, or a pointer pressed
+ * in that box; a scroll the page makes itself counts for nothing. From the second frame after the
+ * first paint on, both read nothing, so each later move of the focus acts as before.
  */
-export function useReaderFirst(drawn: boolean): ReaderFirst {
+export function useReaderFirst(
+  drawn: boolean,
+  boxOf: (row: HTMLElement) => Element | null
+): ReaderFirst {
   const [first] = useState(() => {
     const open = document.activeElement;
-    const seen = { over: false, scrolled: false };
+    const seen: { act?: Event; over: boolean; scrolls: ReaderScroll[] } = {
+      over: false,
+      scrolls: [],
+    };
     const chose = (): boolean => {
       const now = document.activeElement;
       return (
@@ -80,21 +105,41 @@ export function useReaderFirst(drawn: boolean): ReaderFirst {
         (now.matches(READERS_CONTROL) || now.closest(OPEN_LAYER) !== null)
       );
     };
-    const scrolled = (): boolean => !seen.over && seen.scrolled;
-    const focusSoon = (focus: (scroll: boolean) => void): void => {
+    const scrolled = (row: HTMLElement | null): boolean => {
+      const box = row === null ? null : boxOf(row);
+      return (
+        !seen.over &&
+        box !== null &&
+        seen.scrolls.some(
+          ({ act, box: moved }) =>
+            moved === box &&
+            (act.type !== "pointerdown" || (act.target instanceof Node && box.contains(act.target)))
+        )
+      );
+    };
+    const focusSoon = (rowId: string, focus: (scroll: boolean) => void): void => {
       requestAnimationFrame(() => {
-        if (!chose()) focus(!scrolled());
+        if (!chose()) focus(!scrolled(document.getElementById(rowId)));
       });
     };
     return { chose, focusSoon, scrolled, seen };
   });
   useLayoutEffect(() => {
     if (drawn) return;
-    const saw = () => {
-      first.seen.scrolled = true;
+    const { seen } = first;
+    const listening = new AbortController();
+    const options = { capture: true, passive: true, signal: listening.signal };
+    const acted = (event: Event) => {
+      if (!(event instanceof KeyboardEvent) || SCROLLING_KEYS[event.key] === true) seen.act = event;
     };
-    document.addEventListener("scroll", saw, { capture: true, passive: true });
-    return () => document.removeEventListener("scroll", saw, { capture: true });
+    for (const type of READER_ACTS) window.addEventListener(type, acted, options);
+    const moved = (event: Event) => {
+      const box = event.target === document ? document.scrollingElement : event.target;
+      if (seen.act !== undefined && box instanceof Element)
+        seen.scrolls.push({ act: seen.act, box });
+    };
+    document.addEventListener("scroll", moved, options);
+    return () => listening.abort();
   }, [drawn, first]);
   // The tab's first focus asks for its frame in an effect after this one, so it comes before the
   // second frame that ends the reading.

@@ -90,6 +90,8 @@ interface Tab {
   readonly firstQ2: () => string | undefined;
   /** Draws the tab again with another address, as a link in the page does. */
   readonly retarget: (id: string) => void;
+  /** The box the tab is drawn in. */
+  readonly box: HTMLElement;
 }
 
 const unmounts: (() => void)[] = [];
@@ -155,6 +157,7 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
     return found;
   };
   return {
+    box: container,
     drawn: () => container.querySelector("[role=tree]") !== null,
     firstQ2: () => first,
     retarget: (at) => view.rerender(tab(at)),
@@ -337,7 +340,7 @@ const QUESTION_AND_POST = () =>
 
 /** Opens the tab with its questions' read held, lets `meanwhile` act while the tree waits, then
  *  answers the read and rests past the frame of the first focus. */
-async function drawAfter(target: string | null, meanwhile: () => void): Promise<Tab> {
+async function drawAfter(target: string | null, meanwhile: (tab: Tab) => void): Promise<Tab> {
   const given = reads(target === null ? QUESTION_AND_POST() : sampleNodes());
   const asks = Promise.withResolvers<void>();
   given.asksHeld = asks.promise;
@@ -345,7 +348,7 @@ async function drawAfter(target: string | null, meanwhile: () => void): Promise<
   await waitFor(() => expect(given.tree).toBe(1), SEEN);
   await rest(100);
   expect(tab.drawn(), "the tree was drawn before its questions' read answered").toBe(false);
-  act(meanwhile);
+  act(() => meanwhile(tab));
   await act(async () => asks.resolve());
   await waitFor(() => expect(tab.drawn()).toBe(true), SEEN);
   await rest(100);
@@ -408,14 +411,54 @@ function watchScrollsIntoView(): () => boolean {
   return () => scrolled.some((element) => element.closest("[role=tree]") !== null);
 }
 
-test("an address lands on its row without scrolling it into view when the reader scrolled while the tree waited", async () => {
+/** Makes `box` the box that scrolls the tree, as the page's scroll area is. */
+function scrollsTheTree(box: HTMLElement): void {
+  box.style.overflowY = "auto";
+  Object.defineProperty(box, "scrollHeight", { configurable: true, value: 2_000 });
+  Object.defineProperty(box, "clientHeight", { configurable: true, value: 500 });
+}
+
+test("an address lands on its row without scrolling it into view when a wheel on the tree's box scrolled it while the tree waited", async () => {
   await withoutTheWait(async () => {
     const intoTree = watchScrollsIntoView();
-    const tab = await drawAfter(R3, () => document.dispatchEvent(new Event("scroll")));
+    const tab = await drawAfter(R3, ({ box }) => {
+      scrollsTheTree(box);
+      box.dispatchEvent(new Event("wheel", { bubbles: true }));
+      box.dispatchEvent(new Event("scroll"));
+    });
     expect(document.activeElement).toBe(tab.row(R3));
     expect(intoTree(), "the landing pulled back a reader who scrolled").toBe(false);
   });
 });
+
+const PAGES_OWN_SCROLLS = [
+  [
+    "a scroll of another box, after a wheel there",
+    () => {
+      const other = pageControl("<div></div>", "div");
+      other.dispatchEvent(new Event("wheel", { bubbles: true }));
+      other.dispatchEvent(new Event("scroll"));
+    },
+  ],
+  [
+    "a scroll the page makes itself of the tree's box",
+    (box: HTMLElement) => box.dispatchEvent(new Event("scroll")),
+  ],
+] as const;
+
+for (const [scroll, make] of PAGES_OWN_SCROLLS) {
+  test(`an address lands on its row and scrolls it into view after ${scroll} while the tree waited`, async () => {
+    await withoutTheWait(async () => {
+      const intoTree = watchScrollsIntoView();
+      const tab = await drawAfter(R3, ({ box }) => {
+        scrollsTheTree(box);
+        make(box);
+      });
+      expect(document.activeElement).toBe(tab.row(R3));
+      expect(intoTree(), `${scroll} stopped the landing`).toBe(true);
+    });
+  });
+}
 
 function entryOf(id: string): HTMLElement {
   const found = document.querySelector<HTMLElement>(`[data-tree-map="${id}"]`);
