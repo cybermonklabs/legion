@@ -82,11 +82,12 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 func TestBranchComparisonsOfARenamedRepositoryRunTogether(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, mergedUnder string
-		renamed           bool
+		name, mergedUnder, want string
+		renamed, withoutID      bool
 	}{
-		{name: "the repository has one name", mergedUnder: "acme/widgets"},
-		{name: "the issue has the old name and its merge the new one", mergedUnder: crossedRenamed, renamed: true},
+		{name: "the repository has one name", mergedUnder: "acme/widgets", want: "yes"},
+		{name: "the issue has the old name and its merge the new one", mergedUnder: crossedRenamed, want: "yes", renamed: true},
+		{name: "the results do not carry the id of the renamed repository", mergedUnder: crossedRenamed, want: "no", renamed: true, withoutID: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -103,7 +104,12 @@ func TestBranchComparisonsOfARenamedRepositoryRunTogether(t *testing.T) {
 			rig.Github.Carry("main", commits...)
 			rig.Github.Hold(merge, commits...)
 			for index, commit := range commits[1:] {
-				rig.Record(t, issue, []string{"k5", "k6"}[index%2], "tester", "pass", commit)
+				pass := rig.Record(t, issue, []string{"k5", "k6"}[index%2], "tester", "pass", commit)
+				if row.withoutID {
+					apitest.SeedExec(t, rig.Database, "store the result with no repository id, or with another repository's",
+						`update check_results set commit_repository_id = $2 where id = $1::uuid`,
+						pass, []any{nil, renameGuardTaker}[index/3])
+				}
 			}
 			apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, issue, "main", merge)
 			apitest.SeedExec(t, rig.Database, "store the merge under the name of its row",
@@ -125,14 +131,20 @@ func TestBranchComparisonsOfARenamedRepositoryRunTogether(t *testing.T) {
 			}
 			read := rig.Read(t, issue)
 			for _, id := range []string{"k5", "k6"} {
-				if stands := read[id].PassStands; stands.Answer != "yes" {
-					t.Errorf("%s answers %+v, want yes", id, stands)
+				if stands := read[id].PassStands; stands.Answer != row.want {
+					t.Errorf("%s answers %+v, want %s", id, stands, row.want)
 				}
+			}
+			if row.withoutID {
+				if asked := asked.Load(); asked != 0 {
+					t.Errorf("GitHub was asked for %d comparisons that no answer uses, want 0", asked)
+				}
+				return
 			}
 			select {
 			case <-together:
 			default:
-				t.Errorf("GitHub was asked for %d branch comparisons one after another, want them side by side", asked.Load())
+				t.Errorf("GitHub was asked for %d comparisons one after another, want those with the branch side by side", asked.Load())
 			}
 		})
 	}
