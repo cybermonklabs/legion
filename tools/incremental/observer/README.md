@@ -114,9 +114,9 @@ recorder looks (`src/order.rs`). So the record has what the unit saw in either o
 one is made. To open a pipe with a name is such a call, and there nobody waits. Any other wait ends after five seconds: the record names
 it, and no call of that unit waits again.
 
-The recorder also notes what a call makes or moves before the kernel does that, and the kernel can refuse it. Once the recorder knows
-that, it takes back what it noted. If another call of the unit used the place in between, nobody can say what that one found, and the unit
-has the gap `moved`.
+The recorder also notes what a call makes, writes to, moves or takes away before the kernel does that, and the kernel can refuse it. Once the
+recorder knows that, it takes back what it noted, and what the unit read there before is looked at again at the end. If another call of the
+unit used the place in between, nobody can say what that one found, and the unit has the gap `moved`.
 
 So these units are not kept, or not each time:
 
@@ -450,10 +450,8 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
     answer where somebody has the file open for writing at the end and nobody had at the look. If that one has let go of it by
     then, or another unit read the file before and its digest is known, such a change goes unnoticed.
   - A writer on another machine that shares the mount is seen only by the time of the file.
-- **A stranger who writes to what a unit wrote.** What a unit wrote itself is no question of it, so nobody waits for the clock
-  there. If a program outside the work changes that file before the unit reads it back, the record does not say so. So it is also where
-  the kernel refused the unit's own write, or its `open` with `O_CREAT` and `O_TRUNC`, and somebody else writes there then: the
-  recorder does not ask what those calls gave.
+- **A stranger who writes to what a unit wrote.** What a unit wrote itself, or opened to write there, is no question of it, so nobody waits
+  for the clock there. If a program outside the work changes that file before the unit reads it back, the record does not say so.
 - **Who comes to the unit.** If a program outside the work sends something to a server or a socket that the unit opened, or writes into its
   named pipe or into a terminal that the unit made (`/dev/ptmx`), the unit reads that and the record does not say so. It is the same
   where such a program puts its own server in the place of the unit's in the instant after the unit made it.
