@@ -189,7 +189,6 @@ function natsServers(
   list: ServerList
 ): NatsServers | undefined {
   const named = namedServers(env, list);
-  if (named.length > 0) return { urls: named, setting: list.variable };
   const urls = section[list.field] ?? [];
   return urls.length > 0 ? { urls, setting: `envoy.${list.field} in ${filePath}` } : undefined;
 }
