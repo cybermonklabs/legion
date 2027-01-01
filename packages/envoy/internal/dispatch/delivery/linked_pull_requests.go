@@ -53,8 +53,8 @@ var linkedPullRequestsRead = `with recursive ` + linkedPullRequestTerms() + `
 
 // LinkedPullRequests is every pull request the external links of issueKey name in a repository
 // the issue does not resolve to, in the order the issue lists its links. The result route reads
-// it to say which repositories a result of the issue may name a commit of (api/results_linked.go,
-// refuseUnknownCommit), so the route and the results read take one list.
+// it to say which repositories a result of the issue may name a commit of (issues'
+// Server.refuseUnknownCommit), so the route and the results read take one list.
 func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, issueKey string) ([]LinkedPullRequest, error) {
 	rows, err := q.Query(ctx, linkedPullRequestsRead, issueKey)
 	if err != nil {
@@ -107,7 +107,7 @@ func headAttributedQuery() string {
 // one of the heads its check is compared with. A closed-unmerged pull request's head proves
 // nothing. A pull request attributed to another issue never answers for this one; the results
 // read asks this about the check's own issue, so a child's pull request never answers for a
-// check above it (api/results_comparison.go's comparisonReader).
+// check above it (checkkit's ComparisonReader).
 func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, issueKey, sha string) (bool, error) {
 	var found bool
 	if err := pool.QueryRow(ctx, a.headQuery, issueKey, sha).Scan(&found); err != nil {

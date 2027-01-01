@@ -649,10 +649,14 @@ func (pair *searchStatements) build(key searchStatementsAroundKey) {
 	k, missing, builtin, rerank, lists := key.kinds, key.missing, key.builtin, key.rerank, key.lists
 	exclude := k.exclusion()
 	k = k.candidateKinds()
-	pair.buildPages(k, exclude, missing, lists, rerank, false)
+	pages := searchPagesFused
+	if rerank {
+		pages = searchPagesReranked
+	}
+	pair.buildPages(k, exclude, missing, lists, pages)
 	if k == 0 && !rerank {
 		pair.exactNumber = &searchStatements{}
-		pair.exactNumber.buildPages(k, exclude, missing, lists, false, true)
+		pair.exactNumber.buildPages(k, exclude, missing, lists, searchPagesExactNumber)
 	}
 	if builtin {
 		for projects := range pair.builtinRead {
@@ -663,7 +667,7 @@ func (pair *searchStatements) build(key searchStatementsAroundKey) {
 	} else {
 		read := func(projects searchProjectScope, window searchWindow, path searchBM25Path) (string, bool) {
 			if lists == SearchOneKeywordList {
-				return searchKeywordListReadSQL(projects, window, k, missing, path, searchKeywordListProductionDepths, SearchWordsAlone)
+				return searchKeywordListReadSQL(projects, window, k, missing, path, searchKeywordListProductionDepths, SearchWordsAlone, false)
 			}
 			return searchBM25ReadSQL(projects, window, k, missing, path, searchBM25ProductionDepths)
 		}
@@ -688,7 +692,16 @@ func (pair *searchStatements) build(key searchStatementsAroundKey) {
 	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
 }
 
-func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing store.SearchIndexSet, lists SearchKeywordLists, rerank, exactNumber bool) {
+type searchPages int
+
+const (
+	searchPagesFused searchPages = iota
+	searchPagesReranked
+	searchPagesExactNumber
+)
+
+func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing store.SearchIndexSet, lists SearchKeywordLists, pages searchPages) {
+	rerank, exactNumber := pages == searchPagesReranked, pages == searchPagesExactNumber
 	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
 		p := searchBM25ParamsFor(9, seen, window)
 		p.lists, p.rerank = lists, rerank
@@ -1629,6 +1642,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
 		parameters.lists, parameters.wideRows, parameters.lookedRows = s.searchKeywordLists(ctx, read), s.KeywordListWideRows, s.KeywordListLookedRows
+		parameters.liveMean = s.Deps.SearchLiveMean
 		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}

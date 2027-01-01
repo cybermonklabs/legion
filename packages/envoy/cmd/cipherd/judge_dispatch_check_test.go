@@ -238,7 +238,7 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 	})
 }
 
-func TestTheBrokersProgramChecksTheJudgesReadsOfADispatchWithoutTheOldRoutes(t *testing.T) {
+func TestTheBrokersProgramChecksTheJudgesReadsOfWhatDispatchAnswers(t *testing.T) {
 	t.Parallel()
 	const (
 		account  = "system:serviceaccount:example:judge"

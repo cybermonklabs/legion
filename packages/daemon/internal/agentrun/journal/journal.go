@@ -91,14 +91,15 @@ type Conversation struct {
 	New       bool   `json:"new,omitempty"`
 }
 
-// Launch is the launch of a task that the agent has: the values of its last may-start. Issue is the
-// issue of the task, and Number counts the starts of the agent for the attempt from 1.
+// Launch is a launch of a task. Issue is the issue of the task, Task its key in the plan of that issue, and
+// Number counts the starts of the agent for the attempt from 1. Task and BindingID are empty where the launcher
+// does not know them.
 type Launch struct {
 	Issue     string `json:"issue"`
-	Task      string `json:"task"`
+	Task      string `json:"task,omitempty"`
 	Attempt   string `json:"attempt"`
 	Number    uint64 `json:"launch"`
-	BindingID string `json:"binding_id"`
+	BindingID string `json:"binding_id,omitempty"`
 }
 
 // Kind says what a turn is.
@@ -164,6 +165,11 @@ func Retryable(status int) *bool {
 // and is zero when it does not. LastTry says that the failure used up the new tries after a model
 // error, so the launcher does not try again by itself. NextTry and LastTry count only for a turn that
 // ends as failed.
+//
+// Launches are those that the agent worked on in the turn: the one that it has, and the ones of the reports that it
+// saved. Silent is the one that the agent left open without a report or a wait, although the launcher had asked
+// it. It has no attempt when the launcher knows only that the agent did not start the task that waits for it. Question
+// is the message that asks the agent about the open launch in its next turn, and About is that launch, if it is known.
 type Ending struct {
 	Reason  launcherwire.EndReason `json:"reason"`
 	Model   string                 `json:"model,omitempty"`
@@ -171,6 +177,11 @@ type Ending struct {
 	Error   TurnError              `json:"error,omitzero"`
 	NextTry time.Time              `json:"next_try,omitzero"`
 	LastTry bool                   `json:"last_try,omitempty"`
+
+	Launches []Launch `json:"launches,omitempty"`
+	Silent   *Launch  `json:"silent,omitempty"`
+	Question string   `json:"question,omitempty"`
+	About    Launch   `json:"about,omitzero"`
 }
 
 func (e Ending) halts() bool {
@@ -244,9 +255,8 @@ const (
 )
 
 // End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
-// agent has another conversation or run now. Number counts the ends of that conversation from 1.
-// Launch is the one that the agent had when the turn ended, and is zero when it had none. Saved has
-// the keys of the reports and waits that no earlier end has. Compaction says that the turn was a
+// agent has another conversation or run now. Number counts the ends of that conversation from 1. Saved
+// has the keys of the reports and waits that no earlier end has. Compaction says that the turn was a
 // compaction, and is false in an end that a launcher saved before the journal kept this. Confirmed
 // says that the daemon has confirmed the end.
 type End struct {
@@ -255,9 +265,8 @@ type End struct {
 	Conversation string `json:"conversation"`
 	Run          string `json:"run,omitempty"`
 	Ending
-	At     time.Time `json:"at"`
-	Launch Launch    `json:"launch,omitzero"`
-	Saved  []string  `json:"saved,omitempty"`
+	At    time.Time `json:"at"`
+	Saved []string  `json:"saved,omitempty"`
 
 	Compaction bool `json:"compaction,omitempty"`
 	Confirmed  bool `json:"confirmed,omitempty"`
@@ -329,7 +338,6 @@ type Journal struct {
 	state  state
 	data   []byte
 	saved  bool
-	asked  bool
 }
 
 // Open opens the journal in the directory dir, and makes the directory when it is absent. Its parent
@@ -469,57 +477,15 @@ func (j *Journal) Held() []Held {
 	return slices.Clone(j.state.Held)
 }
 
-// Launch gives the launch that the agent has, or false when it has none.
-func (j *Journal) Launch() (Launch, bool) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.state.Launch, j.state.Launch != Launch{}
-}
-
-// SetLaunch records the launch of the agent's last may-start. The agent then wants no task any more.
-func (j *Journal) SetLaunch(launch Launch) error {
-	return j.change(func(s *state, _ time.Time) error {
-		s.Launch, s.WantsTask = launch, false
-		return nil
-	})
-}
-
-// WantsTask says whether the agent's last question that went to the daemon has no may-start.
-func (j *Journal) WantsTask() bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.state.WantsTask
-}
-
-// SetWantsTask records that the agent asks for a task and has no may-start. It lasts over each new
-// run, until SetLaunch. When the disk does not take it, the next change that the disk takes has it too,
-// so no end of a turn is recorded without the question that the agent asked before it.
-func (j *Journal) SetWantsTask() error {
-	return j.change(func(s *state, _ time.Time) error {
-		j.asked, s.WantsTask = true, true
-		return nil
-	})
-}
-
 // Save writes what the disk did not take yet. It does nothing when the last save succeeded.
 func (j *Journal) Save() error {
 	return j.change(func(*state, time.Time) error { return nil })
 }
 
-// ClearLaunch records that the agent has no launch. NewRun does not do this: the caller knows
-// whether the program starts again for the launch that the agent has.
-func (j *Journal) ClearLaunch() error {
-	return j.change(func(s *state, _ time.Time) error {
-		s.Launch = Launch{}
-		return nil
-	})
-}
-
 // NewRun records, before the agent program starts, that a new run of it begins. run is the caller's
 // key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier
-// runs go, except those of the launch that the agent still has and the newest end of the present
-// conversation, which the launcher tells to a client that follows it. An open turn stays open:
-// the caller reads it first, and ends it as interrupted.
+// runs go, except the newest end of the present conversation, which the launcher tells to a client that
+// follows it. An open turn stays open: the caller reads it first, and ends it as interrupted.
 func (j *Journal) NewRun(run string) error {
 	return j.change(func(s *state, now time.Time) error {
 		if s.Run == run {
@@ -528,7 +494,7 @@ func (j *Journal) NewRun(run string) error {
 		s.Run = run
 		newest := s.Ended[s.Conversation.ID]
 		s.Ends = slices.DeleteFunc(s.Ends, func(end End) bool {
-			if !end.Confirmed || (s.Launch != Launch{} && end.Launch == s.Launch) {
+			if !end.Confirmed {
 				return false
 			}
 			return end.Conversation != s.Conversation.ID || end.Number != newest
@@ -867,7 +833,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		number := s.Ended[open.Conversation] + 1
 		s.Ended[open.Conversation] = number
 		end = End{Turn: turn, Number: number, Conversation: open.Conversation, Run: open.Run, Ending: ending,
-			At: now, Launch: s.Launch, Saved: saved, Compaction: open.Kind == KindCompact}
+			At: now, Saved: saved, Compaction: open.Kind == KindCompact}
 		s.Ends = append(s.Ends, end)
 		switch {
 		case ending.Reason == launcherwire.EndReasonCompleted:
@@ -1025,10 +991,13 @@ func (j *Journal) Retry() (Retry, bool) {
 func copied(ends []End) []End {
 	ends = slices.Clone(ends)
 	for i := range ends {
-		ends[i].Saved = slices.Clone(ends[i].Saved)
+		ends[i].Saved, ends[i].Launches = slices.Clone(ends[i].Saved), slices.Clone(ends[i].Launches)
 		if retryable := ends[i].Error.Retryable; retryable != nil {
 			value := *retryable
 			ends[i].Error.Retryable = &value
+		}
+		if ends[i].Silent != nil {
+			ends[i].Silent = new(*ends[i].Silent)
 		}
 	}
 	return ends

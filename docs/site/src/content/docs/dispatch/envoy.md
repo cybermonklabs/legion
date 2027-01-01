@@ -570,16 +570,15 @@ message either
 Dispatch publishes every change it records to NATS itself, under the thing it belongs to:
 
 ```text
-notifications.dispatch.issue.<PROJECT>.<KEY>.<type>      an issue in a project
-notifications.dispatch.issue.<KEY>.<type>                an issue, e.g. issue.updated, ask.answered
+notifications.dispatch.issue.<PROJECT>.<KEY>.<type>      an issue, e.g. issue.updated, ask.answered
 notifications.dispatch.document.<PROJECT>.<slug>.<type>  a project document
 notifications.dispatch.project.<PROJECT>.<type>          project settings
 ```
 
-Dispatch publishes issue events, including events for documents owned by an issue, on both issue subjects.
+Dispatch publishes each event of an issue, or of a document that an issue owns, once, on the subject that names the issue's project.
 Only `check_in.changed` is not published there: it goes to the sessions it names (below).
-Both copies carry the same event ID and dedupe key, so a host that follows both shows the event once.
-If the stored event has no project, Dispatch publishes it only on the key-only issue subject.
+A session that follows the issue by its key alone, `notifications.dispatch.issue.<KEY>.>`, gets the event too, because the listener delivers what either form of the topic names.
+A program that reads the stream itself finds the event only on the subject that names the project.
 
 Unlinked project documents and project settings keep their own subjects.
 
@@ -688,8 +687,9 @@ An issue with no priority of its own takes the priority of the nearest issue abo
 one. When a write to another issue changes that priority, or the issue it comes from (a change or
 a clear of an own priority above it, a move or a detach of an issue above it), Dispatch appends
 one `issue.updated` on the issue, in the same transaction as the write and with the writer as its
-actor, and publishes it on the issue's topic. Its payload is the whole issue, and its `changed`
-names `resolved_priority`, `priority_from` or both, whichever moved, and nothing else: an own P0
+actor, and publishes it on the issue's topic. Its payload is the whole issue without its strategic
+priorities (`advances`, `advances_revision`), which no published event holds, and its `changed` names
+`resolved_priority`, `priority_from` or both, whichever moved, and nothing else: an own P0
 set or cleared on an issue under a P0 issue names only `priority_from` on each issue under it that
 takes its priority from it, since their priority stays P0. The event is quiet: its envelope says
 `quiet: true`, it wakes no route or claimant, and a session subscribed to the issue's topic is not
@@ -787,8 +787,8 @@ A `subscription.removed` event without `reported: true` is a request too, and no
 | `notifications.dispatch.agent.<PROJECT>.<session_id>` | Dispatch's messages to one session, where Dispatch's setting `DISPATCH_SESSION_COPY_FORM` is `on`. `<PROJECT>` is the event's project, or `_` for none. The session gets them as part of its inbox, with no subscription. With the setting unset, they arrive on the session's inbox topic above. |
 | `notifications.role.<PROJECT>.<role>` | A role, held by one session at a time, under the role's own project, or `_` where its name holds no project. Dispatch writes a role's topic in this form, whichever project the message is about. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
 | `notifications.role.<role>` | The old form, which names no project. The listener reads it as the role under the project that a Legion role's name holds, and as the role under `_` for any other name. |
-| `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Events of one Dispatch issue in the named project. |
-| `notifications.dispatch.issue.<KEY>.>` | Every event of one Dispatch issue. |
+| `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Every event of one Dispatch issue. |
+| `notifications.dispatch.issue.<KEY>.>` | The old form, which names no project. A session that follows it gets the same events. |
 | `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. |
 | `notifications.legion.<project>.controller` | A Legion project's controller, from a Legion daemon of an earlier release. A current daemon sends its controller notices to the controller's role, `notifications.role.legion-<project>-controller`, once the controller's session holds that role live. |
 | `notifications.slack.*.<channel>.mention` | Every mention of the Slack app in one channel, whatever the team. |
@@ -880,6 +880,10 @@ project too: `notifications.dispatch.issue.<PROJECT>.<KEY>.>`, `notifications.ag
 receives each event in either form, whichever form it subscribed with. A subscription or a role
 claim that names the form without the project is kept as written and answered with a warning that
 names the new form; nothing is refused for it yet.
+
+Some subscriptions in the old form receive no event of an issue: those with a wildcard that fits only the subject without the project, such as `notifications.dispatch.issue.*.comment.created`.
+The warning says so and names the form that receives them, `notifications.dispatch.issue.*.*.comment.created`.
+The session keeps its other subscriptions, and they work as before.
 
 Dispatch writes a role's topic in the form with the project alone, with the role's own project or `_`: in the `topic` of a message for the role, and in the destinations that it records for an event.
 It reads a stored destination in either form.
@@ -1300,7 +1304,7 @@ ledger's limits: 72 hours and 20,000 frames (`DELIVERY_LEDGER_TTL_MS` and `DELIV
 - **What comes this way:** the session's inbox, `notifications.agent.<session_id>` (direct
   messages, Dispatch deliveries, and the forwards of role messages to a role it holds), and the
   topics it follows that the stream keeps, such as an issue's
-  `notifications.dispatch.issue.<KEY>.>`.
+  `notifications.dispatch.issue.<PROJECT>.<KEY>.>`.
 - **What does not:** anything published on a topic before the session followed it, and anything
   on a topic that no stream subject captures.
   The listener refuses by name a publish to such a `notifications.` topic, since no session would
@@ -1337,7 +1341,7 @@ notification topic.
 
 - **What comes back after a break:** everything the consumer holds, in the order it was published:
   messages on the session's inbox topic, `notifications.agent.<session_id>`, and on the topics it
-  follows, such as an issue's `notifications.dispatch.issue.<KEY>.>` or a team's
+  follows, such as an issue's `notifications.dispatch.issue.<PROJECT>.<KEY>.>` or a team's
   `notifications.team.<name>`, up to 72 hours old.
   A message the session had not finished when it left the stream is told: the session hears once that messages may be missing, at its next registration or with its next message.
   A session that was owed nothing is told nothing, however long it was away.

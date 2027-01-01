@@ -2,7 +2,7 @@ import type { SessionList, SessionPlace, SessionReplaced } from "@legion/contrac
 import { type GapWords, hasRoom } from "./gaps";
 import { GONE_MS, ledTo, wayOf } from "./handover-view";
 import type { Ledger } from "./ledger";
-import type { StoredList } from "./types";
+import type { SessionRecord, StoredList } from "./types";
 import type { Look } from "./view";
 
 const MOST_NAMES = 1_000;
@@ -174,6 +174,8 @@ export class Handovers {
     this.ledger.note(session, { kind: "went_to", to, since: handover.since });
     const record = this.ledger.record(session);
     record.woke = true;
+    const former_handled = this.#handledBy(to);
+    if (former_handled !== undefined) record.former_handled = former_handled;
     delete record.given_again;
     looks.set(session, {
       since: this.ledger.clock.now(),
@@ -181,6 +183,15 @@ export class Handovers {
       former: { reader: to },
     });
     return written;
+  }
+
+  #handledBy(reader: string): SessionRecord["former_handled"] {
+    const { handled, place } = this.ledger.record(reader);
+    const { id } = this.ledger.state.log;
+    return [handled, place]
+      .flatMap((at) => (at?.log_id === id && at.log_seq > 0n ? [at] : []))
+      .map(({ log_id, log_seq }) => ({ log_id, log_seq }))
+      .sort((one, next) => Number(next.log_seq - one.log_seq))[0];
   }
 
   /** @internal The program of the session has ended its presence. */

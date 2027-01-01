@@ -71,7 +71,6 @@ go_test(
         "member_refusal_test.go",
         "nohooks_test.go",
         "not_signed_in_test.go",
-        "owner_allowed_test.go",
         "owner_writes_test.go",
         "person_error_test.go",
         "privacy_test.go",

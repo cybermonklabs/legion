@@ -159,7 +159,7 @@ _MAIN_CACHE_PHASES = [
             ".github/scripts/main-cache-parts.py",
             ".github/scripts/main_cache_parts_test.py",
             ".github/workflows/main-cache.yaml",
-        ],
+        ] + glob([".github/scripts/ci-steps/*.sh"]),
         env = {"MAIN_CACHE_SEPARATE": " ".join([case for _, case in _MAIN_CACHE_PHASES])} if name == "main_cache_parts_test" else {},
         tags = ["block-network"],
         tools = [
@@ -437,6 +437,31 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "ci_daemon_rollback_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_daemon_rollback_test",
+    ],
+    data = [
+        ".github/scripts/ci-daemon-rollback.py",
+        ".github/scripts/ci_concurrency_test.py",
+        ".github/scripts/ci_daemon_rollback_test.py",
+        ".github/scripts/release-check-daemon-rollback.sh",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/ci-full.yaml",
+        ".github/workflows/daemon-rollback.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "ci_merge_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -619,7 +644,10 @@ tool_harness_test(
     ],
     data = [".github/scripts/ci_concurrency_test.py"] + glob([".github/workflows/*.y*ml"]),
     tags = ["block-network"],
-    tools = ["pyyaml"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
 )
 
 # keep

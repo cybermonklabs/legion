@@ -84,21 +84,27 @@ func searchBM25FiltersOf(projects searchProjectScope, p searchBM25Params, vector
 	return searchBM25FiltersBy(searchBM25OwnerFilterOf(projects, searchParam(p.viewer), kinds...), p, vector)
 }
 
+const searchBM25Dated = `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
+
 func searchBM25FiltersBy(owner string, p searchBM25Params, vector string) string {
-	written := `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
 	filter := `
      and ` + owner + `
      and ($` + strconv.Itoa(p.status) + ` = '' or exists (select from issues i where i.key = s.issue_key and i.status = $` + strconv.Itoa(p.status) + `))
-     and ` + searchBM25AuthorFilter(p) + `
+     and ` + searchBM25AuthorFilter(p) + searchBM25WrittenIn(p, searchBM25Dated)
+	if vector != "" {
+		filter += "\n     and " + searchBM25Condition(p, vector)
+	}
+	return filter + "\n     and " + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
+}
+
+func searchBM25WrittenIn(p searchBM25Params, written string) string {
+	filter := `
      and ($` + strconv.Itoa(p.since) + `::timestamptz is null or ` + written + ` >= $` + strconv.Itoa(p.since) + `)`
 	if p.until != 0 {
 		filter += `
      and ($` + strconv.Itoa(p.until) + `::timestamptz is null or ` + written + ` < $` + strconv.Itoa(p.until) + `)`
 	}
-	if vector != "" {
-		filter += "\n     and " + searchBM25Condition(p, vector)
-	}
-	return filter + "\n     and " + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
+	return filter
 }
 
 func searchBM25Condition(p searchBM25Params, vector string) string {
@@ -256,11 +262,11 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 			index = searchBM25KindIndex("comment")
 		}
 		if !missing.Has(index) {
-			lists = append(lists, searchBM25RankProjectedComments(projects, p, searchBM25TextScoreOf("normalized.text", index), contracts.SearchKindDepth, searchBM25FiltersOn(projects, 0, p, "")))
+			lists = append(lists, searchBM25RankProjectedComments(projects, p, searchBM25TextScoreOf("normalized.text", index), "null::float8", contracts.SearchKindDepth, searchBM25FiltersOn(projects, 0, p, "")))
 		}
 	}
 	if !missing.Has(searchBM25NewestIndex) {
-		lists = append(lists, searchBM25NewestSQL(kinds, label, filters,
+		lists = append(lists, searchBM25NewestSQL(p, kinds, label, filters,
 			searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(viewer))))
 	}
 	if len(lists) == 0 {
@@ -581,7 +587,7 @@ func searchBM25EveryWordNames(nameQuery, column string) string {
                 limit %[3]d`, column, nameQuery, contracts.SearchKindDepth+1)
 }
 
-func searchBM25NewestSQL(kinds SearchKinds, label, filters, commentFilters string) string {
+func searchBM25NewestSQL(p searchBM25Params, kinds SearchKinds, label, filters, commentFilters string) string {
 	var reads []string
 	for index, kind := range SearchIndexedKinds {
 		if kinds&(1<<index) != 0 {
@@ -590,6 +596,9 @@ func searchBM25NewestSQL(kinds SearchKinds, label, filters, commentFilters strin
 		kindFilters := filters
 		if kind == "comment" {
 			kindFilters = commentFilters
+		}
+		if kind != "issue" {
+			kindFilters += searchBM25WrittenIn(p, "s.written_at")
 		}
 		reads = append(reads, fmt.Sprintf(`(select %[1]s as list, s.kind, s.id, s.written_at, null::float8 as first, null::float8 as second
    from search_items s
@@ -1170,7 +1179,7 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 }
 
 func (p SearchParameters) bm25Read(path searchBM25Path, parts SearchQueryParts) (read string, names bool) {
-	if p.lists == SearchOneKeywordList && (parts != SearchWordsAlone || p.listDepths != nil) {
+	if p.lists == SearchOneKeywordList && (parts != SearchWordsAlone || p.listDepths != nil || p.liveMean) {
 		return p.keywordListRead(path, p.keywordListDepths(), parts)
 	}
 	statements := p.statements()

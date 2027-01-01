@@ -48,6 +48,7 @@ go_library(
         "search_meaning_vectors_parallel.go",
         "search_meaning_walk.go",
         "search_origins.go",
+        "search_ranked_score.go",
         "search_ranked_words.go",
         "search_record.go",
         "search_request.go",

@@ -12,6 +12,7 @@ import {
   MOVED_ACCEPTED_SEND_REPLY,
   normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
+  roleClaimKey,
   type TranscriptSources,
   topicForms,
   zodSchemaApi,
@@ -109,7 +110,6 @@ import {
 } from "@legion/envoy-client/host/session-mail-news"
 import type { RoleClaimAnswer, SessionRegistry } from "@legion/envoy-client/host/session-registry"
 import {
-  inboundRestoredNoticeText,
   inboundUnavailableNoticeText,
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
@@ -368,10 +368,13 @@ import {
   writePersistedRole,
 } from "./session-identity"
 import {
+  pruneStaleSessionNotices,
   pruneStaleSessionTitles,
   readChosenTitleSync,
+  sessionNoticeFile,
   sessionTitleFile,
   touchStateFile,
+  writeSessionNotice,
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
 import { shorterInterval } from "./shorter-interval"
@@ -460,8 +463,8 @@ interface ChannelNotificationOf<Block> {
   readonly dispatchMessageId?: string
   readonly identity?: HandledIdentity
   readonly blocks?: readonly Block[]
-  /** True for a notice that asks nothing of the model, which starts no turn in an idle session. */
   readonly status?: true
+  readonly githubWithheld?: true
   readonly session?: string
   readonly line?: StatusLine
   readonly carried?: string
@@ -971,7 +974,6 @@ export function claudeNotifier(
   )
 }
 
-/** Shows a session its messages, and confirms each from the transcript that Claude Code writes. */
 export function claudeSessionNotifier(options: {
   readonly claude: Pick<ModSession, "show" | "showStatus">
   readonly configDir: string
@@ -1107,7 +1109,6 @@ export interface ChannelDeliveryPath extends ChannelDelivery {
     identity?: HandledIdentity,
     session?: string,
   ): Promise<void>
-  /** Shows a notice that asks nothing of the model and wakes no idle session. */
   status(content: string, line?: StatusLine): Promise<void>
 }
 
@@ -1226,6 +1227,7 @@ interface ChannelSessionOptionsOf<Notification, Title> {
   readonly stampTitle?: (sessionId: string, title: string) => void
   readonly pluginVersion: string
   readonly pluginName: string
+  readonly githubWithheldViaNotifier?: boolean
   readonly transcriptSources: (session: string) => TranscriptSources
 }
 
@@ -3208,7 +3210,6 @@ function installRelay(
     sessionStderr,
     delivery,
     showNotice,
-    showStatus,
     serialized,
     dedupe,
     tellGapNotice,
@@ -3778,37 +3779,34 @@ function installRelay(
     vars.native === undefined || vars.native.relay()?.sessionId === identity.id
       ? options.client
       : vars.native.registry()
-
-  const listenerLine = (began: number, isOver: boolean): StatusLine => ({
-    of: "listener",
-    session: identity.id,
-    outage: began,
-    isOver,
-  })
   const inboundOutage = inboundUnavailableWithTopics(
-    (outage, began) => {
-      const { line, told, wakes } = INBOUND_UNAVAILABLE_LINES[outage.kind]
+    (outage, telling) => {
+      const { line } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
       sessionStderr(line(outage.why, retrying))
-      const text = inboundUnavailableNoticeText(outage, retrying)
-      const shown = wakes ? showNotice(text) : showStatus(text, listenerLine(began, false))
-      shown.catch((noticeError: unknown) => {
-        sessionStderr(
-          `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
-        )
-      })
-    },
-    {
-      restored: ({ kind }, began) => {
-        const { line, told, wakes } = INBOUND_RESTORED_LINES[kind]
-        sessionStderr(line)
-        const text = inboundRestoredNoticeText(kind)
-        const shown = wakes ? showNotice(text) : showStatus(text, listenerLine(began, true))
-        shown.catch((noticeError: unknown) => {
+      if (outage.kind === "github_withheld") {
+        const text = inboundUnavailableNoticeText(outage, retrying)
+        const display =
+          options.githubWithheldViaNotifier === true
+            ? options.notifier.notification({
+                content: text,
+                session: identity.id,
+                status: true,
+                githubWithheld: true,
+              })
+            : writeSessionNotice(sessionNoticeFile(options.stateDirectory, identity.id), text)
+        display.catch((noticeError: unknown) => {
+          telling.rearm()
           sessionStderr(
-            `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
+            `envoy-channel: the session could not be told that GitHub topics were withheld — ${messageFor(noticeError)}\n`,
           )
         })
+      }
+    },
+    {
+      restored: (ended) => {
+        const { line } = INBOUND_RESTORED_LINES[ended.kind]
+        sessionStderr(line)
       },
       stopping: () => vars.shuttingDown,
     },
@@ -4214,6 +4212,7 @@ function installRecordRestore(
       stopping: () => vars.shuttingDown || vars.recorded !== active,
       waits: outage.waits,
       runningTurns,
+      endsOnNative: (identity) => vars.native?.untilEnded(identity),
       markStarted: (attemptKey) =>
         markCommandStarted(userTurnStateFile(options.stateDirectory, sessionId), attemptKey),
     })
@@ -4450,7 +4449,22 @@ function installRoleRecord(
     })
   }
 
+  let leftRole: string | undefined
+  const awaitsRole = (role: string): boolean => {
+    if (leftRoleHandoff === undefined) return false
+    const from = vars.roleTransferFrom ?? identity.id
+    return sameRole(role, leftRole) || (from !== identity.id && sameRole(role, vars.heldRole))
+  }
+  const isToldByTransport = (role: string): boolean =>
+    vars.native?.stands() === true && !awaitsRole(role)
+
   const endRoleWait = async (): Promise<void> => {
+    const role = leftRole
+    leftRole = undefined
+    const kept = [vars.heldRole, requestedRole]
+    if (role !== undefined && !kept.some((each) => sameRole(role, each))) {
+      registry()?.giveUpClaim?.(role)
+    }
     vars.roleAwaited = undefined
     if (leftRoleHandoff === undefined) return
     await dropRoleRecord(leftSessionFile(leftRoleHandoff, identity.id))
@@ -4789,8 +4803,9 @@ function installRoleRecord(
 
   const loseRole = async (role: string, holder: string, file: string): Promise<void> => {
     const sessionID = identity.id
+    const isTold = isToldByTransport(role)
     await dropLostRole(role, file)
-    if (vars.native?.stands() === true) return
+    if (isTold) return
     tellOfRole(role, lostRoleText(role, holder), sessionID)
   }
 
@@ -4828,7 +4843,7 @@ function installRoleRecord(
     })
     if (vars.shuttingDown) return "pending"
     if (!claim.claimed && claim.holder !== sessionID) {
-      if (vars.native?.stands() !== true) {
+      if (!isToldByTransport(role)) {
         tellOfRole(
           role,
           `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claim.holder} holds it.`,
@@ -4875,10 +4890,10 @@ function installRoleRecord(
     return settled
   }
 
-  const waitForRole = (role: string, from: string): "awaited" => {
+  const waitForRole = (role: string, from: string, holder: string): "awaited" => {
     const { since, isTold } = vars.roleAwaited ?? { since: Date.now(), isTold: false }
     const isToBeTold = !isTold && Date.now() - since > ROLE_CLAIM_WAIT_MS
-    if (isToBeTold) tellOfRole(role, lostRoleText(role, from), identity.id)
+    if (isToBeTold) tellOfRole(role, lostRoleText(role, holder), identity.id)
     vars.roleAwaited = { role, from, since, isTold: isTold || isToBeTold }
     return "awaited"
   }
@@ -4903,15 +4918,24 @@ function installRoleRecord(
       return "settled"
     }
     const sessionID = identity.id
+    const isNative = vars.native?.stands() === true
+    const isLeft = leftRoleHandoff !== undefined && persisted.session_id !== sessionID
+    if (isLeft) leftRole = persisted.role
     const claim = await claimHeldRole(persisted.role, persisted)
     if (vars.shuttingDown) return "pending"
     if (!claim.claimed) {
       const { holder } = claim
       if (holder === sessionID) return "pending"
-      if (holder !== persisted.session_id) await loseRole(persisted.role, holder, previousFile)
-      else if (leftRoleHandoff !== undefined && vars.native?.stands() !== true) {
-        return waitForRole(persisted.role, previousSessionID)
+      const isUnnamed = isNative && holder === UNNAMED_HOLDER
+      if (isLeft && (isUnnamed || holder === persisted.session_id)) {
+        if (sameRole(persisted.role, vars.heldRole)) {
+          vars.heldRole = undefined
+          endRole({ identity, vars, followedTopics, role: persisted.role })
+        }
+        const named = isUnnamed ? holder : previousSessionID
+        return waitForRole(persisted.role, previousSessionID, named)
       }
+      if (holder !== persisted.session_id) await loseRole(persisted.role, holder, previousFile)
       return "settled"
     }
     logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
@@ -5056,6 +5080,7 @@ function installRoleRecord(
     leftSession,
     reassertRole,
     transferRole,
+    awaitsRole,
   }
 }
 
@@ -5238,6 +5263,7 @@ interface DispatchPruneContext {
 function staleDispatchPrunes(context: DispatchPruneContext): readonly (() => Promise<void>)[] {
   const { options } = context
   return [
+    () => pruneStaleSessionNotices(options.stateDirectory),
     () => pruneStaleSessionTitles(options.stateDirectory),
     () => pruneStaleSessionTurns(options.stateDirectory),
   ]
@@ -5306,6 +5332,7 @@ interface NativeHostScope extends ChannelSetupPart, RelayPart, RecordRestorePart
   readonly adoptRegisteredInterests: () => Promise<void>
   readonly requestHeartbeat: () => void
   readonly watchConnection: (connection: ChannelConnection) => void
+  readonly awaitsRole: RoleRecordPart["awaitsRole"]
 }
 
 function nativeChannelHost(
@@ -5409,6 +5436,7 @@ function nativeChannelHost(
     },
     asked: () => userTopics.asked(),
     pathMoved: scope.requestHeartbeat,
+    awaitsRole: ({ project, role }) => scope.awaitsRole(roleClaimKey(project, role)),
     async tell(runtime, delivery, error) {
       const told = await runtime.answer(delivery, { error }, (client) =>
         deliveryReply(delivery, { error }, runtime.binding.sessionId, client),
@@ -5505,6 +5533,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     leftSession,
     reassertRole,
     transferRole,
+    awaitsRole,
     adoptHandoff,
   } = {
     ...channelSetupPart,
@@ -5627,6 +5656,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         adoptRegisteredInterests,
         requestHeartbeat,
         watchConnection,
+        awaitsRole,
       }),
     )
   }

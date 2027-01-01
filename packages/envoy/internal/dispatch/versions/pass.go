@@ -84,11 +84,12 @@ type SweepFinish struct {
 
 // PassReport is what one call of Pass did. Changed counts the rows it changed, each demoted row
 // and each member a repoint moved, and Repointed the members among them. Skipped counts the
-// documents whose room another transaction held or that a save reached after their rows were
-// read, and Failed those whose work an error rolled back, named in FailedArtifacts. OwedLeft
-// counts the owed marks left, and ClaimableLeft those no live claim holds. SweepMarked counts the
-// documents this call's sweep marked owed, and FinishedSweep is set on the one call whose sweep
-// finished. Waiting names the live processes the gate named, for which the call wrote nothing.
+// documents whose room another transaction held, that a save reached after their rows were read
+// or a version of which waits for its search words, and Failed those whose work an error rolled
+// back, named in FailedArtifacts. OwedLeft counts the owed marks left, and ClaimableLeft those no
+// live claim holds. SweepMarked counts the documents this call's sweep marked owed, and
+// FinishedSweep is set on the one call whose sweep finished. Waiting names the live processes the
+// gate named, for which the call wrote nothing.
 type PassReport struct {
 	Documents, Changed, Repointed, Skipped, Failed, OwedLeft, ClaimableLeft, SweepMarked int
 	FinishedSweep                                                                        *SweepFinish
@@ -548,7 +549,12 @@ func writeDocument(ctx context.Context, db DB, wait LockWait, tryRoom RoomTry, m
 	if err != nil {
 		return documentOutcome{}, err
 	}
-	if highest != newest {
+	var withoutWords bool
+	if err := tx.QueryRow(ctx, `select exists (select from artifact_versions where artifact_id = $1::uuid and number = any($2::integer[]) and search is null)`,
+		mark.artifactID, slices.Collect(maps.Keys(demotions))).Scan(&withoutWords); err != nil {
+		return documentOutcome{}, fmt.Errorf("read whether a version of document %s waits for its words: %w", mark.artifactID, err)
+	}
+	if highest != newest || withoutWords {
 		return documentOutcome{skipped: true}, nil
 	}
 

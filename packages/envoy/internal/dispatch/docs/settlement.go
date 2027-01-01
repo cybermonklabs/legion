@@ -181,7 +181,7 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 
 func (st *settlement) run() (settleStep, settleOutcome) {
 	s, room := st.service, st.room
-	ledger := &Ledger{service: s, ownTx: true, pinned: true}
+	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomAttemptFrom(st.parent), pinned: true}
 	st.ledger = ledger
 	defer func() { st.ledger.Discard() }()
 	defer st.letClose()
@@ -293,7 +293,7 @@ func (st *settlement) abandon(err error) settleOutcome {
 		return st.endOnRefusedUpdate()
 	}
 	if len(st.slots) > 0 {
-		st.service.failRoom(st.room, err)
+		st.service.failRoomOf(st.ledger.attempt, st.room, err)
 		st.service.discardSuppressedPersistence(st.room, st.slots...)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
@@ -323,7 +323,7 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 	}
 	s, room, tx := st.service, st.room, st.tx
 	st.ledger.Discard()
-	st.ledger = &Ledger{service: s, ownTx: true, schema: st.ledger.schema, pinned: true}
+	st.ledger = &Ledger{service: s, ownTx: true, attempt: st.ledger.attempt, schema: st.ledger.schema, pinned: true}
 	st.ledger.openQueue(tx)
 	ctx = withLedger(ctx, st.ledger)
 	if err := lockSettlementFence(ctx, tx, room); err != nil {

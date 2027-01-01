@@ -3,6 +3,7 @@ package contracts_test
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,6 +134,14 @@ func TestTheRepairEnvelopeEmbedsGitHubsAnswerAsAJSONObject(t *testing.T) {
 		other.Attempt = 0
 		if got := contracts.RepairMessageID(other); got != "repair:workflow_run:octo-org/octo-repo:1000006:1797651667500000000" {
 			t.Fatalf("latest-attempt read id = %q", got)
+		}
+		// A full backfill reads a suite's newest check runs a second time, under the run's attempt: with one
+		// id for both, NATS would drop the second answer as a duplicate of the first.
+		other.Kind, other.ObjectID, other.Reason, other.BackfillStartedAt = contracts.GithubCheckRun, 1000001, contracts.RepairColdStart, in.ReadAt
+		listed := contracts.RepairMessageID(other)
+		other.Attempt = 2
+		if got, want := contracts.RepairMessageID(other), strings.Replace(listed, ":1000001:", ":1000001/2:", 1); got == listed || got != want {
+			t.Fatalf("a backfill's id at attempt 2 = %q, want %q beside the list's %q", got, want, listed)
 		}
 		if item.Topic != "notifications.github.octo-org.octo-repo.ci.repair" {
 			t.Fatalf("topic %q, want the repository's repair subject", item.Topic)

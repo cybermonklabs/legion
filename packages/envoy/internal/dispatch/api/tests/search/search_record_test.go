@@ -931,7 +931,7 @@ func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
 		`update search_records set result_kinds = array[$2], result_ids = array[$3] where id = $1::uuid`, id, hits[0].Kind, hits[0].ID); err != nil {
 		t.Fatalf("give the record one result: %v", err)
 	}
-	if opened := openHit(t, handler, "/api/v1", id, "alice", uuid.NewString(), openedHitOf(hits[0], offset+1)); opened.Code != http.StatusCreated {
+	if opened := openHit(t, handler, id, "alice", uuid.NewString(), openedHitOf(hits[0], offset+1)); opened.Code != http.StatusCreated {
 		t.Fatalf("the hit at rank 2^31 + 1 answered %d %s, want 201", opened.Code, opened.Body.String())
 	}
 	requireOpenedHits(t, database, "the hit at rank 2^31 + 1", id, storedOpenedHit{Rank: offset + 1, Kind: hits[0].Kind, ItemID: hits[0].ID})

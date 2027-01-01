@@ -139,6 +139,8 @@ func cloneStoredRow(t *testing.T, database *Store, table string, patch map[strin
 	})
 }
 
+const directComment = `issue_key = null, artifact_id = null, direct_session_id = 'catalog-session', author = '{"kind":"user","id":"carol"}'`
+
 const fileOfASession = `project_key = null, issue_key = null, session_id = 'catalog-session'`
 
 var stampStates = map[string][]string{
@@ -148,7 +150,14 @@ var stampStates = map[string][]string{
 		`in_reply_to = '` + movedMessage + `', replies_to_quote = null, replies_to_block = null`,
 		`author = '{"kind":"system","id":"dispatch-reviewer"}', body = (select id || ' again, so that' from asks where id <> '` + movedAsk + `' limit 1)`,
 	},
-	"comments":                {`issue_key = null`},
+	"comments": {
+		`issue_key = null`,
+		directComment,
+		directComment + `, answers = '` + movedComment + `', replies_to_quote = null, replies_to_block = null`,
+		directComment + `, answers = null, reply_to = null, replies_to_quote = 'quoted'`,
+		directComment + `, copied_owner_required = true`,
+		directComment + ` then author = '{"kind":"system","id":"dispatch-reviewer"}', body = (select id || ' again, so that' from asks where id <> '` + movedAsk + `' limit 1)`,
+	},
 	"comment_list_marks":      {`issue_key = null`},
 	"comment_watermarks":      {`issue_key = null`},
 	"asks":                    {`issue_key = null`},
@@ -234,6 +243,7 @@ var stampUnmoved = map[string]string{
 	"going_run_events.name":                 copiedOnce,
 	"going_runs.continues":                  copiedOnce,
 	"going_runs.issues":                     copiedOnce,
+	"comments.body":                         copiedOnce,
 	"messages.body":                         copiedOnce,
 	"request_key_steps.entry":               copiedOnce,
 }
@@ -457,6 +467,7 @@ var stampPartTests = [stampParts]func(*testing.T){
 }
 
 var stampAloneTests = map[string]func(*testing.T){
+	"comments":     TestEveryWriteThatChangesARowsKeysStampsItInComments,
 	"events":       TestEveryWriteThatChangesARowsKeysStampsItInEvents,
 	"messages":     TestEveryWriteThatChangesARowsKeysStampsItInMessages,
 	"request_keys": TestEveryWriteThatChangesARowsKeysStampsItInRequestKeys,
@@ -501,6 +512,12 @@ func TestEveryWriteThatChangesARowsKeysStampsItInPartSix(t *testing.T) {
 func TestEveryWriteThatChangesARowsKeysStampsItInEvents(t *testing.T) {
 	t.Parallel()
 	requireEveryWriteStamps(t, []string{"events"})
+}
+
+// TestEveryWriteThatChangesARowsKeysStampsItInComments is the parts' check of comments alone.
+func TestEveryWriteThatChangesARowsKeysStampsItInComments(t *testing.T) {
+	t.Parallel()
+	requireEveryWriteStamps(t, []string{"comments"})
 }
 
 // TestEveryWriteThatChangesARowsKeysStampsItInMessages is the parts' check of messages alone.
@@ -580,8 +597,9 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 				slices.Contains([]string{entry.KeyColumn(), "owner", entry.PartiesColumn(), "writer_decides", "writer_origin"}, column)
 			writerRecord := entry.Writer && slices.Contains([]string{"writer_project", "writer_person", "writer_recorded"}, column)
 			recipientDecision := entry.Recipient != "" && slices.Contains([]string{"recipient_project", "recipient_person", "recipient_decided"}, column)
-			if !retained && !writerRecord && !recipientDecision {
-				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection, nor its writing credential, nor what its recipient gave it", table, column)
+			copiesNothing := entry.KeysOfParent && strings.HasPrefix(column, "copied_")
+			if !retained && !writerRecord && !recipientDecision && !copiesNothing {
+				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection, nor its writing credential, nor what its recipient gave it, nor the copy that such a row never makes", table, column)
 			}
 		}
 	}
@@ -677,7 +695,12 @@ func TestEveryReplacementOfContentRecordsItsCredential(t *testing.T) {
 		return writer, wrote
 	}
 	for _, table := range tables {
-		for _, column := range replacedContent[table] {
+		columns := replacedContent[table]
+		if RowSecurityClasses[table].WriterWhen != "" {
+			columns = replacedContent[table+"_"+directStamp]
+			changeRow(t, database, "update public."+table+" set "+directComment)
+		}
+		for _, column := range columns {
 			var kind string
 			if err := database.Pool.QueryRow(t.Context(), `select format_type(atttypid, null) from pg_attribute where attrelid = ('public.' || $1)::regclass and attname = $2`, table, column).Scan(&kind); err != nil {
 				t.Fatal(err)
