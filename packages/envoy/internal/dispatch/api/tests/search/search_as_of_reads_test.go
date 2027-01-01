@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -369,6 +370,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 			if got := walked(explaintest.Statement{SQL: bound, Args: args}); len(got) != 0 {
 				t.Errorf("with no sort a search of the project %q that ranks first %t walks %v, want no vector index: the walk is approximate and can miss a text", project, ranksFirst, got)
 			}
+			t.Logf("CUT CORPUS WALK route scoped=%t ranks_first=%t", project != "", ranksFirst)
 		}
 	}
 
@@ -392,6 +394,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 			if got := walked(explaintest.Statement{SQL: alone, Args: args}); !slices.Equal(got, []string{index}) {
 				t.Errorf("the control, the texts of %s ordered by the distance alone, walks %v, want %s", kind, got, index)
 			}
+			t.Logf("CUT CORPUS WALK nearest scoped=%t kind=%s", project != nil, kind)
 		}
 	}
 }
@@ -745,7 +748,7 @@ func cutReadsFilters(t *testing.T, database *store.Store, project string, cut as
 	return status, since
 }
 
-func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string, compact bool) {
+func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string, compact bool, probe *cutReadsBuildProbe) {
 	t.Helper()
 	ctx := t.Context()
 	kinds := corpus.windowKinds()
@@ -760,6 +763,13 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 		}
 		if kind == len(kinds) {
 			return nil, nil
+		}
+		if probe != nil {
+			started := time.Now()
+			defer func() {
+				probe.rows++
+				probe.generatorNS += time.Since(started).Nanoseconds()
+			}()
 		}
 		of := kinds[kind]
 		window := of.window(index%of.owners, index/of.owners+1, random)
@@ -790,13 +800,16 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 			t.Fatalf("truncate embeddings before the load of the windows: %v", err)
 		}
 	}
+	probe.begin(t, "copy_windows")
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
 		t.Fatalf("load the windows: %v", err)
 	}
+	probe.begin(t, "commit_windows")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the load of the windows: %v", err)
 	}
 	if !compact {
+		probe.begin(t, "rewrite_embeddings")
 		if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
 			t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
 		}
@@ -812,7 +825,12 @@ type cutReadsCorpus struct {
 
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, options cutReadsCorpusOptions) cutReadsCorpus {
 	t.Helper()
-	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, options)))
+	started := time.Now()
+	database := storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, options))
+	if t.Name() == "TestASearchAtACutWalksNoVectorIndex" || t.Name() == "TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape" {
+		t.Logf("CUT CORPUS OPEN ns=%d", time.Since(started).Nanoseconds())
+	}
+	return readCutReadsCorpus(t, database)
 }
 
 func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {
@@ -845,12 +863,17 @@ type cutReadsCorpusOptions struct {
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
 	t.Helper()
 	ctx := t.Context()
+	probe := startCutReadsBuildProbe(t, database, counts, options)
+	defer probe.finish(t)
+	probe.begin(t, "copy_events")
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
 	corpus.copyEvents(t, database)
+	probe.begin(t, "derive_present_rows")
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
+	probe.begin(t, "prepare_windows")
 	var project string
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
@@ -859,7 +882,8 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		dropAsOfSyntheticVectorIndexes(t, database)
 	}
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
-	loadCutReadsWindows(t, database, corpus, (&apitest.FakeEmbedder{}).Identity(), options.compact)
+	loadCutReadsWindows(t, database, corpus, (&apitest.FakeEmbedder{}).Identity(), options.compact, probe)
+	probe.begin(t, "restore_window_triggers")
 	if options.ties {
 		for _, kind := range searchKindsAsked(core.SearchMeaningUnindexedKindsForTest) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
@@ -871,18 +895,26 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
+	probe.begin(t, "fill_vector_mirror")
 	apitest.FillMeaningVectors(t, ctx, database)
+	probe.begin(t, "ensure_vector_partitions")
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the corpus's meaning_vectors partitions: %v", err)
 	}
 	if !options.compact {
 		cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 		// Nothing serves the template while it fills, so the production rest would protect no readers.
+		probe.begin(t, "fill_keyword_history")
 		fillOfflineTextVersionsPast(t, database, cut)
 		if !options.unindexed {
-			asOfSyntheticFinish(t, database, "128MB", 0)
+			probe.begin(t, "build_vector_indexes_and_vacuum")
+			steps := asOfSyntheticFinish(t, database, "128MB", 0)
+			if probe != nil {
+				t.Logf("CUT CORPUS INDEX STEPS %q", steps)
+			}
 		}
 	}
+	probe.begin(t, "freeze_statistics")
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
 		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
@@ -905,6 +937,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
 	if !options.compact {
+		probe.begin(t, "vacuum_analyze")
 		maintenance := "vacuum analyze"
 		if options.unindexed {
 			maintenance += " public.embeddings, public.search_text_versions"
@@ -1353,4 +1386,205 @@ func cutReadsByScan(tree apitest.SearchPlanTree, nodes []int) string {
 		}
 	}
 	return lines.String()
+}
+
+const cutReadsWaitSQL = `
+select a.pid, a.backend_start::text, coalesce(a.wait_event_type || '/' || a.wait_event, 'no-reported-wait'),
+       a.state, left(a.query, 100),
+       case when a.wait_event_type = 'Lock' then array(
+           select (case when holder.datname = a.datname then 'same-db'
+                        when holder.datname is null then 'unknown-db' else 'other-db' end)
+               || ':' || x.pid::text || ':' || coalesce(holder.datname, '?')
+           from unnest(pg_blocking_pids(a.pid)) as x(pid)
+           left join pg_stat_activity holder using (pid)
+           order by x.pid
+       ) else '{}'::text[] end
+from pg_stat_activity a
+where a.datname = current_database() and a.pid <> pg_backend_pid()
+  and a.state in ('active', 'idle in transaction', 'idle in transaction (aborted)')
+order by a.pid`
+
+type cutReadsWaitPhase struct {
+	Samples, EmptySamples, SchedulerPairs           int
+	MaxSampleGapNS, BackendCPUNS, BackendRunQueueNS int64
+	States, LockHolders, LockStatements             map[string]int
+}
+
+type cutReadsWaitReport struct {
+	Database, ObserverProc, Error string
+	Phases                        map[string]*cutReadsWaitPhase
+}
+
+type cutReadsBuildProbe struct {
+	phase                 atomic.Value
+	started, phaseStarted time.Time
+	rows                  int
+	generatorNS           int64
+	cancel                context.CancelFunc
+	done                  chan cutReadsWaitReport
+}
+
+func startCutReadsBuildProbe(t *testing.T, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) *cutReadsBuildProbe {
+	if counts != cutReadsCounts || options != (cutReadsCorpusOptions{}) ||
+		(t.Name() != "TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape" && t.Name() != "TestASearchAtACutWalksNoVectorIndex") {
+		return nil
+	}
+	probe := &cutReadsBuildProbe{started: time.Now(), done: make(chan cutReadsWaitReport, 1)}
+	probe.phase.Store("")
+	ctx, cancel := context.WithCancel(t.Context())
+	probe.cancel = cancel
+	observer, err := database.Pool.Dedicated(ctx, "historical corpus wait probe")
+	if err != nil {
+		probe.done <- cutReadsWaitReport{Error: err.Error()}
+		return probe
+	}
+	go func() {
+		probe.done <- probe.observe(ctx, observer)
+	}()
+	return probe
+}
+
+func (p *cutReadsBuildProbe) begin(t *testing.T, name string) {
+	if p == nil {
+		return
+	}
+	now := time.Now()
+	if prior := p.phase.Load().(string); prior != "" {
+		t.Logf("CUT CORPUS PHASE %s ns=%d", prior, now.Sub(p.phaseStarted).Nanoseconds())
+	}
+	p.phaseStarted = now
+	p.phase.Store(name)
+}
+
+func (p *cutReadsBuildProbe) finish(t *testing.T) {
+	if p == nil {
+		return
+	}
+	p.begin(t, "")
+	since := time.Since(p.started)
+	p.cancel()
+	report := <-p.done
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Logf("CUT CORPUS observe error: %v", err)
+		return
+	}
+	t.Logf("CUT CORPUS BUILDER ns=%d window_rows=%d window_generate_ns=%d", since.Nanoseconds(), p.rows, p.generatorNS)
+	t.Logf("CUT CORPUS WAITS %s", encoded)
+}
+
+type cutReadsBackendClock struct{ cpu, ready int64 }
+
+func readCutReadsBackendClock(pid int32) (cutReadsBackendClock, bool) {
+	file, err := os.ReadFile(fmt.Sprintf("/proc/%d/schedstat", pid))
+	if err != nil {
+		return cutReadsBackendClock{}, false
+	}
+	var clock cutReadsBackendClock
+	var switches int64
+	count, err := fmt.Sscan(string(file), &clock.cpu, &clock.ready, &switches)
+	return clock, err == nil && count == 3 && clock.cpu > 0
+}
+
+func (p *cutReadsBuildProbe) observe(ctx context.Context, observer *pgx.Conn) cutReadsWaitReport {
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = observer.Close(cleanup)
+	}()
+	results := cutReadsWaitReport{Phases: map[string]*cutReadsWaitPhase{}}
+	var observerPID int32
+	if err := observer.QueryRow(ctx, `select current_database(), pg_backend_pid()`).Scan(&results.Database, &observerPID); err != nil {
+		results.Error = err.Error()
+		return results
+	}
+	proc, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", observerPID))
+	if err == nil && strings.HasPrefix(strings.TrimSpace(string(proc)), "postgres") {
+		if clock, found := readCutReadsBackendClock(observerPID); found && clock.cpu > 0 {
+			results.ObserverProc = strings.TrimSpace(string(proc))
+		}
+	}
+	type backend struct {
+		pid     int32
+		started string
+	}
+	prior := map[backend]cutReadsBackendClock{}
+	lastPhase := ""
+	var lastSample time.Time
+	ticker := time.NewTicker(75 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return results
+		case <-ticker.C:
+		}
+		name := p.phase.Load().(string)
+		if name == "" {
+			continue
+		}
+		rows, err := observer.Query(ctx, cutReadsWaitSQL)
+		if err != nil {
+			if ctx.Err() == nil {
+				results.Error = err.Error()
+			}
+			return results
+		}
+		if name != lastPhase {
+			clear(prior)
+			lastSample = time.Time{}
+			lastPhase = name
+		}
+		phase := results.Phases[name]
+		if phase == nil {
+			phase = &cutReadsWaitPhase{States: map[string]int{}, LockHolders: map[string]int{}, LockStatements: map[string]int{}}
+			results.Phases[name] = phase
+		}
+		now := time.Now()
+		if !lastSample.IsZero() {
+			phase.MaxSampleGapNS = max(phase.MaxSampleGapNS, now.Sub(lastSample).Nanoseconds())
+		}
+		lastSample = now
+		phase.Samples++
+		seen := false
+		current := map[backend]cutReadsBackendClock{}
+		for rows.Next() {
+			seen = true
+			var key backend
+			var wait, state, statement string
+			var holders []string
+			if err := rows.Scan(&key.pid, &key.started, &wait, &state, &statement, &holders); err != nil {
+				rows.Close()
+				results.Error = err.Error()
+				return results
+			}
+			phase.States[state+"/"+wait]++
+			if strings.HasPrefix(wait, "Lock/") {
+				phase.LockStatements[strings.Join(strings.Fields(statement), " ")]++
+				for _, holder := range holders {
+					phase.LockHolders[holder]++
+				}
+			}
+			if results.ObserverProc != "" {
+				if clock, found := readCutReadsBackendClock(key.pid); found {
+					current[key] = clock
+					if old, ok := prior[key]; ok && clock.cpu >= old.cpu && clock.ready >= old.ready {
+						phase.SchedulerPairs++
+						phase.BackendCPUNS += clock.cpu - old.cpu
+						phase.BackendRunQueueNS += clock.ready - old.ready
+					}
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			if ctx.Err() == nil {
+				results.Error = err.Error()
+			}
+			return results
+		}
+		if !seen {
+			phase.EmptySamples++
+		}
+		prior = current
+	}
 }
