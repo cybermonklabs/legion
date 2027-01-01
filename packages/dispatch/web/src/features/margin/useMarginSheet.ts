@@ -174,15 +174,31 @@ export function useMarginSheet(
     [issue.isPending, newPage]
   );
   const visibleArtifactId = visibleArtifact?.id;
+  const shownArtifact =
+    drawer !== undefined &&
+    issue.data?.artifacts?.some((artifact) => artifact.id === shownCompose?.artifact) === true
+      ? shownCompose?.artifact
+      : undefined;
+  const shownArtifactSend = useHeldSend(
+    shownArtifact === undefined ? undefined : marginComposeSendKey(shownArtifact)
+  );
+  const composeArtifactId =
+    shownArtifact !== undefined &&
+    (composes.get(shownArtifact)?.open !== undefined || shownArtifactSend !== undefined)
+      ? shownArtifact
+      : visibleArtifactId;
+  const composeElsewhere = composeArtifactId !== visibleArtifactId;
+  const arrivalCompose =
+    visibleArtifactId === undefined ? undefined : composes.get(visibleArtifactId)?.open;
   const documentCompose =
-    visibleArtifactId === undefined ? undefined : composes.get(visibleArtifactId);
+    composeArtifactId === undefined ? undefined : composes.get(composeArtifactId);
   const pendingCompose = documentCompose?.open;
   const keptAside = useHeldSend(
-    visibleArtifactId === undefined ? undefined : marginComposeKeptKey(visibleArtifactId)
+    composeArtifactId === undefined ? undefined : marginComposeKeptKey(composeArtifactId)
   );
   const unsent = useUnsentDrafts();
   const composeName =
-    visibleArtifactId === undefined ? "" : composerNameOf(marginComposeSendKey(visibleArtifactId));
+    composeArtifactId === undefined ? "" : composerNameOf(marginComposeSendKey(composeArtifactId));
   const keptForWords = unsent.useAway(composeName);
   const keptDrafts = useMemo(
     () => keptForWords.filter((away) => away.anchor !== undefined),
@@ -431,15 +447,15 @@ export function useMarginSheet(
     (expanded?: boolean) => {
       const nextExpanded = expanded ?? !sheetExpanded;
       readerClosed.current.review = !nextExpanded;
-      if (nextExpanded && !sheetExpanded && visibleArtifactId !== undefined) {
-        grantComposeFocus(visibleArtifactId);
+      if (nextExpanded && !sheetExpanded && composeArtifactId !== undefined) {
+        grantComposeFocus(composeArtifactId);
       }
       setExpandedOwnerId(nextExpanded ? ownerId : undefined);
       if (!nextExpanded) {
         closeThread();
       }
     },
-    [closeThread, grantComposeFocus, ownerId, sheetExpanded, visibleArtifactId]
+    [closeThread, composeArtifactId, grantComposeFocus, ownerId, sheetExpanded]
   );
   const closeComposer = useCallback(
     (composer: MarginComposer, returnToDocument = false) => {
@@ -497,15 +513,23 @@ export function useMarginSheet(
     const sendKey = marginComposeSendKey(visibleArtifactId);
     const keptKey = marginComposeKeptKey(visibleArtifactId);
     const kept = store.get(keptKey);
-    if (pendingCompose === undefined && kept !== undefined && store.get(sendKey) === undefined) {
+    if (arrivalCompose === undefined && kept !== undefined && store.get(sendKey) === undefined) {
       store.setAside(keptKey, sendKey);
     }
-    const answersArrival = addressActs.current?.signal.aborted !== true;
-    if (answersArrival && (store.get(sendKey) !== undefined || pendingCompose !== undefined)) {
+    const answersArrival = addressActs.current?.signal.aborted !== true && !composeElsewhere;
+    if (answersArrival && (store.get(sendKey) !== undefined || arrivalCompose !== undefined)) {
       revealCompose(visibleArtifactId);
     }
     setArrivedOn(visibleArtifactId);
-  }, [addressActs, commentsPending, pendingCompose, revealCompose, store, visibleArtifactId]);
+  }, [
+    addressActs,
+    arrivalCompose,
+    commentsPending,
+    composeElsewhere,
+    revealCompose,
+    store,
+    visibleArtifactId,
+  ]);
   const heldReplyArrival = useRef<string | undefined>(undefined);
   const heldThread = useMemo(() => {
     if (documentReplyVisit === undefined || commentsPending) return undefined;
@@ -539,11 +563,11 @@ export function useMarginSheet(
   }, [addressActs, documentReplyVisit, drawer, heldThread, selectMarginItem, sheetThreadKey]);
   const arriving = visibleArtifactId !== undefined && arrivedOn !== visibleArtifactId;
   const heldCompose = useHeldSend(
-    visibleArtifactId === undefined ? undefined : marginComposeSendKey(visibleArtifactId)
+    composeArtifactId === undefined ? undefined : marginComposeSendKey(composeArtifactId)
   );
   const heldRequest = heldCompose?.request;
   const turnedAway =
-    shownCompose?.turnedAway === true && shownCompose.artifact === visibleArtifactId;
+    shownCompose?.turnedAway === true && shownCompose.artifact === composeArtifactId;
   const shownComposer = useMemo<MarginComposer | undefined>(() => {
     if (heldRequest?.anchor !== undefined) {
       return {
@@ -792,8 +816,8 @@ export function useMarginSheet(
     },
     tab: {
       set: (next) => {
-        if (next === "comments" && tab !== next && visibleArtifactId !== undefined) {
-          grantComposeFocus(visibleArtifactId);
+        if (next === "comments" && tab !== next && composeArtifactId !== undefined) {
+          grantComposeFocus(composeArtifactId);
         }
         setTab(next);
       },
