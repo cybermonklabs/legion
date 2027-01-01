@@ -81,7 +81,7 @@ func (s *Server) answer(msg *nats.Msg) {
 func (s *Server) answerOf(slice int, question native.FanoutQuestion, sees map[string]bool) native.FanoutAnswer {
 	reading := s.memory.Read(slice, question.Topic)
 	list := s.memory.PrivateList()
-	sight := sight{sees: question.Requester.Sees, projects: sees, private: list.Projects, doubt: list.doubt(s.now())}
+	sight := sight{sees: question.Requester.Sees, projects: sees, private: list.Projects, doubt: list.Doubt(s.now())}
 	answer := native.FanoutAnswer{V: native.FanoutQuestionVersion, Slice: uint64(slice), LogID: reading.LogID, LogSeq: reading.LogSeq}
 	if mailrules.ClosedLane(question.Topic) {
 		return answer

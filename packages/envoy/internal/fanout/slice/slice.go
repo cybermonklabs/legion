@@ -248,19 +248,21 @@ type Runner struct {
 	count counters
 	holds holds
 	core  *core
+	done  chan struct{}
 }
 
 // New prepares a slice. It reads and writes nothing.
 func New(cfg Config, d Dependencies) *Runner {
-	r := &Runner{cfg: cfg.withDefaults(), d: d, queue: newQueue()}
+	r := &Runner{cfg: cfg.withDefaults(), d: d, queue: newQueue(), done: make(chan struct{})}
 	r.core = newCore(r)
 	return r
 }
 
-// Run runs the slice until ctx ends or the slice cannot go on, and returns the reason: ErrClaimLost,
+// Run runs the slice until ctx ends, the slice is given back (ErrGiven) or it cannot go on, and returns the reason: ErrClaimLost,
 // ErrStoreChanged, ErrRowContradicts, ErrReadOtherwise or state.ErrOwnerNumberLowered, each of which needs a new claim. It ends
 // at once: a copy that is under way can still land, and the next owner finds it. A Runner runs once.
 func (r *Runner) Run(ctx context.Context, start Start) error {
+	defer close(r.done)
 	return r.core.run(ctx, start)
 }
 

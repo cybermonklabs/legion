@@ -25,12 +25,14 @@ import (
 type Take func(ctx context.Context, taken Taken) Slice
 
 // Taken is what a slice starts with. Claim is the present claim, to ask right before each write, and
-// Renew writes it anew, after which a delayed write under the old one is refused.
+// Renew writes it anew, after which a delayed write under the old one is refused. Drop ends it as lost, for a
+// reason that only the slice can see.
 type Taken struct {
 	Slice  int
 	Stores *Stores
 	Claim  func() (state.Owner, bool)
 	Renew  func(ctx context.Context) (state.Owner, error)
+	Drop   func(reason owner.Reason)
 }
 
 // Slice is one running slice. Its methods can come at any time and, but for Settle and StorePlace,
@@ -43,8 +45,8 @@ type Taken struct {
 // position for it.
 //
 // Settle ends the reads and returns once every open write has its answer or ctx ends. StorePlace then
-// stores both positions in one write. After nil the slice stores nothing more, and after an error it
-// goes on.
+// stores both positions in one write. Where it may not store them yet, it leaves the older place, from which
+// the next owner reads more. After nil the slice stores nothing more, and after an error it goes on.
 //
 // Listed says that the slice's lists stand at a place of the log, and Followers reads them.
 type Slice interface {
@@ -249,6 +251,17 @@ func (s *Service) standStill(on *Stores) {
 	}
 }
 
+func (s *Service) unlisted() error {
+	s.slices.Lock()
+	defer s.slices.Unlock()
+	for slice := range native.FanoutSlices {
+		if h := s.held[slice]; h != nil && h.ctx.Err() == nil && (h.slice == nil || !h.slice.Listed()) {
+			return fmt.Errorf("the lists of slice %d do not stand yet", slice)
+		}
+	}
+	return nil
+}
+
 type work struct{ service *Service }
 
 func (w work) Taken(ctx context.Context, slice int, _ state.Owner) {
@@ -260,6 +273,7 @@ func (w work) Taken(ctx context.Context, slice int, _ state.Owner) {
 		Slice: slice,
 		Claim: func() (state.Owner, bool) { return process.Claim(slice) },
 		Renew: func(ctx context.Context) (state.Owner, error) { return process.Renew(ctx, slice) },
+		Drop:  func(reason owner.Reason) { process.Drop(slice, reason) },
 	}}
 	s.held[slice] = h
 	if on, err := (keys{s}).stores(ctx); err == nil {
