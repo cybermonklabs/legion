@@ -371,10 +371,8 @@ func (s *Server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 // may not read that one gets missing: the thread stands on it.
 func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string, missing error) (messageRead, bool) {
 	ctx := r.Context()
-	var rootID string
-	if err := s.Deps.Store.Pool.QueryRow(ctx, core.MessageThreadCTE+`
-		select id::text from thread where in_reply_to is null
-	`, id).Scan(&rootID); err != nil {
+	rootID, err := conversationkit.MessageThreadRoot(ctx, s.Deps.Store.Pool, id, &id)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return messageRead{}, false
 	}
