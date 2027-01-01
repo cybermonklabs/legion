@@ -25,6 +25,7 @@ export function useReadAgainFocus(
     if (readingAgain) {
       if (focused.current !== undefined && focusLost()) {
         back.current = focused.current;
+        focused.current = undefined;
         holder.current?.focus({ preventScroll: true });
       }
       return;
@@ -37,8 +38,12 @@ export function useReadAgainFocus(
     (controls?.item(held.control) ?? controls?.item(0))?.focus({ preventScroll: true });
   });
   return {
-    onBlur: ({ currentTarget, relatedTarget }) => {
-      if (relatedTarget !== null && !currentTarget.contains(relatedTarget)) {
+    onBlur: ({ currentTarget, relatedTarget, target }) => {
+      if (relatedTarget === null) {
+        queueMicrotask(() => {
+          if (target.isConnected && focusLost()) focused.current = undefined;
+        });
+      } else if (!currentTarget.contains(relatedTarget)) {
         focused.current = undefined;
       }
     },
