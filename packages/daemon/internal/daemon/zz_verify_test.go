@@ -9,7 +9,7 @@ func TestZZVerifying(t *testing.T) {
 	t.Parallel()
 	for _, parent := range []string{"", liveParent} {
 		for _, gap := range []bool{false} {
-			for name, hidden := range map[string]rootStep{"an edit": editRoot} {
+			for name, hidden := range map[string]rootStep{"an edit": editRoot, "a close with proof": verifiedClose} {
 				for _, listed := range []bool{false, true} {
 					t.Run(fmt.Sprintf("parent %q, gap %t, %s, listed %t", parent, gap, name, listed), func(t *testing.T) {
 						t.Parallel()
