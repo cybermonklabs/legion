@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -31,12 +30,17 @@ func newEventsWaitCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "wait --subject PATTERN --since TIME [--match FIELD=VALUE]... [--contains FIELD=TEXT]... [--deadline DURATION]",
 		Short: "print the first Envoy event on a GitHub subject that matches every named field",
-		Long: "Read Envoy's notification stream from --since and print, as one line of JSON, the first envelope on --subject whose payload matches every --match and --contains.\n" +
-			"--subject is a subject under notifications.github.; * and > stand for whole tokens. A kind a subscriber gets only by naming it, such as ci, is read only where the subject names it.\n" +
-			"--since is an RFC 3339 time at most 24h back, compared with the time Envoy stored each event, inclusive: an event stored between your write and this wait is returned.\n" +
+		Long: "Read Envoy's stored events from --since and print, as one line of JSON, the first envelope on --subject whose payload matches every --match and --contains.\n" +
+			"--subject is a subject under notifications.github.; * and > stand for whole tokens. A kind a subscriber gets only by naming it is read only where the subject names it.\n" +
+			"A ci subject that names an event, such as ci.check_run.completed, or ci.>, is read from Envoy's CI copy stream, which holds each CI delivery's copy while Envoy copies them, for the stream's retention (12h as Envoy declares it). " +
+			"Where Envoy copies none, the wait ends at its deadline (exit 3), or at once with exit 4 where the copy stream does not exist. Envoy's own ci.repair and ci.receipt lanes are read by their names; ci.> does not read them.\n" +
+			"--since is an RFC 3339 time at most 24h back, compared with the time Envoy stored each event, inclusive: an event stored between your write and this wait is returned. Envoy's NATS server clock sets that time, so take --since a few seconds before your write.\n" +
 			"--match FIELD=VALUE takes a dotted path of payload keys whose string, number or boolean reads VALUE. --contains FIELD=TEXT takes one whose string holds TEXT.\n" +
 			"The wait sends no request to GitHub. The deadline defaults to 10m and accepts up to 24h. Envoy credential expiry can end the wait sooner.\n" +
-			"Exit 0: matched. Exit 1: Envoy or delivery error. Exit 2: invalid arguments. Exit 3: deadline, with deadline on standard output. Exit 130: interrupted.",
+			"Exit 0: matched, with the envelope on standard output. Exit 1: Envoy or delivery error, where a retry can help (HTTP 5xx or 401, or a failed connection). " +
+			"Exit 2: invalid arguments, or the listener refused this wait (HTTP 400, 403 or 404; 404 means the listener has no such route). " +
+			"Exit 3: deadline, with deadline on standard output (HTTP 408 or the local deadline). " +
+			"Exit 4: the CI copy stream no longer holds every copy since --since, or this Envoy has no CI copy stream (HTTP 410). Exit 130: interrupted.",
 		Example: "  legion events wait --subject notifications.github.acme.site.pr.42.comment --match number=42 --contains body=run-1234 --since 2027-01-01T00:00:00Z --deadline 15m",
 		Args:    clicmd.NoArguments,
 	}
@@ -100,79 +104,59 @@ func runEventsWait(ctx context.Context, wait listenerwire.EventWait, stdout, std
 		fmt.Fprintf(stderr, "legion events wait: %s on %s\n", message, wait.Subject)
 		return code
 	}
-	endpoint, err := url.Parse(os.Getenv("ENVOY_URL"))
-	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
-		fmt.Fprintln(stderr, "legion events wait: ENVOY_URL must name the Envoy listener")
-		return 1
-	}
-	endpoint = endpoint.JoinPath(listenerwire.EventWaitPath)
-	waitCtx, cancel := context.WithTimeout(ctx, wait.Timeout)
-	defer cancel()
-	waitUntil, _ := waitCtx.Deadline()
-	wait.Deadline = waitUntil
-	endpoint.RawQuery = wait.Query().Encode()
-	req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, endpoint.String(), nil)
-	if err != nil {
-		fmt.Fprintln(stderr, "legion events wait: invalid Envoy request")
-		return 1
-	}
-	if err := authorizeGhWait(req); err != nil {
-		return end(waitCtx.Err(), err.Error())
-	}
-	if err := waitCtx.Err(); err != nil {
-		return end(err, "Envoy event wait connection failed")
-	}
-	wait.Timeout = time.Until(waitUntil)
-	if wait.Timeout <= 0 {
-		return end(context.DeadlineExceeded, "")
-	}
-	req.URL.RawQuery = wait.Query().Encode()
-	replyCtx, stopReply := context.WithDeadline(ctx, waitUntil.Add(ghWaitReplyGrace))
-	defer stopReply()
-	req = req.WithContext(replyCtx)
-	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	response, err := client.Do(req)
-	if err != nil {
-		return end(waitCtx.Err(), "Envoy event wait connection failed")
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusRequestTimeout {
-		return end(context.DeadlineExceeded, "")
-	}
-	if response.StatusCode != http.StatusOK {
-		var problem listenerwire.APIError
-		_ = json.NewDecoder(io.LimitReader(response.Body, 4<<10)).Decode(&problem)
-		if response.StatusCode == http.StatusBadRequest {
-			fmt.Fprintf(stderr, "legion events wait: Envoy refused the wait: %s\n", problem.Error)
-			return 2
-		}
-		status := fmt.Sprintf("HTTP %d", response.StatusCode)
-		if problem.Error != "" {
-			status += ": " + problem.Error
-		}
-		return end(ctx.Err(), "Envoy event wait unavailable ("+status+")")
-	}
-	if !time.Now().Before(waitUntil) {
-		stopReply()
-		return end(context.DeadlineExceeded, "")
-	}
-	stopRead := context.AfterFunc(waitCtx, stopReply)
-	defer stopRead()
-	body, err := io.ReadAll(io.LimitReader(response.Body, listenerwire.EventWaitMaxPayload+1))
-	if !time.Now().Before(waitUntil) {
-		return end(context.DeadlineExceeded, "")
-	}
-	if err != nil {
-		return end(waitCtx.Err(), "Envoy event wait closed before sending the event")
-	}
-	body = bytes.TrimSpace(body)
-	envelope, err := listenerwire.DecodeEnvelope(body)
-	if err != nil || len(body) > listenerwire.EventWaitMaxPayload || !wait.Matches(envelope) {
-		return end(ctx.Err(), "Envoy returned no matching event")
-	}
-	if _, err := fmt.Fprintln(stdout, string(body)); err != nil {
-		fmt.Fprintln(stderr, "legion events wait: could not write the event")
-		return 1
-	}
-	return 0
+	return envoyLongPoll{
+		command:    "legion events wait",
+		path:       listenerwire.EventWaitPath,
+		timeout:    wait.Timeout,
+		maxPayload: listenerwire.EventWaitMaxPayload,
+		query: func(left time.Duration, deadline time.Time) url.Values {
+			wait.Timeout, wait.Deadline = left, deadline
+			return wait.Query()
+		},
+		end:              end,
+		connectionFailed: "Envoy event wait connection failed",
+		closedEarly:      "Envoy event wait closed before sending the event",
+		refused: func(status int, body io.Reader) int {
+			if status == http.StatusRequestTimeout {
+				return end(context.DeadlineExceeded, "")
+			}
+			var problem listenerwire.APIError
+			_ = json.NewDecoder(io.LimitReader(body, 4<<10)).Decode(&problem)
+			switch status {
+			case http.StatusBadRequest:
+				fmt.Fprintf(stderr, "legion events wait: Envoy refused the wait: %s\n", problem.Error)
+				return 2
+			case http.StatusForbidden, http.StatusNotFound:
+				refusal := fmt.Sprintf("Envoy refused the wait (HTTP %d)", status)
+				if problem.Error != "" {
+					refusal += ": " + problem.Error
+				}
+				fmt.Fprintf(stderr, "legion events wait: %s\n", refusal)
+				return 2
+			case http.StatusGone:
+				if problem.Error == "" {
+					problem.Error = "the stream no longer holds events from --since"
+				}
+				fmt.Fprintf(stderr, "legion events wait: %s on %s\n", problem.Error, wait.Subject)
+				return 4
+			}
+			unavailable := fmt.Sprintf("HTTP %d", status)
+			if problem.Error != "" {
+				unavailable += ": " + problem.Error
+			}
+			return end(ctx.Err(), "Envoy event wait unavailable ("+unavailable+")")
+		},
+		read: func(_ context.Context, _ time.Time, body []byte) int {
+			body = bytes.TrimSpace(body)
+			envelope, err := listenerwire.DecodeEnvelope(body)
+			if err != nil || len(body) > listenerwire.EventWaitMaxPayload || !wait.Matches(envelope) {
+				return end(ctx.Err(), "Envoy returned no matching event")
+			}
+			if _, err := fmt.Fprintln(stdout, string(body)); err != nil {
+				fmt.Fprintln(stderr, "legion events wait: could not write the event")
+				return 1
+			}
+			return 0
+		},
+	}.run(ctx, stderr)
 }

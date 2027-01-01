@@ -1,0 +1,118 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+const ghWaitReplyGrace = 2 * time.Second
+
+// envoyLongPoll is one command's wait on the Envoy listener: a GET that the listener answers when the wait ends. The
+// command gives the route, its messages and how each ending maps to an exit code; run does the exchange.
+type envoyLongPoll struct {
+	command    string // prefixes the lines run prints itself, such as "legion gh wait-ci"
+	path       string
+	timeout    time.Duration
+	maxPayload int64
+	// query renders the request parameters for a wait of timeout that ends at deadline.
+	query func(timeout time.Duration, deadline time.Time) url.Values
+	// end prints why the wait ended and returns the exit code. err is the context error that sets the code, if any.
+	end func(err error, message string) int
+	// connectionFailed and closedEarly are what end prints when the connection fails, or the reply ends before its body.
+	connectionFailed, closedEarly string
+	// refused answers a reply other than 200 OK from its status and body, and returns the exit code.
+	refused func(status int, body io.Reader) int
+	// read answers a 200 OK reply from its body, read up to one byte past maxPayload, and returns the exit code. The
+	// wait's context and deadline stay live until read returns.
+	read func(waitCtx context.Context, waitUntil time.Time, body []byte) int
+}
+
+// run sends the wait to the listener that ENVOY_URL names, with a credential from dispatch envoy-credential, and returns
+// the exit code. The request asks for the time left after the credential, and the wait ends at its deadline even when
+// the listener's reply arrives later or stops partway.
+func (poll envoyLongPoll) run(ctx context.Context, stderr io.Writer) int {
+	endpoint, err := url.Parse(os.Getenv("ENVOY_URL"))
+	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+		fmt.Fprintf(stderr, "%s: ENVOY_URL must name the Envoy listener\n", poll.command)
+		return 1
+	}
+	endpoint = endpoint.JoinPath(poll.path)
+	waitCtx, cancel := context.WithTimeout(ctx, poll.timeout)
+	defer cancel()
+	waitUntil, _ := waitCtx.Deadline()
+	endpoint.RawQuery = poll.query(poll.timeout, waitUntil).Encode()
+	req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: invalid Envoy request\n", poll.command)
+		return 1
+	}
+	if err := authorizeGhWait(req); err != nil {
+		return poll.end(waitCtx.Err(), err.Error())
+	}
+	if err := waitCtx.Err(); err != nil {
+		return poll.end(err, poll.connectionFailed)
+	}
+	left := time.Until(waitUntil)
+	if left <= 0 {
+		return poll.end(context.DeadlineExceeded, "")
+	}
+	req.URL.RawQuery = poll.query(left, waitUntil).Encode()
+	replyCtx, stopReply := context.WithDeadline(ctx, waitUntil.Add(ghWaitReplyGrace))
+	defer stopReply()
+	req = req.WithContext(replyCtx)
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(req)
+	if err != nil {
+		return poll.end(waitCtx.Err(), poll.connectionFailed)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return poll.refused(response.StatusCode, response.Body)
+	}
+	if !time.Now().Before(waitUntil) {
+		stopReply()
+		return poll.end(context.DeadlineExceeded, "")
+	}
+	stopRead := context.AfterFunc(waitCtx, stopReply)
+	defer stopRead()
+	body, err := io.ReadAll(io.LimitReader(response.Body, poll.maxPayload+1))
+	if !time.Now().Before(waitUntil) {
+		return poll.end(context.DeadlineExceeded, "")
+	}
+	if err != nil {
+		return poll.end(waitCtx.Err(), poll.closedEarly)
+	}
+	return poll.read(waitCtx, waitUntil, body)
+}
+
+func authorizeGhWait(req *http.Request) error {
+	args := []string{"envoy-credential", "--method", req.Method, "--url", req.URL.String()}
+	if session := os.Getenv("DISPATCH_SESSION_ID"); session != "" {
+		args = append(args, "--session", session)
+	}
+	command := exec.CommandContext(req.Context(), "dispatch", args...)
+	command.Env = append(command.Environ(), "ACTIONS_ID_TOKEN_REQUEST_URL=", "ACTIONS_ID_TOKEN_REQUEST_TOKEN=")
+	headers, err := command.Output()
+	if err != nil {
+		return errors.New("could not get Envoy credentials from dispatch envoy-credential")
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(headers)), "\n") {
+		name, value, ok := strings.Cut(line, ":")
+		if !ok || (name != "Authorization" && name != "DPoP") || req.Header.Get(name) != "" {
+			return errors.New("dispatch envoy-credential returned invalid headers")
+		}
+		req.Header.Set(name, strings.TrimSpace(value))
+	}
+	if req.Header.Get("Authorization") == "" {
+		return errors.New("dispatch envoy-credential returned no authorization")
+	}
+	return nil
+}

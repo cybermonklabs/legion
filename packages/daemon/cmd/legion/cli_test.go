@@ -148,6 +148,7 @@ var legionCommands = [][]string{
 	{"intake"}, {"intake", "replay"}, {"intake", "discard"},
 	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
 	{"ci-history"},
+	{"events"}, {"events", "wait"},
 	{"reopened-report"},
 	{"tree-waits"},
 	{"working-copy"},

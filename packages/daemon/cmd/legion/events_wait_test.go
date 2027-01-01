@@ -39,6 +39,11 @@ func TestEventsWaitPrintsOnlyAMatchingEnvelope(t *testing.T) {
 		{"lost subscription", http.StatusServiceUnavailable, `{"code":"event_wait_unavailable","error":"event subscription unavailable"}`, 1, "", "HTTP 503: event subscription unavailable"},
 		{"refused wait", http.StatusBadRequest, `{"error":"since must lie within the 24h before the request"}`, 2, "", "since must lie within the 24h"},
 		{"credential expired", http.StatusUnauthorized, `{"code":"credential_expired","error":"Envoy credentials expired while waiting"}`, 1, "", "Envoy credentials expired"},
+		{"subject refused", http.StatusForbidden, `{"error":"at an edge listener a wait names one repository of the caller's projects"}`, 2, "",
+			"legion events wait: Envoy refused the wait (HTTP 403): at an edge listener a wait names one repository of the caller's projects\n"},
+		{"no such route", http.StatusNotFound, `{"error":"not found"}`, 2, "", "legion events wait: Envoy refused the wait (HTTP 404): not found\n"},
+		{"since no longer stored", http.StatusGone, `{"error":"since precedes the oldest CI copy the stream holds"}`, 4, "",
+			"legion events wait: since precedes the oldest CI copy the stream holds on " + eventsWaitSubject + "\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var requests atomic.Int32
