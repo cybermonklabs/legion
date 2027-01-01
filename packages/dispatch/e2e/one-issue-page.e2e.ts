@@ -1,12 +1,17 @@
 /** @stack real each row reads a conversation tree or a document's versions that the server seeded, and
  *  one row opens two tabs of one browser, which share the stored choice of page */
 import {
+  createAsk,
+  createComment,
   createIssue,
   createIssueArtifact,
+  createMessage,
   createProject,
   documentBase,
   getArtifactBlocks,
+  getAsk,
 } from "./api";
+import { asSession } from "./inbox-threads";
 import { detailsControl, issuePage, viewportAt } from "./issue-page";
 import { expect, type Locator, type Page, test } from "./test";
 import { comment } from "./tree-arrivals";
@@ -208,6 +213,105 @@ test("at 1024 px Contents stands beside the conversation under the new head, wit
     expect(drawn.words, says).toBeGreaterThan(drawn.pane);
   }
 });
+
+for (const width of [390, 1023]) {
+  test(`at ${width} px Outline opens the conversation's list as a sheet from each view of it, and a pick brings its row under the head with the focus on it`, async ({
+    page,
+  }) => {
+    const key = await seedTree("The list as a sheet");
+    await page.setViewportSize({ height: 844, width });
+    const outline = page.getByTestId("issue-tabs").getByRole("button", { name: "Outline" });
+    const sheet = page.getByRole("dialog", { name: "Contents" });
+    const last = row(page, LINES);
+    for (const view of ["conversation", "spec"]) {
+      await page.goto(`/issues/${key}/${view}?conversation=tree&issue_page=new`);
+      await expect(outline).toBeVisible();
+      await expect(
+        page.getByTestId("tree-tab").getByRole("navigation", { name: "Contents" })
+      ).toBeHidden();
+      await outline.click();
+      await expect(sheet.getByRole("link")).toHaveCount(LINES);
+      await sheet.getByRole("link", { name: `Line ${LINES} of the log.` }).click();
+      await expect(sheet).toHaveCount(0);
+      await expect(last).toBeFocused();
+      await expect(last).toBeInViewport({ ratio: 1 });
+      await expect(issuePage(page).locator("[data-identity-block]")).toHaveCount(1);
+    }
+
+    await page.keyboard.press("Home");
+    await expect(row(page, 1)).toBeInViewport();
+    await expect(last).not.toBeInViewport();
+    await outline.click();
+    await sheet.getByRole("link", { name: `Line ${LINES} of the log.` }).click();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await expect(last).toBeFocused();
+  });
+}
+
+for (const width of [1280, 390]) {
+  test(`at ${width} px the questions, the comment and the message that nobody placed in the conversation stand in Threads, where a question is answered and replied to, and the tab counts those that wait`, async ({
+    page,
+  }) => {
+    await createProject({ key: "ONE", name: "One issue page" });
+    const { key } = await createIssue({ project: "ONE", title: "Nothing is placed" });
+    const questions = ["Keep the log?", "Keep the index?", "Keep the cache?", "Keep the copy?"];
+    const asks: string[] = [];
+    for (const question of questions) {
+      const ask = await createAsk(key, { options: [{ label: "Yes" }], question }, asSession());
+      asks.push(ask.id);
+    }
+    await createComment(key, { body: "The comment that nobody placed." });
+    await createMessage(key, { body: "The message that nobody placed." }, asSession());
+    await page.setViewportSize(viewportAt(width));
+    await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+
+    await expect(treeTab(page).getByRole("tree")).toBeAttached();
+    await expect(treeTab(page).getByRole("treeitem")).toHaveCount(0);
+    await expect(treeTab(page)).not.toContainText(/\b(no|nothing)\b/i);
+
+    const row = page.getByTestId("issue-tabs");
+    const count = async (waiting: number) => {
+      if (width > 1024) {
+        await expect(
+          row.getByRole("tab", { exact: true, name: `Threads ${waiting}` })
+        ).toBeVisible();
+        return;
+      }
+      await tabsMenu(page).first().click();
+      await expect(page.getByRole("menuitemradio", { name: "Threads" })).toHaveText(
+        new RegExp(`^Threads\\s*${waiting}$`)
+      );
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menuitemradio")).toHaveCount(0);
+    };
+    await count(questions.length);
+
+    await page.goto(`/issues/${key}/threads?issue_page=new`);
+    const threads = page.getByRole("list", { name: "Threads" });
+    for (const words of [...questions, "The comment that", "The message that"]) {
+      await expect(threads.getByRole("listitem").filter({ hasText: words })).toBeVisible();
+    }
+    const open = async (question: string) => {
+      await page.goto(`/issues/${key}/threads?issue_page=new`);
+      await threads.getByRole("listitem").filter({ hasText: question }).locator("time").click();
+      const pane = page.locator("#issue-threads-panel").getByTestId("inbox-pane");
+      await expect(pane).toContainText(question);
+      return pane;
+    };
+    const answered = await open(questions[0]);
+    await answered.getByRole("radio", { name: "Yes" }).click();
+    await answered.getByRole("button", { exact: true, name: "Answer" }).click();
+    await expect.poll(async () => (await getAsk(asks[0])).ask.state).toBe("answered");
+
+    const repliedTo = await open(questions[1]);
+    await repliedTo.getByRole("textbox", { name: "Reply" }).fill("Which index do you mean?");
+    await repliedTo.getByRole("button", { exact: true, name: "Send" }).click();
+    await expect(repliedTo.getByText("Which index do you mean?")).toBeVisible();
+    await expect
+      .poll(async () => (await getAsk(asks[1])).replies?.map((reply) => reply.body))
+      .toEqual(["Which index do you mean?"]);
+  });
+}
 
 test("a choice of page made in another tab of the browser leaves the line being written and the reader's place", async ({
   page,
