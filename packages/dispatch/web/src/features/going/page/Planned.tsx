@@ -83,7 +83,7 @@ function NewIssueOf({ page, row }: { readonly page: PagePlan; readonly row: Plan
       data-plan-row={row.row}
       data-testid="going-planned-new"
     >
-      <span className={`shrink-0 text-xs font-semibold ${diffAddedText}`}>new</span>
+      <span className={`shrink-0 text-xs font-semibold ${diffAddedText}`}>Planned</span>
       {title === undefined ? (
         <Parts parts={view.sentence} />
       ) : (

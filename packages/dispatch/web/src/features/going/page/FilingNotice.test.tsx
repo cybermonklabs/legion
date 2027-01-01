@@ -204,12 +204,10 @@ test("once the issue is filed, the page's notice names it and offers Open and Un
   show(filed);
   const shown = await notice();
   expect(shown.getAttribute("data-filing")).toBe("filed");
-  expect(shown.textContent).toBe("Filed DEMO-31 “Write down the sextant rota”.OpenUndo");
+  expect(shown.textContent).toBe("Filed DEMO-31.OpenUndo");
   expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
-  expect(screen.getByRole("status").textContent).toBe(
-    "Filed DEMO-31 “Write down the sextant rota”."
-  );
+  expect(screen.getByRole("status").textContent).toBe("Filed DEMO-31.");
   expect(screen.getAllByRole("status")).toHaveLength(1);
 });
 
@@ -270,7 +268,7 @@ test("an Undo that kept the filed issue says that nothing was undone, and keeps 
   act(() => screen.getByRole("button", { name: "Undo" }).click());
   await waitFor(() => {
     expect(screen.getByTestId("going-filing").textContent).toBe(
-      "Filed DEMO-31 “Write down the sextant rota”. Nothing undone.Open"
+      "Filed DEMO-31. Nothing undone.Open"
     );
   });
 });
@@ -308,7 +306,7 @@ test("what the run left out of the filed issue is part of the notice", async () 
   });
   await waitFor(() => {
     expect(screen.getByTestId("going-filing").textContent).toContain(
-      "Filed DEMO-31 “Write down the sextant rota”. Left out: the spec of DEMO-31"
+      "Filed DEMO-31. Left out: the spec of DEMO-31"
     );
   });
 });

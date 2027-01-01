@@ -892,7 +892,7 @@ test("a panel docked at the side folds the margin to its rail beside the panel, 
     act(() => newConversation());
     await screen.findByTestId("going-side-panel");
     const rail = await screen.findByTestId("margin-rail");
-    expect(rail.style.right).toBe("26rem");
+    expect(rail.style.right).toBe("420px");
     expect(screen.queryByRole("button", { name: "Hide margin" })).toBeNull();
     expect(window.localStorage.getItem(marginKey)).toBeNull();
     await user.click(within(rail).getByRole("button", { name: "Show margin" }));
