@@ -169,8 +169,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		key    string
 		seeded bool
 	}
-	baseline := refstest.Main1c54deaeStatement(t)
-	var linkedIssue string
+	var issues []issueFixture
 	for _, name := range []string{"first", "second"} {
 		key := create("Count parity for " + name + " issue")
 		host := create("Sources for " + name + " issue")
@@ -233,9 +232,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			}
 		}
 		for _, who := range viewers {
-			target := "/api/v1/issues/" + key
-			body := read(who, target, false, nil)
-			n := count(body)
+			n := count(read(who, "/api/v1/issues/"+key, false, nil))
 			added := 2
 			if who.login == "alice" {
 				added = 3
@@ -244,26 +241,17 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 				t.Errorf("%s issue as %s: count after three links = %v, before = %d; want increase %d",
 					name, who.name, n, before[who.name], added)
 			}
-			if name == "second" {
-				if frozen := read(who, target, false, baseline); body != frozen {
-					t.Errorf("GET %s as %s: second linked issue current answer\n%s\npre-change answer\n%s", target, who.name, body, frozen)
-				}
-			}
 		}
-		if linkedIssue == "" {
-			linkedIssue = key
-		}
+		issues = append(issues, issueFixture{key: key, seeded: true})
 	}
-	issues := []issueFixture{
-		{key: linkedIssue, seeded: true},
-		{key: create("An issue without incoming links")},
-	}
+	issues = append(issues, issueFixture{key: create("An issue without incoming links")})
 	var now time.Time
 	if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		t.Fatalf("read the database's time: %v", err)
 	}
 	cut := asof.CutAt(now)
-	twice := doubleCounts(baseline)
+	before := refstest.Main1c54deaeStatement(t)
+	twice := doubleCounts(before)
 	for _, issue := range issues {
 		for _, who := range viewers {
 			for _, noCount := range []bool{false, true} {
@@ -275,16 +263,8 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 						}
 						if past {
 							target = testserver.WithAsOf(t, target, cut)
-							body := read(who, target, trees, func(statement, toKind string, _ []string, _ bool) string {
-								t.Errorf("GET %s as %s (trees %v): historical read invoked the %s backlink count", target, who.name, trees, toKind)
-								return statement
-							})
-							if count(body) != nil {
-								t.Errorf("GET %s as %s (trees %v): historical answer has a count: %s", target, who.name, trees, body)
-							}
-							continue
 						}
-						oracle := read(who, target, trees, baseline)
+						oracle := read(who, target, trees, before)
 						got := read(who, target, trees, nil)
 						if got != oracle {
 							t.Errorf("GET %s as %s (trees %v): current answer\n%s\npre-change answer\n%s", target, who.name, trees, got, oracle)
@@ -292,10 +272,12 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 						if noCount && count(got) != nil {
 							t.Errorf("GET %s as %s: no-count answer has a count: %s", target, who.name, got)
 						}
-						if issue.seeded {
-							if control := read(who, target, trees, twice); control == oracle {
-								t.Errorf("GET %s as %s (trees %v): doubled counts did not change the answer: %s", target, who.name, trees, control)
-							}
+						control := read(who, target, trees, twice)
+						if issue.seeded && !past && control == oracle {
+							t.Errorf("GET %s as %s (trees %v): doubled counts did not change the answer: %s", target, who.name, trees, control)
+						}
+						if past && control != oracle {
+							t.Errorf("GET %s as %s (trees %v): past read changed under doubled counts", target, who.name, trees)
 						}
 					}
 				}
