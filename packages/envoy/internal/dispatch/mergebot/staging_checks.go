@@ -23,6 +23,7 @@ type StagingCheck struct {
 	Name               string
 	App                int64
 	Status, Conclusion string
+	CompletedAt        time.Time
 }
 
 // StagingCheckLists is a deployment's own list of the checks that must pass at a staging commit,

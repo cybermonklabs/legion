@@ -1,10 +1,13 @@
 package mergebot_test
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // The checks of a staging's list at its commit decide it before anything the bot reads of its push
@@ -81,14 +84,15 @@ func TestStagingAnUnreadableBoundRunHasNoResultAfterBothWaits(t *testing.T) {
 }
 
 // A later push tests the same commit again, whose checks still hold the earlier push's ends: a
-// failed listed check decides the later push only where it is a job of that push's run, or once
-// that run completed. A failure that is not the push's own when the run reaches its limit
-// (StagingRunLimit) has no result, and the bot tests the same commit again.
+// check run that completed before the push was sent is not the push's, so the earlier push's
+// failure neither fails nor holds the later push. A failure that ends after the send decides it,
+// also while its run still runs. A listed check that the later push never gets has no result when
+// its run reaches its limit (StagingRunLimit), or both waits (CheckWait) after the run completed.
 func TestStagingALaterPushWaitsForItsOwnFailure(t *testing.T) {
 	t.Parallel()
 	// laterPush fails ci-ok on the first push's run beside a cancelled job, which explains the
 	// failure and restarts the staging (spec R3), and binds the second push's run while it runs.
-	// The commit still holds the first run's failed ci-ok.
+	// The commit still holds the first run's failed ci-ok, which completed before the second push.
 	laterPush := func(t *testing.T) *stagingRig {
 		t.Helper()
 		r := newStagingRig(t)
@@ -98,7 +102,9 @@ func TestStagingALaterPushWaitsForItsOwnFailure(t *testing.T) {
 		for _, run := range []int64{200, 300} {
 			r.g.jobs[run] = []mergebot.RunJob{{CheckRunID: run*1000 + 1, Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "in_progress"}}
 		}
-		r.atStagingCommit([]mergebot.StagingCheck{check(100001, mergebot.CIOKCheck, actionsApp, "failure"), check(2, "pr-title", actionsApp, "success")}, verdictStatus)
+		earlier := check(100001, mergebot.CIOKCheck, actionsApp, "failure")
+		earlier.CompletedAt = time.Now().Add(-time.Hour)
+		r.atStagingCommit([]mergebot.StagingCheck{earlier, check(2, "pr-title", actionsApp, "success")}, verdictStatus)
 		s := r.steps(t, 4)
 		if s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Run != 200 || !s.Pushes[1].CompletedAt.IsZero() || s.Cancels["test-arm64 (1)"] != 1 {
 			t.Fatalf("staging = %+v; want the second push's run bound while it runs, and no verdict from the first run's failure", s)
@@ -114,17 +120,19 @@ func TestStagingALaterPushWaitsForItsOwnFailure(t *testing.T) {
 			t.Fatalf("staging = %+v; want the second push passed on its own ci-ok", s)
 		}
 	})
-	t.Run("a_failure_of_the_push's_own_run_decides_while_it_runs", func(t *testing.T) {
+	t.Run("a_failure_after_the_send_decides_while_the_run_runs", func(t *testing.T) {
 		t.Parallel()
 		r := laterPush(t)
 		r.g.jobs[200] = []mergebot.RunJob{{CheckRunID: 200001, Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
 			{Name: "report", HeadSHA: "sha", Status: "in_progress"}}
-		r.atStagingCommit([]mergebot.StagingCheck{check(200001, mergebot.CIOKCheck, actionsApp, "failure"), check(2, "pr-title", actionsApp, "success")}, verdictStatus)
+		own := check(200001, mergebot.CIOKCheck, actionsApp, "failure")
+		own.CompletedAt = time.Now().Add(time.Minute)
+		r.atStagingCommit([]mergebot.StagingCheck{own, check(2, "pr-title", actionsApp, "success")}, verdictStatus)
 		if s := r.steps(t, 2); s.Verdict == "" || s.Verdict == mergebot.StagingPassed || s.Verdict == mergebot.StagingCancelledThrice || len(s.Pushes) != 2 {
 			t.Fatalf("staging = %+v; want the second push failed on its own ci-ok while its run runs", s)
 		}
 	})
-	t.Run("a_failure_not_the_push's_own_has_no_result_at_the_run_limit", func(t *testing.T) {
+	t.Run("a_check_the_push_never_gets_has_no_result_at_the_run_limit", func(t *testing.T) {
 		t.Parallel()
 		r := laterPush(t)
 		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '6 hours 1 minute' where n=2`); err != nil {
@@ -135,4 +143,265 @@ func TestStagingALaterPushWaitsForItsOwnFailure(t *testing.T) {
 			t.Fatalf("staging = %+v; want no result naming %s at the run limit, and the same commit tested again", s, mergebot.CIOKCheck)
 		}
 	})
+	t.Run("a_check_a_completed_run_never_gives_has_no_result_after_both_waits", func(t *testing.T) {
+		t.Parallel()
+		r := laterPush(t)
+		r.g.jobs[200] = []mergebot.RunJob{{CheckRunID: 200001, Name: "shard", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
+		s := r.steps(t, 2)
+		if s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].CompletedAt.IsZero() {
+			t.Fatalf("staging = %+v; want the completed second push to wait for its own ci-ok", s)
+		}
+		r.ageCompletion(t, s, 21)
+		s = r.steps(t, 1)
+		if s.Verdict != "" || len(s.Pushes) != 3 || s.Cancels[mergebot.CIOKCheck] != 1 {
+			t.Fatalf("staging = %+v; want no result naming %s after both waits, and the same commit tested again", s, mergebot.CIOKCheck)
+		}
+	})
+}
+
+// sentAgo puts the send of each push of s by minutes into the past.
+func sentAgo(t *testing.T, r *stagingRig, s mergebot.Staging, minutes int) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-make_interval(mins => $2) where staging=$1`, s.ID, minutes); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A failed status, or a failed check run of another App, is no job of the push's Actions run: a
+// cancelled job of that run does not explain it, and the group fails (spec R3, R21). A failed
+// check of GitHub Actions beside a cancelled job is no result, and the bot tests the commit again.
+func TestStagingAFailureNoJobOfTheRunMadeFailsTheGroup(t *testing.T) {
+	t.Parallel()
+	cancelled := mergebot.RunJob{Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"}
+	t.Run("a_failed_status", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		holdRecoveryPushes(r)
+		r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, cancelled}
+		r.atStagingCommit(passingChecks(), mergewindow.CommitStatus{Context: "pr-title", State: "failure"})
+		requireRed(t, r.steps(t, 4))
+	})
+	t.Run("control_a_failed_actions_check", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		holdRecoveryPushes(r)
+		r.g.jobs[100] = []mergebot.RunJob{{CheckRunID: 100001, Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1}, cancelled}
+		failed := check(100001, mergebot.CIOKCheck, actionsApp, "failure")
+		failed.CompletedAt = time.Now().Add(-time.Minute)
+		r.atStagingCommit([]mergebot.StagingCheck{failed, check(2, "pr-title", actionsApp, "success")}, verdictStatus)
+		if s := r.steps(t, 4); s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["test-arm64 (1)"] != 1 {
+			t.Fatalf("staging = %+v; want the cancelled job to explain the failed Actions check, and the commit tested again", s)
+		}
+	})
+}
+
+// A failed check whose own Actions run ended cancelled, stale or startup_failure is no result
+// (spec R3), also where that run is not the push's: no member is blamed, and the bot tests the
+// commit again. The same failure of a run that ended failure fails the group.
+func TestStagingAFailureOfARunWithNoResultHasNoResult(t *testing.T) {
+	t.Parallel()
+	for _, end := range []string{"cancelled", "failure"} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			holdRecoveryPushes(r)
+			r.d.ended = map[int64]string{100: "success"}
+			r.g.jobs[100] = greenStagingJobs()
+			failed := check(700001, mergebot.CIOKCheck, actionsApp, "failure")
+			failed.CompletedAt = time.Now().Add(-time.Minute)
+			r.atStagingCommit([]mergebot.StagingCheck{failed, check(2, "pr-title", actionsApp, "success")}, verdictStatus)
+			r.g.mu.Lock()
+			r.g.actionsRuns = func([]int64) []mergebot.GroupRun {
+				return []mergebot.GroupRun{{ID: 700, Attempt: 1, Completed: true, Conclusion: end}}
+			}
+			r.g.mu.Unlock()
+			s := r.steps(t, 3)
+			if end == "failure" {
+				requireRed(t, s)
+				return
+			}
+			if s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["workflow (cancelled)"] != 1 || runCauses(t, r) != 0 {
+				t.Fatalf("staging = %+v; want no result naming the cancelled run, no cause, and the commit tested again", s)
+			}
+		})
+	}
+}
+
+// A job that timed out in a run that ended cancelled does not fail a listed check that still runs
+// (spec, what must pass on a test branch): the check waits both waits from the run's completion,
+// and then has no result.
+func TestStagingAJobTimeoutDoesNotFailARunningListedCheck(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	holdRecoveryPushes(r)
+	r.d.ended = map[int64]string{100: "cancelled"}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "report", HeadSHA: "sha", Status: "completed", Conclusion: "timed_out"}}
+	r.atStagingCommit(stillRunningChecks(), verdictStatus)
+	s := r.steps(t, 3)
+	if s.Verdict != "" || len(s.Pushes) != 1 || len(s.Pushes[0].TimedOut) != 1 || s.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("staging = %+v; want the timeout stored and the running listed check waited for", s)
+	}
+	r.ageCompletion(t, s, 21)
+	if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels[mergebot.CIOKCheck] != 1 {
+		t.Fatalf("staging = %+v; want no result naming %s after both waits", s, mergebot.CIOKCheck)
+	}
+}
+
+// A commit status is not the check of the App the rules take the check from: its success gives no
+// App-pinned listed check the list's success (spec R21), and a list whose only success is such a
+// status has no result. The App's own success passes.
+func TestStagingAStatusGivesAPinnedCheckNoSuccess(t *testing.T) {
+	t.Parallel()
+	for _, end := range []string{"neutral", "success"} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.StagingChecks = mergebot.StagingCheckLists{stagingRepo: {mergebot.CIOKCheck}}
+			r.atStagingCommit([]mergebot.StagingCheck{check(1, mergebot.CIOKCheck, actionsApp, end)},
+				mergewindow.CommitStatus{Context: mergebot.CIOKCheck, State: "success"})
+			s := r.steps(t, 4)
+			if end == "success" {
+				requirePassed(t, s)
+				return
+			}
+			requireNoResult(t, s)
+		})
+	}
+}
+
+// A listed check that runs at the commit holds a push whose run GitHub does not list on its ref past
+// the start grace: the push waits the grace and both waits for a check from its send, and then the
+// run has no result, naming that check.
+func TestStagingARunningListedCheckHoldsTheStartGrace(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.noRuns = true
+	r.atStagingCommit(stillRunningChecks(), verdictStatus)
+	s := r.steps(t, 1)
+	sentAgo(t, r, s, 11)
+	if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
+		t.Fatalf("staging = %+v; want the push to wait for its running listed check past the start grace", s)
+	}
+	sentAgo(t, r, s, 31)
+	if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels[mergebot.CIOKCheck] != 1 {
+		t.Fatalf("staging = %+v; want no result naming %s after the grace and both waits", s, mergebot.CIOKCheck)
+	}
+}
+
+// A completed run that a readable listing no longer shows is no lost start: its listed checks
+// decide, with both waits from its completion.
+func TestStagingACompletedRunThatLeavesTheListingIsJudgedByItsChecks(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.d.ended = map[int64]string{100: "success"}
+	r.g.jobs[100] = greenStagingJobs()
+	r.atStagingCommit(stillRunningChecks(), verdictStatus)
+	s := r.steps(t, 2)
+	if s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("staging = %+v; want a completed run that waits for its listed check", s)
+	}
+	r.g.noRuns = true
+	sentAgo(t, r, s, 11)
+	if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
+		t.Fatalf("staging = %+v; want no lost start for a completed run", s)
+	}
+	r.atStagingCommit(passingChecks(), verdictStatus)
+	requirePassed(t, r.steps(t, 2))
+}
+
+// checksRefused is GitHub refusing every read of the checks at a commit.
+type checksRefused struct{ mergebot.StagingReads }
+
+func (checksRefused) ChecksAt(context.Context, string, string, []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
+	return nil, nil, errors.New("check runs unreadable")
+}
+
+// After a run's completion, checks that cannot be read, or a list that cannot be derived, have no
+// result after both waits (spec, what must pass on a test branch): the bot tests the same commit
+// again, and the staging does not stall on its first run.
+func TestStagingUnreadableChecksAfterCompletionHaveNoResult(t *testing.T) {
+	t.Parallel()
+	for _, lost := range []string{"checks_refused", "no_list"} {
+		t.Run(lost, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.d.ended = map[int64]string{100: "success"}
+			r.g.jobs[100] = greenStagingJobs()
+			r.atStagingCommit(stillRunningChecks(), verdictStatus)
+			s := r.steps(t, 2)
+			if s.Verdict != "" || s.Pushes[0].CompletedAt.IsZero() {
+				t.Fatalf("staging = %+v; want a completed run that waits", s)
+			}
+			r.ageCompletion(t, s, 21)
+			if lost == "checks_refused" {
+				r.b.StagingGitHub = checksRefused{StagingReads: r.g}
+				s = r.steps(t, 1)
+			} else {
+				mergebot.StagingEvaluationForTest(r.b, stagingRepo, mergewindow.Snapshot{}, mergewindow.Evaluation{})
+				mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+				s = r.first(t)
+			}
+			if s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["the listed checks could not be read"] != 1 {
+				t.Fatalf("staging = %+v; want no result after both waits, and the same commit tested again", s)
+			}
+		})
+	}
+}
+
+// actionsRunsRefused is GitHub refusing every read of the Actions runs behind failed checks.
+type actionsRunsRefused struct{ mergebot.StagingReads }
+
+func (actionsRunsRefused) ActionsRunsOfChecks(context.Context, string, string, []int64) ([]mergebot.GroupRun, error) {
+	return nil, errors.New("the runs of the commit are unreadable")
+}
+
+// A failure whose evidence the bot cannot read falls to the push's deadlines: without a run on the
+// push's ref, the start grace; with a run that still runs, its limit (StagingRunLimit). Then the run
+// has no result, and the bot tests the same commit again.
+func TestStagingAnUnreadableFailureEvidenceEndsAtTheDeadline(t *testing.T) {
+	t.Parallel()
+	t.Run("no_run_on_the_ref", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		holdRecoveryPushes(r)
+		r.g.noRuns = true
+		r.atStagingCommit([]mergebot.StagingCheck{check(100001, mergebot.CIOKCheck, actionsApp, "failure"), check(2, "pr-title", actionsApp, "success")}, verdictStatus)
+		r.b.StagingGitHub = actionsRunsRefused{StagingReads: r.g}
+		s := r.steps(t, 2)
+		if s.Verdict != "" || len(s.Pushes) != 1 {
+			t.Fatalf("staging = %+v; want the push to wait for the failure's evidence", s)
+		}
+		sentAgo(t, r, s, 11)
+		if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["start"] != 1 {
+			t.Fatalf("staging = %+v; want no result after the start grace", s)
+		}
+	})
+	t.Run("a_run_at_its_limit", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		holdRecoveryPushes(r)
+		r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+			{Name: "setup shard", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 2, FailedSteps: 1, FailedInSetupStep: true},
+			{Name: "report", HeadSHA: "sha", Status: "in_progress"}}
+		r.b.StagingGitHub = unreadablePushRunFailures{r.g}
+		s := r.steps(t, 2)
+		if s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
+			t.Fatalf("staging = %+v; want the running push to wait for its failure evidence", s)
+		}
+		sentAgo(t, r, s, 6*60+1)
+		if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["the push run's failure evidence could not be read"] != 1 {
+			t.Fatalf("staging = %+v; want no result at the run limit", s)
+		}
+	})
+}
+
+// The second wait for a check doubles the setting, so a setting whose double overflows is refused.
+func TestParseCheckWaitRefusesAWaitWhoseSecondWaitOverflows(t *testing.T) {
+	t.Parallel()
+	if wait, err := mergebot.ParseCheckWait("1500000h"); err == nil {
+		t.Fatalf("ParseCheckWait(1500000h) = %s, nil; want a refusal", wait)
+	}
+	if wait, err := mergebot.ParseCheckWait("14m"); err != nil || wait != 14*time.Minute {
+		t.Fatalf("ParseCheckWait(14m) = %s, %v; want 14m0s", wait, err)
+	}
 }
