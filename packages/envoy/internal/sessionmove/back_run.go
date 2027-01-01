@@ -394,9 +394,11 @@ func (b *back) endList(ctx context.Context) *Result {
 	}
 	held := b.record.Change.Start.Source == native.StartSourceEnd
 	result, log, err := b.askEnd(ctx)
-	if held && err != nil && log.ID != "" {
+	if held && log.ID != "" && (err != nil || result.Status == MoveEndChanged) {
 		entries, unread := b.NewSide.Entries(ctx, b.Session)
-		held = unread != nil || b.endIn(entries) == nil
+		if held = unread != nil || b.endIn(entries) == nil; !held {
+			err = cmp.Or(err, errStillAnother)
+		}
 	}
 	switch {
 	case ctx.Err() != nil:

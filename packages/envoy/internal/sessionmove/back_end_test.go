@@ -127,6 +127,16 @@ func TestAfterAHandoverTheOldSideBeginsAtTheEnd(t *testing.T) {
 				n.on(func() bool { return n.clock.Now().Sub(at) >= 30*time.Second }, func() { n.answers, n.countsAfter = nil, 0 })
 			})
 		}, begins{seq: 902, source: native.StartSourceEnd}, "10:14:43"},
+		{"where the end stands, while the read service names another entry", func(n *nativeSide) {
+			n.countsAfter = time.Hour
+			n.on(n.ended, func() {
+				n.namesAnother()
+				n.fanOutPasses()
+				n.fanOutPasses()
+				until := n.clock.Now().Add(20 * time.Second)
+				n.on(func() bool { return !n.clock.Now().Before(until) }, func() { n.answers, n.countsAfter = nil, 0 })
+			})
+		}, begins{seq: 901, source: native.StartSourceEnd}, "10:14:31"},
 		{"in a log that has just lost its end", func(n *nativeSide) {
 			n.on(n.step(native.TransferStepEnd), func() { n.before, n.through, n.id, n.renamed = n.id, 800, "log-one.b2", n.clock.Now() })
 		}, begins{seq: 901, source: native.StartSourceEnd, lost: "25 10:01:11"}, "10:14:11"},
