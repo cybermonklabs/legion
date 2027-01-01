@@ -98,9 +98,9 @@ import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
 import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
+import { type TreeTurn, useTurnLanding } from "./tree-turn";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
-import { type TreeTurn, useTurnLanding } from "./tree-turn";
 import { useClosedIssueLines } from "./useClosedIssueLines";
 import { treeReadError, useConversationTree } from "./useConversationTree";
 import { type NodePlace, useNodeActs } from "./useNodeActs";
@@ -122,9 +122,9 @@ interface TreeTabProps {
   readonly isClosed: boolean;
   readonly visible?: boolean;
   readonly target?: string | null;
+  readonly turn?: TreeTurn;
   /** The page offers the list of the rows as a sheet where the window is under 1024 px. */
   readonly contentsInSheet?: boolean;
-  readonly turn?: TreeTurn;
 }
 
 // The issue's frame is the tab with the rail's 56 px and the two insets of 24 px. Contents takes a
@@ -149,9 +149,9 @@ function ReadersTree({
   isClosed,
   visible = true,
   target = null,
+  turn,
   contentsInSheet = false,
   reader,
-  turn,
 }: TreeTabProps & { readonly reader: string }): ReactNode {
   const read = useConversationTree(issueKey, visible);
   const titles = useTreeTitles(issueKey, read.nodes);
@@ -230,10 +230,10 @@ function ReadersTree({
   const tree = useMemo(() => assembleTree(nodes), [nodes]);
   treeNow.current = tree;
   const [selected, setSelected] = useState<string | null>(null);
-  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
-  const [answering, setAnswering] = useState<string | null>(null);
   const [told, setTold] = useState<string | null>(null);
   if (told !== null && told !== selected) setTold(null);
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
+  const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   const [menuRow, setMenuRow] = useState<string | null>(null);
   const liveNow = useRef(lines.live);
@@ -288,12 +288,12 @@ function ReadersTree({
     [askedBack, maySettle, reader, tree]
   );
   const { here, marks } = useTreePoint(tree, itemOf, lines.live, reader, maySettle);
-
-  const afterOwnScroll = useRef<() => void>(() => {});
   const turned = useTurnLanding(issueKey, turn, tree);
   const turnWaits = turned?.kind === "waits";
   const turnRow =
     turned?.kind === "row" ? (turned.row ?? hereOf(tree, reader, maySettle)) : undefined;
+
+  const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
     const element = document.getElementById(rowDomId(id));
     if (element === null) return;
@@ -475,10 +475,10 @@ function ReadersTree({
     reader,
     target,
     tree,
-  ]);
-
     turnRow,
     turnWaits,
+  ]);
+
   const shownTarget = useRef<string | null>(null);
   useEffect(() => {
     if (target === null) {
@@ -490,8 +490,6 @@ function ReadersTree({
     if (!theReaderCameBack()) showRow(target);
   }, [showRow, target, tree.rows, visible]);
 
-  const changesAnswer = useCallback(
-    (row: TreeRow): boolean => {
   const shownTurn = useRef<string | undefined>(undefined);
   const turnId = turn?.id;
   const turnNote = turned?.kind === "row" && turned.note;
@@ -507,6 +505,8 @@ function ReadersTree({
     if (turnNote) setTold(turnRow);
   }, [showRow, turnId, turnNote, turnRow, visible]);
 
+  const changesAnswer = useCallback(
+    (row: TreeRow): boolean => {
       if (row.kind !== "answer" || !mayWrite || isRemoved(row.state)) return false;
       const ask = asks?.find((each) => each.id === row.node.id);
       return ask !== undefined && mayChangeAnswer(ask, reader);
@@ -1538,6 +1538,7 @@ function ReadersTree({
                             serves={serves.get(row.id) ?? NO_SERVES}
                             siblings={siblings.length}
                             tabStop={tabStop === item.id}
+                            told={told === item.id ? KEY_REPORTS.agents_thread : undefined}
                             unsaved={unsavedRows.has(row.id)}
                           />
                         );
@@ -1560,4 +1561,3 @@ const NO_SERVES: readonly never[] = [];
 const NO_SIBLINGS: readonly string[] = [];
 
 const NO_MENU: readonly never[] = [];
-                            told={told === item.id ? KEY_REPORTS.agents_thread : undefined}

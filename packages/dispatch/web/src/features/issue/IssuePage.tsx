@@ -668,10 +668,10 @@ function IssueDetail({
                 isClosed={isClosed}
                 issueKey={issueKey}
                 target={treeRowOf(search)}
+                {...(isItemRoute(route) ? { turn: route } : {})}
                 visible={activeTab === "conversation"}
               />
             </React.Suspense>
-                {...(isItemRoute(route) ? { turn: route } : {})}
           ) : (
             <ConversationTab
               issueArtifacts={issueArtifacts}
