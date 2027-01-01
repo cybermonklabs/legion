@@ -366,7 +366,6 @@ func TestTheGateSaysWhatRunsAndWhatCame(t *testing.T) {
 			return agentruntest.Outcome{}
 		}
 		r.launch()
-		r.daemon.set(func(d *daemon) { d.untaken = true })
 		gate := r.daemon.orders()
 		got := gate.AdmissionStatus()
 		wantAdmission(t, got, agentrun.Admission{})
