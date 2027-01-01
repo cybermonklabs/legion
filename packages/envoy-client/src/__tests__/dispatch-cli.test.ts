@@ -4811,7 +4811,7 @@ describe("the dispatch CLI's subscription note", () => {
       const request = new Request(input, init);
       const { pathname } = new URL(request.url);
       if (request.method === "POST" && pathname === "/api/v2/issues") return notKept(201);
-      if (request.method === "POST" && pathname === "/api/v1/projects/DSP/related") {
+      if (request.method === "POST" && pathname === "/api/v2/projects/DSP/related-searches") {
         checkKeys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER));
         return notKept(200);
       }
@@ -4840,7 +4840,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(checked.code).toBe(1);
     expect(checked.stdout.trim().split("\n")).toEqual([
       expect.stringMatching(
-        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v1\/projects\/DSP\/related wrote nothing, and Dispatch kept no copy of its answer \(ANSWER_NOT_KEPT\), so this command has no answer to print: run it again, which asks under a new key\.$/
+        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v2\/projects\/DSP\/related-searches\?include=other_projects wrote nothing, and Dispatch kept no copy of its answer \(ANSWER_NOT_KEPT\), so this command has no answer to print: run it again, which asks under a new key\.$/
       ),
     ]);
     expect(checkKeys).toHaveLength(2);

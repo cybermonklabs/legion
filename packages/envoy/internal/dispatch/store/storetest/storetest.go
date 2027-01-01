@@ -37,9 +37,10 @@
 // names made there too. MainEagerFrom (or RunEagerFrom) also makes the OpenFrom templates it names
 // before the tests, so no test pays for them, and MainEagerBuilt (or RunEagerBuilt) makes each Built
 // it names, with the Built that each one's From field names where that is not Template1.
-// RunBesideFrom also makes the Filled templates it names beside the parallel tests, from the
-// first test that asks for one, and a test that asks for one before it is made waits for it in a
-// wait the case cap charges to no case. Any other template is made by the first test that asks.
+// RunBesideFrom also makes the Filled templates it names beside the parallel tests, and
+// RunFromBeside the OpenFrom ones, from the first test that asks for one, and a test that asks for
+// one before it is made waits for it in a wait the case cap charges to no case. Any other template
+// is made by the first test that asks.
 // Where TemplatesOnDemandEnv is set, none of them is made before the tests: each, Open's among
 // them, is made by the first test that asks.
 //
@@ -1732,14 +1733,15 @@ func RunEagerBuilt(run func() int, built ...Built) int {
 	return runPackage(0, 0, func(int) int { return run() }, beforeTests(nil, nil, built))
 }
 
-// runPackage is what Run, RunProcesses, RunEager, RunEagerFrom, RunEagerBuilt and RunBesideFrom
-// do: before run, where a test could ask for a database (eagerServer), the take of the binary's
-// slots for its tests and up to most Dispatch processes, no fewer than fewest (testdb.MainSlots),
-// which ends the binary with 1 where MainSlots refuses the run, and makeTemplates where it is
-// given and TemplatesOnDemandEnv is not set; then run, given the processes the take allows; then
-// the wait for the templates made beside the tests (besideTemplates.end), the drops of the binary's own templates beside its
-// databases', but for one still being made, the wait for all of them under the teardown's bound,
-// and the listing of the server's templates.
+// runPackage is what Run, RunProcesses, RunEager, RunEagerFrom, RunEagerBuilt, RunBesideFrom and
+// RunFromBeside do: before run, where a test could ask for a database (eagerServer), the take of
+// the binary's slots for its tests and up to most Dispatch processes, no fewer than fewest
+// (testdb.MainSlots), which ends the binary with 1 where MainSlots refuses the run, and
+// makeTemplates where it is given and TemplatesOnDemandEnv is not set; then run, given the
+// processes the take allows; then the wait for the templates made beside the tests
+// (besideTemplates.end), the drops of the binary's own templates beside its databases', but for
+// one still being made, the wait for all of them under the teardown's bound, and the listing of
+// the server's templates.
 func runPackage(most, fewest int, run func(processes int) int, makeTemplates func(raw string, atOnce int)) int {
 	shared.main = true
 	observeRequests()

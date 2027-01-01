@@ -306,35 +306,32 @@ func limitedMembersPages(t *testing.T, f *testserver.SightFixture, logins ...str
 	t.Helper()
 	server := httptest.NewServer(f.Rig.Handler)
 	testcleanup.Add(t, server.Close)
-	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightRestricted, "full", "")
 	live, replayed = map[string]eventSocket{}, map[string]eventSocket{}
 	for _, login := range logins {
 		live[login] = openEventSocket(t, f, server, personReader(t, login))
 		replayed[login] = openEventSocket(t, f, server, personReader(t, login))
 	}
-	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightRestricted, "restricted", "")
-	changes := api.ServerSocketAccessForTest(f.Rig.Served)
-	ended := changes.Epoch()
-	changes.Invalidate()
-	testwait.Receive(t, "the end of the access that the sockets hold", ended)
 	return live, replayed
 }
 
 // TestALimitedMembersPageKeepsTheEventsThatNoRowRuleGives plants an event that names repositories by their numbers alone, and the
-// limited member's own mark on an agent that they don't see. The rows of both are for full members. The limited member, whose sockets
-// opened before the limit, still gets both from a replay and on an open page. Controls: somebody else's mark on that agent reaches no
-// page of theirs, nor does an event of the deployment.
+// limited member's own mark on an agent that they don't see. The rows of both are for full members. The limited member still gets both
+// from a replay and on an open page. Controls: somebody else's mark on an agent, hidden or not, reaches no page of theirs, nor does an
+// event of the deployment.
 func TestALimitedMembersPageKeepsTheEventsThatNoRowRuleGives(t *testing.T) {
 	t.Parallel()
 	f, roles := sightFixtureBesideRequests(t)
-	mark := func(login string) map[string]any {
-		return map[string]any{"session_id": f.HiddenSession, "login": login}
+	const visible = "session-in-seen-0001"
+	apitest.SeedSession(t, f.Rig.Database, visible, f.Seen.Key)
+	mark := func(login, session string) map[string]any {
+		return map[string]any{"session_id": session, "login": login}
 	}
 	events := []plantedEvent{
 		{name: "a change of repositories", kind: "github_repository.invalidated", actor: map[string]any{"kind": "system", "id": "dispatch"},
 			payload: map[string]any{"repository_ids": []int{1}, "every_repository": false}},
-		{name: "their own mark", kind: model.UserAgentStateUpdatedEventType, payload: mark(apitest.SightRestricted)},
-		{name: "another person's mark", kind: model.UserAgentStateUpdatedEventType, payload: mark("alice"), closed: true},
+		{name: "their own mark", kind: model.UserAgentStateUpdatedEventType, payload: mark(apitest.SightRestricted, f.HiddenSession)},
+		{name: "another person's mark", kind: model.UserAgentStateUpdatedEventType, payload: mark("alice", f.HiddenSession), closed: true},
+		{name: "another person's mark on a visible agent", kind: model.UserAgentStateUpdatedEventType, payload: mark("alice", visible), closed: true},
 		{name: "a priority of the deployment", kind: model.PriorityUpdatedEventType, payload: map[string]any{}, closed: true},
 		{name: "the last event", issue: f.Seen.Issue, kind: "references.published", payload: map[string]any{}},
 	}
@@ -355,8 +352,8 @@ func TestALimitedMembersPageKeepsTheEventsThatNoRowRuleGives(t *testing.T) {
 }
 
 // TestALimitedMembersPageNamesWhomTheEventListNames plants the event of a comment whose thread also holds a person whom nothing in the
-// project names. An open page and a replay of a limited member, whose sockets opened before the limit, leave that person out of
-// thread_logins, as the list of the issue's events does. Control: a full member gets everybody from each of the three.
+// project names. An open page and a replay of a limited member leave that person out of thread_logins, as the list of the issue's events
+// does. Control: a full member gets everybody from each of the three.
 func TestALimitedMembersPageNamesWhomTheEventListNames(t *testing.T) {
 	t.Parallel()
 	const quiet = "quiet-subscriber@example.com"

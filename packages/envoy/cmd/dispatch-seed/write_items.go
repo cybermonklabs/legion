@@ -533,17 +533,8 @@ func (r *seedRun) drawMessage(message messagePlan) (body, beforeReindex string) 
 }
 
 func (r *seedRun) writeMessages(ctx context.Context) error {
-	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
-	if err != nil {
-		return err
-	}
-	columns := "id, issue_key, author, body, reply_to, replies_to_block, created_at, node_kind, node_address"
-	parameters := "$1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9"
-	if hasAnswers {
-		columns += ", answers"
-		parameters += ", $10"
-	}
-	insert := "insert into comments (" + columns + ") values (" + parameters + ")"
+	const insert = `insert into comments (id, issue_key, author, body, reply_to, replies_to_block, created_at, node_kind, node_address, answers)
+		values ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10)`
 	author, err := json.Marshal(seedAuthor)
 	if err != nil {
 		return fmt.Errorf("encode the thread posts' author: %w", err)
@@ -576,12 +567,8 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 				node := "comment/" + r.plan.messages[post.RepliesTo].ID + "#b1"
 				repliesTo = &node
 			}
-			arguments := []any{post.ID, r.plan.issues[post.Issue].Key, author, body, replyTo, repliesTo, post.CreatedAt,
-				graphstore.KindComment, post.ID}
-			if hasAnswers {
-				arguments = append(arguments, replyTo)
-			}
-			batch.Queue("thread post "+post.ID, insert, arguments...)
+			batch.Queue("thread post "+post.ID, insert, post.ID, r.plan.issues[post.Issue].Key, author, body, replyTo, repliesTo,
+				post.CreatedAt, graphstore.KindComment, post.ID, replyTo)
 			located := text.ExtractAt(body, seedOrigins)
 			indexedBody, indexedLocated := body, located
 			if post.Reindexed {

@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareAsksNothingOfAHubWithoutAccounts
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -131,14 +131,14 @@
+@@ -143,14 +143,14 @@
  	if refusals := r.Refusals(); len(refusals) > 0 {
  		return Passed{}, fmt.Errorf("%s: %s", refusals[0].Input, refusals[0].Problem)
  	}
@@ -23,5 +23,5 @@
 +		return Passed{}, withdraw(ctx, g.proofs)
 +	}
  	passed, err := g.ask(ctx, last)
- 	if errors.Is(err, errAnotherFile) {
+ 	if errors.Is(err, errNotAsGiven) {
  		return Passed{}, errors.Join(err, withdraw(ctx, g.proofs))

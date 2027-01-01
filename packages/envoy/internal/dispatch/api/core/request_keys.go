@@ -8,20 +8,16 @@ import (
 
 	"fmt"
 
-	"io"
 	"log/slog"
 	"maps"
 
 	"net/http"
 
-	"os"
-	"regexp"
 	"slices"
 	"strconv"
 
 	"strings"
 
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -33,19 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-const (
-	KeyedAnswerKept = 1 << 20
-
-	KeyedBodyMax     = MaxArtifactBlobSize + 1<<20
-	KeyedBookkeeping = 10 * time.Second
-)
-
-var RequestKeyPattern = regexp.MustCompile(contracts.IdempotencyKeyPattern)
-
-var ErrRequestKeyTakenOver = Errorf(apicode.KeyInFlight,
-	"another attempt under this %s took the request over; this attempt was not run: ask again under the same key",
-	contracts.IdempotencyKeyHeader)
 
 type KeyedReplay func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte)
 
@@ -94,8 +77,6 @@ func (s *Server) RefuseKeyed(w http.ResponseWriter, r *http.Request, route Keyed
 
 type keyedReread func(s *Server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte)
 
-var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people", "under"}
-
 func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
 	encoded, err := json.Marshal(fresh)
 	if err != nil {
@@ -134,34 +115,6 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 	routing.WriteJSON(w, status, current)
 }
 
-type RequestKeyClaim struct {
-	Login      string    `json:"-" dispatch:"private"`
-	Key        string    `json:"-" dispatch:"private"`
-	Logical    string    `json:"-" dispatch:"private"`
-	Generation string    `json:"-" dispatch:"private"`
-	Attempt    int       `json:"-" dispatch:"private"`
-	CreatedAt  time.Time `json:"-" dispatch:"private"`
-}
-
-type RequestKeyClaimKey struct{}
-
-type DropKeyedAnswerKey struct{}
-
-func DropKeyedAnswer(ctx context.Context) {
-	if drop, ok := ctx.Value(DropKeyedAnswerKey{}).(*atomic.Bool); ok {
-		drop.Store(true)
-	}
-}
-
-type ReadCheckPassedKey struct{}
-
-// MarkReadCheckPassed records that the request may see the resource its answer describes.
-func MarkReadCheckPassed(ctx context.Context) {
-	if passed, ok := ctx.Value(ReadCheckPassedKey{}).(*atomic.Bool); ok {
-		passed.Store(true)
-	}
-}
-
 // ReplayedRefusal marks the refusal of a repeat as replayed where the repeat names something Hidden from its caller. A
 // failure of the server is no answer to the repeat, so it isn't marked.
 type ReplayedRefusal struct {
@@ -179,36 +132,6 @@ func (w *ReplayedRefusal) WriteHeader(status int) {
 
 func (w *ReplayedRefusal) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-type ResolvedCallerKey struct{}
-
-type ResolvedCaller struct {
-	Actor model.Actor `json:"-" dispatch:"private"`
-	Human bool        `json:"-" dispatch:"private"`
-	Err   error       `json:"-" dispatch:"private"`
-}
-
-func resolvedActor(ctx context.Context) (model.Actor, bool) {
-	caller, found := ctx.Value(ResolvedCallerKey{}).(ResolvedCaller)
-	return caller.Actor, found && caller.Err == nil
-}
-
-func ResolvedCredential(ctx context.Context) *model.Credential {
-	actor, ok := resolvedActor(ctx)
-	if !ok {
-		return nil
-	}
-	return actor.Credential
-}
-
-type ParsedRequestKey struct {
-	Logical string `json:"-" dispatch:"private"`
-	wire    string
-}
-
-func (key ParsedRequestKey) Echo(w http.ResponseWriter) {
-	w.Header().Set(contracts.IdempotencyKeyHeader, key.wire)
-}
-
 func RequestKeyHeader(r *http.Request) (key ParsedRequestKey, present bool, err error) {
 	values := r.Header.Values(contracts.IdempotencyKeyHeader)
 	if len(values) == 0 {
@@ -220,11 +143,11 @@ func RequestKeyHeader(r *http.Request) (key ParsedRequestKey, present bool, err 
 	if len(values) != 1 {
 		return key, true, invalid
 	}
-	key.wire = values[0]
+	key.Wire = values[0]
 	if RequestAPIVersion(r) == ApiV2 {
-		key.Logical = strings.Trim(key.wire, " \t")
+		key.Logical = strings.Trim(key.Wire, " \t")
 	} else {
-		key.Logical = strings.TrimSpace(key.wire)
+		key.Logical = strings.TrimSpace(key.Wire)
 	}
 	if len(key.Logical) >= 2 && key.Logical[0] == '"' && key.Logical[len(key.Logical)-1] == '"' {
 		key.Logical = key.Logical[1 : len(key.Logical)-1]
@@ -233,47 +156,10 @@ func RequestKeyHeader(r *http.Request) (key ParsedRequestKey, present bool, err 
 		return ParsedRequestKey{}, true, invalid
 	}
 	if RequestAPIVersion(r) != ApiV2 {
-		key.wire = key.Logical
+		key.Wire = key.Logical
 	}
 	return key, true, nil
 }
-
-const (
-	ServiceLoginPrefix = "service:"
-)
-
-type KeyedBody struct {
-	Head  []byte   `json:"-" dispatch:"private"`
-	Spill *os.File `json:"-" dispatch:"private"`
-	Size  int64    `json:"-" dispatch:"private"`
-}
-
-func (b *KeyedBody) Reader() (io.Reader, error) {
-	if b.Spill == nil {
-		return bytes.NewReader(b.Head), nil
-	}
-	if _, err := b.Spill.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	return io.MultiReader(bytes.NewReader(b.Head), b.Spill), nil
-}
-
-func (b *KeyedBody) Close() {
-	if b == nil || b.Spill == nil {
-		return
-	}
-	name := b.Spill.Name()
-	_ = b.Spill.Close()
-	_ = os.Remove(name)
-}
-
-type FilePickerUpload struct {
-	ArtifactID string `json:"-" dispatch:"private"`
-	Version    int    `json:"-" dispatch:"private"`
-}
-
-// NameSteps adds the invocation's other steps to a refusal's body.
-type NameSteps func(*http.Request, http.Header, []byte) ([]byte, bool)
 
 type HeldRequestKey struct {
 	Digest           string                            `json:"-" dispatch:"private"`
@@ -302,18 +188,6 @@ type HeldRequestKey struct {
 	// path, or from whom the gate had marked it as hidden, so that it tells nothing of that row.
 	AnsweredBeforeReadCheck bool `json:"-" dispatch:"private"`
 }
-
-type KeyState int
-
-const (
-	KeyExpired KeyState = iota
-	KeyReused
-	KeyRecovered
-	KeyAnswered
-	KeyInFlight
-	KeyCommitted
-	KeyAbandoned
-)
 
 func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 	switch {
@@ -467,16 +341,6 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	s.RefuseAnswerNotKept(w, r, route, held, cause)
 }
 
-// KeptCut is the answer that a repeat gives where a cut of the kept answer stored gives cut: cut, and then what stored
-// holds behind its last brace, which the encoder of a cut leaves out, so that the repeat's end does not tell that it was
-// cut.
-func KeptCut(stored, cut []byte) []byte {
-	if bytes.Equal(cut, stored) {
-		return cut
-	}
-	return slices.Concat(cut, stored[bytes.LastIndexByte(stored, '}')+1:])
-}
-
 func (s *Server) withheldKeptSuccess(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey) bool {
 	withheld, err := route.withholdsStoredSuccess(r, held.Response)
 	switch {
@@ -514,42 +378,6 @@ func (s *Server) RefuseAnswerSaying(w http.ResponseWriter, r *http.Request, rout
 	s.RefuseKeyed(w, r, route, err, held.Recovery)
 }
 
-// OutlivingTheClient is a context that a caller who leaves doesn't end. It ends where the server
-// refused the request's body.
-func OutlivingTheClient(r *http.Request) context.Context {
-	if _, keyed := r.Context().Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
-		return r.Context()
-	}
-	if BodyRefused(context.Cause(r.Context())) {
-		return r.Context()
-	}
-	return context.WithoutCancel(r.Context())
-}
-
-type HeldRefusal struct {
-	refusal    string
-	code       apicode.Code
-	callStatus int
-}
-
-// HoldRefusal keeps the refusal's name until the buffered answer is sent to the request's log.
-func (a *HeldRefusal) HoldRefusal(name string) { a.refusal = name }
-
-// RecordRefusalCode keeps the refusal's code until the buffered answer is sent, for a caller in this server that acts on
-// the code (apirefusal.CodeRecorder).
-func (a *HeldRefusal) RecordRefusalCode(code apicode.Code, callStatus int) {
-	a.code, a.callStatus = code, callStatus
-}
-
-func (a *HeldRefusal) NoteRefusal(w http.ResponseWriter) {
-	if a.refusal != "" {
-		accesslog.NoteRefusal(w, a.refusal)
-	}
-	if a.code != (apicode.Code{}) {
-		apirefusal.RecordCode(w, a.code, a.callStatus)
-	}
-}
-
 type KeyedAnswer struct {
 	HeldRefusal `dispatch:"private"`
 	W           http.ResponseWriter `json:"-" dispatch:"private"`
@@ -570,14 +398,6 @@ func (a *KeyedAnswer) RefusalCode() string {
 		return a.passedCode
 	}
 	return keptRefusalCode(a.Body.Bytes())
-}
-
-func keptRefusalCode(body []byte) string {
-	var refusal apirefusal.ErrorBody
-	if json.Unmarshal(body, &refusal) != nil {
-		return ""
-	}
-	return refusal.Code
 }
 
 func (a *KeyedAnswer) Header() http.Header {
@@ -669,18 +489,6 @@ func (a *KeyedAnswer) Deliver() {
 	_ = deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), a.Body.Bytes(), a.Recipients)
 }
 
-const requestKeyAgentToken = "agent-token"
-
-type OutsideWriteMayStandKey struct{}
-
-func OutsideWriteMayStand(ctx context.Context) {
-	if stands, ok := ctx.Value(OutsideWriteMayStandKey{}).(*atomic.Bool); ok {
-		stands.Store(true)
-	}
-}
-
-const PointOutside = "outside"
-
 func (s *Server) BeforeOutsideWrite(ctx context.Context) error {
 	if err := s.storePointOutside(ctx); err != nil {
 		return err
@@ -710,29 +518,4 @@ func (s *Server) storePointOutside(ctx context.Context) error {
 		return ErrRequestKeyTakenOver
 	}
 	return tx.Commit(ctx)
-}
-
-func RequestKeyLogin(actor model.Actor, human bool) string {
-	switch {
-	case human:
-		return model.CanonicalLogin(actor.ID)
-	case actor.Credential != nil && actor.Credential.Delegated:
-		return "delegation:" + strconv.Quote(actor.Credential.Session) + ":" + strconv.Quote(actor.Credential.ActingSession)
-	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.CI != nil:
-		return "ci-run:" + actor.Credential.CI.Repository + "#" + strconv.FormatInt(actor.Credential.CI.CheckRun, 10)
-	case actor.Owner != nil:
-		return model.CanonicalLogin(*actor.Owner)
-	case actor.Service != nil:
-		return ServiceLoginPrefix + *actor.Service
-	default:
-		return requestKeyAgentToken
-	}
-}
-
-const StoredOwnRefusal = StoredSuccessorValue + "own refusal"
-
-const StoredWriter = StoredSuccessorValue + "writer"
-
-type KeySettlement struct {
-	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand bool
 }

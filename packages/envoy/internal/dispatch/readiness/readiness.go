@@ -17,6 +17,7 @@ const (
 	PassMovedPostWritersCopy        = "moved-post-writers-copy"
 	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
 	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
+	PassPersonNodesFill             = "person-nodes-fill"
 	PassParentStatusRepair          = "parent-status-repair"
 	PassProjectOwners               = "project-owners"
 	PassDashboardAssets             = "dashboard-assets"
@@ -48,6 +49,15 @@ func RecordPassReceipt(ctx context.Context, pool *store.Pool, pass, build string
 		return fmt.Errorf("record completion of pass %s for build %s: %w", pass, build, err)
 	}
 	return nil
+}
+
+// PassEnded reports whether pass has ended for any release build, this one or an earlier one.
+func PassEnded(ctx context.Context, pool *store.Pool, pass string) (bool, error) {
+	var ended bool
+	if err := pool.QueryRow(ctx, `select exists (select from public.release_pass_receipts where pass = $1)`, pass).Scan(&ended); err != nil {
+		return false, fmt.Errorf("read whether pass %s has ended: %w", pass, err)
+	}
+	return ended, nil
 }
 
 // CheckAssets reports whether the dashboard build and all the requested links are stored.
@@ -131,6 +141,9 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 			query: `select exists (select 1 from public.workflow_step_fill where singleton and done)`},
 		{name: PassWorkflowTaskAttemptKeysFill, table: "workflow_task_attempt_keys_fill",
 			query: store.WorkflowTaskAttemptKeysReadySQL},
+		{name: PassPersonNodesFill, table: "release_pass_receipts",
+			query: releasePassReceiptQuery,
+			args:  []any{PassPersonNodesFill, build.ReleaseBuild}},
 		{name: PassParentStatusRepair, table: "release_pass_receipts",
 			query: releasePassReceiptQuery,
 			args:  []any{PassParentStatusRepair, build.ReleaseBuild}, skip: !build.ParentStatusRepair},

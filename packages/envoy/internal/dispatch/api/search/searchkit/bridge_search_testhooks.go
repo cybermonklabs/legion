@@ -645,6 +645,12 @@ const SearchViewerForTest = searchViewer
 
 const SearchWindowCandidatesForTest = searchWindowCandidates
 
+const (
+	SearchCopiedMarginForTest = searchCopiedMargin
+	SearchCopiedTextsForTest  = searchCopiedTexts
+	SearchCopiedIssuesForTest = searchCopiedIssues
+)
+
 func SearchWindowLimitForTest() *string { return &searchWindowLimit }
 
 var WindowItemUUIDForTest = windowItemUUID

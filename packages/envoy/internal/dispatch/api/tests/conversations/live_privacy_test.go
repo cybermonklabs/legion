@@ -311,7 +311,7 @@ func (rig *privacyRig) everyKind(t *testing.T) []writtenEvent {
 		{"another person's mark on a hidden agent", mark(bob, vaultAgent), false, false},
 		{"a full member's own mark on a hidden agent", mark(carol, vaultAgent), true, false},
 		{"a limited member's own mark on a hidden agent", mark(dave, vaultAgent), false, true},
-		{"a mark on a public agent", mark(carol, openAgent), true, true},
+		{"another person's mark on a public agent", mark(carol, openAgent), true, false},
 		{"another person's mark on a public issue", issueMark(carol), true, false},
 		{"a limited member's own mark on a public issue", issueMark(dave), true, true},
 		{"another person's read of a thread", threadMark(carol), true, false},
@@ -354,8 +354,9 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 			statements := &apitest.PoolStatements{}
 			rig := newPrivacyRig(t, statements, false)
 			rig.putVaultUnderPublic(t)
-			pages := map[string]*feedPage{bob: rig.open(t, bob), carol: rig.open(t, carol), dave: rig.open(t, dave)}
+			other := testserver.CreatePlainIssue(t, rig.Handler, "OTHER")
 			rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberRestricted) })
+			pages := map[string]*feedPage{bob: rig.open(t, bob), carol: rig.open(t, carol), dave: rig.open(t, dave)}
 			since := apitest.EventHead(t, rig.Database)
 			if !replayed {
 				for _, page := range pages {
@@ -364,7 +365,8 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 			}
 			names := map[int64]string{}
 			want := map[string][]int64{}
-			for _, written := range rig.everyKind(t) {
+			for _, written := range append(rig.everyKind(t), writtenEvent{"a comment on a public issue that the limited member does not see",
+				model.Event{IssueKey: &other, Type: "comment.created", Payload: commentPayload("hello")}, true, false}) {
 				id := rig.append(t, written.event)
 				names[id] = written.name
 				for login, gets := range map[string]bool{bob: true, carol: written.full, dave: written.limited} {
@@ -397,6 +399,9 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 				}
 				if whole := append(want[login], last); !slices.Equal(got, whole) {
 					t.Errorf("%s got the events %v, want %v in the order of the log", login, got, whole)
+				}
+				if numbered, every := page.names(`"repository_ids":["1"]`), page.names(`"repository_ids":[],"every_repository":true`); numbered != (login != dave) || every != (login == dave) {
+					t.Errorf("%s got the number of the repository that GitHub took away: %t, and the signal for every repository: %t, want the number for a full member and the signal alone for a limited one", login, numbered, every)
 				}
 				if page.ends != 0 || page.names(vaultWords) != (login == bob) {
 					t.Errorf("%s's subscription ended %d times and got VAULT's words: %t, want no end and them for bob alone", login, page.ends, page.names(vaultWords))
@@ -866,12 +871,15 @@ func TestAHiddenAgentAnswersAsOneThatDoesNotExist(t *testing.T) {
 		return append(got, client.AgentFrame(t, "next", apiaccess.AgentEventResponderForTest))
 	}
 
-	hidden, absent := answers(carol, vaultAgent), answers(carol, absentAgent)
-	if !slices.Equal(hidden, absent) || hidden[0] != noResponder {
-		t.Errorf("a hidden agent answered\n%s\nwant what an absent agent answers\n%s", strings.Join(hidden, "\n"), strings.Join(absent, "\n"))
-	}
-	if asked, watches := rig.asked.Load(), rig.source.Watches(vaultAgent); asked != 0 || watches != 0 {
-		t.Errorf("%d history requests and %d watches reached the agents that carol may not see, want none", asked, watches)
+	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberRestricted) })
+	for login, agent := range map[string]string{carol: vaultAgent, dave: openAgent} {
+		hidden, absent := answers(login, agent), answers(login, absentAgent)
+		if !slices.Equal(hidden, absent) || hidden[0] != noResponder {
+			t.Errorf("an agent hidden from %s answered\n%s\nwant what an absent agent answers\n%s", login, strings.Join(hidden, "\n"), strings.Join(absent, "\n"))
+		}
+		if asked, watches := rig.asked.Load(), rig.source.Watches(agent); asked != 0 || watches != 0 {
+			t.Errorf("%d history requests and %d watches reached the agents that %s may not see, want none", asked, watches, login)
+		}
 	}
 	if seen := strings.Join(answers(bob, vaultAgent), "\n"); strings.Count(seen, vaultWords) != 4 {
 		t.Errorf("bob, whom the project lists, got\n%s\nwant the replay, the frame and two pages of history", seen)
@@ -1243,6 +1251,47 @@ func TestAMemberLimitedOnAnOpenPageGetsNobodyElsesMarks(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestALimitedMembersPageGetsEveryPublicProjectOnceTheyAreAFullMember(t *testing.T) {
+	t.Parallel()
+	for how, noticeLost := range map[string]bool{"told": false, "found by the check alone": true} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			rig := newPublicRig(t, nil, noticeLost)
+			limit := func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberRestricted) }
+			free := func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberFull) }
+			if noticeLost {
+				limit(t, rig)
+			} else {
+				rig.changeAccess(t, limit)
+			}
+			page := rig.open(t, dave)
+			if noticeLost {
+				rig.Sockets(t, 1)
+				rig.passAccessRefresh(t)
+			}
+			page.subscribe(t, nil)
+			page.forget()
+			apitest.SeedEvents(t, rig.Database, rig.vault, 1, 0)
+			own := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+			if got := page.through(t, own); !slices.Equal(got, []int64{own}) {
+				t.Errorf("the limited member got the events %v, want %d of their own project alone", got, own)
+			}
+			page.forget()
+			if noticeLost {
+				free(t, rig)
+				rig.passAccessRefresh(t)
+			} else {
+				rig.changeAccess(t, free)
+			}
+			other := apitest.SeedEvents(t, rig.Database, rig.vault, 1, 0)
+			own = apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+			if got := page.through(t, own); !slices.Equal(got, []int64{other, own}) || page.ends != 0 {
+				t.Errorf("the full member got the events %v after %d ends, want %d and %d and none", got, page.ends, other, own)
+			}
+		})
 	}
 }
 

@@ -25,6 +25,7 @@ const (
 	newerVersion  = 99991231235959
 	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
 	noWriters     = "delete from release_pass_receipts where pass = 'moved-post-writers-copy'"
+	noNodes       = "delete from release_pass_receipts where pass = 'person-nodes-fill'"
 )
 
 var readinessCases = []struct {
@@ -46,6 +47,8 @@ var readinessCases = []struct {
 	{name: "workflow task attempt keys insert trigger disabled", change: `alter table workflow_task_attempts disable trigger workflow_task_attempt_keys_insert`, missing: attemptKeysPass},
 	{name: "workflow task attempt keys update trigger origin only", change: `alter table workflow_task_attempts enable trigger workflow_task_attempt_keys_update`, missing: attemptKeysPass},
 	{name: "workflow task attempt keys delete trigger replica only", change: `alter table workflow_task_attempts enable replica trigger workflow_task_attempt_keys_delete`, missing: attemptKeysPass},
+	{name: "person nodes receipt absent", change: noNodes, missing: "pass person-nodes-fill"},
+	{name: "person nodes receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'person-nodes-fill'`, missing: "pass person-nodes-fill"},
 	{name: "parent status repair receipt absent", change: noRepair, missing: "pass parent-status-repair"},
 	{name: "parent status repair receipt absent with no dashboard index", change: noRepair, missing: "pass parent-status-repair", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
 	{name: "parent status repair receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'parent-status-repair'`, missing: "pass parent-status-repair"},
@@ -68,7 +71,7 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		t.Parallel()
 		database, build := readyBuild(t)
 		exec(t, database, `drop table release_pass_receipts`)
-		requireMissing(t, database, build, "pass moved-post-writers-copy", "pass parent-status-repair")
+		requireMissing(t, database, build, "pass moved-post-writers-copy", "pass person-nodes-fill", "pass parent-status-repair")
 	})
 	for _, tc := range readinessCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,7 +150,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassMovedPostWritersCopy, readiness.PassParentStatusRepair} {
+	for _, pass := range []string{readiness.PassMovedPostWritersCopy, readiness.PassPersonNodesFill, readiness.PassParentStatusRepair} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}

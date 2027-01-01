@@ -154,8 +154,6 @@ func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 
 func RouteRosterSessionsForTest(v *RouteRoster) []envoy.Session { return v.Sessions }
 
-type ShapedMessageForTest = ShapedMessage
-
 var SubscriptionOwnerColumnForTest = SubscriptionOwnerColumn
 
 var UnsubscribeRequestsForTest = UnsubscribeRequests

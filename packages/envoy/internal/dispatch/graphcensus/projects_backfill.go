@@ -253,20 +253,20 @@ type ObjectPass struct {
 }
 
 // WriteOwedObjectNodes is the backfill's object pass (backfillObjectNodes) without its count of
-// the rows that remain, and its comment pass (writeCommentPass), for docs' block-index tick, which
-// runs it where a build before this one may have written rows with no node (docs'
-// readEventsAfterCursor): on every tick while a process of another build serves and the first tick
-// after one did, on a tick whose events leave the store a row with no node or a node with no row
-// (EventsOweObjectPass), on each process's first tick, and once a process has finished no pass for
-// docs' objectPassInterval. That build creates an issue, a document and an ask with no node, and a
-// conversation's file with no event either, and the bridge makes the comment of each of its messages
-// with no node, so the pass reads rows, not events: it writes, through
-// writeObjectBatch alone, the node of every row its marker does not mark, as the backfill does, and
-// the node of every comment naming none, as the comment backfill does.
+// the rows that remain, and its comment pass (writeCommentPass), for docs' object pass
+// (ReconcileObjectNodes), which runs it where a build before this one may have written rows with no
+// node: on every tick while a process of another build serves and the first tick after one did, on a
+// tick whose events leave the store a row with no node or a node with no row (EventsOweObjectPass),
+// and once no process of this build has finished a pass for docs' objectPassInterval. That build
+// creates an issue, a document and an ask with no node, and a conversation's file with no event
+// either, and the bridge makes the comment of each of its messages with no node, so the pass reads
+// rows, not events: it writes, through writeObjectBatch alone, the node of every row its marker does
+// not mark, as the backfill does, and the node of every comment naming none, as the comment backfill
+// does.
 //
 // It writes at most batches batches across the three kinds, and the comment pass at most
 // commentPassBatches beside them, zero being no bound for either, so one tick never holds the
-// block-index lease for the whole backlog a first deploy leaves: it answers More where either
+// object pass's lease for the whole backlog a first deploy leaves: it answers More where either
 // stopped with rows left, and the next run reads on, from the start of each kind's key, past the
 // rows the last one marked. A kind or an arm of the comment pass that fails holds back none of the
 // others: the run goes on to them and answers every failure joined, and the next run reads the
