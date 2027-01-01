@@ -684,6 +684,24 @@ func TestThePagesOfALargeJoinAreGivenBackInShortSteps(t *testing.T) {
 	}
 }
 
+// A process that starts after a large join and before its old pages are given back, as after a release, also
+// gives them back in short steps. It knows from the segment of more than 512 MB that pages can wait.
+//
+// Negative control: a process that goes by the joins it has seen itself gives its first step the whole limit.
+func TestAProcessStartedAfterALargeJoinGivesItsPagesBackInShortSteps(t *testing.T) {
+	t.Parallel()
+	compactor := &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 7, 0, 0}, owed: 3}
+	compactor.passes(t)("with eight small segments, whose join fills each level in turn", 0, 0, 0)
+	run := compactor.passes(t)
+	run("in a new process with nothing to join")
+	compactor.levels[0] = 8
+	for n := range 4 {
+		run(fmt.Sprintf("in the new process with eight small ones, at call %d", n+1), time.Second)
+	}
+	compactor.levels[0] = 8
+	run("once it has given the old pages back and joined the small ones", 0)
+}
+
 // A pass leaves the joins to the steps before its own steps, each time, and writes nothing out. Where another
 // session holds the lease of the steps, as a rebuild does, or a lock on an index, that is no failure.
 // Without the setting a pass never asks for it.

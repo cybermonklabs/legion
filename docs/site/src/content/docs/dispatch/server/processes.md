@@ -97,7 +97,7 @@ What several processes share, and what each keeps of its own:
   It then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
   It runs beside a step of `search index compaction` and does not wait for it.
   A write-out that is cut off clears no note, and a later one writes the index out again.
-  With `steps`, the step after a large join gives the old pages back in many steps of a second each. Where they do not end after 256 such steps, the process logs the warning `dispatch: a search index still has old pages of a large join after many short steps that give them back; its next step gives them back in one go, and searches and saves wait for it`.
+  With `steps`, the step after a large join gives the old pages back in many steps of a second each, also in a process that started after that join. Where they do not end after 256 such steps, the process logs the warning `dispatch: a search index still has old pages of a large join after many short steps that give them back; its next step gives them back in one go, and searches and saves wait for it`.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
