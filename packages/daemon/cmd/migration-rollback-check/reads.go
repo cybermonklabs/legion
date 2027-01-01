@@ -106,23 +106,43 @@ func previousReads(found []daemonString, targets []columnChange) (map[column]str
 // its tests (daemonStrings), gives relations and types in public at run time: each that a statement of
 // one of them creates, or renames or moves a relation or type to, with no schema or in public
 // (publicNames), such as the indexes of claims that store.BuildClaimIndexes builds, which no migration
-// creates. Each string keeps its names and indexes from one statement to the next, so a later statement
-// sees what an earlier one made, and the names it has after each statement join the result, so a DROP
-// in the source takes no name away, since the daemon runs such a statement only in some cases and can
-// stop between two statements. The check cannot read a string that the daemon puts together at run
-// time.
+// creates. It first reads the table of each index that a CREATE INDEX of any string names, so a string
+// that moves a table to public also moves an index that another string created on it. Each string then
+// keeps its names and indexes from one statement to the next, so a later statement sees what an earlier
+// one made, and the names it has after each statement join the result, so a DROP in the source takes no
+// name away, since the daemon runs such a statement only in some cases and can stop between two
+// statements. The check cannot read a string that the daemon puts together at run time.
 func runtimeNames(found []daemonString) map[string]bool {
-	names := map[string]bool{}
+	var parsed [][]*pgquery.RawStmt
+	tables := map[[2]string]string{}
 	for _, s := range found {
 		if !nameWord.MatchString(s.text) {
 			continue
 		}
-		parsed, err := pgquery.Parse(s.text)
+		result, err := pgquery.Parse(s.text)
 		if err != nil {
 			continue
 		}
-		given, indexes := map[string]bool{}, map[[2]string]string{}
-		for _, statement := range parsed.GetStmts() {
+		parsed = append(parsed, result.GetStmts())
+		for _, statement := range result.GetStmts() {
+			index := statement.GetStmt().GetIndexStmt()
+			table := index.GetRelation()
+			if index == nil || index.GetIdxname() == "" || table.GetRelpersistence() == "t" {
+				continue
+			}
+			schema := table.GetSchemaname()
+			if schema == "" {
+				schema = "public"
+			}
+			if _, ok := tables[[2]string{schema, index.GetIdxname()}]; !ok {
+				tables[[2]string{schema, index.GetIdxname()}] = table.GetRelname()
+			}
+		}
+	}
+	names := map[string]bool{}
+	for _, statements := range parsed {
+		given, indexes := map[string]bool{}, maps.Clone(tables)
+		for _, statement := range statements {
 			publicNames(statement.GetStmt(), given, indexes)
 			maps.Copy(names, given)
 		}
