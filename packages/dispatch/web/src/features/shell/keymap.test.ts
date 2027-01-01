@@ -24,7 +24,10 @@ import {
 interface Harness {
   advance: (ms: number) => void;
   keymap: Keymap;
-  press: (key: string, init?: KeyboardEventInit & { target?: Element }) => boolean;
+  press: (
+    key: string,
+    init?: KeyboardEventInit & { pressedAt?: number; target?: Element }
+  ) => boolean;
 }
 
 function harness(isMac = false): Harness {
@@ -54,8 +57,9 @@ function harness(isMac = false): Harness {
       }
     },
     keymap,
-    press: (key, { target = document.body, ...init } = {}) => {
+    press: (key, { pressedAt = now, target = document.body, ...init } = {}) => {
       const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...init });
+      Object.defineProperty(event, "timeStamp", { value: pressedAt });
       target.dispatchEvent(event);
       keymap.handleKeyDown(event);
       return event.defaultPrevented;
@@ -221,6 +225,36 @@ test("a chord fires within the timeout, shows its pending prefix, and expires af
   advance(1000);
   expect(keymap.pending()).toBe("");
   expect(press("i")).toBe(false);
+  expect(inbox.fired()).toBe(1);
+});
+
+test("a second key pressed within 1000 ms completes the chord, also when a busy page hears it only after the chord has lapsed", () => {
+  const { advance, keymap, press } = harness();
+  const inbox = binding("go-inbox", "g i");
+  const alone = binding("alone", "x");
+  keymap.register("global", [inbox.definition, alone.definition]);
+
+  press("g", { pressedAt: 0 });
+  advance(1500);
+  expect(keymap.pending()).toBe("");
+  expect(press("i", { pressedAt: 999 })).toBe(true);
+  expect(inbox.fired()).toBe(1);
+  expect(press("i", { pressedAt: 999 })).toBe(false);
+
+  press("g", { pressedAt: 1500 });
+  advance(1500);
+  expect(press("i", { pressedAt: 2500 })).toBe(false);
+
+  press("g", { pressedAt: 3000 });
+  advance(1500);
+  press("x", { pressedAt: 3100 });
+  expect(alone.fired()).toBe(1);
+  expect(press("i", { pressedAt: 3200 })).toBe(false);
+
+  press("g", { pressedAt: 4500 });
+  advance(1500);
+  keymap.dropPending();
+  expect(press("i", { pressedAt: 4600 })).toBe(false);
   expect(inbox.fired()).toBe(1);
 });
 

@@ -101,6 +101,7 @@ interface KeyPress {
   ctrlKey: boolean;
   key: string;
   metaKey: boolean;
+  pressedAt: number;
   shiftKey: boolean;
 }
 
@@ -321,6 +322,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   const scopes: KeymapScope[] = [];
   const listeners = new Set<() => void>();
   let pending: KeyPress[] = [];
+  let lapsed: KeyPress[] = [];
   let pendingTimer: number | undefined;
   let pendingKeys = "";
   let consumedKey: string | undefined;
@@ -333,6 +335,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   };
 
   const clearPending = () => {
+    lapsed = [];
     if (pendingTimer !== undefined) {
       unschedule(pendingTimer);
       pendingTimer = undefined;
@@ -447,11 +450,15 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       ctrlKey: event.ctrlKey,
       key: event.key === " " ? "Space" : event.key,
       metaKey: event.metaKey,
+      pressedAt: event.timeStamp,
       shiftKey: event.shiftKey,
     };
-    const presses = [...pending, press];
+    const last = lapsed.at(-1);
+    const inTime = last !== undefined && event.timeStamp - last.pressedAt < CHORD_TIMEOUT_MS;
+    const before = inTime ? lapsed : pending;
+    const presses = [...before, press];
     const resolution = resolve(presses, editable);
-    if (resolution.exact === undefined && !resolution.partial && pending.length > 0) {
+    if (resolution.exact === undefined && !resolution.partial && before.length > 0) {
       return { presses: [press], resolution: resolve([press], editable) };
     }
     return { presses, resolution };
@@ -583,9 +590,11 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
           unschedule(pendingTimer);
         }
         pending = presses;
+        lapsed = [];
         pendingTimer = schedule(() => {
           pendingTimer = undefined;
           clearPending();
+          lapsed = presses;
         }, CHORD_TIMEOUT_MS);
         notify();
         return;
