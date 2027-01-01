@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -757,6 +758,13 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 	})
 }
 
+// windowPullRequestsQuery reads the open pull requests of $1 as WindowPullRequest holds them. It
+// takes a pull request's issue as not read (LinkReadOwed) while a read is owed it
+// (pull_request_link_reads), and while its issue is a credit only the project hold gave that a
+// public check of $1 would hide (hiddenCredit): once the issue's project turns private, the check
+// shows no such issue before the repository's next read owes the pull request its read
+// (hiddenCreditReadsOwed), where it would show the words of an issue of a private project, not
+// those of a key that names no issue (INFRA-6481).
 func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 	claim := `null::text, false`
 	if claims {
@@ -764,8 +772,17 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
 	}
 	return `
+		with recursive subjects as (
+			select distinct issue_key as key from pull_request_heads
+			where lower(repo) = lower($1) and state = 'open' and issue_key is not null
+		), ` + refs.IssueRepoTerms + `, hidden as (
+			select h.number from pull_request_heads h
+				join issues i on i.key = h.issue_key ` + refs.IssueRepoJoin + `
+			where lower(h.repo) = lower($1) and h.state = 'open' and ` + hiddenCredit("h.repo", windowHeldID) + `
+		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
-			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
+			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number)
+				or h.number in (select number from hidden),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),
 			coalesce(f.queued and f.queue_head = h.head_sha and f.queue_request is null

@@ -491,8 +491,20 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				return *at
 			}
 			before := synced()
-			if err := importer.Pushed(t.Context(), "acme/arch", "main"); err != nil {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the push's transaction: %v", err)
+			}
+			start, err := importer.Pushed(t.Context(), tx, "acme/arch", "main")
+			if err != nil {
+				_ = tx.Rollback(t.Context())
 				t.Fatalf("hand the push to the importer: %v", err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the push's mark: %v", err)
+			}
+			if start != nil {
+				start()
 			}
 			testwait.Eventually(t, "the push's import to record its sync", func() bool { return synced().After(before) })
 			importer.Close()

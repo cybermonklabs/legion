@@ -398,6 +398,11 @@ interface Kept {
 }
 
 const kept: Readonly<Record<string, Kept>> = {
+  row_security_switch: {
+    class: "server",
+    reason:
+      "whether an operator has turned the row policies on (migration 20261229080402), one row that its migration inserts and a trigger keeps: without it every request would run under the policies (dispatch_role_for_build)",
+  },
   dashboard_builds: { class: "server", reason: keptBuildAssets },
   dashboard_assets: { class: "server", reason: keptBuildAssets },
   dashboard_build_assets: { class: "server", reason: keptBuildAssets },
@@ -581,7 +586,7 @@ const kept: Readonly<Record<string, Kept>> = {
   release_pass_receipts: {
     class: "server",
     reason:
-      "written only by release passes, at a step-off boot or by `migrate`, and by the startup announcer's one requeue of the search items named with a '/' once every live server process serves its build (internal/dispatch/store/search_items_slash_requeue.go), never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness), and would have the announcer queue every slash-named item again",
+      "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready where DISPATCH_PARENT_STATUS_RULE_PROJECTS lists a project (internal/dispatch/readiness)",
   },
   search_coverage_counts: { class: "restored", reason: keptCoverageCounts },
   search_coverage_deltas: { class: "restored", reason: keptCoverageCounts },
@@ -722,11 +727,6 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "the sessions that the census, a use, a broker batch or the waiting job entered, with their seals: session_use_census keeps that it is complete, so an emptied list reads as every session sealed",
-  },
-  row_security_switch: {
-    class: "server",
-    reason:
-      "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
   },
   github_repository_identity_cursor: {
     class: "server",

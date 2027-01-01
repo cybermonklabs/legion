@@ -38,12 +38,12 @@ import (
 // same mode, or exclusive when the take is shared, where a try counts as exclusive: a skipped key
 // observes no wait, starts no hold and is not among the line's takes, although the line's held
 // classes still list the earlier hold. Each row of the statement with an unheld key observes one
-// wait, except where a batched owner try answers no row, which observes none (a try that answers
-// false keeps its wait); it starts one hold for its unheld keys and adds one take to the line only
-// when the statement succeeded and, for a try, the key was granted. So a statement that failed, a
-// try that answered false, a polled try that answered false and a batched take that its context
-// cancelled add no take, and a statement whose every key is held writes no line. An exclusive take
-// under a shared hold is a new grant, timed, held and recorded.
+// wait, except where a batched owner try or a try of keys (TryKeys) answers no row, which observes
+// none (a try that answers false keeps its wait); it starts one hold for its unheld keys and adds
+// one take to the line only when the statement succeeded and, for a try, the key was granted. So a
+// statement that failed, a try that answered false, a polled try that answered false and a batched
+// take that its context cancelled add no take, and a statement whose every key is held writes no
+// line. An exclusive take under a shared hold is a new grant, timed, held and recorded.
 const RecordEnv = "DISPATCH_LOCK_ORDER_RECORD"
 
 const createdSuffix = " (created)"
