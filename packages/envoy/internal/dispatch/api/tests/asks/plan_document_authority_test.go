@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -90,6 +91,28 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 	})
 	t.Run("contributor cannot edit the selected source", func(t *testing.T) {
 		edit(t, worker, selected.ID, "A contributor edits the selected source.", http.StatusForbidden)
+	})
+	t.Run("an upload over the plan and its dry run judge the writer alike", func(t *testing.T) {
+		const text = "An upload over the official plan."
+		send := func(actor testserver.TourCaller, query url.Values) (int, string) {
+			query.Set("issue", source.Issue.Key)
+			response := source.Serve(source.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/artifacts"}}),
+				testserver.TourRequest{As: actor, Query: query, Body: map[string]any{"name": "plan.md", "content": text}}, ""))
+			return response.Code, response.Body.String()
+		}
+		status, refusal := send(worker, url.Values{})
+		if status != http.StatusForbidden || !strings.Contains(refusal, apicode.RunReportForbidden.Name()) {
+			t.Errorf("the contributor's upload answered %d %s, want 403 %s", status, refusal, apicode.RunReportForbidden.Name())
+		}
+		if tried, said := send(worker, url.Values{"dry_run": {"true"}}); tried != status || said != refusal {
+			t.Errorf("the contributor's dry run answered %d %s, want the upload's %d %s", tried, said, status, refusal)
+		}
+		if tried, said := send(current, url.Values{"dry_run": {"true"}}); tried != http.StatusOK {
+			t.Errorf("the holder's dry run answered %d %s, want 200", tried, said)
+		}
+		if stored := apitest.StoredDocumentText(t, source.Database, official.ID); strings.Contains(stored, text) {
+			t.Errorf("a dry run or a refused upload wrote the plan: %q", stored)
+		}
 	})
 	t.Run("unrelated same-issue notes retain their own authority", func(t *testing.T) {
 		edit(t, worker, notes.ID, "A contributor edits separate notes.", http.StatusOK)
