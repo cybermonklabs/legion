@@ -51,11 +51,7 @@
     "assignee": "alice@example.com",
     "last_seq": 8,
     "priority": 1,
-    "ancestors": [
-      "ACME-2",
-      "ACME-3",
-      "ACME-4"
-    ],
+    "ancestors": ["ACME-2", "ACME-3", "ACME-4"],
     "closed_at": null,
     "blocked_by": [],
     "components": {
