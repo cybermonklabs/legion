@@ -1727,8 +1727,8 @@ func (a *answer) scope() string {
 }
 
 func (a *answer) namesProject(project projectRead) bool {
-	return namesProject(a.request.Words, project) ||
-		slices.ContainsFunc(a.request.Earlier, func(turn Turn) bool { return namesProject(turn.Words, project) })
+	return text.NamesProject(a.request.Words, project.Key, project.Name) ||
+		slices.ContainsFunc(a.request.Earlier, func(turn Turn) bool { return text.NamesProject(turn.Words, project.Key, project.Name) })
 }
 
 var (
@@ -1780,7 +1780,7 @@ func (a *answer) projectsPart() bool {
 func (a *answer) projectOfWords() string {
 	named := pickOther
 	for _, project := range a.projects {
-		if !namesProject(a.request.Words, project) {
+		if !text.NamesProject(a.request.Words, project.Key, project.Name) {
 			continue
 		}
 		if named != pickOther {
@@ -1789,31 +1789,6 @@ func (a *answer) projectOfWords() string {
 		named = project.Key
 	}
 	return named
-}
-
-func namesProject(words string, project projectRead) bool {
-	lower := strings.ToLower(words)
-	for _, name := range []string{project.Key, project.Name} {
-		name = strings.ToLower(strings.TrimSpace(name))
-		if name == "" {
-			continue
-		}
-		for from := 0; ; {
-			at := strings.Index(lower[from:], name)
-			if at < 0 {
-				break
-			}
-			at += from
-			end := at + len(name)
-			before := at == 0 || !isWordByte(lower[at-1])
-			after := end == len(lower) || !isWordByte(lower[end])
-			if before && after {
-				return true
-			}
-			from = at + 1
-		}
-	}
-	return false
 }
 
 type listed struct {

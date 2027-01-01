@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -398,9 +397,9 @@ func (l *goingSourceList) offer(answer []byte, seen func(project string) bool) e
 func (l *goingSourceList) passOn(words string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	named, lower := make(goingSources), strings.ToLower(words)
+	named := make(goingSources)
 	for key, name := range l.offered {
-		if holdsWord(lower, strings.ToLower(key)) || holdsWord(lower, strings.ToLower(name)) {
+		if text.NamesProject(words, key, name) {
 			named.add(sourceProject, key)
 		}
 	}
@@ -442,12 +441,6 @@ func (l *goingSourceList) passOnFrames(frames ...agentwire.Frame) error {
 		l.passOn(words.Words)
 	}
 	return nil
-}
-
-func holdsWord(words, word string) bool {
-	word = strings.TrimSpace(word)
-	return word != "" && strings.Contains(words, word) &&
-		regexp.MustCompile(`(^|[^\pL\pN])`+regexp.QuoteMeta(word)+`($|[^\pL\pN])`).MatchString(words)
 }
 
 func (l *goingSourceList) record(read goingSources, mentioned ...string) {
