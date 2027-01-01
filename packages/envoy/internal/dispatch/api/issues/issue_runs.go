@@ -60,10 +60,7 @@ func issueRunsAbsentFields() []asof.AbsentField {
 		{Pointer: "/holders", Reason: roleHolderAtTheCut},
 		{Pointer: "/holders_revision", Reason: roleHolderAtTheCut},
 	}
-	for _, member := range []string{
-		"agent", "end_commit", "ended_at", "model", "pull_request", "rating", "rating_reason", "repo", "report", "result",
-		"session", "start_commit", "type",
-	} {
+	for _, member := range workflowstore.UndatedNativeMembers() {
 		fields = append(fields, asof.AbsentField{Pointer: "/runs/*/" + member, Reason: nativeRunAtTheCut, StillRequired: requiredByStepRecord})
 	}
 	return fields

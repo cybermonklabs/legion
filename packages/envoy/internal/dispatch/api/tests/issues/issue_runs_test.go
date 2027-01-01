@@ -150,6 +150,11 @@ func TestTheRunsOfAnIssueTellWhatTheReadsTheyReplaceTell(t *testing.T) {
 		"actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)),
 		"step":  uuid.NewString(), "entry": 1, "attempt": 0, "source_head": apitest.HeadX, "read_head": apitest.HeadX, "verdict": "pass",
 	}), http.StatusOK)
+	apitest.WantStatus(t, "report the native run", mixed.Submit(t, mixed.native, mixed.binding, mixed.worker, report.Facts{
+		Summary: "The summary of the run", Commit: apitest.TaskWorkflowHead, Body: "{}",
+	}), http.StatusOK)
+	apitest.SeedExec(t, mixed.Database, "rate the report of the native run, as the report of a retro is",
+		`update workflow_run_reports set rating = 4, rating_reason = 'The plan fit the work.' where run_id = $1`, mixed.native)
 
 	now := readAs[struct {
 		Tasks        records         `json:"tasks"`
@@ -170,6 +175,12 @@ func TestTheRunsOfAnIssueTellWhatTheReadsTheyReplaceTell(t *testing.T) {
 		t.Helper()
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: the runs answer holds\n%s\nwant\n%s", what, apitest.AsJSON(t, got), apitest.AsJSON(t, want))
+		}
+	}
+	for _, run := range now.Runs {
+		if run["id"] == mixed.native && (run["report"] != "The summary of the run" || run["end_commit"] != apitest.TaskWorkflowHead ||
+			run["rating"] != float64(4) || run["rating_reason"] != "The plan fit the work.") {
+			t.Errorf("the reported run is %s, want its summary, its commit and its rating", apitest.AsJSON(t, run))
 		}
 	}
 	byID := func(runs records) map[string]map[string]any {
@@ -259,6 +270,101 @@ func worksBefore(left, right legionkit.IssueRoleHolderSetRecord) bool {
 	return cmp.Or(left.RecordedAt.Compare(right.RecordedAt), strings.Compare(left.Session, right.Session)) > 0
 }
 
+func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
+	t.Parallel()
+	rig := newRunsRig(t, testserver.NewRouteTour(t))
+	path := "/api/v2/issues/" + rig.Issue.Key + "/runs"
+	var order []string
+	runOf := func(stage, id string) model.StepRecord {
+		t.Helper()
+		read := readAs[apiissues.IssueRuns](t, rig.Handler, path, "alice")
+		if got := runIDsInOrder(read.Runs); read.Runs == nil || !slices.Equal(got, order) {
+			t.Fatalf("%s: the runs are %v, want the array %v", stage, got, order)
+		}
+		for _, run := range read.Runs {
+			if run.ID == id {
+				return run
+			}
+		}
+		return model.StepRecord{}
+	}
+	type member struct {
+		name      string
+		got, want any
+	}
+	same := func(stage string, members ...member) {
+		t.Helper()
+		for _, held := range members {
+			if !reflect.DeepEqual(held.got, held.want) {
+				t.Errorf("%s: the run has the %s %v, want %v", stage, held.name, held.got, held.want)
+			}
+		}
+	}
+	runOf("no run", "")
+
+	planned := newRunsRig(t, rig.RouteTour)
+	testserver.ActivateTaskTeamIssue(t, planned)
+	custody := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the planning task",
+		planned.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
+	planning := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the planning task", planned.Call(t, http.MethodPost,
+		"/tasks/@plan/take", planned.Daemon, apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), custody.ReadinessRevision)), http.StatusOK)).Attempt
+	before := readAs[apiissues.IssueRuns](t, rig.Handler, "/api/v2/issues/"+planned.Issue.Key+"/runs", "alice")
+	if got := runIDsInOrder(before.Runs); !slices.Equal(got, []string{planning}) || len(before.Tasks) != 0 {
+		t.Fatalf("an issue with no plan: the runs are %v with the tasks %v, want the planning run %s alone and no task", got, before.Tasks, planning)
+	}
+	planner := before.Runs[0]
+	same("a planning run", member{"task", planner.Task, "@plan"}, member{"step", planner.Step, 1}, member{"kind", planner.Kind, "step"},
+		member{"role", planner.Role, "planner"}, member{"generation", planner.Generation, int64(0)},
+		member{"plan", planner.PlanDocument, (*model.StepPlanDocument)(nil)}, member{"session", planner.Session, ""})
+
+	rig.SetPlan(t, apitest.GraphTask("work"))
+	team := uuid.NewString()
+	work := rig.Take(t, "work", team)
+	order = append(order, work)
+	bind := func(launch, binding string, worker testserver.TourCaller) {
+		t.Helper()
+		body := map[string]any{"team_run": team, "binding_id": binding, "readiness_revision": rig.LaunchRevision(t, work)}
+		if worker.Token != "" {
+			body["session"] = worker.Token
+		}
+		apitest.WantStatus(t, "bind the launch "+launch, rig.Call(t, http.MethodPut, "/runs/"+work+"/launches/"+launch+apitest.DurableReportBind, rig.Daemon, body), http.StatusOK)
+	}
+	first, second := rig.Worker(t, "issue-runs-first-worker"), rig.Worker(t, "issue-runs-second-worker")
+	firstBinding, secondBinding := uuid.NewString(), uuid.NewString()
+	for _, stage := range []struct {
+		name    string
+		act     func()
+		session string
+		result  string
+	}{
+		{"a run without a launch", func() {}, "", ""},
+		{"a launch without a session", func() { bind("1", firstBinding, testserver.TourCaller{}) }, "", ""},
+		{"a launch with its session", func() { bind("1", firstBinding, first) }, first.Token, ""},
+		{"a retired launch", func() {
+			apitest.WantStatus(t, "retire the launch 1", rig.Call(t, http.MethodDelete, "/runs/"+work+"/launches/1", rig.Daemon, nil), http.StatusOK)
+		}, first.Token, "stopped"},
+		{"a second launch without a session", func() { bind("2", secondBinding, testserver.TourCaller{}) }, first.Token, "stopped"},
+		{"a second launch with its session", func() { bind("2", secondBinding, second) }, second.Token, ""},
+	} {
+		stage.act()
+		run := runOf(stage.name, work)
+		same(stage.name, member{"task", run.Task, "work"}, member{"step", run.Step, 1}, member{"generation", run.Generation, int64(1)},
+			member{"attempt", run.Attempt, 1}, member{"session", run.Session, stage.session}, member{"result", run.Result, stage.result})
+	}
+
+	apitest.SeedExec(t, rig.Database, "name a plan that Dispatch does not hold",
+		`update workflow_task_attempts set plan_id = $2 where issue_key = $1 and id = $3`, rig.Issue.Key, uuid.NewString(), work)
+	unplanned := runOf("a run of a plan that is not held", work)
+	same("a run of a plan that is not held", member{"task", unplanned.Task, "work"}, member{"role", unplanned.Role, "implementer"},
+		member{"generation", unplanned.Generation, int64(0)}, member{"plan", unplanned.PlanDocument, (*model.StepPlanDocument)(nil)},
+		member{"session", unplanned.Session, second.Token})
+
+	apitest.SeedExec(t, rig.Database, "store a run without a role",
+		`update workflow_task_attempts set task = task - 'role' where issue_key = $1 and id = $2`, rig.Issue.Key, work)
+	apitest.WantStatus(t, "read a run that names no role", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice"),
+		http.StatusInternalServerError)
+}
+
 func TestTheRunsOfAnIssueAtAPastTime(t *testing.T) {
 	t.Parallel()
 	mixed := newMixedRuns(t, nil)
@@ -268,6 +374,8 @@ func TestTheRunsOfAnIssueAtAPastTime(t *testing.T) {
 	}
 	type answer = map[string]any
 	runsOf := func(read answer) []any { return read["runs"].([]any) }
+	team := uuid.NewString()
+	taken := mixed.Take(t, "apart", team)
 	then := apitest.DecodeBody[answer](t, apitest.WantStatus(t, "read the runs before the cut", live(""), http.StatusOK))
 	cut := apitest.DatabaseCut(t, mixed.Database)
 	apitest.AwaitDatabasePast(t, mixed.Database, cut.Time())
@@ -277,11 +385,10 @@ func TestTheRunsOfAnIssueAtAPastTime(t *testing.T) {
 	mixed.write(t, uuid.NewString(), "later", 2, map[string]any{"started_at": apitest.At(40)})
 	apitest.WantStatus(t, "report the native run", mixed.Submit(t, mixed.native, mixed.binding, mixed.worker,
 		report.Facts{Summary: "Finished", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
-	team := uuid.NewString()
-	mixed.Confirm(t, mixed.Take(t, "apart", team), team, mixed.Worker(t, "issue-runs-later-worker"))
+	mixed.Confirm(t, taken, team, mixed.Worker(t, "issue-runs-later-worker"))
 	now := apitest.WantStatus(t, "read the runs after the cut", live(""), http.StatusOK)
-	if got := len(runsOf(apitest.DecodeBody[answer](t, now))); got != len(mixed.made())+2 {
-		t.Fatalf("the present answer holds %d runs, want the %d of before the cut and two more", got, len(mixed.made()))
+	if got := len(runsOf(apitest.DecodeBody[answer](t, now))); got != len(runsOf(then))+1 {
+		t.Fatalf("the present answer holds %d runs, want the %d of before the cut and one more", got, len(runsOf(then)))
 	}
 
 	past := apitest.WantStatus(t, "read the runs at the cut", mixed.Serve(conditionalRead(t, testserver.WithAsOf(t, mixed.path, cut), "")), http.StatusOK)
@@ -292,22 +399,8 @@ func TestTheRunsOfAnIssueAtAPastTime(t *testing.T) {
 		}
 		delete(then, member)
 	}
-	if got, want := len(runsOf(read)), len(runsOf(then)); got != want {
-		t.Fatalf("the answer at the cut holds %d runs, want the %d of then", got, want)
-	}
-	for index, run := range runsOf(read) {
-		held := runsOf(then)[index].(answer)
-		for member, value := range run.(answer) {
-			if !reflect.DeepEqual(value, held[member]) {
-				t.Errorf("the run %v at the cut has the %s %v, want the %v of then", held["id"], member, value, held[member])
-			}
-		}
-		for member := range held {
-			if _, given := run.(answer)[member]; !given && held["id"] != mixed.native {
-				t.Errorf("the run %v at the cut has no %s, and a record gives it", held["id"], member)
-			}
-		}
-	}
+	launched := []string{"agent", "pull_request", "repo", "session", "start_commit", "type"}
+	requireRunsOfThen(t, runsOf(then), runsOf(read), map[string][]string{mixed.native: launched, taken: launched})
 	for _, member := range []string{"issue", "tasks", "attestations"} {
 		if !reflect.DeepEqual(read[member], then[member]) {
 			t.Errorf("the %s at the cut are %v, want the %v of then", member, read[member], then[member])
@@ -324,6 +417,80 @@ func TestTheRunsOfAnIssueAtAPastTime(t *testing.T) {
 		apitest.WantStatus(t, "read the present with the tag of the cut", live(pastTag), http.StatusOK)
 	}
 	apitest.WantStatus(t, "read the present with its own tag", live(liveTag), http.StatusNotModified)
+}
+
+func requireRunsOfThen(t *testing.T, then, read []any, absent map[string][]string) {
+	t.Helper()
+	if len(read) != len(then) {
+		t.Fatalf("the answer at the cut holds %d runs, want the %d of then", len(read), len(then))
+	}
+	for index := range read {
+		held, run := then[index].(map[string]any), read[index].(map[string]any)
+		for member, value := range run {
+			if !reflect.DeepEqual(value, held[member]) {
+				t.Errorf("the run %v at the cut has the %s %v, want the %v of then", held["id"], member, value, held[member])
+			}
+		}
+		var missing []string
+		for member := range held {
+			if _, given := run[member]; !given {
+				missing = append(missing, member)
+			}
+		}
+		if slices.Sort(missing); !slices.Equal(missing, absent[held["id"].(string)]) {
+			t.Errorf("the run %v at the cut leaves out %v, want %v", held["id"], missing, absent[held["id"].(string)])
+		}
+	}
+}
+
+func TestTheTakenRunsOfAnIssueAtAPastTimeNameWhatNoRecordGives(t *testing.T) {
+	t.Parallel()
+	rig := newRunsRig(t, testserver.NewRouteTour(t))
+	runs := func(key, tail string) []any {
+		t.Helper()
+		return readAs[map[string]any](t, rig.Handler, "/api/v2/issues/"+key+"/runs"+tail, "alice")["runs"].([]any)
+	}
+	cutNow := func() string {
+		t.Helper()
+		cut := apitest.DatabaseCut(t, rig.Database)
+		apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+		return strings.TrimPrefix(testserver.WithAsOf(t, "/", cut), "/")
+	}
+	_, imported := taskImportOfWorkAlone(t, rig.RouteTour, core.ApiRouteForTest{})
+	importing := testserver.TaskWorkflowRig{RouteTour: rig.RouteTour, Issue: apitest.TourIssue{Key: imported.Path["key"]}}
+	run := imported.Body.(map[string]any)["attempts"].([]any)[0].(map[string]any)
+	run["started_at"] = apitest.At(0)
+
+	rig.SetPlan(t, apitest.GraphTask("reported"), apitest.GraphTask("relaunched"))
+	teams := []string{uuid.NewString(), uuid.NewString()}
+	reported, relaunched := rig.Take(t, "reported", teams[0]), rig.Take(t, "relaunched", teams[1])
+	worker, next := rig.Worker(t, "issue-runs-reporter"), rig.Worker(t, "issue-runs-next")
+	apitest.WantStatus(t, "report the run", rig.Submit(t, reported, rig.Confirm(t, reported, teams[0], worker), worker,
+		report.Facts{Summary: "Finished", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
+	rig.Confirm(t, relaunched, teams[1], worker)
+	apitest.WantStatus(t, "retire the first launch", rig.Call(t, http.MethodDelete, "/runs/"+relaunched+"/launches/1", rig.Daemon, nil), http.StatusOK)
+	apitest.WantStatus(t, "bind the second launch", rig.Call(t, http.MethodPut, "/runs/"+relaunched+"/launches/2"+apitest.DurableReportBind, rig.Daemon,
+		map[string]any{"team_run": teams[1], "session": next.Token, "binding_id": uuid.NewString(), "readiness_revision": rig.LaunchRevision(t, relaunched)}), http.StatusOK)
+	then, cut := runs(rig.Issue.Key, ""), cutNow()
+	requireRunsOfThen(t, then, runs(rig.Issue.Key, cut), map[string][]string{
+		reported:   {"result"},
+		relaunched: {"agent", "ended_at", "model", "pull_request", "repo", "result", "session", "start_commit", "type"},
+	})
+
+	apitest.WantStatus(t, "import a run", importing.Call(t, http.MethodPut, "/workflow/import", imported.As, imported.Body), http.StatusOK)
+	then = runs(importing.Issue.Key, "")
+	if len(then) != 1 || then[0].(map[string]any)["id"] != run["id"] {
+		t.Fatalf("after the import the runs are %v, want the imported run %v", then, run["id"])
+	}
+	if before := runs(importing.Issue.Key, cut); len(before) != 0 {
+		t.Errorf("at a time before the import the runs are %v, want none: Dispatch did not hold the run then", before)
+	}
+	cut = cutNow()
+	apitest.SeedExec(t, rig.Database, "date the imported report after the cut, as a migration does",
+		`update workflow_run_reports set received_at = clock_timestamp() where issue_key = $1`, importing.Issue.Key)
+	requireRunsOfThen(t, then, runs(importing.Issue.Key, cut), map[string][]string{
+		run["id"].(string): {"agent", "end_commit", "pull_request", "rating", "rating_reason", "repo", "report", "result", "session", "start_commit", "type"},
+	})
 }
 
 func conditionalRead(t *testing.T, path, tag string) *http.Request {
@@ -426,15 +593,21 @@ func TestTheRunsOfAnIssueHideTheNativeRunOfAHiddenTeam(t *testing.T) {
 	source := testserver.NewTaskWorkflowRig(t)
 	taker, team, attempt := issuestest.TakeNativeStepFromPrivateTeam(t, source)
 	worker := taker.Worker(t, "issue-runs-private-team")
+	outsider := testserver.OutageByItsDaemon(t, source.RouteTour, source.Project(t), nil).As
+	requireRunsOfTheTeam(t, source, attempt, taker.Daemon, outsider)
 	apitest.WantStatus(t, "confirm the private team's launch", source.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, taker.Daemon,
 		map[string]any{"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(), "readiness_revision": source.LaunchRevision(t, attempt)}), http.StatusOK)
-	outsider := testserver.OutageByItsDaemon(t, source.RouteTour, source.Project(t), nil).As
+	requireRunsOfTheTeam(t, source, attempt, taker.Daemon, outsider)
+}
+
+func requireRunsOfTheTeam(t *testing.T, source testserver.TaskWorkflowRig, attempt string, team, outsider testserver.TourCaller) {
+	t.Helper()
 	for _, reader := range []struct {
 		name   string
 		caller testserver.TourCaller
 		want   []string
 	}{
-		{"the team's daemon", taker.Daemon, []string{attempt}},
+		{"the team's daemon", team, []string{attempt}},
 		{"another project's daemon", outsider, []string{}},
 	} {
 		response := apitest.WantStatus(t, "read the runs as "+reader.name, source.Call(t, http.MethodGet, "/runs", reader.caller, nil), http.StatusOK)
@@ -493,12 +666,21 @@ func TestTheRunsOfAnIssueTakeTheSameStatementsForAnyNumberOfRuns(t *testing.T) {
 		mixed.write(t, uuid.NewString(), []string{"later", "aside", "another"}[index%3], 1+index%2,
 			map[string]any{"started_at": apitest.StepStart.Add(time.Duration(index) * time.Hour)})
 	}
+	apitest.SeedExec(t, mixed.Database, "copy the native run five times", `
+		insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+		select issue_key, gen_random_uuid(), task_key, task_id, team_run, team_project, plan_id, plan_version, task
+		from workflow_task_attempts, generate_series(1, 5) where issue_key = $1 and id = $2`, mixed.Issue.Key, mixed.native)
+	apitest.SeedExec(t, mixed.Database, "copy its launch for each", `
+		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement)
+		select a.issue_key, a.id, l.launch, a.id::text, l.kind, l.place, l.start_no, l.session, gen_random_uuid(), l.agent_key, l.placement
+		from workflow_task_attempts a join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = $2
+		where a.issue_key = $1 and a.id <> $2`, mixed.Issue.Key, mixed.native)
 	later := apitest.DatabaseCut(t, mixed.Database)
 	apitest.AwaitDatabasePast(t, mixed.Database, later.Time())
 	paths[1] = testserver.WithAsOf(t, mixed.path, later)
 	for index, path := range paths {
 		if many := count(path); len(many) != len(few[index]) {
-			t.Errorf("GET %s sends %d statements with 65 runs and %d with 5, want the same number:\n%s",
+			t.Errorf("GET %s sends %d statements with 65 more runs, 5 of them native, and %d before, want the same number:\n%s",
 				path, len(many), len(few[index]), strings.Join(many, "\n---\n"))
 		}
 	}

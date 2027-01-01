@@ -8,13 +8,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
+const incompleteRunText = "A run is in runs from the moment it is taken, and what Dispatch does not know of it is empty or null: a run without " +
+	"a launch has no session, agent, model or start_commit, and a run taken before its issue had a plan, or whose plan Dispatch no longer gives, " +
+	"has generation 0 and plan_document null. A run with several launches gives the members of the one it reported from, else of the newest that " +
+	"has a session, else of the newest: session, agent, type, model, start_commit, repo, pull_request, ended_at and the result stopped. " +
+	"A stored run that names no task or no role fails the request, and the server's log names the run. " +
+	"A taken run is one that POST /api/v2/issues/{key}/tasks/{task}/take made, and its step is 1, or 0 for the kinds merge and retro. "
+
+const takenRunAttemptText = ". attempt counts a taken run among the taken runs of its generation, task and kind, and every other run among the " +
+	"others of its task, step and kind"
+
 const issueRunsAtACutText = "At a cut the route reads the runs, the plan and the attestations as Dispatch held them then, from the values that " +
 	"each write of a run, a plan or an attestation recorded with its time: a run first written after the cut is not there, and an end, a result " +
-	"or any other value written after it is left as it was before that write. A native run is there from its start, its report from the time " +
-	"Dispatch accepted it, and a launch's end from its own time. No record gives the time of the rest of a native run, so a past answer leaves " +
-	"those members out of that run and never gives the present value for them: model where the run has one, result where the run has a " +
-	"report by then or its launch is retired now, and, for a run with more than one launch and no report by then, each member that its launch " +
-	"gives. Dispatch keeps no history of the sessions that hold an issue's roles, so a past answer has no holders and no holders_revision. " +
+	"or any other value written after it is left as it was before that write. A taken run is there from its start, or from the import that " +
+	"brought it to Dispatch, its report from the time Dispatch accepted it, and a launch's end from its own time. No record gives the time of " +
+	"the rest of a taken run, so a past answer leaves those members out of that run and never gives the present value for them: model where " +
+	"the run has one; result where the run has a report by then or its launch is retired now; for a run with a launch and no report by then, " +
+	"session, agent, type, start_commit, repo and pull_request, and with more than one launch model, ended_at and result too; and for a run " +
+	"whose report has no time of its own, report, end_commit, rating, rating_reason, repo, pull_request and result. " +
+	"Dispatch keeps no history of the sessions that hold an issue's roles, so a past answer has no holders and no holders_revision. " +
 	"include=conversation_sessions is 400 AS_OF_NOT_SERVED at a cut. An issue made after the cut is 404 ISSUE_NOT_FOUND. " +
 	"What the caller may see is decided by what they may see now."
 
@@ -28,7 +40,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"read fails the request, so a run that is not in runs is a run that Dispatch does not hold or that the caller may not see. " +
 			"runs holds the runs of every task and every generation, those of a task that no plan names too, in the order in which they were " +
 			"made, then by id: neither changes, so a run that starts or ends moves no other run. A run's task, generation, kind and step " +
-			"say where it belongs. Of each run, " + stepRecordText +
+			"say where it belongs. " + incompleteRunText + "Of each run, " + stepRecordText + takenRunAttemptText +
 			". plan_document is the plan's {artifact_id, version} in force when the run started, or null if no plan was in force or it has no " +
 			"document; without a start it is the newest plan of that generation. " + hiddenRunText +
 			"tasks holds the tasks of the issue's newest plan, in the plan's order, whether a step of them ran or not, and [] with no plan: " +

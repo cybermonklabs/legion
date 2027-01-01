@@ -90,7 +90,7 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 
 - `embeddings`: the windows of items that did not change after the cut, embedded at or before the cut.
 
-- `workflow_task_attempts`, `workflow_run_launches` and `workflow_run_reports`, in the runs of an issue: the attempts that started at or before the cut, the end of a launch at or before the cut, and the reports that Dispatch accepted by then.
+- `workflow_task_attempts`, `workflow_run_launches` and `workflow_run_reports`, in the runs of an issue: the attempts that started at or before the cut, less those that an import brought later (`workflow_task_imports`), the end of a launch at or before the cut, and the reports that Dispatch accepted by then.
   No record dates the rest of a launch, so the answer leaves each member out that only those values give (`workflowstore.IssueNativeRuns`).
 
 - `post_body_history`: the body that the first edit or delete after the cut replaced, for an event since the table began.
