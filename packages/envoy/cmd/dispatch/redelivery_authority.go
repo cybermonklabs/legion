@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
 type redeliveryAuthority struct {
@@ -55,7 +56,10 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 		if request.Until.IsZero() {
 			return answer, errors.New("the App hold has no deadline")
 		}
-		return answer, recordAppHold(ctx, a.limits, request.Primary, request.Wait, a.report)
+		// The later of the sweep's wait and GitHub's reset on Dispatch's clock, which main's
+		// Dispatch held the App for (redeliver.AppHoldWait).
+		wait := redeliver.AppHoldWait(request.Wait, request.Reset, time.Now())
+		return answer, recordAppHold(ctx, a.limits, request.Primary, wait, a.report)
 	case bus.RedeliveryAttempt:
 		return answer, a.recordAttempt(ctx, request)
 	case bus.RedeliveryCalls:

@@ -162,6 +162,9 @@ type redeliveryGate struct {
 	start      <-chan struct{}
 	stopped    chan struct{}
 	afterCheck func()
+	// handBackErr is the failure of the last hand-back of the earlier sweep's lease (handBack);
+	// read it only once stopped is closed.
+	handBackErr error
 }
 
 func newRedeliveryGate(leases duty.Leases, carry *holdCarry) *redeliveryGate {
@@ -340,9 +343,11 @@ func (g *redeliveryGate) handBack(session *pooledSession, epoch int64) {
 	if err != nil {
 		g.logger.Error("dispatch: webhook redelivery gate: the earlier sweep's lease was not handed back; its passes stay fenced until `envoy-dispatch redelivery-handoff` runs with this process's settings",
 			"error", err, "epoch", epoch)
+		g.handBackErr = fmt.Errorf("the earlier sweep's lease was not handed back, so its passes stay fenced; run `envoy-dispatch redelivery-handoff` with this process's settings: %w", err)
 		session.destroy()
 		return
 	}
+	g.handBackErr = nil
 	g.logger.Info("dispatch: webhook redelivery gate: handed the earlier sweep back its lease",
 		"gate_closed", report.closed, "drained_until", report.drainedUntil.Format(time.RFC3339Nano),
 		"hold_until", report.hold.Until.Format(time.RFC3339Nano), "fence", report.fence.Format(time.RFC3339Nano))

@@ -124,14 +124,16 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 // bucket (githubapp.WithAppHolds), and a carry commits a limit to them before it clears it from the
 // bucket, so a limit another process carries between the two reads holds the call.
 //
-// It keeps the bucket's handle it opened until a read of it fails. A process that finds no bucket
-// (no listener of this release ran) reads no limit and holds no call. While it cannot read the
-// bucket (NATS is not connected, or a read fails), it lets this process's App calls go out one at a
-// time (blind): each waits until the call before it has had GitHub's answer, which its client
-// records in the rate limits before it releases the next (githubapp.AppHolds), and then reads them.
-// So a limit the bucket owes costs at most one refused App call of this process while it cannot be
-// read, and calls GitHub accepts go out as on main, one after another. It answers nothing from
-// memory, so no call goes out past a limit the bucket owes that it read.
+// It keeps the bucket's handle it opened until a read of it fails. While it cannot read what the
+// bucket owes (the process has no NATS client, NATS is not connected, no bucket is there, or a read
+// fails), it lets this process's App calls go out one at a time (blind): each waits until the call
+// before it has ended, every trip of it answered and any limit GitHub gave recorded in the rate
+// limits, before it reads them (githubapp.AppHolds). A call waits at most its own deadline, and
+// then sends nothing (githubapp.ErrAppCallNotAdmitted); a call that hangs frees its slot by its own
+// deadline. So while the bucket cannot be read, each refusal holds this process's App calls for
+// GitHub's stated wait, and GitHub refuses at most one App-JWT request of this process per such
+// wait; calls GitHub accepts go out as on main, one after another. It answers nothing from memory,
+// so no call goes out past a limit the bucket owes that it read.
 type listenerAppHolds struct {
 	open   func(context.Context) (bus.KeyValue, error)
 	limits *ratelimit.Store
@@ -147,30 +149,44 @@ type listenerAppHolds struct {
 }
 
 // newListenerAppHolds answers the App holds of githubapp.WithAppHolds for the listener's sweep of
-// hook, over natsClient and limits; nil where either is nil, which holds nothing. A process builds
-// one and gives it to each of its App clients, so that its blind calls go out one at a time.
+// hook, over natsClient and limits; nil where limits is nil, which holds nothing, as a client with
+// no shared limits reads none. With no natsClient it cannot read the bucket, so every App call goes
+// out blind. A process builds one and gives it to each of its App clients, so that its blind calls
+// go out one at a time.
 func newListenerAppHolds(natsClient *bus.Client, limits *ratelimit.Store, hook string, report func(limitstate.Limit)) githubapp.AppHolds {
-	if natsClient == nil || limits == nil {
+	if limits == nil {
 		return nil
 	}
-	return newBucketAppHolds(openRedeliveryBucket(natsClient), limits, hook, report).read
+	var open func(context.Context) (bus.KeyValue, error)
+	if natsClient != nil {
+		open = openRedeliveryBucket(natsClient)
+	}
+	return newBucketAppHolds(open, limits, hook, report).read
 }
+
+// errNoNATSClient and errNoRedeliveryBucket are the reads of the bucket a process cannot make, with
+// no NATS client or with no bucket there; read lets the call go out blind and logs neither.
+var (
+	errNoNATSClient       = errors.New("this process has no NATS client")
+	errNoRedeliveryBucket = errors.New("no webhook redelivery bucket")
+)
 
 func newBucketAppHolds(open func(context.Context) (bus.KeyValue, error), limits *ratelimit.Store, hook string, report func(limitstate.Limit)) *listenerAppHolds {
 	return &listenerAppHolds{open: open, limits: limits, hook: hook, report: report, blind: make(chan struct{}, 1)}
 }
 
-// read carries what the bucket owes within githubapp.AppHoldsTimeout. Where it cannot, it waits, as
-// long as ctx allows, until no other App call of this process is in flight blind, and answers the
-// release that lets the next one go.
+// read carries what the bucket owes within githubapp.AppHoldsTimeout, and answers no slot. Where it
+// cannot, it waits, as long as ctx allows, until no other App call of this process is in flight
+// blind, and answers the release of the slot that lets the next one go; where ctx ends first, it
+// answers githubapp.ErrAppCallNotAdmitted and no slot, and the call sends nothing.
 func (h *listenerAppHolds) read(ctx context.Context) (func(), error) {
 	bounded, cancel := context.WithTimeout(ctx, githubapp.AppHoldsTimeout)
 	err := h.carry(bounded)
 	cancel()
 	if err == nil {
-		return func() {}, nil
+		return nil, nil
 	}
-	if errors.Is(err, errNATSNotConnected) {
+	if errors.Is(err, errNATSNotConnected) || errors.Is(err, errNoNATSClient) || errors.Is(err, errNoRedeliveryBucket) {
 		err = nil
 	}
 	select {
@@ -178,11 +194,15 @@ func (h *listenerAppHolds) read(ctx context.Context) (func(), error) {
 		var once sync.Once
 		return func() { once.Do(func() { <-h.blind }) }, err
 	case <-ctx.Done():
-		return func() {}, errors.Join(err, fmt.Errorf("wait for the App call in flight while the webhook redelivery bucket cannot be read: %w", context.Cause(ctx)))
+		return nil, errors.Join(err, fmt.Errorf("%w: wait for the App call in flight while the webhook redelivery bucket cannot be read: %w",
+			githubapp.ErrAppCallNotAdmitted, context.Cause(ctx)))
 	}
 }
 
 func (h *listenerAppHolds) bucket(ctx context.Context) (bus.KeyValue, error) {
+	if h.open == nil {
+		return bus.KeyValue{}, errNoNATSClient
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.opened {
@@ -203,13 +223,14 @@ func (h *listenerAppHolds) forget() {
 }
 
 // carry carries what the bucket owes into the rate limits, and clears it where it reports it
-// (h.report). It answers errNATSNotConnected where NATS is not connected.
+// (h.report). It answers errNATSNotConnected, errNoNATSClient or errNoRedeliveryBucket where it
+// cannot read the bucket for those reasons.
 func (h *listenerAppHolds) carry(ctx context.Context) error {
 	kv, err := h.bucket(ctx)
 	switch {
 	case bus.BucketMissing(err):
-		return nil
-	case errors.Is(err, errNATSNotConnected):
+		return fmt.Errorf("%w: %w", errNoRedeliveryBucket, err)
+	case errors.Is(err, errNATSNotConnected), errors.Is(err, errNoNATSClient):
 		return err
 	case err != nil:
 		return fmt.Errorf("open the webhook redelivery bucket: %w", err)

@@ -288,8 +288,10 @@ func localSweeper(natsClient *bus.Client, pool *store.Pool, limits *ratelimit.St
 // out while no Dispatch server runs, and hands the lease back as the run ends. Main's command took
 // the sweep's database lease itself in the same way. The first pass waits until the gate is open
 // (awaitGate). The run ends on SIGINT or SIGTERM, and once NATS closes conn for good
-// (errRedeliveryNATSClosed), as main's did.
-func redeliverUntilComplete(ctx context.Context, sweeper *redeliver.Sweeper, gate *redeliveryGate, conn *natsgo.Conn) error {
+// (errRedeliveryNATSClosed), as main's did. A hand-back that fails fails the run, naming the
+// command that hands the lease back (envoy-dispatch redelivery-handoff), so the operator sees that
+// the listener's passes stay fenced.
+func redeliverUntilComplete(ctx context.Context, sweeper *redeliver.Sweeper, gate *redeliveryGate, conn *natsgo.Conn) (err error) {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -311,8 +313,9 @@ func redeliverUntilComplete(ctx context.Context, sweeper *redeliver.Sweeper, gat
 	defer func() {
 		stopGate()
 		<-gate.stopped
+		err = errors.Join(err, gate.handBackErr)
 	}()
-	err := awaitGate(ctx, gate.carry.open, sweeper.Hook)
+	err = awaitGate(ctx, gate.carry.open, sweeper.Hook)
 	if err == nil {
 		err = sweeper.RunUntilComplete(ctx, redeliver.Interval)
 	}

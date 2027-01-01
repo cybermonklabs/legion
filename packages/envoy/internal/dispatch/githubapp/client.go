@@ -510,24 +510,33 @@ func WithAppIDScope(id int64) Option {
 // A carry commits a limit to the shared limits before it clears it where it waited, so a limit
 // another process carries after this read is in the shared limits the client reads next.
 //
-// It answers a release, which the client calls once the call has had GitHub's answer and recorded
-// any limit it gave in the shared limits, or was refused before it went out. Where the holds cannot
-// be read, AppHolds may wait for the release of another call before it answers (the listener's
-// bucket: one App call of the process at a time), so that a limit GitHub answers that call with is
-// in the shared limits the next one reads. It bounds its own reads by AppHoldsTimeout; only that
-// wait lasts as long as ctx allows. An error is logged, and the call goes out as the shared limits
-// allow.
+// It answers the release of a slot, or nil where it took none. The client calls the release once
+// the call has ended, every trip of it (redirects included) answered and any limit GitHub gave
+// recorded in the shared limits, or once it was refused before it went out. Where the holds cannot
+// be read, AppHolds takes the slot, and waits for the release of another call's slot before it
+// answers (the listener's bucket: one App call of the process at a time), so that a limit GitHub
+// answers that call with is in the shared limits the next one reads. It bounds its own reads by
+// AppHoldsTimeout; its wait for a slot lasts as long as ctx allows, which the client bounds by the
+// call's own deadline, and the client frees a slot by that deadline even while its call hangs. A
+// wait that ends first answers an error that wraps ErrAppCallNotAdmitted, and the call sends
+// nothing. Any other error is logged, and the call goes out as the shared limits allow.
 type AppHolds func(ctx context.Context) (release func(), err error)
 
 // AppHoldsTimeout bounds one read of the holds AppHolds carries; the wait for another call's
-// release lasts as long as the caller's context allows.
+// slot lasts as long as the context the client gives allows (readAppHolds).
 const AppHoldsTimeout = 2 * time.Second
+
+// ErrAppCallNotAdmitted is the error AppHolds wraps where the call waited for another App call's
+// slot and its own deadline or its caller ended first: the call sends GitHub nothing, spends no
+// budget, and answers the error.
+var ErrAppCallNotAdmitted = errors.New("the App call did not get the slot of the App call in flight within its own deadline")
 
 // WithAppHolds makes the client read holds before each call its App's JWT signs under AppScope,
 // and the shared limits (WithLimits) after them: one read of each for each such call, so the call
 // is held as under a limit recorded there, also one another process carried between the two reads.
 // When the read of holds fails, the call goes out as the shared limits allow, as after a failed
-// read of those limits. A nil holds changes nothing.
+// read of those limits; a call whose wait for a slot its deadline or its caller ends first sends
+// nothing (ErrAppCallNotAdmitted). A nil holds changes nothing.
 func WithAppHolds(holds AppHolds) Option {
 	return func(c *Client) {
 		if holds != nil {
@@ -1750,8 +1759,13 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 }
 
 func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
-	held, _, release := c.heldLimit(ctx, scope, true)
-	defer release()
+	held, _, release, abort := c.heldLimit(ctx, scope, true)
+	if release != nil {
+		defer release()
+	}
+	if abort != nil {
+		return nil, 0, nil, abort
+	}
 	if held != nil {
 		noteFailure(ctx, held)
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)

@@ -170,14 +170,20 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // per failure) reads one limit as one failure however much of it has passed, and a new or
 // extended limit as a new failure. Anything that needs the remaining wait reads Wait.
 type RateLimitError struct {
-	Status       int
-	Wait         time.Duration
-	Until        time.Time
-	Body         string
-	Scope        string
-	Held         bool
-	Incomplete   bool
-	Recorded     time.Time
+	Status     int
+	Wait       time.Duration
+	Until      time.Time
+	Body       string
+	Scope      string
+	Held       bool
+	Incomplete bool
+	Recorded   time.Time
+	// Reset is GitHub's X-RateLimit-Reset, in seconds since the epoch, where Wait runs until it
+	// (githubrate.LimitReset), and zero otherwise. ResetByDate is the wait until it from GitHub's
+	// Date header, which no offset of this client's clock changes, where Dated: GitHub sent one.
+	Reset        int64
+	ResetByDate  time.Duration
+	Dated        bool
 	appRESTLimit bool
 	restPrimary  bool
 	wording      string
@@ -255,7 +261,12 @@ func classifyLimitAt(status int, header http.Header, body []byte, now time.Time)
 	if kind == githubrate.NoLimit {
 		return nil, kind
 	}
-	return &RateLimitError{Status: status, Wait: wait, Until: now.Add(wait), Body: string(body)}, kind
+	limited := &RateLimitError{Status: status, Wait: wait, Until: now.Add(wait), Body: string(body)}
+	if reset, ok := githubrate.LimitReset(header); ok {
+		limited.Reset = reset
+		limited.ResetByDate, limited.Dated = githubrate.ResetByDate(header)
+	}
+	return limited, kind
 }
 
 func classifyLimit(status int, header http.Header, body []byte, now time.Time) (githubrate.LimitKind, time.Duration) {

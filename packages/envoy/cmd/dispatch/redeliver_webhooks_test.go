@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -130,7 +132,11 @@ func TestRedeliverWebhooksContinuousRunsWithNoDispatchServer(t *testing.T) {
 	go func() {
 		ended <- runSubcommand(t.Context(), []string{"redeliver-webhooks", "--continuous"}, env, &stdout, &stderr)
 	}()
-	if code := testwait.Receive(t, "the continuous run with no Dispatch server to end", ended); code != 0 {
+	code, ok := testwait.Within(ended, continuousRunBound)
+	if !ok {
+		t.Fatalf("redeliver-webhooks --continuous with no Dispatch server did not end within %s; it should sweep once and hand the gate back", continuousRunBound)
+	}
+	if code != 0 {
 		t.Fatalf("redeliver-webhooks --continuous with no Dispatch server exited %d:\n%s\n%s", code, stdout.String(), stderr.String())
 	}
 	if !slices.Contains(h.webhook.Requests(), failed.ID) {
@@ -177,7 +183,79 @@ func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testi
 	gate := newRedeliveryGate(leases, newHoldCarry(client, h.limits, h.hook))
 	ended := make(chan error, 1)
 	go func() { ended <- redeliverUntilComplete(t.Context(), sweeper, gate, client.Conn) }()
-	if err := testwait.Receive(t, "the run to end with its connection", ended); !errors.Is(err, errRedeliveryNATSClosed) {
+	err, ok := testwait.Within(ended, shortRunBound)
+	if !ok {
+		t.Fatalf("the continuous run did not end within %s of its start, although GitHub closed its NATS connection at the first redelivery request", shortRunBound)
+	}
+	if !errors.Is(err, errRedeliveryNATSClosed) {
 		t.Errorf("the run answered %v, want %v", err, errRedeliveryNATSClosed)
+	}
+}
+
+// continuousRunBound bounds a continuous run that hands the gate back: its passes, which a first
+// gate read lets out at once (awaitGate) and which sweep a delivery or two, and its hand-back, which
+// ends within gateHandBackBound; TestRedeliverWebhooksContinuousRunsWithNoDispatchServer's case cap
+// is 120 s (bazel/casecap/fragments/packages/envoy/cmd/dispatch/dispatch_test.tsv). shortRunBound
+// bounds a run whose hand-back fails at its first step, under the default case cap of 60 s.
+const (
+	continuousRunBound = gateHandBackBound + 30*time.Second
+	shortRunBound      = 45 * time.Second
+)
+
+// Main's continuous run swept under the sweep's database lease (duty.Leases, main's
+// cmd/dispatch/redeliver.go:202-219 at 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa), and left nothing
+// fenced as it ended. Here the run keeps the listener's gate open and hands the earlier sweep's lease
+// back as it ends (redeliveryGate.handBack); a hand-back that fails leaves the earlier sweep's passes
+// fenced, so the run must fail, naming `envoy-dispatch redelivery-handoff`, which the command prints
+// as it exits 1 (redeliverWebhooks). The listener's bucket cannot be opened once GitHub has the
+// redelivery request, so the hand-back cannot close the gate. Fails at fc878f95, whose run logged
+// the failure and answered nil, so the command exited 0, and with the control that drops the
+// failure again (controls/round3/3-handback.patch).
+func TestAContinuousRunWhoseHandBackFailsFailsNamingTheHandoff(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	client := connectSettingsBus(t, h.natsURL)
+	var gone atomic.Bool
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
+		gone.Store(true)
+		return http.StatusOK
+	})
+	h.webhook.Record(githubtest.Attempt{GUID: "guid-hand-back", Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
+	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
+	sweeper, err := localSweeper(client, h.pool, h.limits, &auth.AppConfig{ClientID: handoffClientID, PEM: h.pem}, h.webhook.URL(), h.hook,
+		ensureRedeliveryBucket(client, 1), true, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweeper.Holder = "hand-back-test"
+	callers, err := h.pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For(jobs[jobRedeliveryGate].callers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	carry := newHoldCarry(client, h.limits, h.hook)
+	open := carry.open
+	carry.open = func(ctx context.Context) (bus.KeyValue, error) {
+		if gone.Load() {
+			return bus.KeyValue{}, errors.New("the test took the listener's bucket away")
+		}
+		return open(ctx)
+	}
+	gate := newRedeliveryGate(leases, carry)
+	gate.logger = logger
+	ended := make(chan error, 1)
+	go func() { ended <- redeliverUntilComplete(t.Context(), sweeper, gate, client.Conn) }()
+	err, ok := testwait.Within(ended, shortRunBound)
+	if !ok {
+		t.Fatalf("the continuous run did not end within %s of its start", shortRunBound)
+	}
+	if !gone.Load() {
+		t.Fatalf("UNKNOWN: the run answered %v before GitHub got the redelivery request", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "envoy-dispatch redelivery-handoff") {
+		t.Fatalf("the run answered %v, want the failed hand-back naming envoy-dispatch redelivery-handoff", err)
 	}
 }

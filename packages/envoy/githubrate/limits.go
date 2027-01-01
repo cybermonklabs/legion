@@ -137,37 +137,84 @@ func hasRefusalPrefix(message, prefix string) bool {
 		(len(message) == len(prefix) || strings.ContainsRune(" .,:;!?\t\r\n", rune(message[len(prefix)])))
 }
 
+// LimitWait is how long GitHub asks a client to wait from now: Retry-After, relative or a date, or
+// else, with no requests remaining, until X-RateLimit-Reset (LimitReset), or else a minute. A wait
+// until the reset is the later of the reset from now and the reset from GitHub's Date header
+// (ResetByDate), so a reader whose clock is ahead of GitHub's holds as long as GitHub's own clock
+// asks, and one whose clock is behind holds as long as its own clock asks: never shorter than
+// either.
 func LimitWait(header http.Header, now time.Time) time.Duration {
-	const largest = time.Duration(math.MaxInt64)
-	const largestSeconds = uint64(largest / time.Second)
+	if wait, ok := retryAfterWait(header, now); ok {
+		return wait
+	}
+	if reset, ok := LimitReset(header); ok {
+		wait := UntilReset(reset, now)
+		if byDate, dated := ResetByDate(header); dated {
+			wait = max(wait, byDate)
+		}
+		return wait
+	}
+	return time.Minute
+}
+
+const (
+	largestWait        = time.Duration(math.MaxInt64)
+	largestWaitSeconds = uint64(largestWait / time.Second)
+)
+
+func retryAfterWait(header http.Header, now time.Time) (time.Duration, bool) {
 	retryAfter := strings.TrimSpace(header.Get("Retry-After"))
 	if seconds, ok := parseLimitSeconds(retryAfter); ok {
 		if seconds <= 0 {
-			return 0
+			return 0, true
 		}
-		if uint64(seconds) > largestSeconds {
-			return largest
+		if uint64(seconds) > largestWaitSeconds {
+			return largestWait, true
 		}
-		return time.Duration(seconds) * time.Second
+		return time.Duration(seconds) * time.Second, true
 	}
 	if date, err := http.ParseTime(retryAfter); err == nil {
-		return max(date.Sub(now), 0)
+		return max(date.Sub(now), 0), true
 	}
-	if header.Get("X-RateLimit-Remaining") == "0" {
-		if reset, ok := parseLimitSeconds(header.Get("X-RateLimit-Reset")); ok {
-			nowSeconds := now.Unix()
-			if reset <= nowSeconds {
-				return 0
-			}
-			seconds := uint64(reset) - uint64(nowSeconds)
-			if seconds > largestSeconds+1 {
-				return largest
-			}
-			nanos := seconds*uint64(time.Second) - uint64(now.Nanosecond())
-			return time.Duration(min(nanos, uint64(largest)))
-		}
+	return 0, false
+}
+
+// LimitReset answers GitHub's X-RateLimit-Reset, in seconds since the epoch, where LimitWait waits
+// until it: no Retry-After LimitWait reads, and no requests remaining.
+func LimitReset(header http.Header) (int64, bool) {
+	if _, ok := retryAfterWait(header, time.Time{}); ok || header.Get("X-RateLimit-Remaining") != "0" {
+		return 0, false
 	}
-	return time.Minute
+	return parseLimitSeconds(header.Get("X-RateLimit-Reset"))
+}
+
+// ResetByDate is the wait until GitHub's X-RateLimit-Reset (LimitReset) from GitHub's Date header,
+// which no offset of the reader's clock changes; false where LimitWait does not wait until the
+// reset or GitHub sent no Date it can read.
+func ResetByDate(header http.Header) (time.Duration, bool) {
+	reset, ok := LimitReset(header)
+	if !ok {
+		return 0, false
+	}
+	date, err := http.ParseTime(header.Get("Date"))
+	if err != nil {
+		return 0, false
+	}
+	return UntilReset(reset, date), true
+}
+
+// UntilReset is the wait from now until reset, in seconds since the epoch; zero once it passed.
+func UntilReset(reset int64, now time.Time) time.Duration {
+	nowSeconds := now.Unix()
+	if reset <= nowSeconds {
+		return 0
+	}
+	seconds := uint64(reset) - uint64(nowSeconds)
+	if seconds > largestWaitSeconds+1 {
+		return largestWait
+	}
+	nanos := seconds*uint64(time.Second) - uint64(now.Nanosecond())
+	return time.Duration(min(nanos, uint64(largestWait)))
 }
 
 func parseLimitSeconds(value string) (int64, bool) {

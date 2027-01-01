@@ -261,6 +261,9 @@ type Sweeper struct {
 	leaseSaid         string
 	dispatchHeldUntil time.Time
 	unstoredAppHolds  map[githubrate.Cause]time.Time
+	// unstoredAppResets is GitHub's X-RateLimit-Reset, in seconds since the epoch, of each App
+	// limit in unstoredAppHolds that GitHub gave one for.
+	unstoredAppResets map[githubrate.Cause]int64
 }
 
 const gateWarnAfter = 5 * time.Minute
