@@ -14,18 +14,19 @@ func TestACreateEndsItsComparisonByHowItStands(t *testing.T) {
 	w := newWorld(t)
 	own, agents := w.own(), w.agents()
 	for _, test := range []struct {
-		name   string
-		finder finderFunc
-		judge  Judge
-		unread bool
-		want   string
-		says   string
+		name    string
+		finder  finderFunc
+		judge   Judge
+		unread  bool
+		want    string
+		byAgent bool
+		says    string
 	}{
 		{name: "it is refused, which the writer did not say", finder: finds(own), judge: names(0), want: "not_made unread", says: "refused, not_made unread"},
 		{name: "it is refused and the writer heard nothing", finder: finds(own), judge: names(0), unread: true, want: "not_made unread", says: "refused, not_made unread"},
 		{name: "it found nothing", finder: finds(), judge: names(), want: "passed", says: "passed"},
 		{name: "it found nothing and the writer heard nothing", finder: finds(), judge: names(), unread: true, want: "not_made unread", says: "passed, not_made unread"},
-		{name: "it found an agent's answer", finder: finds(agents), judge: names(0), want: "passed", says: "passed"},
+		{name: "it found an agent's answer", finder: finds(agents), judge: names(0), want: "passed", byAgent: true, says: "passed"},
 		{name: "it was not made", finder: finds(), want: "not_made off", says: "not_made off"},
 		{name: "it was not made and the writer heard nothing", finder: finds(), unread: true, want: "not_made unread", says: "not_made off, not_made unread"},
 	} {
@@ -40,7 +41,7 @@ func TestACreateEndsItsComparisonByHowItStands(t *testing.T) {
 				t.Fatalf("the create left %+v, want %s in the row %s", tied, test.want, id)
 			}
 			outcome, reason, _ := strings.Cut(test.want, " ")
-			if row, want := w.row(id), (stored{Actor: session, Outcome: outcome, Reason: reason, Ask: ask}); row != want {
+			if row, want := w.row(id), (stored{Actor: session, Outcome: outcome, Reason: reason, Ask: ask, ByAgent: test.byAgent}); row != want {
 				t.Errorf("the row is %+v, want %+v", row, want)
 			}
 			if said := w.outcomes(id); said != test.says {
