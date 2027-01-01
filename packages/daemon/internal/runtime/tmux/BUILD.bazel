@@ -134,6 +134,7 @@ go_test(
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
     services = ["postgres"],  # keep
+    shards = 1,  # keep
     tags = ["x86_64"],  # keep
     tools = [
         "claude",
