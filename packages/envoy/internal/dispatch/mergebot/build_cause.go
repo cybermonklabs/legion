@@ -68,6 +68,19 @@ func (t *BuildTester) pinnedBaseFiles(ctx context.Context, s Staging, refs []Bui
 	return base, baseBuild, nil
 }
 
+func (t *BuildTester) comparedBaseFiles(ctx context.Context, s Staging, push StagingPush, pinned []BuildRunRef, age time.Duration) ([]BaseFile, *BuildRunRef, error) {
+	if len(pinned) > 0 {
+		return t.pinnedBaseFiles(ctx, s, pinned, age)
+	}
+	base, baseBuild, err := t.buildBaseFiles(ctx, s)
+	if err != nil && age >= StagingStallAfter {
+		t.log().Warn("dispatch: merge bot: the base's full builds stayed unread; the cause leaves out no failure of the base",
+			"repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
+		return nil, nil, nil
+	}
+	return base, baseBuild, err
+}
+
 func secondRunCause(cause Cause, first []BuildEvent, comparison *BuildEvent) Cause {
 	if verdict, _ := cause.Verdict(); verdict != CauseLeaves {
 		return cause
@@ -146,16 +159,8 @@ func (t *BuildTester) firstCause(ctx context.Context, reads CauseReads, s Stagin
 				pinned = append(slices.Clone(pinned), *comparison.Base)
 			}
 		}
-		if len(pinned) > 0 {
-			if base, baseBuild, err = t.pinnedBaseFiles(ctx, s, pinned, resultAge(read, dbNow)); err != nil {
-				return Cause{}, SecondRunPlan{}, err
-			}
-		} else if base, baseBuild, err = t.buildBaseFiles(ctx, s); err != nil {
-			if resultAge(read, dbNow) < StagingStallAfter {
-				return Cause{}, SecondRunPlan{}, err
-			}
-			t.log().Warn("dispatch: merge bot: the base's full builds stayed unread; the cause leaves out no failure of the base",
-				"repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
+		if base, baseBuild, err = t.comparedBaseFiles(ctx, s, push, pinned, resultAge(read, dbNow)); err != nil {
+			return Cause{}, SecondRunPlan{}, err
 		}
 	}
 	var changes []MemberChange
@@ -190,11 +195,11 @@ func (t *BuildTester) finalCause(ctx context.Context, reads CauseReads, s Stagin
 	var baseBuild *BuildRunRef
 	if read.Failures.hasFailureRecords() {
 		var err error
-		if base, baseBuild, err = t.pinnedBaseFiles(ctx, s, comparison.BaseBuilds, age); err != nil {
+		if base, baseBuild, err = t.comparedBaseFiles(ctx, s, push, comparison.BaseBuilds, age); err != nil {
 			return Cause{}, SecondRunPlan{}, err
 		}
 	}
-	if !sameOmissions(read.Failures.StagingCause(nil, base).Omitted, comparison.Omitted) {
+	if len(comparison.BaseBuilds) > 0 && !sameOmissions(read.Failures.StagingCause(nil, base).Omitted, comparison.Omitted) {
 		return Cause{}, SecondRunPlan{}, pinnedBaseError(errors.New("the base builds that the first run's comparison names no longer give the failures that it left out"), age)
 	}
 	changes, err := causeChanges(ctx, reads, s, read, cache)

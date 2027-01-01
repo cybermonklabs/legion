@@ -599,6 +599,7 @@ If the bot finds that journal entry again when no second run is due, for example
 It reads those base runs again from the journal, not from `main`'s list of full runs.
 If they stay unreadable, are gone, or no longer give the failures that the entry left out, for 30 minutes after the result, the staging ends as stalled, and no member is judged.
 The bot checks those base runs, and the failures that they give, before it reads the members' changes, so such a staging stalls also while the members' changes cannot be read.
+When the entry names no base build, because `main` listed none at the base or none with a result yet, the bot reads `main`'s list of full runs at the base, as a first run does, so a base failure whose result came after the first run ended stays out; if that list stays unreadable for 30 minutes after the result, the bot judges the failures without the base, as a first run does.
 A cause that the journal already holds for the run, from any pod, stays the verdict, and the store starts no second run after it.
 Once a second run of the push is recorded, no pod finalizes the entry: the next step follows the second run.
 A staging that holds a verdict records no further push intent.
