@@ -660,6 +660,33 @@ test("the installed reply refuses an ask block without storing it and accepts a 
   expect((await report(running)).offContract).toEqual([]);
 });
 
+test.each([
+  ["an ask followed by a setext underline", ":::ask\nShip now?\n:::\n---"],
+  ["an ask with a quoted brace", ':::ask{title="x}y"}\nShip now?\n:::'],
+  ["an ask with a nested label", ":::ask[a [b] c]\nShip now?\n:::"],
+  ["an ask with an escaped label", ":::ask[a \\] b]\nShip now?\n:::"],
+])("the installed reply refuses %s without storing it", async (_description, body) => {
+  const { running } = shell();
+  const before = await leaseReplies(running, "alice");
+  const refused = await call(running, "POST", LEASE_REPLIES, {
+    body: { ask_id: LEASE_ASK, body },
+  });
+  expect(refused.status).toBe(400);
+  expect(refused.body).toMatchObject({ code: "DECISION_BLOCK_IN_BODY" });
+  expect(await leaseReplies(running, "alice")).toEqual(before);
+  expect((await report(running)).offContract).toEqual([]);
+});
+
+test.each([
+  ["an indented continuation", "Example:\n    :::ask\n    Ship now?\n    :::"],
+  ["a malformed attribute", ":::ask{a=}\nShip now?\n:::"],
+])("the installed reply saves %s as text", async (_description, body) => {
+  const { running } = shell();
+  const saved = await postLeaseReply(running, "alice", body);
+  expect((await leaseReplies(running, "alice")).at(-1)).toMatchObject({ id: saved.id, body });
+  expect((await report(running)).offContract).toEqual([]);
+});
+
 test("the installed reply is visible to another reader of the same ask", async () => {
   const { running } = shell();
   const before = await leaseReplies(running, "bob");

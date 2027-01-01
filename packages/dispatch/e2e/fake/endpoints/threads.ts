@@ -1,8 +1,6 @@
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
-import { frontmatter } from "micromark-extension-frontmatter";
+import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
 
 import type { Result } from "../../../web/src/api/paths";
 import type {
@@ -466,39 +464,6 @@ export const threadReadMark: Endpoint = {
   path: "/api/v1/me/threads/{id}/read",
 };
 
-type MarkdownBlock = {
-  readonly type: string;
-  readonly children?: readonly MarkdownBlock[];
-  readonly position?: {
-    readonly start: { readonly offset?: number };
-    readonly end: { readonly offset?: number };
-  };
-};
-
-const ASK_OPENER = /^(?:[ \t]*>[ \t]?)*[ \t]*:{3,}ask(?:\[[^\]\n]*\])?(?:\{[^}\n]*\})?[ \t]*$/mu;
-
-function holdsAskBlock(text: string): boolean {
-  if (!text.includes(":::")) return false;
-  const source = text.replace(/^\uFEFF/u, "");
-  const pending: MarkdownBlock[] = [
-    fromMarkdown(source, {
-      extensions: [frontmatter(["yaml"])],
-      mdastExtensions: [frontmatterFromMarkdown(["yaml"])],
-    }),
-  ];
-  for (let block = pending.pop(); block !== undefined; block = pending.pop()) {
-    if (block.type === "paragraph") {
-      const start = block.position?.start.offset;
-      const end = block.position?.end.offset;
-      if (start !== undefined && end !== undefined && ASK_OPENER.test(source.slice(start, end))) {
-        return true;
-      }
-    }
-    for (const child of block.children ?? []) pending.push(child);
-  }
-  return false;
-}
-
 export const askReply: Endpoint = {
   answer: (world, ask) => {
     const { key } = named(askReply, ask);
@@ -517,7 +482,7 @@ export const askReply: Endpoint = {
       throw new UnmodelledRequest("expected a body with text");
     }
     const text = body.replace(/\r\n?/gu, "\n");
-    if (holdsAskBlock(text)) {
+    if (text.includes(":::") && hasContainerDirective(text.replace(/^\uFEFF/u, ""), "ask")) {
       return refusal(
         "DECISION_BLOCK_IN_BODY",
         "A reply cannot hold an ask block. Open an ask in the issue’s document or with `dispatch ask`. To show an example, put it in a fenced code block.",
