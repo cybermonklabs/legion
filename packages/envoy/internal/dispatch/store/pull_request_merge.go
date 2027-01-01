@@ -8,10 +8,10 @@ import "strings"
 // old name has another id. A walk does not change how it tells its repository's rows apart from
 // another repository's. A results read decides once, at its start, whether it crosses names
 // (api/core's mergeTargetOf); every other walk starts at one row and does not cross names. A walk that
-// does not cross names takes a row under the name it started under, as main does, but not one that
-// carries another id than the one it expects. A walk that crosses names takes only a row that carries
-// the id it expects, under any name: a row without an id may be a pull request of a repository that
-// took the old name. RepositoryWalk.Takes and WalkTakes are that one condition, in Go and in SQL.
+// does not cross names takes every row under the name it started under, as main does. A walk that
+// crosses names takes only a row that carries the id it expects, under any name: a row without an id
+// may be a pull request of a repository that took the old name. RepositoryWalk.Takes and WalkTakes
+// are that one condition, in Go and in SQL.
 
 // RepositoryWalk is how such a walk takes rows. Source is the name it started under: for a results
 // read, the issue's name for its repository. Expected is GitHub's id it expects the repository to
@@ -29,7 +29,7 @@ func (w RepositoryWalk) Takes(repo string, id int64) bool {
 	if w.Crossed {
 		return id > 0 && id == w.Expected
 	}
-	return strings.EqualFold(repo, w.Source) && (id <= 0 || w.Expected <= 0 || id == w.Expected)
+	return strings.EqualFold(repo, w.Source)
 }
 
 // WalkTakes is RepositoryWalk.Takes in SQL: whether a walk with the SQL expressions source, expected
@@ -37,8 +37,7 @@ func (w RepositoryWalk) Takes(repo string, id int64) bool {
 func WalkTakes(row, source, expected, crossed string) string {
 	return `coalesce(case when ` + crossed + `
 		then coalesce(` + row + `.pull_repository_id, 0) > 0 and ` + row + `.pull_repository_id = ` + expected + `
-		else lower(` + row + `.repo) = lower(` + source + `) and (coalesce(` + row + `.pull_repository_id, 0) = 0
-			or coalesce(` + expected + `, 0) = 0 or ` + row + `.pull_repository_id = ` + expected + `) end, false)`
+		else lower(` + row + `.repo) = lower(` + source + `) end, false)`
 }
 
 // WalkFinds narrows the rows a walk could take to those stored under its source's name or carrying
@@ -47,13 +46,6 @@ func WalkTakes(row, source, expected, crossed string) string {
 // pull_request_heads_merged_repository_head_ref for a landing. WalkTakes then decides.
 func WalkFinds(row, source, expected string) string {
 	return `(lower(` + row + `.repo) = lower(` + source + `) or ` + row + `.pull_repository_id = nullif(` + expected + `, 0))`
-}
-
-// walkExpectedAfter is the id a walk through joiners in SQL expects once it has taken row: where it
-// expected none, it expects the id of the first row it takes that carries one, so a joiner without an
-// id cannot carry it to a joiner of another id.
-func walkExpectedAfter(row, expected string) string {
-	return `case when coalesce(` + expected + `, 0) > 0 then ` + expected + ` else coalesce(` + row + `.pull_repository_id, 0) end`
 }
 
 // walkRenamedAfter is whether a walk that has met a row under another name than source where renamed
@@ -93,7 +85,7 @@ func mergeTargetsStartFrom(source, expected, crossed string) string {
 	with recursive merge_targets as (
 		select 0 as depth, h.repo, h.number, h.base_ref, h.head_sha, h.state, h.merge_commit_sha,
 			h.issue_key, h.merged_at, h.attribution_rule, h.pull_repository_id,
-			(` + source + `)::text as source_repo, ` + walkExpectedAfter("h", expected) + ` as expected_repository_id,
+			(` + source + `)::text as source_repo, coalesce(` + expected + `, 0)::bigint as expected_repository_id,
 			(` + crossed + `)::boolean as crossed, ` + walkRenamedAfter("h", source, "false") + ` as renamed`
 }
 
@@ -105,7 +97,7 @@ var mergeTargetsStep = `
 		cross join lateral (
 			select other.repo, other.number, other.base_ref, other.head_sha, other.state, other.merge_commit_sha,
 				other.issue_key, other.merged_at, other.attribution_rule, other.pull_repository_id,
-				h.source_repo, ` + walkExpectedAfter("other", "h.expected_repository_id") + ` as expected_repository_id,
+				h.source_repo, h.expected_repository_id,
 				h.crossed, ` + walkRenamedAfter("other", "h.source_repo", "h.renamed") + ` as renamed`
 
 const mergeTargetsBound = `

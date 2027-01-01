@@ -137,8 +137,10 @@ func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t 
 // A pass at the protected merge of a repository that GitHub renamed stands on its after_merge and
 // default_branch checks, and the verified close goes through, under either name its result row
 // holds: the merged pull request is stored under the new name with the GitHub repository id that the
-// project recorded for the old one, and a rename keeps the id. A repository that later takes the old
-// name has another id, so its merge is not the issue's and a pass at it does not stand.
+// project recorded for the old one, and a rename keeps the id. Where a merge under the old name holds
+// the id of a repository that later took that name, and no row is under another name, the read does
+// not cross names and takes the merge by its name, as main does, so the pass at it stands there too
+// (telling the two repositories apart by id there is INFRA-10485's).
 func TestAPassAtTheMergeOfARenamedRepositoryLetsTheVerifiedCloseThrough(t *testing.T) {
 	t.Parallel()
 	const renamed = "acme/widgets-renamed"
@@ -183,24 +185,17 @@ func TestAPassAtTheMergeOfARenamedRepositoryLetsTheVerifiedCloseThrough(t *testi
 			read := apitest.ReadResults(t, rig.Handler, rig.Issue)
 			for _, check := range checks {
 				stands := apitest.CheckOf(t, read, check).PassStands
-				if tc.reused && (stands.Answer != model.PassStandsNo || stands.Reason != model.PassStandsReasonNoResult) {
-					t.Errorf("%s: the pass at the merge of the repository that took the old name stands %+v, want no (no_result)", check, stands)
+				if tc.reused && stands.Answer != model.PassStandsYes {
+					t.Errorf("%s: the pass at the merge under the old name, which a read that does not cross names takes by its name as main does, stands %+v, want yes", check, stands)
 				}
 				if !tc.reused && stands.Answer != model.PassStandsYes {
 					t.Errorf("%s: the pass at the protected merge of the renamed repository stands %+v, want yes", check, stands)
 				}
 			}
-			if t.Failed() {
-				t.FailNow()
-			}
-			response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
-			if tc.reused {
-				testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, checks...)
-				if state := rig.CloseState(t, rig.Daemon); state.State != "open" || rig.Events(t, "issue.closed") != 0 {
-					t.Fatalf("a pass at another repository's merge let the issue close: %+v", state)
-				}
+			if t.Failed() || tc.reused {
 				return
 			}
+			response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 			testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 			if state := rig.CloseState(t, rig.Daemon); state.State != "closed" || state.Disposition == nil ||
 				*state.Disposition != "verified" || rig.Events(t, "issue.closed") != 1 {

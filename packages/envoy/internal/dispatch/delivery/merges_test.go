@@ -592,9 +592,9 @@ func TestAMergedPullRequestIsReadByItsRepositoryAndNumber(t *testing.T) {
 }
 
 // A merge is followed through a joiner of its own repository as the read's walk takes the joiner
-// (store.RepositoryWalk). A walk that does not cross names follows a joiner under the merge's name,
-// as main does, but not one that carries another id, though it has the same base and the merge as its
-// head, nor one under another name. A walk that crosses names follows only a joiner that carries the
+// (store.RepositoryWalk). A walk that does not cross names follows every joiner under the merge's
+// name, as main does, even one that carries another id, and none under another name (review round 9,
+// finding 3). A walk that crosses names follows only a joiner that carries the
 // repository's id: a rename keeps the id, so a joiner stored under the new name counts, and one
 // without an id does not. The landed merge carries the id its own row holds.
 func TestAMergeIsFollowedThroughAJoinerOfItsOwnRepositoryByItsGitHubID(t *testing.T) {
@@ -667,9 +667,9 @@ func TestAMergeIsFollowedThroughAJoinerOfItsOwnRepositoryByItsGitHubID(t *testin
 // A read's walk takes each joiner by one condition that does not change during the walk
 // (store.RepositoryWalk). A walk that crosses names follows only joiners that carry the id it
 // expects: a joiner without an id under the old name may be a pull request of the repository that
-// took the name, so it lands no merge. A walk that does not cross names follows a joiner without an
-// id under its name, as main does, and one of another id there is refused. The landed merge carries
-// the id its own row holds.
+// took the name, so it lands no merge. A walk that does not cross names follows every joiner under
+// its name, as main does, with an id or without one (review round 9, finding 3). The landed merge
+// carries the id its own row holds.
 func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 	t.Parallel()
 	const (
@@ -795,8 +795,8 @@ func TestAnExactRowReadTakesTheRowAsTheReadsWalkTakesEveryRow(t *testing.T) {
 // The attributed walk (store.AttributedPullRequestMergeTargetJoin) does not cross names, as on main:
 // it follows only joiners under the attributed pull request's name that carry its repository id and
 // a pull request id of their own. Whether its last pull request merged through one more is asked by
-// the condition every walk takes rows by (store.RepositoryWalk): a joiner without an id under the
-// name counts, so the last merge is not the delivered one, and a joiner of another id does not.
+// the condition every walk takes rows by (store.RepositoryWalk): every joiner under the name counts,
+// with or without an id, as on main, so the last merge is not the delivered one.
 func TestTheAttributedWalkDoesNotCrossNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

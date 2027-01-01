@@ -10,8 +10,9 @@ import (
 // each walk of a merge to its landing takes its rows by one or the other. This test holds the two to
 // the same answer for each row a walk can meet, and holds WalkFinds, which narrows the rows to those
 // an index serves, to every row WalkTakes takes. As a control, it shows that the condition of the
-// previous revision, by which a walk that had not crossed names took a row under another name by the
-// id and then changed how it took rows, gives another answer on those rows.
+// previous revision, by which a walk that does not cross names refused a row under its source's name
+// that carries another id than the one it expects, gives another answer on exactly those rows: such a
+// walk now takes every row under its source's name, as main does (review round 9, finding 3).
 func TestAWalkTakesARowInSQLAsItDoesInGo(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -37,9 +38,10 @@ func TestAWalkTakesARowInSQLAsItDoesInGo(t *testing.T) {
 			walks = append(walks, RepositoryWalk{Source: source, Expected: expected, Crossed: crossed})
 		}
 	}
-	const formerCondition = `(case when coalesce(r.pull_repository_id, 0) > 0 and coalesce(w.expected, 0) > 0
-		then r.pull_repository_id = w.expected
-		else not w.crossed and lower(r.repo) = lower(w.source) end)`
+	const formerCondition = `(case when w.crossed
+		then coalesce(r.pull_repository_id, 0) > 0 and r.pull_repository_id = w.expected
+		else lower(r.repo) = lower(w.source) and (coalesce(r.pull_repository_id, 0) = 0
+			or coalesce(w.expected, 0) = 0 or r.pull_repository_id = w.expected) end)`
 	query := `select ` + WalkTakes("r", "w.source", "w.expected", "w.crossed") + `,
 			coalesce(` + WalkFinds("r", "w.source", "w.expected") + `, false),
 			coalesce(` + formerCondition + `, false)
@@ -61,13 +63,13 @@ func TestAWalkTakesARowInSQLAsItDoesInGo(t *testing.T) {
 			}
 			if former != takes {
 				formerDiffers = true
-				if w.Crossed || !former || strings.EqualFold(r.repo, source) {
-					t.Errorf("%s: the former condition = %t, WalkTakes = %t; want them to differ only where a walk that does not cross names meets a row under another name that the former took by the id", what, former, takes)
+				if w.Crossed || former || !strings.EqualFold(r.repo, source) || r.id <= 0 || w.Expected <= 0 || r.id == w.Expected {
+					t.Errorf("%s: the former condition = %t, WalkTakes = %t; want them to differ only where a walk that does not cross names meets a row under its source's name with another id than the one it expects, which the former refused", what, former, takes)
 				}
 			}
 		}
 	}
 	if !formerDiffers {
-		t.Errorf("the former condition answers as WalkTakes on every row: this test cannot see a walk that does not cross names take a row under another name")
+		t.Errorf("the former condition answers as WalkTakes on every row: this test cannot see a walk that does not cross names take a row under its source's name with another id")
 	}
 }

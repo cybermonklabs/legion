@@ -84,11 +84,10 @@ import (
 // and applying it would take the issue from a merged pull request that no later event restores.
 // The issue is only kept, never given: a pull request credited to nobody stays so until its ids
 // hold an issue. A row whose ids stay unknown, as one written before Dispatch kept them, keeps its
-// issue by its name alone, and a reader that tells repositories apart by id falls back to the names
-// for it (api/core's mergedIn, workflowstore's sameRepository), so it cannot tell a repository that
-// took the name from the one that had it. The rule a head write stores follows from the issue the
-// row ends with (PullRequestHead.attributionRules), since a write that did not read every source
-// keeps the row's.
+// issue by its name alone. A results read that crosses names takes no row without an id (api/core's
+// mergedIn, workflowstore's sameRepository), and one that does not takes its walk's rows by name, as
+// main does, so neither tells a repository that took the name from the one that had it by such a row. The rule a head write stores follows from the issue the row ends with
+// (PullRequestHead.attributionRules), since a write that did not read every source keeps the row's.
 // A row that keeps an issue this way stores attributionRuleUnidentified. A row that ends with no
 // issue and that an id recorded later could credit stores attributionRuleUncredited: it names an
 // issue key, or no project had recorded its repository's id, so its commits were not read. The

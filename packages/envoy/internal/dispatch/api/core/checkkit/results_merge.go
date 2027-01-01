@@ -266,8 +266,8 @@ type mergeRepository struct {
 
 // walk is how every lookup of a read in at takes rows (store.RepositoryWalk): the issue's merges,
 // the pull requests they merged through, the landings of their branches, and each row a refresh reads
-// again. A read that does not cross names takes a row under the issue's name, and not one that
-// carries another id than at's; a read that crosses names takes only a row that carries at's id.
+// again. A read that does not cross names takes every row under the issue's name, as main does; a
+// read that crosses names takes only a row that carries at's id.
 func (at mergeRepository) walk() store.RepositoryWalk {
 	return store.RepositoryWalk{Source: at.name, Expected: at.id, Crossed: at.crossed}
 }
@@ -465,9 +465,8 @@ func (c *ComparisonReader) mergeRows(ctx context.Context, at mergeRepository, br
 // mergedIn answers whether the read takes pull's row as at's (mergeRepository.walk). In a read that
 // crosses names, GitHub's ids decide: GitHub keeps a repository's id across a rename, so a merge
 // stored under the new name is at's, and a repository that later takes the old name has another id,
-// so its merge is not, nor is a row without an id. In a read that does not cross names, a row under
-// at's name counts unless it carries another id than at's, even where a repository that later took the
-// name wrote it without an id: no record of Dispatch tells the two apart.
+// so its merge is not, nor is a row without an id. In a read that does not cross names, every row
+// under at's name counts, as main counts it: such a read found no row that shows a rename.
 func mergedIn(pull delivery.MergedPullRequest, at mergeRepository) bool {
 	return at.walk().Takes(pull.Repo, pull.RepositoryID)
 }
