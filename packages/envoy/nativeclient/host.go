@@ -57,7 +57,7 @@ type Host interface {
 // answers Handled where its record has the message, and Never where it does not. It is set for no other item.
 //
 // PutOffs is how many "not now"s of the role, or of the session's own mail, the session had taken in when it
-// started this call. A new Session counts from 0, so the host then forgets the number that the one before gave it.
+// started this call. Those of messages with a SessionMessage.GivenAt do not count. A new Session counts from 0, so the host then forgets the number that the one before gave it.
 type Item struct {
 	Role       Role
 	Copy       *Copy
@@ -159,7 +159,7 @@ const (
 	// WordTopicsAnswered says that Word.Topics, which a WordTopicsWait has named, wait no longer.
 	WordTopicsAnswered WordKind = "topics_answered"
 	// WordCallRefused says that the read service refuses a call of the session's own mail as malformed.
-	// Word.Reason is the call: list, mail, receipt or refuse. It comes again only after such a call was taken.
+	// Word.Reason is the call: list, mail, receipt, refuse or read. It comes again only after such a call was taken.
 	WordCallRefused WordKind = "call_refused"
 	// WordRightsWanted says that the session's rights can be older than what the service says of them: another
 	// program of the session has stored its topics under other rights, or a project was taken away. The host asks

@@ -330,7 +330,10 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 		}}))
 	case native.SessionCallVerbRead:
 		event, isOurs := s.events[q.one.LogSeq]
-		if !isOurs {
+		isCopy := slices.ContainsFunc(s.parcels, func(p *parcel) bool {
+			return p.copy.LogSeq == q.one.LogSeq && q.one.Copy != nil && *q.one.Copy == native.SessionCopyPlace{MailboxID: s.store, Session: p.copy.Session, Seq: p.copy.Seq}
+		})
+		if !isOurs || !isCopy {
 			event.Status = native.SessionReadOneStatusNotForYou
 		}
 		return must(native.EncodeSessionReadOneAnswer(native.SessionCallAnswer[native.SessionReadOneResult]{RequestID: q.id, Result: &event}))
@@ -416,6 +419,11 @@ func (s *readService) states(r native.SessionListRequest, rights nativeclient.Ri
 	next.SessionListBase = native.SessionListBase{LogID: s.log, ListSeq: s.lists, Write: fmt.Sprintf("%032x", s.lists)}
 	if r.Start {
 		next.ListID = fmt.Sprint("sign-in-", s.lists)
+		for _, t := range s.added {
+			if !slices.Contains(next.Topics, t) {
+				next.Topics = append(next.Topics, t)
+			}
+		}
 		result.PathChangeSaved, result.Gap, result.Added = s.path, s.answerGap, s.added
 		s.names, s.added = s.names && r.Replaces == nil && !r.NewSession, nil
 	}

@@ -152,6 +152,12 @@ func TestSessionMail_CI2_WhatBecameOfAnEventReachesTheHost(t *testing.T) {
 			t.Errorf("the host hears %q of the events without a text, want %q", reasons, want)
 		}
 		r.svc.placeIs(6)
+		unread := slices.DeleteFunc(r.logs.lines("WARN"), func(line string) bool {
+			return !strings.Contains(line, "the answer with the text of a CI event cannot be read")
+		})
+		if len(unread) != 1 {
+			t.Errorf("the log has the lines %q for the answer that cannot be read, want one", unread)
+		}
 		if h := r.svc.state().handled; h == nil || h.MessageID != messageID(6) {
 			t.Errorf("the service knows %+v as handled last, want the sixth", h)
 		}
