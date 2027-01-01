@@ -46,6 +46,32 @@ func TestAnEntryTellsItsOwnerFromAnotherCaller(t *testing.T) {
 	}
 }
 
+func TestAnEntryNamesAKeyByItsKeyAlone(t *testing.T) {
+	t.Parallel()
+	const ada, own, other = "person:ada@example.com", "adas-key", "eves-key"
+	for _, row := range []struct {
+		name  string
+		entry SessionEntry
+		key   string
+		want  bool
+	}{
+		{"its key", SessionEntry{AdmissionToken: NewAdmissionToken(ada, own)}, own, true},
+		{"its key under no principal", SessionEntry{AdmissionToken: NewAdmissionToken("", own)}, own, true},
+		{"another key under the same principal", SessionEntry{AdmissionToken: NewAdmissionToken(ada, own)}, other, false},
+		{"another key under no principal", SessionEntry{AdmissionToken: NewAdmissionToken("", own)}, other, false},
+		{"no key where the token names none", SessionEntry{AdmissionToken: NewAdmissionToken(ada, "")}, "", false},
+		{"no admission token", SessionEntry{}, own, false},
+		{"an earlier release's token", SessionEntry{AdmissionToken: strings.Repeat("0f", 8)}, own, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := row.entry.NamesKey(row.key); got != row.want {
+				t.Errorf("NamesKey(%q) = %t, want %t", row.key, got, row.want)
+			}
+		})
+	}
+}
+
 // TestAClaimKeepsWhetherTheRegistrationHadABrokerToken: a role claim with a broker token marks the
 // entry of a session as one of a broker token. Where the registration that it found had none, another
 // key may still take the session after it, and after a second claim. Where that registration had one

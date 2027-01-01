@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -96,7 +95,7 @@ func TestARouteStatusPageInTheOneOrderShowsTheRosterItWasJudgedBy(t *testing.T) 
 		t.Fatalf("route %s: %d %s", key, routed.Code, routed.Body)
 	}
 	calls.Store(0)
-	rows, total := issuestest.CrossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?order=rank&route_status=live&limit=10", nil, "alice"))
+	rows, total := crossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?order=rank&route_status=live&limit=10", nil, "alice"))
 	if got := crossRankRowKeys(rows); !slices.Equal(got, []string{key}) || total != 1 {
 		t.Fatalf("route_status=live: %v of %d, want [%s] of 1", got, total, key)
 	}
@@ -125,7 +124,7 @@ func TestARouteStatusPageInTheOneOrderAnswersAsTheListingWhileTheListenerIsDown(
 				apitest.CreateTestProject(t, handler, project)
 				r.Projects[project] = true
 			}
-			rows, total := issuestest.CrossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, target+project, nil, "alice"))
+			rows, total := crossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, target+project, nil, "alice"))
 			if len(rows) != 0 || total != 0 {
 				t.Errorf("%s%s with the listener down: %d rows of %d, want an empty page", target, project, len(rows), total)
 			}

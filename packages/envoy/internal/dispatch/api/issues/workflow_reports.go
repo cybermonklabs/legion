@@ -65,21 +65,18 @@ var (
 )
 
 type runReportWrite struct {
-	core.RunReportTarget      `dispatch:"private"`
-	request                   *http.Request
-	tx                        pgx.Tx
-	writer                    core.IssueWriter
-	project                   string
-	teamProject               string
-	teamIssue                 string
-	open                      bool
-	events                    []model.Event
-	defaultHead               taskLaunchHead
-	readGitHub                bool
-	reviewPullProof           *report.Placement
-	reviewComparison          *report.ReviewComparison
-	reviewComparisonPullID    int64
-	reviewComparisonSupported bool
+	core.RunReportTarget `dispatch:"private"`
+	request              *http.Request
+	tx                   pgx.Tx
+	writer               core.IssueWriter
+	project              string
+	teamProject          string
+	teamIssue            string
+	open                 bool
+	events               []model.Event
+	defaultHead          taskLaunchHead
+	readGitHub           bool
+	review               reviewLaunchProof
 }
 
 func (s *Server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonOnly bool, run func(*runReportWrite) (any, error)) {
@@ -87,10 +84,9 @@ func (s *Server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonO
 }
 
 func (s *Server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request, daemonOnly bool, prepare func(*runReportWrite) error, run func(*runReportWrite) (any, error)) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.mutateRunReportPrepared(w, r, daemonOnly, prepare, run)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.mutateRunReportPrepared(w, r, daemonOnly, prepare, run)
+	}) {
 		return
 	}
 	writer, err := s.RequestWriter(r, nil)
@@ -1110,7 +1106,7 @@ func (s *Server) retainAssignedSideReview(write *runReportWrite, launch workflow
 	ctx := write.request.Context()
 	var imported bool
 	err := write.tx.QueryRow(ctx, `select exists (
-		select 1 from workflow_task_imports i cross join lateral jsonb_array_elements(i.contents->'attempts') a
+		select 1 from workflow_task_imports i cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) a
 		join lateral jsonb_array_elements(a->'launches') l on true
 		where i.issue_key = $1 and a->>'id' = $2 and a->>'legacy_task' <> ''
 		  and a->>'legacy_place' <> '0' and coalesce(a->>'role', '') in ('', 'reviewer')

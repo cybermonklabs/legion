@@ -25,8 +25,6 @@ tool_harness_test(
     tools = ["pyyaml"],
 )
 
-# Each part writes every fixture of the test but makes only every eighth of its
-# check runs, so no part makes them all one after another.
 _CHECK_RELEASE_CREDENTIALS_PARTS = 8
 
 [
@@ -155,6 +153,8 @@ _MAIN_CACHE_PHASES = [
             ".github/scripts/ci-failed-targets.py",
             ".github/scripts/ci-larger-parts.py",
             ".github/scripts/ci-oom-kills.sh",
+            ".github/scripts/main-cache-base.sh",
+            ".github/scripts/main-cache-inventory-base.sh",
             ".github/scripts/main-cache-parts.py",
             ".github/scripts/main_cache_parts_test.py",
             ".github/workflows/main-cache.yaml",
@@ -163,6 +163,7 @@ _MAIN_CACHE_PHASES = [
         tags = ["block-network"],
         tools = [
             "git",
+            "jq",
             "pyyaml",
         ],
     )
@@ -245,11 +246,10 @@ tool_harness_test(
             ".github/scripts/ci-package-parts.py",
             ".github/scripts/ci-package-results.py",
             ".github/scripts/ci-required.py",
-            ".github/scripts/ci-steps/select-affected-targets.sh",
             ".github/scripts/ci_build_and_test_test.py",
             ".github/scripts/testdata/bazel-cold-test-start.jsonl",
             ".github/workflows/ci.yaml",
-        ],
+        ] + glob([".github/scripts/ci-steps/*.sh"]),
         tags = ["block-network"],
         tools = [
             "git",
@@ -258,7 +258,6 @@ tool_harness_test(
     )
     for name, case in [
         ("ci_build_and_test_test", "RecorderTest"),
-        # It runs ci.yaml's own step 17 times.
         ("ci_build_and_test_exit_test", "ExitTest"),
         ("ci_build_and_test_cancel_test", "CancelledStepTest"),
         ("ci_package_results_test", "PackageResultsTest"),
@@ -356,6 +355,7 @@ tool_harness_test(
     data = [
         ".github/scripts/ci-merge.py",
         ".github/scripts/ci-merge-checkout.sh",
+        ".github/scripts/inventory-priority.sh",
         ".github/workflows/ci.yaml",
         "REPO.bazel",
         "//bazel/sh:test-lib.sh",
@@ -486,6 +486,7 @@ tool_harness_test(
         "MODULE.bazel",
         "//bazel:archives.MODULE.bazel",
         "//bazel/images:images.MODULE.bazel",
+        "//bazel/moto:moto.MODULE.bazel",
         "//bazel/tools:pins.yaml",
         "//bazel/tools:tools.MODULE.bazel",
     ],
@@ -666,7 +667,6 @@ tool_harness_test(
     tools = ["git"],
 )
 
-# A program's packages are those of the go_library rules it is built from on any platform.
 _RELEASE_PROGRAMS = {
     "legion": [
         "//packages/daemon/cmd/legion",
