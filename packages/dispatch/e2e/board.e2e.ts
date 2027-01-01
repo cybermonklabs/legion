@@ -21,7 +21,7 @@ import {
   storedValues,
   watchShown,
 } from "./pick-writes";
-import { readPresses } from "./press-areas";
+import { expectClearPresses } from "./press-areas";
 import {
   expectBoxIsNamedStop,
   expectNoUnnamedScrollStop,
@@ -207,6 +207,12 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     await expect(page.getByRole("button", { name: "Board" })).toHaveCount(0);
     await page.getByRole("tab", { name: "Issues" }).click();
     await page.locator("body").focus();
+    await page.keyboard.press("v");
+    await expect(boardButton).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Show lanes" }).focus();
+    await page.keyboard.press("v");
+    await expect(listButton).toHaveAttribute("aria-pressed", "true");
+    await expect(boardButton, "the focus of the choice that the List takes away").toBeFocused();
     await page.keyboard.press("v");
     await expect(boardButton).toHaveAttribute("aria-pressed", "true");
 
@@ -924,7 +930,10 @@ for (const width of [1280, 800, 390]) {
   test(`by touch at ${width} px, List, Board and the two choices of the Board each take a 44 px press that covers no words and meets no other control${width === 390 ? " @phone" : ""}`, async ({
     browser,
   }) => {
-    await createProject({ key: "CORE", name: "Core" });
+    await createProject({
+      key: "CORE",
+      name: "A project whose long name leaves its tabs and its views no room on one line",
+    });
     await createIssue({ project: "CORE", title: "Toggle card" });
     const context = await asUser(browser, "alice", {
       hasTouch: true,
@@ -938,13 +947,7 @@ for (const width of [1280, 800, 390]) {
       const expectClear = async (count: number, where: string) => {
         const controls = view.getByRole("button").or(choices);
         await expect(controls, where).toHaveCount(count);
-        for (const { face, faults, name, press } of await readPresses(controls)) {
-          const size = `"${name}", ${face.width}x${face.height} px, ${where}`;
-          expect
-            .soft(Math.min(press.height, press.width), `the press of ${size}`)
-            .toBeGreaterThanOrEqual(44);
-          expect.soft(faults, `what the press of ${size} lies over`).toEqual([]);
-        }
+        await expectClearPresses(controls, where);
       };
       await expectClear(2, "beside the list");
       await view.getByRole("button", { name: "Board" }).tap();

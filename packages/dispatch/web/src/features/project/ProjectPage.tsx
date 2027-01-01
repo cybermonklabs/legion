@@ -13,6 +13,7 @@ import {
 } from "../../api/queries";
 import { Chip } from "../../components/Chip";
 import {
+  armAcceptedPress,
   focusLost,
   focusOnHeldControlLanding,
   focusOnMount,
@@ -74,7 +75,7 @@ const tabs: readonly TabDefinition<ProjectTab>[] = [
 
 type IssueView = "list" | "board";
 
-const ISSUE_VIEWS: SegmentedControlProps["parts"] = [
+const ISSUE_VIEWS: SegmentedControlProps<IssueView>["parts"] = [
   { label: "List", value: "list" },
   { label: "Board", value: "board" },
 ];
@@ -201,7 +202,11 @@ function ProjectPageContent({
       id: "toggle-view",
       keys: "v",
       label: "Toggle List / Board",
-      run: () => pickView(issueView === "list" ? "board" : "list"),
+      run: () => {
+        const focused = document.activeElement;
+        if (focused !== null && focused !== document.body) armAcceptedPress(focused);
+        pickView(issueView === "list" ? "board" : "list");
+      },
       when: () => route?.kind === "issues",
     },
   ]);
@@ -279,7 +284,7 @@ function ProjectPageContent({
 
   return (
     <section>
-      <header className="flex flex-wrap items-center gap-2 md:min-h-12">
+      <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 md:any-pointer-coarse:gap-y-4">
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
@@ -329,7 +334,7 @@ function ProjectPageContent({
           <div className="flex flex-wrap items-center gap-2 md:ml-auto">
             <SegmentedControl
               label="Issue view"
-              onChange={(view) => pickView(view === "board" ? "board" : "list")}
+              onChange={pickView}
               parts={ISSUE_VIEWS}
               size="compact"
               value={issueView}

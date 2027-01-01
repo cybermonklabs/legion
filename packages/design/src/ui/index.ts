@@ -76,7 +76,6 @@ export {
   Textarea,
   type TextareaProps,
 } from "./Field";
-export { FieldChip, type FieldChipProps } from "./FieldChip";
 export { GrowingTextarea, type GrowingTextareaProps } from "./GrowingTextarea";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";

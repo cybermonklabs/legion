@@ -58,26 +58,6 @@ test("a chip too long for its room cuts its words and keeps its mark", async ({ 
   expect(drawn).toEqual({ cut: true, inRoom: true, markInside: true });
 });
 
-test("a field chip shows every word of its value, on more lines when one is too short", async ({
-  page,
-}) => {
-  await open(page, 1440);
-  const chip = page.getByRole("button", {
-    name: "Owner a value too long for one line of the room",
-  });
-  const drawn = await chip.evaluate((node) => {
-    const face = node.getBoundingClientRect();
-    const words = [...node.children].map((part) => part.getBoundingClientRect());
-    return {
-      cut: [node, ...node.children].some((part) => part.scrollWidth > part.clientWidth + 1),
-      inRoom: face.width <= (node.parentElement?.clientWidth ?? 0),
-      lines: (words[1]?.height ?? 0) > 1.5 * (words[0]?.height ?? 0),
-      wordsInside: words.every((word) => word.top >= face.top && word.bottom <= face.bottom),
-    };
-  });
-  expect(drawn).toEqual({ cut: false, inRoom: true, lines: true, wordsInside: true });
-});
-
 test("a chip in a disabled group does not look as if it can be pressed", async ({ page }) => {
   await open(page, 1440);
   const underThePointer = async (name: string) => {
@@ -120,7 +100,7 @@ test.describe("with a touch screen", () => {
   for (const width of [1440, 390]) {
     test(`each chip keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
       await open(page, width);
-      await expectOwnTouchTargets(page, 35);
+      await expectOwnTouchTargets(page, 34);
     });
   }
 });

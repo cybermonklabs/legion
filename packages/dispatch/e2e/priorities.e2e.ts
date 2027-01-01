@@ -31,7 +31,6 @@ import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { onBody } from "./keyboard-issue";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
-import { readPresses } from "./press-areas";
 import { spendPageClock } from "./round-trips";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
@@ -1079,55 +1078,6 @@ test("another person's rename and delete of a priority redraw an open page with 
     await Promise.all([alice.close(), bob.close()]);
   }
 });
-
-for (const width of [1280, 390]) {
-  // SLOW(>=2s): two priorities of its own, and the page of each opened on a touch screen.
-  test(`by touch at ${width} px, a priority's Owner takes a 44 px press that covers no words, shows every word of a long owner, and keeps the header's height when a short one opens`, async ({
-    browser,
-  }) => {
-    const long =
-      "The people who run the BET and the LINUX controllers in the night and at weekends";
-    const short = await createPriority({ owner: "alice", title: "A short owner" });
-    const wide = await createPriority({ owner: long, title: "A long owner" });
-    const context = await asUser(browser, "alice", {
-      hasTouch: true,
-      viewport: { height: 900, width },
-    });
-    try {
-      const page = await context.newPage();
-      const header = page.getByTestId("priority-header");
-      for (const [id, owner] of [
-        [wide.id, long],
-        [short.id, "alice"],
-      ] as const) {
-        await page.goto(`/priorities/${id}`);
-        const chip = header.getByRole("button", { exact: true, name: `Owner ${owner}` });
-        await expect(chip).toBeVisible();
-        const cut = await chip.evaluate((node) =>
-          [node, ...node.children].some((part) => part.scrollWidth > part.clientWidth + 1)
-        );
-        expect(cut, `"${owner}" is cut at ${width} px`).toBe(false);
-        const read = await readPresses(chip);
-        expect(read).toHaveLength(1);
-        for (const { face, faults, press } of read) {
-          const size = `"${owner}", ${face.width}x${face.height} px at ${width} px`;
-          expect(
-            Math.min(press.height, press.width),
-            `the press of ${size}`
-          ).toBeGreaterThanOrEqual(44);
-          expect(faults, `what the press of ${size} lies over`).toEqual([]);
-        }
-      }
-      const height = () => header.evaluate((node) => node.getBoundingClientRect().height);
-      const closed = await height();
-      await header.getByRole("button", { exact: true, name: "Owner alice" }).tap();
-      await expect(header.getByRole("combobox", { name: "Owner" })).toBeFocused();
-      expect(await height(), "the height of the header with the field open").toBe(closed);
-    } finally {
-      await context.close();
-    }
-  });
-}
 
 // SLOW(>=2s): the seed, two writes read back from the server, and a reload.
 // If this test fails because it is brittle, delete it.

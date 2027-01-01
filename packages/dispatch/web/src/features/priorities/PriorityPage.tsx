@@ -9,14 +9,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
-import { surfaceMutedStrongBg } from "../../theme/classes";
-import {
-  card,
-  linkHoverText,
-  linkText,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import {
   type AdvancesListing,
   type ListingRead,
@@ -26,7 +19,7 @@ import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { useKeymapScope } from "../shell/keymap";
-import { HEADING_BOX, InPlaceField } from "./InPlaceField";
+import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 import { PriorityIssuesTable } from "./PriorityIssuesTable";
 import { PriorityMargin } from "./PriorityMargin";
@@ -194,9 +187,7 @@ const PriorityShown = memo(function PriorityShown({
                 value={owner}
               />
             ) : (
-              <span
-                className={`inline-flex min-h-11 max-w-full items-center gap-1 rounded-full px-3 py-1 text-xs font-medium wrap-anywhere sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`}
-              >
+              <span className={FIELD_CHIP}>
                 {owner.trim() === "" ? null : <span className="shrink-0 font-normal">Owner</span>}
                 <span>{ownerOf(item)}</span>
               </span>

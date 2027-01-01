@@ -1,4 +1,4 @@
-import { type BarSize, Chip, type ChipTone, CONTROL_ROW, FieldChip } from "@legion/design/ui";
+import { type BarSize, Chip, type ChipTone, CONTROL_ROW } from "@legion/design/ui";
 import { useState } from "react";
 
 export const title = "Chips";
@@ -63,13 +63,6 @@ export function Page() {
           </div>
         </section>
       ))}
-      <div className="w-48">
-        <FieldChip
-          field="Owner"
-          label="a value too long for one line of the room"
-          onClick={press}
-        />
-      </div>
       <fieldset disabled>
         <legend className="font-semibold">Disabled group</legend>
         <Chip label="Off" onClick={press} size="compact" />
