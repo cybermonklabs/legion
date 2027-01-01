@@ -278,7 +278,6 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", bySlug(owner, file), "alice")
 		},
 		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
-		"GET /api/v1/asks/{id}/rewrites/stream":  rewriteDraft("/api/v1/asks/"),
 		"GET /api/v2/asks/{id}/rewrites/stream":  rewriteDraft("/api/v2/asks/"),
 		"GET /api/v2/going-runs/{id}/events": func(t *testing.T, rig durationRig, route string) {
 			run := apitest.StartCommandBarRun(t, rig.handler, "alice")

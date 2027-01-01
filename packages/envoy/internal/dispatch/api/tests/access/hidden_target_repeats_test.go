@@ -258,7 +258,7 @@ func TestARepeatForAnEndedRunAnswersAsForAMissingAsk(t *testing.T) {
 		unseen(request)
 		request.Header.Set(contracts.GoingRunHeader, run)
 	}
-	const path = "/api/v1/asks/{id}/instructed-rewrites"
+	const path = "/api/v2/asks/{id}/instructed-rewrites"
 	write := apitest.AskWrite{Route: http.MethodPost + " " + path, Path: path, Body: `{"instructions":null}`}
 	for key, target := range map[string]string{"in-a-run": ask, "in-a-run-missing": apitest.MissingAsk} {
 		if first := rig.SendWrite(write, "", target, 0, "", inTheRun, key); first.Code != http.StatusBadRequest {

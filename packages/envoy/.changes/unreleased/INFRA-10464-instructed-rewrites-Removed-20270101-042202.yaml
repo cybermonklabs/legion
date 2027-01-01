@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  Two more `/api/v1` routes of asks are gone. Each now answers 410 `API_V1_ENDED`. Each has the same path under `/api/v2`:
+
+  - `POST /api/v1/asks/{id}/instructed-rewrites`: `POST /api/v2/asks/{id}/instructed-rewrites`.
+  - `GET /api/v1/asks/{id}/rewrites/stream`: `GET /api/v2/asks/{id}/rewrites/stream`.
+time: 2027-01-01T04:22:02Z
+custom:
+  Issue: INFRA-10464
