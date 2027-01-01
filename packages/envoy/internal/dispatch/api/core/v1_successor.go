@@ -57,41 +57,33 @@ type SuccessorLink struct {
 	Path, Query []LinkPart `json:"-" dispatch:"private"`
 	Resolves    string     `json:"-" dispatch:"private"`
 	Unfilled    string     `json:"-" dispatch:"private"`
-	None        string     `json:"-" dispatch:"private"`
 
 	Threads *SuccessorLink `json:"-" dispatch:"private"`
 }
 
-func (link *SuccessorLink) Values(r *http.Request, recorded map[string][]string, status int) []string {
+func (link *SuccessorLink) Values(r *http.Request, recorded map[string][]string) []string {
 	if link.Threads != nil && r.URL.Query().Get("order") == "activity" {
-		return link.Threads.Values(r, recorded, status)
+		return link.Threads.Values(r, recorded)
 	}
 	if link.Resolves == "" {
 		if filled, ok := link.fill(r, ""); ok {
 			return []string{filled}
 		}
-		return link.unfilledFor(status)
+		return []string{link.Unfilled}
 	}
 	resolved := recorded[link.Resolves]
 	if len(resolved) == 0 {
-		return link.unfilledFor(status)
+		return []string{link.Unfilled}
 	}
 	links := make([]string, 0, len(resolved))
 	for _, value := range resolved {
 		filled, ok := link.fill(r, value)
 		if !ok {
-			return link.unfilledFor(status)
+			return []string{link.Unfilled}
 		}
 		links = append(links, filled)
 	}
 	return links
-}
-
-func (link *SuccessorLink) unfilledFor(status int) []string {
-	if link.None != "" && status < http.StatusBadRequest {
-		return []string{link.None}
-	}
-	return []string{link.Unfilled}
 }
 
 func (link *SuccessorLink) fill(r *http.Request, resolved string) (string, bool) {

@@ -108,6 +108,7 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"the list of people by login", http.MethodGet, "/api/v1/users"},
 		{"what a person wrote and received", http.MethodGet, "/api/v1/people/alice/nodes"},
 		{"lines of a file on GitHub", http.MethodGet, "/api/v1/repositories/acme/widgets/snippet"},
+		{"the list of every project's architecture sources", http.MethodGet, "/api/v1/settings/architecture-sources"},
 		{"an ask's rewrite", http.MethodPost, "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/rewrites"},
 		{"the count of asks waiting on a person", http.MethodGet, "/api/v1/me/asks/waiting-count"},
 		{"an ask's snooze", http.MethodPut, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},

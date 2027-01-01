@@ -1,6 +1,6 @@
 kind: Removed
 body: |-
-  Dispatch no longer serves 17 routes of `/api/v1` that no program called. Each answers `410 API_V1_ENDED`. Use `/api/v2`:
+  Dispatch no longer serves 15 old routes of `/api/v1`. Each answers `410 API_V1_ENDED`. Use `/api/v2`:
   - `GET /api/v1/credential-grants`: `GET /api/v2/credential-grants`.
   - `POST /api/v1/credential-grants/{id}/revoke`: `DELETE /api/v2/credential-grants/{id}`.
   - `POST /api/v1/credential-requests/machine-lookup`: `POST /api/v2/machine-login-lookups`.
@@ -11,6 +11,7 @@ body: |-
   - `GET /api/v1/people` and `GET /api/v1/users`: `GET /api/v2/users`.
   - `GET /api/v1/people/{login}/nodes`: `GET /api/v2/nodes?person={login}`, which answers an empty list for a login that nobody holds.
   - `GET /api/v1/repositories/{owner}/{repo}/snippet`: the same path under `/api/v2`.
+  - `GET /api/v1/settings/architecture-sources`: `GET /api/v2/projects/{key}/architecture-sources`, which lists the sources of one project. No route lists those of every project.
 time: 2027-01-01T06:00:00Z
 custom:
   Issue: INFRA-10470
