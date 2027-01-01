@@ -256,7 +256,7 @@ test("Ask back on a card drawn from the list sends nothing and keeps the words u
   const user = userEvent.setup();
   const held = drawHeldCard();
   try {
-    const box = await within(held.container).findByLabelText("Your answer");
+    const box = await within(held.container).findByRole("textbox", { name: "Ask a question back" });
     await user.click(box);
     await user.paste("Which region?");
     await user.click(within(held.container).getByRole("button", { name: "Ask back" }));
@@ -277,7 +277,10 @@ test("Decline on a card drawn from the list sends nothing and keeps the note unt
   const held = drawHeldCard();
   try {
     const card = within(held.container);
-    await user.click(await card.findByRole("button", { name: "Decline to answer" }));
+    await user.click(await card.findByRole("button", { name: "More actions" }));
+    await user.click(
+      await within(document.body).findByRole("menuitem", { name: "Decline to answer" })
+    );
     const dialog = within(await card.findByRole("dialog", { name: "Decline to answer" }));
     await user.click(dialog.getByLabelText("Note (optional)"));
     await user.paste("Ask the release owner.");
