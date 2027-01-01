@@ -141,10 +141,11 @@ func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 }
 
 // Request sends msg and gives its answer. A write of a move's record goes out once, as the one publish
-// of a connection of its own, so a refusal there is the write's own: sessionmove.ErrDenied. It never
-// goes out twice, since a second copy could meet another grant after the first was stored; where that
-// connection answers nothing, the write may be stored, and the outcome is no denial. Every other
-// request goes out on the hub's connection.
+// of a connection of its own, so a refusal of that publish is the write's own: sessionmove.ErrDenied. It
+// never goes out twice, since a second copy could meet another grant after the first was stored; where
+// that connection answers nothing, the write may be stored, and the outcome is no denial. Every other
+// request goes out as Hub says: on the hub's connection, and a read that is safe to send twice also, or
+// only, on a connection of its own.
 func (h *Hub) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	if strings.HasPrefix(msg.Subject, recordSubject) {
 		return h.recordWrite(ctx, msg)
