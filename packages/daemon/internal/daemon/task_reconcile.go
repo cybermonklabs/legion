@@ -1179,7 +1179,7 @@ func (q *taskIssueQueue) closedRootReopened(ctx context.Context, fact intake.Dis
 	if err != nil {
 		return false, fmt.Errorf("read %s from Dispatch, the closed root of %s's todo: %w", root.Key, fact.Key, err)
 	}
-	if !dispatch.ActiveStatus(shown.Status) || !shown.HandedOver || shown.Parent != nil && *shown.Parent != "" || !root.Behind(shown.LastSeq) {
+	if !dispatch.ActiveStatus(shown.Status) || shown.Parent != nil && *shown.Parent != "" || !root.Behind(shown.LastSeq) {
 		return false, nil
 	}
 	reopen, err := intake.ReadTaskAncestorReopen(ctx, q.work.dispatch.EventsPage, root.Key, root.LastDispatchSeq, shown.LastSeq)
