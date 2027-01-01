@@ -138,7 +138,6 @@ function DocumentFileUpload({
       setRefusal({ error, place: undefined });
       if (editorNow.current?.insertPendingPicture(place, picture)) upload.retry();
     }
-    if (onPage) editorNow.current?.view.focus();
   };
 
   return (
