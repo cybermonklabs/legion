@@ -281,8 +281,8 @@ func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, nea
 	if len(matches) == 0 {
 		return quoteMatch{}, quoteNotFound(doc, quote)
 	}
-	if f.parts != nil && !f.parts.inOneTextblock(matches[0].Range) {
-		return matches[0], nil
+	if first := matches[0]; first.place != nil && !first.place.inOneTextblock(first.Range) {
+		return first, nil
 	}
 	if occurrence != nil {
 		if *occurrence < 0 || *occurrence >= len(matches) {
@@ -303,19 +303,23 @@ func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, nea
 	}
 
 	candidates := make([]Candidate, 0, len(matches))
-	var around contexts16
-	if f.parts != nil {
-		around.value = f.parts.text(textWritten).value
-	} else {
-		around.value = f.whole().value
-	}
+	around := contexts16{value: f.whole().value}
 	for _, match := range matches {
+		from, to := f.unitsOf(match)
 		candidates = append(candidates, Candidate{
 			Range:   match.Range,
-			Context: around.between(max(0, match.textFrom-40), match.textTo+40),
+			Context: around.between(max(0, from-40), to+40),
 		})
 	}
 	return quoteMatch{}, &ErrTargetAmbiguous{Target: quote, Candidates: candidates}
+}
+
+func (f *QuoteFinder) unitsOf(match quoteMatch) (from, to int) {
+	if match.place == nil {
+		return match.textFrom, match.textTo
+	}
+	positions := f.whole().positions
+	return sort.SearchInts(positions, match.From), sort.SearchInts(positions, match.To)
 }
 
 func (f *QuoteFinder) NearestFirst(quote string, near int) ([]Range, error) {
@@ -358,29 +362,32 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 }
 
 func (f *QuoteFinder) listItemMatches(item ListItemQuote) []quoteMatch {
-	return f.cascade(quoteCascade[:], item.Text, func(doc *Node, _ flattenedText, matches []quoteMatch) []quoteMatch {
-		return listItemMatches(doc, matches, item)
-	})
+	return f.cascade(quoteCascade[:], item.Text, item.filter())
 }
 
-type matchFilter func(doc *Node, text flattenedText, matches []quoteMatch) []quoteMatch
+func (item ListItemQuote) filter() *matchFilter {
+	return &matchFilter{readsHolders: true, keep: func(doc *Node, _ flattenedText, matches []quoteMatch) []quoteMatch {
+		return listItemMatches(doc, matches, item)
+	}}
+}
 
-func (f *QuoteFinder) cascade(readings []quoteReading, quote string, kept matchFilter) []quoteMatch {
+type matchFilter struct {
+	readsHolders bool
+	keep         func(doc *Node, text flattenedText, matches []quoteMatch) []quoteMatch
+}
+
+var wholeHeadings = &matchFilter{keep: wholeHeadingMatches}
+
+func (f *QuoteFinder) cascade(readings []quoteReading, quote string, kept *matchFilter) []quoteMatch {
 	var spans []quoteMatch
 	for _, read := range readings {
 		step, ok := read(quote)
 		if !ok {
 			continue
 		}
-		matches := f.stepMatches(step, kept)
-		if len(matches) == 0 {
-			continue
-		}
-		if f.parts == nil {
+		matches, across := f.stepMatches(step, kept)
+		if len(matches) > 0 && !across {
 			return matches
-		}
-		if inside := f.withinTextblocks(matches); len(inside) > 0 {
-			return inside
 		}
 		if spans == nil {
 			spans = matches
@@ -389,27 +396,48 @@ func (f *QuoteFinder) cascade(readings []quoteReading, quote string, kept matchF
 	return spans
 }
 
-func (f *QuoteFinder) stepMatches(step quoteStep, kept matchFilter) []quoteMatch {
+func (f *QuoteFinder) stepMatches(step quoteStep, kept *matchFilter) (matches []quoteMatch, across bool) {
 	if f.parts == nil {
-		return keptMatches(kept, f.doc, f.whole(), step.match(f.whole()))
+		return kept.of(f.doc, f.whole(), step.match(f.whole())), false
 	}
+	held := f.parts.holding(step.form, step.needle)
+	if kept == nil || !kept.readsHolders {
+		matches = matchesIn(f.parts.textblockPlaces(held.textblocks), step, kept)
+		if len(matches) > 0 || !held.across {
+			return matches, false
+		}
+	}
+	matches = matchesIn(f.parts.blockPlaces(held.blocks), step, kept)
+	inside := make([]quoteMatch, 0, len(matches))
+	for _, match := range matches {
+		if match.place.inOneTextblock(match.Range) {
+			inside = append(inside, match)
+		}
+	}
+	if len(inside) > 0 {
+		return inside, false
+	}
+	return matches, len(matches) > 0
+}
+
+func matchesIn(places []textPlace, step quoteStep, kept *matchFilter) []quoteMatch {
 	var matches []quoteMatch
-	for _, place := range f.parts.places(step.form, step.needle) {
-		for _, match := range keptMatches(kept, place.doc, place.text, step.match(place.text)) {
+	for index := range places {
+		place := &places[index]
+		for _, match := range kept.of(place.doc, place.read(), step.match(place.read())) {
 			match.Range = Range{From: match.From + place.start, To: match.To + place.start}
-			match.textFrom, match.textTo = match.textFrom+place.units, match.textTo+place.units
-			match.place = &place
+			match.place = place
 			matches = append(matches, match)
 		}
 	}
 	return matches
 }
 
-func keptMatches(kept matchFilter, doc *Node, text flattenedText, matches []quoteMatch) []quoteMatch {
-	if kept == nil || len(matches) == 0 {
+func (k *matchFilter) of(doc *Node, text flattenedText, matches []quoteMatch) []quoteMatch {
+	if k == nil || len(matches) == 0 {
 		return matches
 	}
-	return kept(doc, text, matches)
+	return k.keep(doc, text, matches)
 }
 
 func (f *QuoteFinder) spelling(match quoteMatch) Spelling {
@@ -421,22 +449,6 @@ func (f *QuoteFinder) spelling(match quoteMatch) Spelling {
 		spelled.units[index].pos += match.place.start
 	}
 	return spelled
-}
-
-func (f *QuoteFinder) withinTextblocks(matches []quoteMatch) []quoteMatch {
-	for index, match := range matches {
-		if f.parts.inOneTextblock(match.Range) {
-			continue
-		}
-		inside := slices.Clone(matches[:index])
-		for _, rest := range matches[index+1:] {
-			if f.parts.inOneTextblock(rest.Range) {
-				inside = append(inside, rest)
-			}
-		}
-		return inside
-	}
-	return matches
 }
 
 func (f *QuoteFinder) SpansBlocks(r Range) bool {
@@ -1158,7 +1170,7 @@ func nearestBlocks(doc *Node, quote string, limit int) []string {
 	return nearest
 }
 
-func wholeHeadings(doc *Node, text flattenedText, candidates []quoteMatch) []quoteMatch {
+func wholeHeadingMatches(doc *Node, text flattenedText, candidates []quoteMatch) []quoteMatch {
 	var headings []Range
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if node.Type == "heading" {
@@ -1247,16 +1259,7 @@ func findAll[E comparable](haystack, needle []E) []int {
 	if len(needle) == 0 || len(needle) > len(haystack) {
 		return nil
 	}
-	borders := make([]int, len(needle))
-	for index, length := 1, 0; index < len(needle); index++ {
-		for length > 0 && needle[index] != needle[length] {
-			length = borders[length-1]
-		}
-		if needle[index] == needle[length] {
-			length++
-		}
-		borders[index] = length
-	}
+	borders := bordersOf(needle)
 	var matches []int
 	matched := 0
 	for index, element := range haystack {
@@ -1272,6 +1275,20 @@ func findAll[E comparable](haystack, needle []E) []int {
 		}
 	}
 	return matches
+}
+
+func bordersOf[E comparable](needle []E) []int {
+	borders := make([]int, len(needle))
+	for index, length := 1, 0; index < len(needle); index++ {
+		for length > 0 && needle[index] != needle[length] {
+			length = borders[length-1]
+		}
+		if needle[index] == needle[length] {
+			length++
+		}
+		borders[index] = length
+	}
+	return borders
 }
 
 func normalizedRanges(value string) ([]rune, []range16) {
