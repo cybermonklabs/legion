@@ -36,18 +36,21 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	t.Parallel()
 	rows := map[string]core.ApiRouteForTest{}
 	for _, route := range apptest.ReadOnlyTable() {
-		if api.RouteRefusalPolicyForTest(route) != nil {
+		if api.RouteRefusalPolicyForTest(route) != nil && !route.AtSecondAddress() {
 			rows[route.Method+" "+route.Pattern] = route
 		}
 	}
+	first := map[string]testserver.TourStep{}
 	var steps []testserver.TourStep
 	for _, step := range testserver.TourSteps() {
 		if _, held := rows[step.Route()]; !held {
 			continue
 		}
 		steps = append(steps, step)
+		if _, seen := first[step.Route()]; !seen {
+			first[step.Route()] = step
+		}
 	}
-	first := firstStepOfEachRoute(steps)
 	var unreached []string
 	for _, name := range slices.Sorted(maps.Keys(rows)) {
 		if _, stepped := first[name]; !stepped {
@@ -73,10 +76,12 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 				return
 			}
 			tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-			for _, step := range dealt(steps, group, heldGroups) {
+			for index := group; index < len(steps); index += heldGroups {
+				step := steps[index]
 				t.Run(step.NameMethod(), func(t *testing.T) { holdStep(t, tour, rows[step.Route()], step) })
 			}
-			for _, name := range dealt(refused, group, heldGroups) {
+			for index := group; index < len(refused); index += heldGroups {
+				name := refused[index]
 				for _, refusal := range tourRefusals[name] {
 					t.Run(name+": "+refusal.Name, func(t *testing.T) {
 						tour, setup := first[name].SetupMethod(t, tour)

@@ -12,14 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// EventPageAtTheCut names what a read at a past time leaves out of events, the list at the JSON
-// pointer list in the answer.
-func EventPageAtTheCut(ctx context.Context, events []model.Event, list string) error {
+func EventPageAtTheCut(ctx context.Context, events []model.Event) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil
 	}
-	at := asof.ElementsOf(list)
+	at := asof.ElementsOf("")
 	for index := range events {
 		kind := events[index].Type
 		_, carriesBody := refs.EventPostKinds[kind]

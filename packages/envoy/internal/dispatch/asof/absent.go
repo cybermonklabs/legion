@@ -44,19 +44,11 @@ const (
 	ReasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	ReasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
 	ReasonComponents = "This field comes from the present component model. The model keeps no history."
-	// ReasonPresentCursor leaves out a cursor that a caller sends only to a read of the present.
-	ReasonPresentCursor = "This field is a cursor of the changes up to the present, which no read at a past time takes."
-	ReasonNoEvent       = "No event records this field."
+	ReasonNoEvent    = "No event records this field."
 	// ReasonPullRequest applies to the pull request attributed to an issue.
 	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
-	// ReasonSessionPublication leaves out both items and total when the window contains a
-	// matching human-authored event whose published_destinations name the session's topic
-	// but whose published_at is unset or later than the cut. The outbox dates settlement,
-	// not publication to each topic (sessionanswers.ErrPublicationAtCutUnknown).
-	ReasonSessionPublication = "An event in the window names the session's topic, but the outbox did not settle it by the cut. " +
-		"No event records when the outbox reached that topic."
-	reasonReplyBlock = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
+	reasonReplyBlock    = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
 		ReasonParts
 	// ReasonAnchorBlock applies to the place of an anchored block.
 	ReasonAnchorBlock = "A stored document version records the id of a typed block only. " +
@@ -69,8 +61,8 @@ const (
 		"The block index gives the id of an untyped block only for a version that document_indexed_versions holds, " +
 		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
 	// ReasonUndatedBlockIndex applies at every cut, even if the index now holds the version.
-	// A write can defer indexing to reconciliation when a version has more than 2,000 blocks
-	// (docs.deferBlockIndexBlocks) or its tree does not render as the saved Markdown.
+	// A write can defer indexing to reconciliation when the index of a version takes many rows
+	// (docs.indexPart), or when the version's tree does not render as the saved Markdown.
 	// Reconciliation re-indexes a version in place.
 	ReasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."
@@ -113,9 +105,6 @@ const (
 	ReasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
 
-// SharedWithInboxRow is the StillRequired of a member of a schema that the Inbox's answer holds too.
-const SharedWithInboxRow = "GET /api/v2/me/inbox answers this same schema, and packages/envoy-client reads each ask of the Inbox as an InboxRow of packages/contracts, whose type requires this member."
-
 // StillRequiring is fields with why as the StillRequired of each member that pointers name. It panics
 // where fields hold no member of that pointer, so a row that names one stands for what it leaves out.
 func StillRequiring(why string, fields []AbsentField, pointers ...string) []AbsentField {
@@ -142,15 +131,15 @@ func IssueListingFields(prefix string) []AbsentField {
 	}
 }
 
-// EventLogFields are the fields of an event of an event log at prefix. A deleted post's own
+// EventLogFields are the fields of an event of the three event logs. A deleted post's own
 // events lose their body, as attachPostMarks marks them.
-func EventLogFields(prefix string) []AbsentField {
+func EventLogFields() []AbsentField {
 	return []AbsentField{
-		{Pointer: prefix + "/payload/referenced_by_count", Reason: ReasonGraph},
-		{Pointer: prefix + "/payload/revision", Reason: ReasonParts},
-		{Pointer: prefix + "/payload/options/*/id", Reason: ReasonParts},
-		{Pointer: prefix + "/payload/answer/id", Reason: ReasonParts},
-		{Pointer: prefix + "/payload/body", Reason: reasonBody},
+		{Pointer: "/*/payload/referenced_by_count", Reason: ReasonGraph},
+		{Pointer: "/*/payload/revision", Reason: ReasonParts},
+		{Pointer: "/*/payload/options/*/id", Reason: ReasonParts},
+		{Pointer: "/*/payload/answer/id", Reason: ReasonParts},
+		{Pointer: "/*/payload/body", Reason: reasonBody},
 	}
 }
 
@@ -265,47 +254,19 @@ func BlockFields(prefix string) []AbsentField {
 	}
 }
 
-// CheckFields are the fields of a check at prefix, with the results recorded against it.
-func CheckFields(prefix string) []AbsentField {
-	return []AbsentField{
-		{Pointer: prefix + "/compared_with", Reason: ReasonGitHub},
-		{Pointer: prefix + "/compared_nothing", Reason: ReasonGitHub},
-		{Pointer: prefix + "/pass_stands", Reason: ReasonGitHub},
-		{Pointer: prefix + "/ci", Reason: ReasonGitHub},
-		{Pointer: prefix + "/ci_unread", Reason: ReasonGitHub},
-		{Pointer: prefix + "/results/*/commit_stands", Reason: ReasonGitHub},
-		{Pointer: prefix + "/results/*/currency", Reason: ReasonGitHub},
-		{Pointer: prefix + "/results/*/not_counted", Reason: ReasonResultQualification},
-		{Pointer: prefix + "/version", Reason: ReasonUndatedBlockIndex},
-		{Pointer: prefix + "/sha256", Reason: ReasonUndatedBlockIndex},
-		{Pointer: prefix + "/results/*/check_words_moved", Reason: ReasonUndatedBlockIndex},
-		{Pointer: prefix + "/repo", Reason: ReasonCheckRepository},
-	}
-}
-
-// SessionAnswersFields are the fields of an answer that lists what people wrote to a session.
-func SessionAnswersFields() []AbsentField {
-	return []AbsentField{
-		{Pointer: "/items", Reason: ReasonSessionPublication},
-		{Pointer: "/items/*/ask/question", Reason: ReasonAskWording},
-		{Pointer: "/items/*/ask/question_tree", Reason: ReasonAskWording},
-		{Pointer: "/total", Reason: ReasonSessionPublication},
-	}
-}
-
-// SearchFields are the fields of a search hit at prefix. An ask hit's href links the ask's typed block
+// SearchFields are the fields of a search answer. An ask hit's href links the ask's typed block
 // only while the block is a node of the reference graph, which is the graph now: it is left out
 // where the block's document changed after the cut. An ask hit's snippet, and its tree in an
 // answer with display trees, come from the keyword table's version of the ask at the cut, which
 // holds the wording of the ask's newest event at the cut: they are left out where the ask's
 // wording at the cut no record gives (AsksWordingUnknownStatement). The plan's list names the
 // snippet tree, and not the snippet.
-func SearchFields(prefix string) []AbsentField {
+func SearchFields() []AbsentField {
 	return []AbsentField{
-		{Pointer: prefix + "/href", Reason: ReasonGraph},
-		{Pointer: prefix + "/snippet", Reason: ReasonAskWording},
-		{Pointer: prefix + "/snippet_tree", Reason: ReasonAskWording},
-		{Pointer: prefix + "/snippet_tree_task_comments", Reason: ReasonAskWording},
+		{Pointer: "/results/*/href", Reason: ReasonGraph},
+		{Pointer: "/results/*/snippet", Reason: ReasonAskWording},
+		{Pointer: "/results/*/snippet_tree", Reason: ReasonAskWording},
+		{Pointer: "/results/*/snippet_tree_task_comments", Reason: ReasonAskWording},
 	}
 }
 

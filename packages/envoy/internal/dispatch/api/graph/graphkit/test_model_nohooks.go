@@ -6,6 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-func (s *Server) testModel(string) (chosen reviewer.Model, listed, hooksOn bool) {
-	return reviewer.Model{}, false, false
+func (*Server) testModel(_ string, _ reviewer.Model, refused error) (reviewer.Model, error) {
+	return reviewer.Model{}, refused
 }

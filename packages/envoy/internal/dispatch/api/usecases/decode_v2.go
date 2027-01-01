@@ -19,7 +19,6 @@ import (
 
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -301,6 +300,14 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
 	}
 	form, err := reader.ReadForm(1 << 20)
+	if err == nil {
+		defer func() {
+			if err := form.RemoveAll(); err != nil {
+				slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
+			}
+		}()
+		err = core.ReadPastForm(r.Body)
+	}
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		var spool *fs.PathError
@@ -317,11 +324,6 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		}
 		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
 	}
-	defer func() {
-		if err := form.RemoveAll(); err != nil {
-			slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
-		}
-	}()
 	body, err := requestkit.DecodeUploadForm(d.BodyType, form.Value)
 	if err != nil {
 		return err
@@ -329,7 +331,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	declared := core.MembersDeclaredBy(d.BodyType)
 	var ignored []string
 	for name := range form.Value {
-		if _, ok := declared[name]; !ok && name != contracts.DispatchUploadSourceField {
+		if _, ok := declared[name]; !ok {
 			ignored = append(ignored, name)
 		}
 	}
@@ -360,10 +362,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	if err != nil {
 		return fmt.Errorf("read an upload's spooled file: %w", err)
 	}
-	decoded.File = &core.UploadFile{
-		Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content,
-		FilePicker: core.MarksFilePicker(form),
-	}
+	decoded.File = &core.UploadFile{Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content}
 	return nil
 }
 

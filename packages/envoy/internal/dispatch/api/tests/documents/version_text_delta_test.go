@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -394,8 +394,6 @@ type deltaRead struct {
 
 const deltaListText = "/artifacts?include=text"
 
-func deltaFilesV2(session string) string { return "/api/v2/agents/" + session + "/artifacts" }
-
 func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	t.Helper()
 	var present []deltaRead
@@ -429,8 +427,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add("the issue's documents", issue+"/artifacts", false, "")
 	add("the project's documents", project+"/artifacts", false, "")
 	add("the agent session's files", "/api/v1/agents/"+w.session+"/artifacts", false, "")
-	add("the agent session's files", deltaFilesV2(w.session), false, "")
-	add("the agent session's files", deltaFilesV2(w.session)+"?slug="+w.brief.slug, false, "")
+	add("the agent session's files", "/api/v2/agents/"+w.session+"/artifacts", false, "")
 	add("the issue", "/api/v2/issues/"+w.issue, false, "")
 	add("the issue's documents with their text", "/api/v2/issues/"+w.issue+deltaListText, false, "")
 	add("the project's documents with their text", "/api/v2/projects/"+deltaProject+deltaListText, false, "")
@@ -502,7 +499,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 			switch {
 			case later[read.version]:
 				atCut.want = http.StatusNotFound
-			case strings.HasSuffix(read.target, deltaListText), read.target == deltaFilesV2(w.session), strings.HasPrefix(read.target, "/api/v2/asks?source="):
+			case strings.HasSuffix(read.target, deltaListText):
 				atCut.want = http.StatusBadRequest
 			}
 			reads = append(reads, atCut)
@@ -548,7 +545,6 @@ var deltaVolatileMembers = []deltaVolatile{
 
 var deltaPresenceHeaders = []struct{ route, header, reason string }{
 	{"GET /api/v1/references/questions", "Etag", "the question map's validator is its state sealed under AES-256-GCM with a random nonce on each answer (questionMapETagSeal), so two answers of one state carry two values"},
-	{"GET /api/v2/asks", contracts.DispatchAsOfHeader, "the moment the list was read, which each read takes from its own clock"},
 }
 
 func deltaDifference(route string, whole, delta apitest.AsOfAnswer) string {
@@ -556,14 +552,26 @@ func deltaDifference(route string, whole, delta apitest.AsOfAnswer) string {
 		return fmt.Sprintf("answered %d %s, and %d %s while every row was whole",
 			delta.Status, apitest.AbbreviateAnswer(delta.Body), whole.Status, apitest.AbbreviateAnswer(whole.Body))
 	}
-	var anyValue []string
-	for _, held := range deltaPresenceHeaders {
-		if held.route == route {
-			anyValue = append(anyValue, held.header)
+	presence := func(name string) bool {
+		return slices.ContainsFunc(deltaPresenceHeaders, func(held struct{ route, header, reason string }) bool {
+			return held.route == route && http.CanonicalHeaderKey(held.header) == name
+		})
+	}
+	for _, name := range slices.Sorted(maps.Keys(whole.Header)) {
+		if presence(name) {
+			if len(delta.Header.Values(name)) == 0 {
+				return fmt.Sprintf("it carries no header %s, and carried %q while every row was whole", name, whole.Header.Values(name))
+			}
+			continue
+		}
+		if !slices.Equal(whole.Header.Values(name), delta.Header.Values(name)) {
+			return fmt.Sprintf("its header %s is %q, and was %q while every row was whole", name, delta.Header.Values(name), whole.Header.Values(name))
 		}
 	}
-	if differences := apitest.HeaderDifferences(delta.Header, whole.Header, anyValue...); len(differences) > 0 {
-		return strings.Join(differences, "; ") + ", the other being its answer while every row was whole"
+	for _, name := range slices.Sorted(maps.Keys(delta.Header)) {
+		if _, held := whole.Header[name]; !held {
+			return fmt.Sprintf("it carries the header %s %q, which it did not carry while every row was whole", name, delta.Header.Values(name))
+		}
 	}
 	if !strings.HasPrefix(whole.Header.Get("Content-Type"), "application/json") {
 		if !bytes.Equal(whole.Body, delta.Body) {
@@ -701,7 +709,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 			goingHits = append(goingHits, going.Hit{Kind: "document", ID: artifact.id, Block: goingBlocks[artifact.id]})
 		}
 	}
-	goingWhole, _, goingWholeErr := apiMoveGoing.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
+	goingWhole, _, goingWholeErr := apigoing.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
 
 	for _, artifact := range world.artifacts {
 		if len(artifact.deltas) > 0 {
@@ -898,7 +906,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		if _, held := goingWhole[going.Hit{Kind: "issue", ID: world.issue}.Key()]; !held {
 			t.Errorf("the going items' text holds no text of the issue %s while every row was whole: %v", world.issue, goingWhole)
 		}
-		after, _, err := apiMoveGoing.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
+		after, _, err := apigoing.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
 		if err != nil {
 			t.Fatalf("goingItemText after the change: %v", err)
 		}

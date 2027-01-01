@@ -66,7 +66,7 @@ func (s *Server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.EventPageAtTheCut(r.Context(), events, ""); err != nil {
+	if err := core.EventPageAtTheCut(r.Context(), events); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -76,5 +76,5 @@ func (s *Server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	if _, limited := core.RestrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	core.WriteJSON(w, http.StatusOK, core.ScopedEvents(events))
+	core.WriteTreesJSON(w, r, core.ScopedEvents(events))
 }

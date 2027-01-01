@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -17,7 +16,6 @@ var (
 )
 
 type eventLogV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	After          *string        `query:"after"`
 	Before         *string        `query:"before"`
@@ -26,16 +24,12 @@ type eventLogV2Query struct {
 
 func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[eventLogV2Query](r)
-	last := s.HighestEventID(r.Context())
-	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		last = nil
-	}
-	positions, err := core.IntegerPositions(query.After, query.Before, eventIDPosition.Field, last)
+	positions, err := core.IntegerPositions(query.After, query.Before, eventIDPosition.Field, s.HighestEventID(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	through, err := s.eventLogEnd(r.Context())
+	through, _, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -65,12 +59,8 @@ func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.EventPageAtTheCut(r.Context(), events, "/items"); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, core.LogPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
+	core.WriteTreesJSON(w, r, core.LogPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }

@@ -159,12 +159,6 @@
         "integer"
       ]
     },
-    "priority_from": {
-      "type": [
-        "null",
-        "string"
-      ]
-    },
     "question": {
       "type": "string"
     },
@@ -198,12 +192,6 @@
     },
     "resolution": {
       "$ref": "#/components/schemas/AskResolutionWithTrees"
-    },
-    "resolved_priority": {
-      "type": [
-        "null",
-        "integer"
-      ]
     },
     "revision": {
       "type": "integer"
@@ -266,8 +254,6 @@
     "document",
     "priority",
     "last_reply",
-    "resolved_priority",
-    "priority_from",
     "last_activity_at"
   ],
   "type": "object"

@@ -112,6 +112,15 @@ var v1RoleHolderShape = roleHolderShape[issueRoleHolders]{oneSessionPerRole: tru
 
 var sessionRoleHolderShape = roleHolderShape[legionkit.IssueRoleHolderSet]{oneSessionPerRole: false, answer: sessionRoleHoldersAnswer}
 
+func (s *Server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
+	var input issueRoleHoldersInput
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	putIssueRoleHoldersFrom(s.Server, w, r, input.asSetInput(), input.ExpectedRevision, v1RoleHolderShape, false)
+}
+
 func foldWins(a, b legionkit.IssueRoleHolderSetRecord) bool {
 	if a.WorksStep != b.WorksStep {
 		return a.WorksStep
@@ -144,6 +153,7 @@ func putIssueRoleHoldersFrom[A any](
 	input legionkit.IssueRoleHolderSetInput,
 	expectedRevision *int64,
 	shape roleHolderShape[A],
+	checkUnchanged bool,
 ) {
 	writer, err := s.RequestWriter(r, input.Actor)
 	if err != nil {
@@ -208,7 +218,7 @@ func putIssueRoleHoldersFrom[A any](
 			*expectedRevision, key))
 		return
 	}
-	if expectedRevision == nil {
+	if checkUnchanged && expectedRevision == nil {
 		same, stored, err := roleHolderSetUnchanged(r.Context(), s, key, input, writer.Actor.Proven, shape)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -235,22 +245,17 @@ func putIssueRoleHoldersFrom[A any](
 		}
 	}
 
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	if _, err := tx.Exec(r.Context(), `select pg_catalog.set_config('legion.role_holders_by_session', 'on', true), pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var issue, project string
 	var provenSessions bool
 	var now time.Time
-	err = lockFoundIssueAndRead(r.Context(), tx, key, `
-		select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
-	`, &issue, &project, &provenSessions, &now)
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_catalog.set_config('legion.role_holders_by_session', 'on', true), pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
+			return err
+		}
+		return lockFoundIssueAndRead(ctx, tx, key, `
+			select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
+		`, &issue, &project, &provenSessions, &now)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeRoleHoldersIssueNotFound(w, r, key)
 		return
@@ -259,6 +264,7 @@ func putIssueRoleHoldersFrom[A any](
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	defer tx.Rollback(r.Context())
 	if provenSessions && !writer.Actor.Proven {
 		writeRoleHoldersNotProven(w, r, project, key)
 		return

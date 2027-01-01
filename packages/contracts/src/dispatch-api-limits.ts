@@ -65,12 +65,6 @@ export const DISPATCH_TIMING_POST_ROUTES = {
   issueComments: DISPATCH_TIMING_GET_ROUTES.issueComments,
 } as const;
 
-export const DISPATCH_TIMING_ALLOWED_ROUTES = {
-  GET: [...Object.values(DISPATCH_TIMING_GET_ROUTES), "/api/v2/asks/{id}"],
-  POST: Object.values(DISPATCH_TIMING_POST_ROUTES),
-  PUT: ["/api/v2/asks/{id}/state"],
-} as const;
-
 export type AskTurn = (typeof ASK_TURNS)[number];
 
 export type DeliveryCapability = (typeof DELIVERY_CAPABILITIES)[number];
@@ -219,6 +213,12 @@ export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
 export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
 export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
 export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
+export const DISPATCH_WEB_BROWSER_HEADER = "Dispatch-Web-Browser";
+export const DISPATCH_WEB_TAB_HEADER = "Dispatch-Web-Tab";
+export const DISPATCH_WEB_READ_HEADER = "Dispatch-Web-Read";
+export const DISPATCH_WEB_READS = ["initial", "interactive", "background", "write"] as const;
+export const SOCKET_WEB_BROWSER_PARAM = "web_browser";
+export const SOCKET_WEB_TAB_PARAM = "web_tab";
 export const DISPATCH_WEB_CAPABILITIES_HEADER = "Dispatch-Web-Capabilities";
 export const WEB_CAPABILITIES_PARAM = "web_capabilities";
 export const WEB_CAPABILITY_DOCUMENT_DELETE = "document-delete";

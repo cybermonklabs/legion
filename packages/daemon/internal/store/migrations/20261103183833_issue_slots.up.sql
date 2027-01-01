@@ -42,8 +42,8 @@
 -- upgrade in the same change that pins the earlier image, since this release's value counts issues
 -- and the earlier one's counts trees. Block B deletes the outbox rows the earlier release refuses, with or
 -- without a dump restored. The way back of 20261108055000_awaiting_slot_notice deletes the
--- waiting-for-slot notices; run both with the daemon stopped, in their places among the ways back
--- of the rollback, before the earlier image is pinned.
+-- waiting-for-slot notices; run both with the daemon stopped,
+-- before the earlier image is pinned.
 --
 -- -- Block A: once, only where no dump taken before the upgrade is restored.
 -- -- Every slot a child holds, which the earlier release never writes and counts against its cap.

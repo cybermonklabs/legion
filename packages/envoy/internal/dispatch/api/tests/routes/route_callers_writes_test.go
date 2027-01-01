@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -145,7 +146,11 @@ func callerWrites() map[string]callerRequest {
 
 	add("POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		made := tour.Issue(t)
-		document, block, sum := tour.DocumentDecision(t, made)
+		block, sum := tour.Decision(t, made)
+		var document string
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and name = 'choices.md'`, made.Key).Scan(&document); err != nil {
+			t.Fatalf("read the decisions document of %s: %v", made.Key, err)
+		}
 		return callerSend{target: "/api/v1/artifacts/" + document + "/blocks/" + block + "/keep", body: map[string]any{"text_sha256": sum}}
 	})
 	add("POST /api/v1/artifacts/{id}/versions/{number}/reviews", func(t *testing.T, tour *testserver.RouteTour) callerSend {
@@ -462,11 +467,7 @@ func callerWrites() map[string]callerRequest {
 	plain("PUT /api/v1/artifacts/_test/version-pass", nil)
 	plain("POST /api/v1/database/_test/forget", nil)
 	hook("POST /api/v1/github/_test/age", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
-		if _, err := tour.Database.Pool.Exec(t.Context(), `
-			insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
-			values ('acme/widgets', 3130, 'PUBLIC', 1, now()) on conflict (repository) do nothing`); err != nil {
-			t.Fatalf("record acme/widgets's visibility: %v", err)
-		}
+		githubtest.EnsurePublic(t, tour.Database.Pool, "acme/widgets", 3130, 1)
 		return callerSend{target: pattern, body: map[string]any{"kind": "visibility", "repository": "acme/widgets", "github_user_id": "10", "age_ms": 1000}}
 	})
 	plain("POST /api/v1/live/_test/disconnect", nil)

@@ -44,7 +44,7 @@ func (s *Server) inClosureRead(ctx context.Context, options pgx.TxOptions, read 
 func (s *Server) inClosureSnapshot(ctx context.Context, who model.Actor, issueKey string, read func(context.Context, store.Queryer, model.Actor) error) error {
 	ctx = core.WithRequestViewer(ctx, who)
 	return s.inClosureRead(ctx, legionkit.ReadOneSnapshot, func(ctx context.Context, q store.Queryer) error {
-		ctx, err := access.SeenIssueV2(ctx, q, issueKey)
+		ctx, err := access.SeenIssueV2(ctx, q, core.StepPath{"key": issueKey})
 		if err != nil {
 			return err
 		}
@@ -61,6 +61,15 @@ func (s *Server) closureSummary(ctx context.Context, who model.Actor, issueKey s
 	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
 		var err error
 		out, in, err = refs.ClosureSummary(ctx, q, who, issueKey, projectSeen(ctx), summaryMentions, s.Deps.Origins)
+		return err
+	})
+	return out, in, err
+}
+
+func (s *Server) closureDeliberate(ctx context.Context, who model.Actor, issueKey string) (out, in []refs.SummaryLink, err error) {
+	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
+		var err error
+		out, in, err = refs.ClosureDeliberate(ctx, q, who, issueKey, projectSeen(ctx), s.Deps.Origins)
 		return err
 	})
 	return out, in, err

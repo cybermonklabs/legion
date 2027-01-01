@@ -168,10 +168,24 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	reading := searchkit.ReadSearchQuery(searchText)
 	parameters := searchkit.SearchParameters{Text: searchText, Project: project, NumberProject: numberProject,
 		Status: status, Author: author, Since: since, Kinds: kinds, KindsNamed: len(query["kind"]) > 0, Limit: limit, Offset: offset,
-		KeywordsOnly: keywordsOnly, Trees: texttrees.Wanted(r), Reading: &reading, Who: who, Viewer: viewer, HitsPointer: "/results"}
-	parameters, started := s.startSearchAtItsTime(w, r, parameters)
-	if !started {
+		KeywordsOnly: keywordsOnly, Trees: texttrees.Wanted(r), Reading: &reading, Who: who, Viewer: viewer}
+	parameters, err := searchkit.Of(s.Server).StartSearch(r.Context(), parameters)
+	if err != nil {
+		s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), searchkit.Of(s.Server).SearchSpan(r.Context()), err))
 		return
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		versions, err := s.Deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time(), parameters.Deadline.Sub(parameters.Clock.Now()))
+		var notReached *store.TextVersionsNotReachedError
+		switch {
+		case errors.As(err, &notReached):
+			writeSearchNotFilled(w, r, cut, notReached)
+			return
+		case err != nil:
+			s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), searchkit.Of(s.Server).SearchSpan(r.Context()), err))
+			return
+		}
+		parameters.Versions = &versions
 	}
 	parameters.LogKey = s.searchRequestKey(parameters)
 	response, err := s.searchAnswer(r, origin, parameters)
@@ -203,6 +217,7 @@ func searchQueryTooComplex(err error) bool {
 
 func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchkit.SearchParameters) (displaymodel.SearchResponse, error) {
 	parameters.VectorArms = r.Header.Get(searchkit.MeaningVectorArmsHeader) == "on"
+	parameters.RerankAsked = r.Header.Get(searchkit.RerankerHeader) == "on"
 	ctx := r.Context()
 	span := searchkit.Of(s.Server).SearchSpan(ctx)
 	parameters, err := searchkit.Of(s.Server).StartSearch(ctx, parameters)
@@ -210,7 +225,7 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	reads := searchkit.Of(s.Server).SearchReads(parameters)
-	engine, err := searchkit.ReadSearchEngine(asof.WithoutCut(ctx), reads, parameters.Text)
+	engine, err := searchkit.Of(s.Server).ReadSearchEngineOf(asof.WithoutCut(ctx), reads, parameters)
 	if searchQueryTooComplex(err) {
 		return displaymodel.SearchResponse{}, core.Errorf(apicode.InvalidQuery,
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
@@ -230,8 +245,4 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	}
 	response.SearchID = trace.RecordID()
 	return response, nil
-}
-
-func firstTerm(query string) string {
-	return searchkit.ReadSearchQuery(query).FirstTerm()
 }

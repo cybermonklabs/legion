@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
@@ -237,20 +237,35 @@ test.each([
   }
 );
 
-test("a member's kind that nobody confirmed says so, and what picking it again does", async () => {
+test("a member's kind that nobody confirmed says so, and its Retry sends the same change under the same key", async () => {
   const user = userEvent.setup();
   const unrelated = stubUnrelatedQueries(true);
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
-  const save = spyOn(api, "putMember").mockRejectedValue(new SendStoppedError());
+  const sent: { readonly key: string; readonly kind: string }[] = [];
+  const save = spyOn(api, "putMember").mockImplementation((email, input, { key, sent: told }) => {
+    told?.({ body: input, method: "PUT", path: `/api/v2/members/${encodeURIComponent(email)}` });
+    sent.push({ key, kind: input.member_kind });
+    return sent.length === 1
+      ? Promise.reject(new SendStoppedError())
+      : Promise.resolve({ email, member_kind: input.member_kind });
+  });
   answerOneMember();
   try {
     renderPage();
     const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
     await pickIn(user, () => kind, "Limited member");
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Dispatch has not confirmed the member change: it may have been saved. Picking a kind again " +
-        "is a new write, so check first that nobody has made a newer change."
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(
+      "Dispatch has not confirmed the member change: it may have been saved. Retry sends it " +
+        "again. If you retry within 24 hours of the first try, Dispatch makes this change only " +
+        "once. After 24 hours, a Retry is a new write, so check first that nobody has made a " +
+        "newer change."
     );
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    const [first] = sent;
+    expect(first?.kind).toBe("restricted");
+    expect(sent).toEqual([first, first]);
   } finally {
     cleanup();
     save.mockRestore();

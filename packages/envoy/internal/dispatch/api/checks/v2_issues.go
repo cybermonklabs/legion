@@ -11,12 +11,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -29,7 +29,6 @@ const (
 )
 
 type issueChecksV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	At             string  `query:"at"`
 	Results        string  `query:"results" enum:"standing"`
@@ -55,19 +54,17 @@ type RetractResultStateInput struct {
 }
 
 func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, apiissues.CheckResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
-		return
-	}
-	query := core.V2Query[issueChecksV2Query](r)
-	if core.RefuseAtCut(w, r, apiform.RefuseAtCut(r, "at", core.ResultsCommitAtCutReason)) {
 		return
 	}
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	view := checkkit.ResultsView{Standing: query.Results != "", NoComparisons: query.Comparisons != "", QueueWriters: true, PlaceAtACut: placeInPage(query.PageQuery)}
+	query := core.V2Query[issueChecksV2Query](r)
+	view := checkkit.ResultsView{Standing: query.Results != "", NoComparisons: query.Comparisons != "", QueueWriters: true}
 	if query.Check != nil {
 		view.Check = *query.Check
 		if view.Standing || view.Check == "" {
@@ -97,16 +94,6 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, issueChecksV2{
 		Page: core.PageOf(checks, query.PageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
 	})
-}
-
-func placeInPage(page core.PageQuery) func(index int) string {
-	at := asof.ElementsOf("/items")
-	return func(index int) string {
-		if index < page.Offset || index-page.Offset >= page.Limit {
-			return ""
-		}
-		return at(index - page.Offset)
-	}
 }
 
 func comparedNothingV2(ctx context.Context, reader *checkkit.ComparisonReader, check displaymodel.CheckBlock) string {

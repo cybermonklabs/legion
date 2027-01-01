@@ -416,9 +416,7 @@ describe("DispatchClient's writes", () => {
       "resolveAsk",
       "retractResult",
       "sendRoute",
-      "settleNode",
       "unfollowAsk",
-      "writeNodeState",
       "writePersonWait",
     ]);
     expect(changes.filter(({ key }) => key === null)).toEqual(

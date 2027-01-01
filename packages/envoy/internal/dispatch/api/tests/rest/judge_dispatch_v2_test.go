@@ -18,7 +18,7 @@ import (
 
 func judgeFixtureRead[T any](t *testing.T, f judgeDispatchFixture, client *http.Client, path string) T {
 	t.Helper()
-	response, err := client.Get(f.dispatch.BaseURL + path)
+	response, err := client.Get(f.url + path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,11 +200,10 @@ func TestTheJudgeIsRefusedEveryOtherQueryOfItsV2Reads(t *testing.T) {
 		{issuePath, "?exclude=artifacts&include=legion", served},
 		{issuePath, "?exclude=artifacts&%69nclude=legion", served},
 		{issuePath, "?include=", malformed},
-		{issuePath, "?as_of=2026-01-01T00:00:00Z", http.StatusNotFound},
-		{issuePath, "?as_of=no-time", malformed},
+		{issuePath, "?as_of=2026-01-01T00:00:00Z", malformed},
 		{askPath, "?session=example-reader", served},
 		{askPath, "?include=thread,mark", http.StatusForbidden},
-		{askPath, "?as_of=2026-01-01T00:00:00Z", http.StatusNotFound},
+		{askPath, "?as_of=2026-01-01T00:00:00Z", malformed},
 		{askPath, "?as_of=no-time", malformed},
 	} {
 		target := row.path + row.query

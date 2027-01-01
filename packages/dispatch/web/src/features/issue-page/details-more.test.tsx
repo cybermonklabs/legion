@@ -851,7 +851,7 @@ test.each([
       async () => subscribed
     );
     const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-      new NetworkError(`/api/v2/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
+      new NetworkError(`/api/v1/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
     );
     const view = renderPeople();
     try {
@@ -4031,7 +4031,11 @@ function fullPageOfFewEntries(entries: number): DispatchEvent[] {
   const left = Array.from(
     { length: 199 - entries },
     (_, index) =>
-      ({ ...claimMade(1000 + index, 1), payload: {}, type: "child.status" }) as DispatchEvent
+      ({
+        ...claimMade(1000 + index, 1),
+        payload: { id: "c" },
+        type: "comment.edited",
+      }) as DispatchEvent
   );
   return [...left, ...claimsNewestFirst(entries), claimMade(0, (entries + 1) * 9)];
 }

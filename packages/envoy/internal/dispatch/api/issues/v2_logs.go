@@ -11,18 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
-
-type issueEventsV2Query struct {
-	core.AsOfQuery          `dispatch:"private"`
-	core.OwnerEventsV2Query `dispatch:"private"`
-}
 
 func (s *Server) eventFeedV2ETag(who model.Actor, basis EventFeedBasis, read core.OwnerEventsRead, sight string, trees bool) string {
 	position := func(value *int64) string {
@@ -53,10 +47,9 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	query := core.V2Query[issueEventsV2Query](r).OwnerEventsV2Query
-	cut, atCut := asof.CutFrom(r.Context())
+	query := core.V2Query[core.OwnerEventsV2Query](r)
 	selection, arguments := "", []any{key}
-	if chosen, err := core.OwnerEventsReadOf(r, query, core.MaxIntegerColumn); err == nil && !atCut {
+	if chosen, err := core.OwnerEventsReadOf(r, query, core.MaxIntegerColumn); err == nil {
 		if selection, _, arguments, _, err = core.OwnerEventsPage(r.Context(), core.IssueOwner(key), chosen); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -80,7 +73,7 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	trees := texttrees.Wanted(r)
 	_, limited := core.RestrictedPersonViewer(r.Context())
 	var kept core.ListAnswerKey
-	if !limited && !atCut {
+	if !limited {
 		kept = s.ListAnswerKeyFor(r, generation, eventFeedV2Route, key, "")
 		kept.Etag = s.eventFeedV2ETag(who, basis, read, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
@@ -95,26 +88,14 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.EventPageAtTheCut(r.Context(), events.Items, "/items"); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	core.AttachEventTrees(events.Items, reader)
 	reader.Resolve()
+	page := core.ScopedEventPage(events)
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
-		core.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
+		core.WriteTreesJSON(w, r, page)
 		return
 	}
-	encoded, err := core.EncodeListAnswer(core.ScopedEventPage(events))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if atCut {
-		s.WritePastListAnswer(w, r, cut, encoded, trees)
-		return
-	}
-	s.WriteListAnswer(w, kept, encoded, true)
+	s.WriteListAnswer(w, r, kept, page, true)
 }

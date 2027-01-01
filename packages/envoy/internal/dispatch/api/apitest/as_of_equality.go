@@ -177,7 +177,7 @@ func DatabaseClock(t *testing.T, database *store.Store) time.Time {
 	return DatabaseCut(t, database).Time()
 }
 
-func AwaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
+func AwaitDatabasePast(t testing.TB, database *store.Store, at time.Time) {
 	t.Helper()
 	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
 		var clock time.Time
@@ -336,7 +336,7 @@ func DropAbsent(then, asOf any, pointers []string) {
 	}
 }
 
-var AsOfSearchRoutes = map[string]bool{"GET /api/v1/search": true, "GET /api/v1/search/results": true, "GET /api/v2/search-results": true}
+var AsOfSearchRoutes = map[string]bool{"GET /api/v1/search": true, "GET /api/v1/search/results": true}
 
 func WithoutElement(value any, id string) (any, int) {
 	switch node := value.(type) {

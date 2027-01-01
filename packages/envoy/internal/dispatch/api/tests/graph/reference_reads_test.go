@@ -289,28 +289,31 @@ func TestAReadOfSeveralRecordsNamesTheRoutesOfItsReadsOnItsLine(t *testing.T) {
 	}
 	for _, outer := range []struct {
 		version  string
+		page     string
 		statuses []int
 		routes   string
 	}{
-		{"v1", []int{http.StatusOK, http.StatusBadRequest, http.StatusBadRequest, http.StatusOK},
-			"GET /api/v1/comments/{id}=2,unmatched=2"},
-		{"v2", []int{http.StatusOK, http.StatusOK, http.StatusBadRequest, http.StatusOK},
-			"GET /api/v1/comments/{id}=2,GET /api/v2/comments/{id}=1,unmatched=1"},
+		{"v1", "", []int{http.StatusOK, http.StatusBadRequest, http.StatusBadRequest, http.StatusOK},
+			"/api/v1/comments/{id}=2,unmatched=2"},
+		{"v2", "", []int{http.StatusOK, http.StatusOK, http.StatusBadRequest, http.StatusOK},
+			"/api/v1/comments/{id}=2,/api/v2/comments/{id}=1,unmatched=1"},
+		{"v2", "&limit=2&offset=2", []int{http.StatusBadRequest, http.StatusOK},
+			"/api/v1/comments/{id}=1,unmatched=1"},
 	} {
-		line, response := lineOf(apitest.ReferenceReadsOf(outer.version, reads...), "/api/"+outer.version+"/reference-reads")
+		line, response := lineOf(apitest.ReferenceReadsOf(outer.version, reads...)+outer.page, "/api/"+outer.version+"/reference-reads")
 		var statuses []int
 		for _, member := range apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response).Items {
 			statuses = append(statuses, member.Status)
 		}
 		if !slices.Equal(statuses, outer.statuses) {
-			t.Errorf("%s: the reads answered %v, want %v: %s", outer.version, statuses, outer.statuses, response.Body.String())
+			t.Errorf("%s%s: the reads answered %v, want %v: %s", outer.version, outer.page, statuses, outer.statuses, response.Body.String())
 		}
 		if named := apitest.MembersNamed(line, "member_routes"); !slices.Equal(named, []string{outer.routes}) {
-			t.Errorf("%s: the line names member_routes %q, want %q once: %s", outer.version, named, outer.routes, line)
+			t.Errorf("%s%s: the line names member_routes %q, want %q once: %s", outer.version, outer.page, named, outer.routes, line)
 		}
 		for _, sent := range []string{first.ID, second.ID, issue.Key, "no-such-route", "marker", "of-the-query"} {
 			if strings.Contains(line, sent) {
-				t.Errorf("%s: the line holds %q, text of the request: %s", outer.version, sent, line)
+				t.Errorf("%s%s: the line holds %q, text of the request: %s", outer.version, outer.page, sent, line)
 			}
 		}
 	}
@@ -430,16 +433,6 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 	for _, row := range testserver.AsOfEqualityRows {
 		rows[row.Route] = row
 	}
-	atTheCut := func(target string) apitest.AsOfAnswer {
-		t.Helper()
-		single := rig.Read(t, token, target, false)
-		if single.Status != http.StatusOK || single.Header.Get(contracts.DispatchAsOfHeader) != cut.String() {
-			t.Fatalf("%s alone answered the cut token %d %s with %s %q, want 200 naming the cut %s",
-				target, single.Status, apitest.AbbreviateAnswer(single.Body), contracts.DispatchAsOfHeader,
-				single.Header.Get(contracts.DispatchAsOfHeader), cut)
-		}
-		return single
-	}
 	var reads []string
 	changed := 0
 	for _, route := range []string{"GET /api/v1/comments/{id}", "GET /api/v1/asks/{id}", "GET /api/v1/issues/{key}/messages/{id}"} {
@@ -448,7 +441,12 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 			t.Fatalf("the as_of harness holds no read of %s", route)
 		}
 		for _, read := range row.Reads(world) {
-			single := atTheCut(read.Target)
+			single := rig.Read(t, token, read.Target, false)
+			if single.Status != http.StatusOK || single.Header.Get(contracts.DispatchAsOfHeader) != cut.String() {
+				t.Fatalf("%s alone answered the cut token %d %s with %s %q, want 200 naming the cut %s",
+					read.Target, single.Status, apitest.AbbreviateAnswer(single.Body), contracts.DispatchAsOfHeader,
+					single.Header.Get(contracts.DispatchAsOfHeader), cut)
+			}
 			if now := rig.Read(t, present, read.Target, false); compactJSON(t, now.Body) != compactJSON(t, single.Body) {
 				changed++
 			}
@@ -458,20 +456,22 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 	if changed == 0 {
 		t.Fatalf("none of %v answers otherwise now than at the cut, so a member answered as of the present would pass", reads)
 	}
-	summary, architecture := "/api/v1/issues/"+world.Parent+"/summary", "/api/v2/projects/"+apitest.AsOfProject+"/architecture"
-	for _, target := range []string{summary, architecture} {
-		if single := rig.Read(t, token, target, false); single.Status != http.StatusForbidden ||
-			!strings.Contains(string(single.Body), contracts.DispatchAsOfTokenNotServed) {
-			t.Fatalf("%s alone answered the cut token %d %s, want 403 %s", target, single.Status, apitest.AbbreviateAnswer(single.Body),
-				contracts.DispatchAsOfTokenNotServed)
-		}
+	summary := "/api/v1/issues/" + world.Parent + "/summary"
+	if single := rig.Read(t, token, summary, false); single.Status != http.StatusForbidden ||
+		!strings.Contains(string(single.Body), contracts.DispatchAsOfTokenNotServed) {
+		t.Fatalf("%s alone answered the cut token %d %s, want 403 %s", summary, single.Status, apitest.AbbreviateAnswer(single.Body),
+			contracts.DispatchAsOfTokenNotServed)
 	}
 	reads = append(reads, summary)
 
 	v2Comment := strings.Replace(reads[0], "/api/v1/", "/api/v2/", 1)
-	atTheCut(v2Comment)
+	if single := rig.Read(t, token, v2Comment, false); single.Status != http.StatusForbidden ||
+		!strings.Contains(string(single.Body), contracts.DispatchAsOfTokenNotServed) {
+		t.Fatalf("%s alone answered the cut token %d %s, want 403 %s", v2Comment, single.Status, apitest.AbbreviateAnswer(single.Body),
+			contracts.DispatchAsOfTokenNotServed)
+	}
 
-	for version, reads := range map[string][]string{"v1": reads, "v2": append(slices.Clone(reads), v2Comment, architecture)} {
+	for version, reads := range map[string][]string{"v1": reads, "v2": append(slices.Clone(reads), v2Comment)} {
 		got := rig.Read(t, token, apitest.ReferenceReadsOf(version, reads...), false)
 		if got.Status != http.StatusOK {
 			t.Errorf("%s: the read of several records answered the cut token %d %s, want 200 with each member as its single read answers",
@@ -555,8 +555,8 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 			}
 		} else {
 			member, ok := recovered.(*graph.MemberPanicForTest)
-			if !ok || graph.MemberPanicPathForTest(member) != "/api/v1/comments/panics" || graph.MemberPanicValueForTest(member) != panicked {
-				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/panics", c.aborts, recovered)
+			if !ok || graph.MemberPanicPathForTest(member) != "/api/v1/comments/{id}" || graph.MemberPanicValueForTest(member) != panicked {
+				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/{id}", c.aborts, recovered)
 			}
 			message := member.Error()
 			if !strings.Contains(message, fmt.Sprint(panicked)) || !strings.Contains(message, "reference_reads_test.go") {
@@ -657,7 +657,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	if len(members) != 1 {
 		t.Fatalf("member lines %q, want one, for the member that answered 503", members)
 	}
-	apitest.Carries(t, members[0], "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/busy", "status=503",
+	apitest.Carries(t, members[0], "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/{id}", "status=503",
 		"member_of=/api/v2/reference-reads")
 	if _, err := strconv.ParseInt(accesslogtest.Field(members[0], "elapsed_ms"), 10, 64); err != nil {
 		t.Errorf("member line %q carries no elapsed_ms: %v", members[0], err)

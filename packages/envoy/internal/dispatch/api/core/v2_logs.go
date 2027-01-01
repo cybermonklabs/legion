@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -60,8 +61,6 @@ type logPositions struct {
 	After, Before *int64 `json:"-" dispatch:"private"`
 }
 
-// IntegerPositions reads after and before as positions in a log whose field is an integer. It refuses an
-// after above the position that last gives. With a nil last it refuses none for its size.
 func IntegerPositions(after, before *string, field string, last func() (int64, error)) (logPositions, error) {
 	var positions logPositions
 	for _, position := range []struct {
@@ -79,7 +78,7 @@ func IntegerPositions(after, before *string, field string, last func() (int64, e
 		}
 		*position.into = &value
 	}
-	if positions.After == nil || last == nil {
+	if positions.After == nil {
 		return positions, nil
 	}
 	highest, err := last()
@@ -98,13 +97,7 @@ func knownPosition(last int64) func() (int64, error) {
 }
 
 func (s *Server) HighestEventID(ctx context.Context) func() (int64, error) {
-	return func() (int64, error) {
-		var highest int64
-		if err := s.Deps.Store.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&highest); err != nil {
-			return 0, fmt.Errorf("read the highest event id: %w", err)
-		}
-		return highest, nil
-	}
+	return func() (int64, error) { return events.HighestID(ctx, s.Deps.Store.Pool) }
 }
 
 func LogOrder(r *http.Request, sort QuerySort, field string, positions logPositions) QuerySort {

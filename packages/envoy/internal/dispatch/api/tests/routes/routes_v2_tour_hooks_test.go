@@ -44,27 +44,13 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []t
 	for group := range tourWalkGroups {
 		t.Run(fmt.Sprintf("group %d of %d", group+1, tourWalkGroups), func(t *testing.T) {
 			t.Parallel()
-			walk(t, group, dealt(steps, group, tourWalkGroups))
+			var dealt []testserver.TourStep
+			for index := group; index < len(steps); index += tourWalkGroups {
+				dealt = append(dealt, steps[index])
+			}
+			walk(t, group, dealt)
 		})
 	}
-}
-
-func dealt[T any](items []T, group, groups int) []T {
-	var own []T
-	for index := group; index < len(items); index += groups {
-		own = append(own, items[index])
-	}
-	return own
-}
-
-func firstStepOfEachRoute(steps []testserver.TourStep) map[string]testserver.TourStep {
-	first := map[string]testserver.TourStep{}
-	for _, step := range steps {
-		if _, seen := first[step.Route()]; !seen {
-			first[step.Route()] = step
-		}
-	}
-	return first
 }
 
 // TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
@@ -100,7 +86,7 @@ func firstStepOfEachRoute(steps []testserver.TourStep) map[string]testserver.Tou
 func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
+		visits := apptest.VisitsOf(t, true, testserver.Toured)
 		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
 			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
 			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
@@ -283,13 +269,13 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		}
 		var daemonWrites []string
 		for _, route := range apptest.ReadOnlyTable() {
-			if strings.HasPrefix(route.Pattern, "/api/v2/") && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
+			if testserver.Toured(route) && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
 				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
 			}
 		}
 		slices.Sort(daemonWrites)
 		if reached := slices.Sorted(maps.Keys(sent)); !slices.Equal(reached, daemonWrites) {
-			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every /api/v2 write of a Legion daemon's rule, %d:\n\t%s",
+			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every toured write of a Legion daemon's rule, %d:\n\t%s",
 				len(reached), strings.Join(reached, "\n\t"), len(daemonWrites), strings.Join(daemonWrites, "\n\t"))
 		}
 	})

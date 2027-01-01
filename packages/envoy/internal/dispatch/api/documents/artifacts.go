@@ -115,6 +115,7 @@ func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, artifactTextAtCutReadBound)
 	s.WriteArtifactText(w, r, textNotFound)
 }
 
@@ -128,7 +129,7 @@ func textNotFound(err error) error {
 const textNotFoundMessage = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
 
 func (s *Server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
-	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -274,7 +275,10 @@ type ArtifactUploadResponse struct {
 	Version  model.Version  `json:"version"`
 }
 
-type uploadAnswer func(ctx context.Context, q core.Queryer, artifact model.Artifact, version model.Version) (any, error)
+type uploadAnswer struct {
+	listsVersions bool
+	body          func(ctx context.Context, q core.Queryer, artifact model.Artifact, version model.Version) (any, error)
+}
 
 func answerUploadV1(ctx context.Context, _ core.Queryer, artifact model.Artifact, version model.Version) (any, error) {
 	artifact = core.VisibleArtifactAttribution(ctx, artifact)
@@ -326,7 +330,7 @@ func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 	if !ok {
 		return
 	}
-	s.storeUpload(w, r, input, target, answerUploadV1)
+	s.storeUpload(w, r, input, target, uploadAnswer{listsVersions: true, body: answerUploadV1})
 }
 
 func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, input documentkit.ArtifactUploadInput, target core.ArtifactTarget, answer uploadAnswer) {
@@ -402,7 +406,7 @@ func uploadPreconditionBody(stale *docs.ErrPreconditionFailed, version int) core
 	return body
 }
 
-func FileBaseRefusal(kind, name string, base *model.EditPrecondition, standing model.Version) error {
+func fileBaseRefusal(kind, name string, base *model.EditPrecondition, standing model.Version) error {
 	switch {
 	case base == nil:
 		return nil
@@ -412,6 +416,24 @@ func FileBaseRefusal(kind, name string, base *model.EditPrecondition, standing m
 		return nil
 	}
 	return &core.FileBaseMismatch{Kind: kind, Name: name, Named: base.Document, Standing: standing}
+}
+
+func standingFileRefusal(ctx context.Context, q core.Queryer, kind, artifactID string, input documentkit.ArtifactUploadInput) error {
+	if input.Precondition == nil {
+		return nil
+	}
+	standing, err := newestFileVersion(ctx, q, kind, artifactID)
+	if err != nil {
+		return err
+	}
+	return fileBaseRefusal(kind, input.Name, input.Precondition, standing)
+}
+
+func DestinationFileRefusal(ctx context.Context, q core.Queryer, destination documentkit.UploadDestination, kind string, input documentkit.ArtifactUploadInput) error {
+	if destination.Created {
+		return fileBaseRefusal(kind, input.Name, input.Precondition, model.Version{})
+	}
+	return standingFileRefusal(ctx, q, kind, destination.Artifact.ID, input)
 }
 
 func (s *Server) WriteUploadNoTokenError(w http.ResponseWriter, r *http.Request, name string) {
@@ -514,8 +536,16 @@ func (s *Server) storeArtifact(
 	newDocument := uuid.NewString()
 	var destination documentkit.UploadDestination
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if destination, err = documentkit.Of(s.Server).LockUploadDestination(ctx, tx, target, input, kind, newDocument); err != nil || kind != "doc" {
+		if destination, err = documentkit.Of(s.Server).LockUploadDestination(ctx, tx, target, input, kind, newDocument); err != nil {
 			return err
+		}
+		if answer.listsVersions && !destination.Created {
+			if destination.Artifact.Versions, err = documentkit.LoadVersions(ctx, tx, destination.Artifact); err != nil {
+				return err
+			}
+		}
+		if kind != "doc" {
+			return nil
 		}
 		if !destination.Created {
 			if err := core.ClaimDocument(tx, destination.Artifact); err != nil {
@@ -592,7 +622,7 @@ func (s *Server) storeArtifact(
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
 		repaired = written.Repaired
 	} else {
-		if err := FileBaseRefusal(kind, input.Name, input.Precondition, destination.Standing()); err != nil {
+		if err := DestinationFileRefusal(r.Context(), tx, destination, kind, input); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -692,7 +722,7 @@ func (s *Server) storeArtifact(
 	s.PublishFirst(r.Context(), ledger, published...)
 	var responsePayload any
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		responsePayload, err = answer(ctx, tx, artifact, version)
+		responsePayload, err = answer.body(ctx, tx, artifact, version)
 		return err
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -766,7 +796,7 @@ func (s *Server) WriteArtifactText(w http.ResponseWriter, r *http.Request, notFo
 	var shape core.ReadShape
 	shape.Flag("blocks", withBlocks)
 	core.NoteReadShape(r.Context(), shape)
-	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, notFound(err))
 		return
@@ -825,7 +855,7 @@ func (s *Server) documentDeleteCount(ctx context.Context, artifactID string) (*i
 }
 
 func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
-	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -874,7 +904,7 @@ func (s *Server) GetArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	shape.Flag("download", options.Download)
 	shape.Flag("task-identities", options.TaskIdentities)
 	core.NoteReadShape(r.Context(), shape)
-	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1051,7 +1081,7 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1109,17 +1139,6 @@ type EditArtifactResponse struct {
 	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
 }
 
-func editAnswer(removal model.RemovalRule, sent *model.EditPrecondition, edit EditArtifactResponse) any {
-	if removal == model.RemovalNeedsNoToken {
-		return edit
-	}
-	answer := core.EditArtifactResponseV2(edit)
-	if sent == nil || sent.Document == "" {
-		answer.Token = ""
-	}
-	return answer
-}
-
 func (s *Server) EditArtifact(w http.ResponseWriter, r *http.Request) {
 	var input documentkit.EditArtifactInput
 	body, err := core.DecodeJSONBody(r, &input)
@@ -1127,10 +1146,10 @@ func (s *Server) EditArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.ApplyEdits(w, r, input, body, model.RemovalNeedsNoToken)
+	s.ApplyEdits(w, r, input, body)
 }
 
-func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input documentkit.EditArtifactInput, body []byte, removal model.RemovalRule) {
+func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input documentkit.EditArtifactInput, body []byte) {
 	if err := documentkit.ReplaceFieldsRefusal(input.Ops, body); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1144,7 +1163,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 		return
 	}
 	personScoped := s.personScoped(r, actor)
-	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1200,8 +1219,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	precondition := DocumentPrecondition(input.Precondition, input.DeleteCount).WithRemoval(removal)
-	edit, err := s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, precondition)
+	edit, err := s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, DocumentPrecondition(input.Precondition, input.DeleteCount))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1288,7 +1306,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			mutation.AnswerBody = core.GoingValue(editAnswer(removal, input.Precondition, responsePayload))
+			mutation.AnswerBody = core.GoingValue(responsePayload)
 			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 	}
@@ -1302,7 +1320,6 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	}
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
-	answer := editAnswer(removal, input.Precondition, responsePayload)
 	blocks := &displaymodel.EditBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
 		DecisionBlockChecks: s.DecisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, committed,
@@ -1310,7 +1327,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 		AnsweredAsksReverting: reverting,
 	}
 	if artifact.IssueKey == nil || advice == nil {
-		core.WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(answer, DocumentWriteAdvice{
+		core.WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
 			EditBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
 		}))
 		return
@@ -1318,7 +1335,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 	advice.EditBlocks = blocks
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
-	core.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(answer, advice))
+	core.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(responsePayload, advice))
 }
 
 func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
@@ -1393,14 +1410,9 @@ func validateArtifactRequestRef(r *http.Request) error {
 	return err
 }
 
-func (s *Server) loadArtifactRowForRequest(ctx context.Context, q core.Queryer, r *http.Request) (model.Artifact, error) {
-	return core.LiveArtifact(documentkit.Of(s.Server).ArtifactForRequest(ctx, q, r, documentkit.LoadArtifactRowAtSlug, core.LoadArtifactRowByID,
-		func(matched model.Artifact) (model.Artifact, error) { return matched, nil }))
-}
-
 func (s *Server) loadDocumentOfPath(ctx context.Context, q core.Queryer, path core.PathValues, owner core.DocumentOwnerKindForAPI, pattern string) (model.Artifact, error) {
-	return documentkit.Of(s.Server).DocumentOfPath(ctx, q, path, owner, pattern, documentkit.Of(s.Server).LoadArtifactAtSlug, s.LoadArtifact,
-		func(matched model.Artifact) (model.Artifact, error) { return s.LoadArtifact(ctx, q, matched.ID) })
+	return documentkit.Of(s.Server).DocumentOfPath(ctx, q, path, owner, pattern,
+		documentkit.LoadArtifactRowAtSlug, core.LoadArtifactRowByID, documentkit.MatchedArtifactRow)
 }
 
 func loadVersionRow(ctx context.Context, q core.Queryer, artifact model.Artifact, number int) (model.Version, error) {

@@ -145,9 +145,12 @@ func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	list := asks.OfIssue(key, state, nil)
 	if len(document) == 1 {
-		list = asks.AboutDocument(key, document[0], state, len(open) == 1, nil)
+		list, err = h.Asks.Reads.AboutDocument(r.Context(), key, document[0], state, len(open) == 1)
 	}
-	rows, err := h.rows(r.Context(), list, shape)
+	var rows []displaymodel.IssueAskRow
+	if err == nil {
+		rows, err = h.rows(r.Context(), list, shape)
+	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

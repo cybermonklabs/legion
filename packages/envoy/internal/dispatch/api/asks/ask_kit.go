@@ -39,6 +39,9 @@ func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (k AskKit) LogUnread(r *http.Request, what string, code apicode.Code, err error) {
+	if core.BodyRefused(err) {
+		return
+	}
 	k.Log().Warn("dispatch: "+what+" could not be read",
 		append([]any{"operation", core.RouteName(r.Context()), "code", code.Name()}, apirefusal.LogFields(err)...)...)
 }
@@ -239,9 +242,9 @@ func (s *Server) replayDocumentAskV2(w http.ResponseWriter, r *http.Request, poi
 }
 
 func (s *Server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	held := func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, key) }
-	s.AskRoutes().ListOfIssueV2(w, r, key, held, core.V2Query[askroutes.AsksOfIssueV2Query](r))
+	owner := s.askIssue(r)
+	owner.Held = func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, r.PathValue("key")) }
+	s.AskRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
 }
 
 func (s *Server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {

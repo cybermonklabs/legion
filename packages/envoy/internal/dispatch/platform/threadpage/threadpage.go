@@ -101,7 +101,7 @@ var fixedValues = map[string]string{
 	"order":  "activity",
 	"limit":  fmt.Sprintf("one integer from 1 to %d", contracts.MaxThreadPageLimit),
 	"before": "one position: a UTC timestamp with six fractional digits and Z, a comma, and a lower-case UUID",
-	"author": authorForm,
+	"author": "one non-empty login or session ID",
 }
 
 func valuesOf(key string, people []string) string {

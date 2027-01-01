@@ -1801,7 +1801,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		continued    bool
 		stored       bool
 		drops        bool
-		ordered      bool
+		once         bool
 		refused      bool
 		pastEnd      bool
 		everyCred    bool
@@ -2051,7 +2051,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			}
 			everyProject := apiissues.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
-				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, ordered: true, expected: expected}
+				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, once: !row.stored, expected: expected}
 				if everyProject && !strings.HasSuffix(name, "_count") {
 					every := ordered
 					every.name = "plain_every_project_" + strings.TrimPrefix(name, "plain_")
@@ -2093,12 +2093,19 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	// A list that names no project is narrowed to the one project its reader sees, so of the requests
 	// above only the member's send a plain text, and a text that lost its access clause would show
 	// the member nothing it may not read. With both projects named, the outsider's send it too.
+	//
+	// These plain texts can still lose their access clause unseen:
+	//   - plain_index_board_counted_keys and plain_project_index_board_counted_keys: each private
+	//     issue hangs under a public one, so roots=true keeps none, and q= itself looks only in the
+	//     projects its reader sees;
+	//   - plain_routes, in each order: the roster is down, so both readers get the same refusal;
+	//   - plain_every_project_*: of the two readers, only the one who sees every project gets them.
 	for _, row := range slices.Clone(inventory) {
 		if !strings.HasPrefix(row.name, "plain_") || strings.HasPrefix(row.name, "plain_every_project_") || strings.Contains(row.target, "project=") {
 			continue
 		}
 		both := row
-		both.target, both.ordered, both.everyCred = apitest.WithQuery(row.target, bothProjects), true, false
+		both.target, both.once, both.everyCred = apitest.WithQuery(row.target, bothProjects), true, false
 		if row.stored {
 			both.target = apitest.WithQuery(both.target, "priority="+strconv.Itoa(int(level))+"&advances=any")
 			both.expected = func(c accessCred) []apitest.StoredIssueMeta {
@@ -2107,6 +2114,14 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		inventory = append(inventory, both)
 	}
+	// AboveHidden's children have one priority and advance only what they inherit, so own=true and
+	// advances=none keep none of them. Root's children differ in both.
+	inventory = append(inventory, textRow{
+		name: "plain_stored_keys", target: "/api/v2/issues?parent=" + corpus.Root, stored: true,
+		expected: func(c accessCred) []apitest.StoredIssueMeta {
+			return filterOracle(c, func(m apitest.StoredIssueMeta) bool { return m.Parent != nil && *m.Parent == corpus.Root })
+		},
+	})
 	for _, keyRow := range []struct {
 		name, target string
 		keep         func(apitest.StoredIssueMeta) bool
@@ -2218,7 +2233,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			{apiissues.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
 			inventory = append(inventory, textRow{
-				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, ordered: true, stored: row.stored, drops: row.drops,
+				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, once: !row.stored, stored: row.stored, drops: row.drops,
 				expected: func(c accessCred) []apitest.StoredIssueMeta {
 					ordered := slices.Clone(row.expected(c))
 					slices.SortStableFunc(ordered, o.compare)
@@ -2356,7 +2371,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					got, total := read(row.target)
 					want := row.expected(cred)
 					hold(row.target, got, total, want)
-					if !cred.sight || (row.ordered && !row.stored) {
+					if !cred.sight || row.once {
 						return
 					}
 					prioritySets := []struct {
@@ -2424,14 +2439,16 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		rowsOf[state] = append(rowsOf[state], row)
 	}
-	// load weighs a state by the requests its rows send, eight times over where nothing narrows the
-	// list: a page of every issue takes about eight times as long as a page of a few.
+	// load is a rough weight, not a count: the most requests that a row of the state can send, though
+	// a target that already names priority= or advances= sends fewer. It counts eight times where
+	// nothing narrows the list, since a page of every issue takes about eight times as long as a page
+	// of a few. ancestor= narrows nothing here: Root's tree takes as long to read as the whole list.
 	load := func(state rowState) int {
 		row, requests := rowsOf[state][0], 7
 		switch {
 		case row.everyCred:
 			requests = 10
-		case row.refused, row.pastEnd, row.ordered && !row.stored:
+		case row.refused, row.pastEnd, row.once:
 			requests = 1
 		}
 		narrowed := row.changedAfter || strings.Count(row.target, "project=") == 1 ||
@@ -2503,11 +2520,10 @@ func TestAV2ProjectReadOfAMissingProjectAnswersProjectNotFound(t *testing.T) {
 	}
 }
 
-// TestTheV2IssueListAtACutServesNoFormOfThePresentAlone verifies that both /api/v2 issue-list
-// routes answer as_of=, and a read-only broker token carrying a cut, as of the cut, plain and by key,
-// that they refuse both 400 AS_OF_NOT_SERVED naming each form that reads the present alone, and that
-// no such read writes a continuation.
-func TestTheV2IssueListAtACutServesNoFormOfThePresentAlone(t *testing.T) {
+// TestTheV2IssueListServesNoReadAtACut verifies that both /api/v2 issue-list routes, plain and
+// with each new filter, refuse as_of= with 400 QUERY_KEY_UNKNOWN naming as_of, and refuse a
+// read-only broker token carrying a cut with 403 AS_OF_TOKEN_NOT_SERVED.
+func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
@@ -2520,6 +2536,7 @@ func TestTheV2IssueListAtACutServesNoFormOfThePresentAlone(t *testing.T) {
 	cut := asof.CutAt(clock.Add(-time.Hour))
 	const cutToken = "v2-issue-list-cut-token"
 	testserver.SayCutToken(t, rig, caller, cutToken, cut)
+	asOfValue := cut.Time().Format(time.RFC3339)
 
 	routes := []struct {
 		pattern string
@@ -2537,46 +2554,49 @@ func TestTheV2IssueListAtACutServesNoFormOfThePresentAlone(t *testing.T) {
 		_, token := apitest.NextLinkOf(t, first)
 		tokens[route.path] = token.Encode()
 	}
-	type cutRow struct{ name, query, refused string }
+	type cutRow struct{ name, query string }
 	filters := []cutRow{
-		{"plain", "", ""},
-		{"ancestor", "ancestor=" + corpus.Root, "ancestor"},
-		{"key", "key=" + corpus.Root, ""},
-		{"ancestor+key", "ancestor=" + corpus.Root + "&key=" + corpus.VisibleChild, "ancestor"},
-		{"changed_after", "changed_after=0", "changed_after"},
-		{"changed_after+key", "changed_after=0&key=" + corpus.Root, "changed_after"},
-		{"changed_after+ancestor", "ancestor=" + corpus.Root + "&changed_after=0", "changed_after"},
+		{"plain", ""},
+		{"ancestor", "ancestor=" + corpus.Root},
+		{"key", "key=" + corpus.Root},
+		{"ancestor+key", "ancestor=" + corpus.Root + "&key=" + corpus.VisibleChild},
+		{"changed_after", "changed_after=0"},
+		{"changed_after+key", "changed_after=0&key=" + corpus.Root},
+		{"changed_after+ancestor", "ancestor=" + corpus.Root + "&changed_after=0"},
 	}
 
 	for _, route := range routes {
 		rows := append(slices.Clone(filters),
-			cutRow{"continuation", "continuation=true&limit=1", "continuation"},
-			cutRow{"page_token", "page_token=" + tokens[route.path], "page_token"})
+			cutRow{"continuation", "continuation=true&limit=1"},
+			cutRow{"page_token", "page_token=" + tokens[route.path]})
 		for _, f := range rows {
 			t.Run(route.pattern+"/"+f.name, func(t *testing.T) {
 				before := continuationTablesDigest(t, rig.Database)
+				q := "as_of=" + url.QueryEscape(asOfValue)
+				if f.query != "" {
+					q = f.query + "&" + q
+				}
+				resp := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, route.path+"?"+q, nil, corpus.Owner)
+				var body core.QueryKeyUnknownBody
+				if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+					t.Fatalf("decode as_of refusal: %v body=%s", err, resp.Body.String())
+				}
+				if resp.Code != http.StatusBadRequest || body.Code != apicode.QueryKeyUnknown.Name() || body.Key != "as_of" {
+					t.Fatalf("GET %s?%s: status=%d code=%s key=%q body=%s, want 400 QUERY_KEY_UNKNOWN key=as_of",
+						route.path, q, resp.Code, body.Code, body.Key, resp.Body.String())
+				}
+
 				target := route.path
 				if f.query != "" {
 					target += "?" + f.query
 				}
-				for sent, answer := range map[string]*httptest.ResponseRecorder{
-					"as_of":       apitest.DispatchRequest(t, rig.Handler, http.MethodGet, testserver.WithAsOf(t, target, cut), nil, corpus.Owner),
-					"a cut token": rig.Serve(caller.Presenting(t, http.MethodGet, target, cutToken, nil)),
-				} {
-					if f.refused == "" {
-						if answer.Code != http.StatusOK || answer.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
-							t.Errorf("GET %s with %s: status=%d %s=%q body=%s, want 200 as of %s", target, sent, answer.Code,
-								contracts.DispatchAsOfHeader, answer.Header().Get(contracts.DispatchAsOfHeader), answer.Body.String(), cut)
-						}
-						continue
-					}
-					if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusBadRequest || code != contracts.DispatchAsOfNotServed || !strings.Contains(answer.Body.String(), `"`+f.refused+`: `) {
-						t.Errorf("GET %s with %s: status=%d body=%s, want 400 %s naming %s", target, sent, answer.Code, answer.Body.String(), contracts.DispatchAsOfNotServed, f.refused)
-					}
+				cutResp := rig.Serve(caller.Presenting(t, http.MethodGet, target, cutToken, nil))
+				if diff := testserver.CutTokenRefusalDifference(cutResp, cut, route.pattern); diff != "" {
+					t.Fatalf("cut token GET %s: %s", target, diff)
 				}
 
 				if after := continuationTablesDigest(t, rig.Database); after != before {
-					t.Fatalf("the reads at a cut of %s changed the continuation tables from %s to %s", target, before, after)
+					t.Fatalf("the refusals on %s changed the continuation tables from %s to %s", target, before, after)
 				}
 			})
 		}
@@ -2976,25 +2996,16 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	exec := func(statement string, arguments ...any) {
-		if err == nil {
-			if _, err = tx.Exec(ctx, statement, arguments...); err != nil {
-				err = fmt.Errorf("%.80s: %w", strings.TrimSpace(statement), err)
-			}
+	extraTriggers := []string{"issues_embeddings_enqueue", "search_coverage_issues_rows"}
+	if err := issuestest.WithIssueFixtureTriggers(ctx, tx, extraTriggers, func(exec func(string, ...any)) {
+		exec(insert, arguments...)
+		exec(apitest.IssueEmbeddingsInsert(`$1::text[]`), keys)
+	}, func(exec func(string, ...any)) {
+		for batch := range slices.Chunk(keys, 500) {
+			exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
+			exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)
 		}
-	}
-	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
-		disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`)
-	exec(insert, arguments...)
-	exec(apitest.IssueEmbeddingsInsert(`$1::text[]`), keys)
-	exec(`set constraints all immediate`)
-	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
-		enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)
-	for batch := range slices.Chunk(keys, 500) {
-		exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
-		exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)
-	}
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

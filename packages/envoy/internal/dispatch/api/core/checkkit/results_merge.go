@@ -244,10 +244,7 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 		}
 	}
 	if len(pulls) != 0 {
-		if c.ContainingMerges == nil {
-			c.ContainingMerges = make(map[[2]string][]workflowstore.ContainingMerge)
-		}
-		c.ContainingMerges[[2]string{issue, repo}] = candidates
+		c.Used.Containing[[2]string{issue, repo}] = candidates
 	}
 	return pulls, ""
 }
@@ -470,7 +467,10 @@ func (c *ComparisonReader) holdOf(ctx context.Context, repo, commit, merge strin
 	if read, memoized := c.HoldAnswers[key]; memoized {
 		return read
 	}
-	answer, err := c.server.Branches.CommitHolds(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), repo, commit, merge, Of(c.server).ResultsNow(), c.ReadOnly)
+	if c.storeReads == nil {
+		c.storeReads = delivery.NewStoreReads(ctx, c.server.Deps.ConflictWorker)
+	}
+	answer, err := c.server.Branches.CommitHolds(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), c.storeReads, repo, commit, merge, Of(c.server).ResultsNow(), c.ReadOnly)
 	read := core.HoldRead{Answer: answer, NoReader: errors.Is(err, githubapp.ErrNoAppKey)}
 	c.HoldAnswers[key] = read
 	return read

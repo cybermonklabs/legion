@@ -8,13 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// ProjectKeptApprovalRequest is the kept answer of a route, less spec_form where the route is the approval request and
-// its caller doesn't see every project. The member names the root of the document's tree and the documents that
+// ProjectKeptApprovalRequest is the kept answer of a route, less spec_form where the route is the approval request of
+// v1 and its caller doesn't see every project. The member names the root of the document's tree and the documents that
 // Dispatch cannot read; GET /artifacts/{id}/spec-form tells each caller what they see of these.
 func (s *Server) ProjectKeptApprovalRequest(ctx context.Context, route core.ApiRoute, stored []byte) ([]byte, error) {
-	switch route.Shape.Response.(type) {
-	case approvalRequestResponse, ApprovalRequestV2:
-	default:
+	if _, requests := route.Shape.Response.(approvalRequestResponse); !requests {
 		return stored, nil
 	}
 	if misses, err := core.CallerMissesProject(ctx, s.Deps.Store.Pool); err != nil || !misses {

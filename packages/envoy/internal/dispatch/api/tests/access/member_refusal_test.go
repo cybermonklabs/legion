@@ -3,7 +3,6 @@
 package access_test
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -38,8 +37,7 @@ func TestTheMemberRefusalTellsAnAdministratorNothingOfHiddenProjects(t *testing.
 		if !errors.As(err, &owns) {
 			t.Fatalf("make the owner restricted: %v, want the refusal of a member who owns projects", err)
 		}
-		mounted := context.WithValue(t.Context(), core.MountKey{}, &core.Mount{Version: core.ApiV2})
-		request := core.AdmitCaller(httptest.NewRequestWithContext(mounted, http.MethodPut, "/api/v2/members/"+apitest.AccessOwner, nil),
+		request := core.AdmitCaller(httptest.NewRequest(http.MethodPut, "/api/v2/members/"+apitest.AccessOwner, nil),
 			core.ResolvedCaller{Actor: model.BrowserActor(apitest.AccessAdmin), Human: true})
 		response := httptest.NewRecorder()
 		api.ServerWriteMemberOwnsForTest(served, response, request, owns)

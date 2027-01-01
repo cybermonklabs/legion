@@ -2232,26 +2232,6 @@ test("reads an issue's handoffs and subscribers and a repository's deploys to th
   );
 });
 
-test("reads an issue's constraints and proposed nodes to their last page, under the issue's key", async () => {
-  const rows = listedRows(201).map((row, index) => ({
-    ...row,
-    node: { kind: "block", id: `DSP-1/spec#b${index}` },
-  }));
-  const { asked, client } = servedInPages([rows]);
-
-  expect((await client.issueConstraints("DSP-1")) as unknown).toEqual({
-    issue: "DSP-1",
-    constraints: rows,
-  });
-  expect((await client.issueProposed("DSP-1")) as unknown).toEqual({ issue: "DSP-1", nodes: rows });
-  expect(asked).toEqual([
-    "/api/v2/issues/DSP-1/constraints  200 0",
-    "/api/v2/issues/DSP-1/constraints  200 199",
-    "/api/v2/issues/DSP-1/nodes  200 0",
-    "/api/v2/issues/DSP-1/nodes  200 199",
-  ]);
-});
-
 test("deploys names the repository in Dispatch's own form", async () => {
   const { client } = servedInPages([[]]);
 

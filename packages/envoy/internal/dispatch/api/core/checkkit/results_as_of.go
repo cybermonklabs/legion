@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
+// The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
 func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
 	version, err := approvedVerificationVersion(ctx, s.Deps.Store.Pool, artifact.ID)
 	if err != nil {
@@ -37,15 +38,8 @@ func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	return checks, nil
 }
 
-func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
-	tree, err := documentkit.ParseTypedBlocks(artifactID, "check", markdown)
-	if err != nil {
-		return nil, err
-	}
-	return documentkit.CheckBlocksOfTree(artifactID, tree, texts, trees), nil
-}
-
-func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, place string, ci bool) {
+func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index int, ci bool) {
+	place := asof.ElementsOf("/checks")(index)
 	asof.LeaveOut(ctx, place+"/version", place+"/sha256")
 	asof.LeaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
 	asof.LeaveOut(ctx, place+"/repo")

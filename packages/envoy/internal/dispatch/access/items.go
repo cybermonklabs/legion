@@ -1,8 +1,6 @@
 package access
 
 import (
-	"strings"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -30,12 +28,13 @@ func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
 }
 
 // MissesListedProjectClause is true of a viewer whose credential lists a project that the viewer doesn't see, such as one
-// that the person of the credential has left. The list alone can't tell that from one they never were in. What such a
+// that the person of the credential has left. The list alone can't tell that from one they never were in. The list of a
+// token that lost a project no longer names it, so the projects that such a token was issued for count. What such a
 // credential wrote outside any project can hold that project's words. It names public.projects, so a statement bound at a
 // cut judges the list by the projects of the present.
 func MissesListedProjectClause(viewerParam string) string {
 	return clause("MissesListedProjectClause", `exists (select 1 from public.projects listed
-		where (`+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
+		where coalesce(nullif(`+viewerParam+`::jsonb->'issued', 'null'), `+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
 }
 
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
@@ -228,10 +227,3 @@ func issueProjectSQL(keyExpr string) string {
 // issue's, such as a comment's issue_key: it answers the prefix of any other text as a project,
 // whether or not an issue holds that key.
 func KeyProjectSQL(keyExpr string) string { return `split_part(` + keyExpr + `, '-', 1)` }
-
-// ShowsIssueKey reports whether a read for viewer names the issue that holds key. As KeyProjectSQL,
-// it takes the project from the key, so key is one that an issue holds.
-func ShowsIssueKey(viewer model.Viewer, key string) bool {
-	project, _, _ := strings.Cut(key, "-")
-	return SeesEveryRow(viewer) || viewer.Reads(project)
-}

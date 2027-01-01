@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
@@ -41,7 +40,7 @@ import (
 
 var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: apicode.StepNotFound}
 
-const stepRecordText = "attempt its place among the issue's runs of the same task, step and kind from 1, rating and " +
+const stepRecordText = "attempt its place from 1 among the issue's runs of the same task, step and kind that the caller sees, rating and " +
 	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
 	"variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at " +
 	"when it started and when it ended and the block id of the CI check a fix run fixes, and repo and " +
@@ -55,8 +54,8 @@ const DependencyConflictText = "A write that meets other writes of the same pare
 	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
 
 const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
-	"carrying the record as this route answers it and changed, the fields that write set; a write that sets no " +
-	"field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
+	"carrying the record as this route answers it, but for attempt, which each read of the event counts for its own " +
+	"reader, and changed, the fields that write set; a write that sets no field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
 	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
 	"moves the issue's sequence. It is quiet and notifies nobody."
 
@@ -158,13 +157,13 @@ var (
 
 func stepWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
+		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
 		stepOfAnotherIssueRefusal, stepWriterRefusal,
 	}
 }
 
 func attestationWriteRefusals() []apicode.Refusal {
-	return []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
+	return []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
 }
 
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
@@ -177,21 +176,18 @@ var (
 )
 
 type issueListV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
 	IssueFiltersV2 `dispatch:"private"`
 	Project        []string `query:"project"`
 	Ref            *string  `query:"ref"`
 }
 
 type projectIssuesV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
 	IssueFiltersV2 `dispatch:"private"`
 }
 
 type IssueReadV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
-	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
+	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
@@ -332,9 +328,15 @@ type IssueDecisionsV2Query struct {
 
 type IssueDecisionsV2 struct {
 	core.Page[displaymodel.Decision] `dispatch:"private"`
-	Document                         *string               `json:"document"`
-	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
-	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
+	Document                         *string                 `json:"document"`
+	OpenQuestions                    *[]displaymodel.AskV2   `json:"open_questions,omitempty"`
+	Entries                          *[]decisionEntry        `json:"entries,omitempty"`
+	IndexOwed                        *displaymodel.IndexOwed `json:"index_owed,omitempty"`
+}
+
+type keepDecisionStateInput struct {
+	State      string `json:"state"`
+	TextSHA256 string `json:"text_sha256" required:"true"`
 }
 
 type issueReferencesV2Query struct {
@@ -372,14 +374,18 @@ type referenceRowV2 struct {
 	AlsoReferences bool                     `json:"also_references,omitempty"`
 }
 
+type referenceSummaryV2Query struct {
+	Mentions bool `query:"mentions" default:"true"`
+}
+
 type referenceSummaryV2 struct {
 	Links      referenceDirectionV2 `json:"links"`
 	LinkedFrom referenceDirectionV2 `json:"linked_from"`
 }
 
 type referenceDirectionV2 struct {
-	Deliberate []referenceSummaryRowV2          `json:"deliberate"`
-	Mentions   core.Page[referenceSummaryRowV2] `json:"mentions"`
+	Deliberate []referenceSummaryRowV2           `json:"deliberate"`
+	Mentions   *core.Page[referenceSummaryRowV2] `json:"mentions"`
 }
 
 type referenceSummaryRowV2 struct {
@@ -499,7 +505,7 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[issueListV2Query](r)
-	if RefuseIssueListAtCut(w, r, query.IssueFiltersV2) || issueListContinuationRefused(w, r, query.IssueFiltersV2) {
+	if issueListContinuationRefused(w, r, query.IssueFiltersV2) {
 		return
 	}
 	projects := make([]string, 0, len(query.Project))
@@ -530,7 +536,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters := core.V2Query[projectIssuesV2Query](r).IssueFiltersV2
-	if RefuseIssueListAtCut(w, r, filters) || issueListContinuationRefused(w, r, filters) {
+	if issueListContinuationRefused(w, r, filters) {
 		return
 	}
 	s.AnswerIssueListV2(w, r, viewer, []string{key}, nil, filters, core.RequestKeyLogin(caller, human))
@@ -635,8 +641,7 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, s.putDecisionStateV2)
+	if s.AnsweredUnderWriteSchema(w, r, s.putDecisionStateV2) {
 		return
 	}
 	actor, ok := s.ActingPerson(w, r)
@@ -647,9 +652,40 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	issuekit.Of(s.Server).KeepDecisionV2(w, r, actor, func() (model.Artifact, displaymodel.Decision, bool, error) {
-		return s.issueDecisionOf(r.Context(), actor, key, blockID)
-	})
+	body := core.V2Body[keepDecisionStateInput](r)
+	if body.TextSHA256 == "" {
+		core.WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
+		return
+	}
+	document, decision, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if refusal := core.ArtifactDeletedError(document); refusal != nil {
+		s.WriteHandlerError(w, r, refusal)
+		return
+	}
+	if decision.TextSHA256 != body.TextSHA256 {
+		core.WriteError(w, r, apicode.DecisionChanged,
+			"the decision changed since it was read; read it again and keep what it says now")
+		return
+	}
+	if kept := decision.Kept; kept != nil {
+		present := body
+		present.TextSHA256 = kept.TextSHA256
+		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
+		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
+			core.WriteJSON(w, http.StatusOK, *kept)
+			return
+		}
+	}
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, keep)
 }
 
 func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (string, error) {
@@ -703,35 +739,61 @@ func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getIssueReferenceSummaryV2(w http.ResponseWriter, r *http.Request) {
-	core.NoteReadShape(r.Context(), core.ReadShape{Members: []core.ReadShapeMember{{Name: "relation", Value: "summary"}}})
-	out, in, err := s.closureSummary(r.Context(), s.RequestReader(r), r.PathValue("key"))
+	mentions := core.V2Query[referenceSummaryV2Query](r).Mentions
+	shape := core.ReadShape{Members: []core.ReadShapeMember{{Name: "relation", Value: "summary"}}}
+	if !mentions {
+		shape.Members = append(shape.Members, core.ReadShapeMember{Name: "mentions", Value: "false"})
+	}
+	core.NoteReadShape(r.Context(), shape)
+	answer, err := s.readReferenceSummaryV2(r.Context(), s.RequestReader(r), r.PathValue("key"), mentions)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := referenceSummaryV2{Links: newReferenceDirectionV2(out), LinkedFrom: newReferenceDirectionV2(in)}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
-		for _, rows := range [...][]referenceSummaryRowV2{answer.Links.Deliberate, answer.Links.Mentions.Items, answer.LinkedFrom.Deliberate, answer.LinkedFrom.Mentions.Items} {
-			for index := range rows {
-				reader.TextIn(graphkit.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
+		for _, direction := range [...]referenceDirectionV2{answer.Links, answer.LinkedFrom} {
+			shapeSummaryNames(reader, direction.Deliberate)
+			if direction.Mentions != nil {
+				shapeSummaryNames(reader, direction.Mentions.Items)
 			}
 		}
 	})
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
+func (s *Server) readReferenceSummaryV2(ctx context.Context, who model.Actor, issueKey string, mentions bool) (referenceSummaryV2, error) {
+	if !mentions {
+		out, in, err := s.closureDeliberate(ctx, who, issueKey)
+		return referenceSummaryV2{
+			Links:      referenceDirectionV2{Deliberate: newReferenceSummaryRowsV2(out)},
+			LinkedFrom: referenceDirectionV2{Deliberate: newReferenceSummaryRowsV2(in)},
+		}, err
+	}
+	out, in, err := s.closureSummary(ctx, who, issueKey)
+	return referenceSummaryV2{Links: newReferenceDirectionV2(out), LinkedFrom: newReferenceDirectionV2(in)}, err
+}
+
+func shapeSummaryNames(reader *texttrees.Reader, rows []referenceSummaryRowV2) {
+	for index := range rows {
+		reader.TextIn(graphkit.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
+	}
+}
+
 func newReferenceDirectionV2(links refs.DirectionSummary) referenceDirectionV2 {
-	rows := func(links []refs.SummaryLink) []referenceSummaryRowV2 {
-		listed := make([]referenceSummaryRowV2, len(links))
-		for index, link := range links {
-			listed[index] = referenceSummaryRowV2{ReferenceLink: link.ReferenceLink, AlsoReferences: link.AlsoReferences}
-		}
-		return listed
-	}
 	return referenceDirectionV2{
-		Deliberate: rows(links.Deliberate),
-		Mentions:   core.Page[referenceSummaryRowV2]{Items: rows(links.Mentions), Total: links.MentionCount, Limit: summaryMentions},
+		Deliberate: newReferenceSummaryRowsV2(links.Deliberate),
+		Mentions: &core.Page[referenceSummaryRowV2]{
+			Items: newReferenceSummaryRowsV2(links.Mentions), Total: links.MentionCount, Limit: summaryMentions,
+		},
 	}
+}
+
+func newReferenceSummaryRowsV2(links []refs.SummaryLink) []referenceSummaryRowV2 {
+	listed := make([]referenceSummaryRowV2, len(links))
+	for index, link := range links {
+		listed[index] = referenceSummaryRowV2{ReferenceLink: link.ReferenceLink, AlsoReferences: link.AlsoReferences}
+	}
+	return listed
 }
 
 func (s *Server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
@@ -1069,7 +1131,9 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	issuekit.IssuePriorityFields, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, 2*core.MaxListLimitForAPI,
 	core.MaxListLimitForAPI, DefaultListLimitForAPI)
 
-const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after)."
+const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after). This " +
+	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
+	"QUERY_KEY_UNKNOWN, and a read-only token that carries a cut with 403 " + contracts.DispatchAsOfTokenNotServed + "."
 
 const IssueListContinuationText = " continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
 	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds ` +
@@ -1261,16 +1325,6 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
 	if !steps && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
 		core.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
-		return
-	}
-	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		shared := []any{
-			projects, statuses, parent, store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
-			store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
-			advances, noAdvances, anyAdvances, filters.Moved, filters.Own, labelsFrom, labelsTo,
-			store.MicrosecondCeiling(filters.UpdatedTo), viewerArg,
-		}
-		s.answerIssueListV2AtCut(w, r, cut, order, shared, keySet, filters.PageQuery)
 		return
 	}
 	noProjectSeen := false

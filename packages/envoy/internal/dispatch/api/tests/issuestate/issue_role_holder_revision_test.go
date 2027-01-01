@@ -21,9 +21,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var roleHolderSetReads = []struct {
+var roleHolderSetRoutes = []struct {
 	version string
 	path    func(issue string) string
 }{
@@ -140,8 +141,8 @@ func inRoleOrder(holders []issues.IssueRoleHolderForTest) []issues.IssueRoleHold
 	return slices.SortedFunc(slices.Values(holders), func(a, b issues.IssueRoleHolderForTest) int { return strings.Compare(a.Role, b.Role) })
 }
 
-// TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet: the reads of an issue's role-holder
-// set, at /api/v1 and at /api/v2, and its PUT answer the set's revision (issue_role_holder_revisions).
+// TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet: the read and the PUT of an issue's
+// role-holder set answer the set's revision, at /api/v1 and at /api/v2 (issue_role_holder_revisions).
 // This release's write raises it by one where it changes a pair of the fold it answers, and
 // nothing else; the triggers on issue_role_holders and issue_role_session_holders raise it by one
 // for every other transaction that changes a pair of either table. A set that no write changed
@@ -188,7 +189,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 		}
 	})
 
-	for _, route := range roleHolderSetReads {
+	for _, route := range roleHolderSetRoutes {
 		t.Run(route.version, func(t *testing.T) {
 			put := func(t *testing.T, credential apitest.LegionCredential, issue string, holders []issues.IssueRoleHolderForTest, expected ...int64) *httptest.ResponseRecorder {
 				t.Helper()
@@ -199,7 +200,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				if len(expected) > 0 {
 					body["expected_revision"] = expected[0]
 				}
-				return credential.Send(t, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", body)
+				return credential.Send(t, http.MethodPut, route.path(issue), body)
 			}
 			read := func(t *testing.T, issue string) (int64, []issues.IssueRoleHolderForTest) {
 				t.Helper()
@@ -447,6 +448,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			t.Run("of two PUTs at once that name one revision and each change the pairs, one stores and the other answers 409 ROLE_HOLDERS_CHANGED", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
 				revision := stores(t, shared, issue, first)
+				apitest.AwaitNoSettlementOwed(t, rig.Database)
 				ctx := context.Background()
 				holding, err := rig.Database.Pool.Begin(ctx)
 				if err != nil {
@@ -466,7 +468,15 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 						answers[index] = put(t, shared, issue, set, revision)
 					}()
 				}
-				storetest.WaitForLockWaiters(t, holding, len(sets))
+				type places struct{ AtLock, InMemory int }
+				testwait.Until(t, "one PUT to wait for the issue's owner lock in Postgres, and the other behind it in memory", func() (places, bool) {
+					atLock, err := storetest.LockWaiters(testwait.ReadingContext(t), holding)
+					if err != nil {
+						t.Fatalf("read who waits for the issue's owner lock: %v", err)
+					}
+					waiting := places{atLock, rig.Database.Pool.WritersInMemoryForTest()}
+					return waiting, waiting == places{1, 1}
+				})
 				if err := holding.Rollback(ctx); err != nil {
 					t.Fatalf("let the issue's owner lock go: %v", err)
 				}

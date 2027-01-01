@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
@@ -81,19 +82,15 @@ type IssueCheckResults struct {
 }
 
 type ResultsView struct {
-	Standing       bool                   `json:"-" dispatch:"private"`
-	Check          string                 `json:"-" dispatch:"private"`
-	NoComparisons  bool                   `json:"-" dispatch:"private"`
-	ExcludeResults bool                   `json:"-" dispatch:"private"`
-	QueueWriters   bool                   `json:"-" dispatch:"private"`
-	PlaceAtACut    func(index int) string `json:"-" dispatch:"private"`
-	EveryResult    bool                   `json:"-" dispatch:"private"`
+	Standing       bool   `json:"-" dispatch:"private"`
+	Check          string `json:"-" dispatch:"private"`
+	NoComparisons  bool   `json:"-" dispatch:"private"`
+	ExcludeResults bool   `json:"-" dispatch:"private"`
+	QueueWriters   bool   `json:"-" dispatch:"private"`
+	EveryResult    bool   `json:"-" dispatch:"private"`
 	resultBases    bool
 }
 
-// ReadIssueChecksView reads the checks of the issue's Verification document that view keeps, with their
-// results. At a past time view.PlaceAtACut gives the JSON pointer in the answer of the check at an index
-// of those, or "" for one that the answer does not give. Without it they are the elements of /checks.
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
 	view.resultBases = at == NoCommitNamed && gate == nil && !view.ExcludeResults
 	body, reader, err := s.DiscoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
@@ -236,10 +233,6 @@ func (s *Server) DiscoverIssueChecks(
 			checks = checks[index : index+1]
 		}
 	}
-	placeAtACut := view.PlaceAtACut
-	if placeAtACut == nil {
-		placeAtACut = asof.ElementsOf("/checks")
-	}
 	for index := range checks {
 		check := &checks[index]
 		if atCut {
@@ -247,9 +240,7 @@ func (s *Server) DiscoverIssueChecks(
 			if view.Standing {
 				keepResultsThatMayStand(check)
 			}
-			if place := placeAtACut(index); place != "" {
-				checkAtTheCut(ctx, check, place, ci)
-			}
+			checkAtTheCut(ctx, check, index, ci)
 		} else if view.Standing {
 			keepStandingResults(check)
 		}
@@ -491,11 +482,7 @@ func plainWord(word, punctuation string) bool {
 }
 
 func (s *Server) ReadLineWords(ctx context.Context, q core.Queryer) (LineWords, error) {
-	rows, err := q.Query(ctx, `select key from projects`)
-	if err != nil {
-		return LineWords{}, err
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	keys, err := access.ProjectKeys(ctx, q)
 	if err != nil {
 		return LineWords{}, err
 	}

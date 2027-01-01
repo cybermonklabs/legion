@@ -322,8 +322,11 @@ function sent(method: string, path: string): Recorded {
   return matching[0] as Recorded;
 }
 
-function made(): string[] {
-  return requests.map((request) => `${request.method} ${request.path}`);
+function requestOrder(): string[] {
+  return requests.map(({ method, path, body }) => {
+    const dryRun = (body as { readonly dry_run?: unknown } | undefined)?.dry_run === true;
+    return `${method} ${path}${dryRun ? " as a dry run" : ""}`;
+  });
 }
 
 describe("dispatch issue-update closes with a reason", () => {
@@ -332,13 +335,6 @@ describe("dispatch issue-update closes with a reason", () => {
   const closePatch = `PATCH ${issuePath}`;
   const closePreview = `${closePatch} as a dry run`;
   const close = ["issue-update", "--issue", "ACME-4", "--status", "done", "--reason", "Shipped."];
-
-  function requestOrder(): string[] {
-    return requests.map(({ method, path, body }) => {
-      const dryRun = (body as { readonly dry_run?: unknown } | undefined)?.dry_run === true;
-      return `${method} ${path}${dryRun ? " as a dry run" : ""}`;
-    });
-  }
 
   test.each([
     [409, "ISSUE_CHECKS_NOT_PASSING"],
@@ -576,7 +572,7 @@ describe("dispatch issue-update with an option of the status change", () => {
     ]);
 
     expect(code).toBe(0);
-    expect(made()).toEqual([
+    expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
       "GET /api/v2/issues",
       "PATCH /api/v2/issues/ACME-4",
@@ -616,10 +612,10 @@ describe("dispatch issue-update with an option of the status change", () => {
     ]);
 
     expect(code).toBe(0);
-    expect(made()).toEqual([
+    expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
       "GET /api/v2/issues",
-      "PATCH /api/v2/issues/ACME-4",
+      "PATCH /api/v2/issues/ACME-4 as a dry run",
       "POST /api/v2/issues/ACME-4/messages",
       "PATCH /api/v2/issues/ACME-4",
     ]);
@@ -658,10 +654,10 @@ describe("dispatch issue-update with an option of the status change", () => {
     ]);
 
     expect(code).toBe(1);
-    expect(made()).toEqual([
+    expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
       "GET /api/v2/issues",
-      "PATCH /api/v2/issues/ACME-4",
+      "PATCH /api/v2/issues/ACME-4 as a dry run",
     ]);
     expect(statusChanges("ACME-4")).toEqual([
       { status: "done", include_children: true, dry_run: true, actor: expect.anything() },
@@ -686,10 +682,10 @@ describe("dispatch issue-update with an option of the status change", () => {
     ]);
 
     expect(code, stdout).toBe(0);
-    expect(made()).toEqual([
+    expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
       "GET /api/v2/issues",
-      "PATCH /api/v2/issues/ACME-4",
+      "PATCH /api/v2/issues/ACME-4 as a dry run",
       "POST /api/v2/issues/ACME-4/messages",
       "PATCH /api/v2/issues/ACME-4",
     ]);
@@ -768,7 +764,7 @@ describe("dispatch issue-update with an option of the status change", () => {
     ]);
 
     expect(code).toBe(0);
-    expect(made()).toEqual(["GET /api/v2/issues/ACME-2", "PATCH /api/v2/issues/ACME-2"]);
+    expect(requestOrder()).toEqual(["GET /api/v2/issues/ACME-2", "PATCH /api/v2/issues/ACME-2"]);
     const body = sent("PATCH", "/api/v2/issues/ACME-2").body as Record<string, unknown>;
     expect(Object.keys(body).sort()).toEqual(["actor", "status", "unlink_children"]);
     expect(body).toMatchObject({ status: "in_progress", unlink_children: true });
@@ -898,7 +894,7 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(error).not.toBeInstanceOf(ToolInputError);
     expect(messageFor(error)).toBe(`NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE}`);
     expect(waits).toHaveLength(3);
-    expect(made()).toEqual([
+    expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
       "GET /api/v2/issues",
       ...Array(4).fill("PATCH /api/v2/issues/ACME-4"),
@@ -924,10 +920,10 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(messageFor(error)).toBe(
       `NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE} The status change's dry run did not pass, so the reason was not posted and the close was not sent`
     );
-    expect(made()).toEqual([
+    expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
       "GET /api/v2/issues",
-      ...Array(4).fill("PATCH /api/v2/issues/ACME-4"),
+      ...Array(4).fill("PATCH /api/v2/issues/ACME-4 as a dry run"),
     ]);
   });
 });

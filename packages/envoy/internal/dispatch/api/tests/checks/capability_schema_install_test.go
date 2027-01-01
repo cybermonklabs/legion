@@ -4,38 +4,39 @@ package checks_test
 
 import (
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestACapabilityCheckTwoInstallsOvertakeAnswers503(t *testing.T) {
-	apitest.UseServedBlockSchema(t)
+func TestACapabilityCheckTwoInstallsOvertakeAnswersAsACheckWithNone(t *testing.T) {
+	uncreatable := pmdoc.BuiltSchemaVersion() + 1
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, uncreatable))
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreateTestIssue(t, handler, "TEST", "A result judged across two installs")
-	apitest.CloseCheckDocument(t, handler, issue, apitest.TwoChecks+strings.Repeat("\nA line of the plan.\n", 2000))
-	judge := func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/capability-checks", map[string]any{
+	apitest.CloseCheckDocument(t, handler, issue, apitest.TwoChecks)
+	judge := func() string {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/capability-checks", map[string]any{
 			"command": "dispatch_result", "targets": map[string]string{"issue": issue},
 			"policy": map[string]any{
 				"check": "dispatch://" + issue + "/artifact/verification-md#b-k1@v1", "verdict": "fail", "commit": apitest.HeadCommit,
 			},
 		}, "alice")
+		apitest.RequireTaken(t, "the capability check", response, http.StatusOK)
+		return response.Body.String()
 	}
-	apitest.RequireTaken(t, "the capability check with no install", judge(), http.StatusOK)
-
-	overtaken := apitest.WhileSchemasInstall(t, func() *httptest.ResponseRecorder {
-		return testwait.Until(t, "two installs to overtake the read of the pinned version", func() (*httptest.ResponseRecorder, bool) {
-			response := judge()
-			return response, response.Code != http.StatusOK
-		})
-	})
-	apitest.RequireSchemaOvertook(t, "the capability check", overtaken, docs.ErrSchemaChangedDuringRead)
-	apitest.RequireTaken(t, "the same capability check with no install", judge(), http.StatusOK)
+	want := judge()
+	runs := apitest.InstallAtSchemaRun(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, uncreatable))
+	got := judge()
+	if runs.Load() < 3 {
+		t.Fatalf("the check read its pinned version %d times, want a third read after the second install", runs.Load())
+	}
+	if got != want {
+		t.Errorf("the check two installs overtook answered\n  %s\nwant what a check with no install answers\n  %s", got, want)
+	}
 }

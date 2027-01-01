@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -29,6 +30,7 @@ import (
 )
 
 func (s *Server) listComments(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, commentsAtCutReadBound)
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
@@ -96,10 +98,21 @@ func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 	if principal == "" {
 		return "", nil
 	}
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
+		return "", err
+	}
 	for _, delivery := range comment.Deliveries {
 		old := delivery.SessionID
 		if delivery.Target != target || delivery.Attempt != attempt {
 			continue
+		}
+		reads := access.ReadsDelivery(viewer, target, core.Deref(old))
+		if !reads {
+			holder, err := s.LookUpRoleHolderReply(r.Context(), target, old, caller, principal)
+			if err != nil || !holder.Allows(target) {
+				return "", err
+			}
 		}
 		if delivery.State == model.DeliveryStatePending {
 			return "", core.Errorf(apicode.EnvoyUnavailable, "Dispatch is still recording delivery attempt %d", attempt)
@@ -107,12 +120,14 @@ func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 		if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
 			return "", nil
 		}
-		holder, err := s.LookUpRoleHolderReply(r.Context(), target, old, caller, principal)
-		if err != nil {
-			return "", err
-		}
-		if !holder.Allows(target) {
-			return "", core.Errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
+		if reads {
+			holder, err := s.LookUpRoleHolderReply(r.Context(), target, old, caller, principal)
+			if err != nil {
+				return "", err
+			}
+			if !holder.Allows(target) {
+				return "", core.Errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
+			}
 		}
 		successors, err := s.Deps.Envoy.Successors(r.Context(), *old)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
@@ -161,10 +176,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	}
 	var applySides func()
 	var applyCut func() map[string]bool
-	head, reply := "/comment", asof.ElementsOf("/replies")
-	if opts.v2 {
-		head = ""
-	}
+	reply := asof.ElementsOf("/replies")
 	stages := func(send func(*pgx.Batch) pgx.BatchResults) error {
 		if err := send(&first).Close(); err != nil {
 			return err
@@ -176,7 +188,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		}
 		applyCut = conversationkit.QueueCommentsAtTheCut(ctx, &second, comments, func(index int) string {
 			if index == 0 {
-				return head
+				return "/comment"
 			}
 			return reply(index - 1)
 		}, opts.trees)
@@ -208,7 +220,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	applySides()
 	undatedBlocks := applyCut()
 	root := &comments[0]
-	root.AnchorPosition, err = docs.PositionOf(ctx, s.Deps.Docs, root.Anchor, head, undatedBlocks[root.ID])
+	root.AnchorPosition, err = docs.PositionOf(ctx, s.Deps.Docs, root.Anchor, "/comment", undatedBlocks[root.ID])
 	if err != nil {
 		return conversationkit.CommentRead{}, nil, err
 	}

@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-type artifactEventsV2Query struct {
-	core.AsOfQuery          `dispatch:"private"`
-	core.OwnerEventsV2Query `dispatch:"private"`
-}
-
 func (s *Server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	artifact, owner, err := s.DocumentOwnerFromRequest(r.Context(), s.Deps.Store.Pool, r, core.ReadsDeleted)
 	if err != nil {
@@ -33,15 +28,12 @@ func (s *Server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the document's event sequence: %w", err))
 		return
 	}
-	read, err := core.OwnerEventsReadOf(r, core.V2Query[artifactEventsV2Query](r).OwnerEventsV2Query, lastSeq)
+	read, err := core.OwnerEventsReadOf(r, core.V2Query[core.OwnerEventsV2Query](r), lastSeq)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	events, err := s.ReadOwnerEventsV2(r.Context(), s.RequestReader(r), owner, read)
-	if err == nil {
-		err = core.EventPageAtTheCut(r.Context(), events.Items, "/items")
-	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -52,5 +44,5 @@ func (s *Server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	if _, limited := core.RestrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	core.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
+	core.WriteTreesJSON(w, r, core.ScopedEventPage(events))
 }

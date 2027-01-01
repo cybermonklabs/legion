@@ -59,10 +59,6 @@ func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *Clo
 
 const ControllerRoleNameForTest = ControllerRoleName
 
-var DeliveryComponentKeyForTest = deliveryComponentKey
-
-func DeliveryIssueComponentsForTest(v *deliveryIssue) []string { return v.components }
-
 var ErrListenerSilenceForTest = errListenerSilence
 
 var EventPayloadJSONForTest = eventPayloadJSON
@@ -206,7 +202,7 @@ func RosterCacheStorageForTest(v *RosterCache) (storing, pending *rosterStorage)
 	return v.storing, v.pending
 }
 
-func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.waiting }
+func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.Hooks.waiting }
 
 func RosterFetchAheadForTest(v *rosterFetch) time.Time { return v.ahead }
 

@@ -1,7 +1,6 @@
 package shimwire
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,9 +17,6 @@ const (
 	TypeLauncherStartTaskAnswer = "launcher_start_task_answer"
 	TypeLauncherTurnEnded       = "launcher_turn_ended"
 	TypeLauncherTurnEndedAnswer = "launcher_turn_ended_answer"
-
-	TypeLauncherSavedReport       = "launcher_saved_report"
-	TypeLauncherSavedReportAnswer = "launcher_saved_report_answer"
 
 	TypeLauncherCancelTurn       = "launcher_cancel_turn"
 	TypeLauncherCancelTurnAnswer = "launcher_cancel_turn_answer"
@@ -180,73 +176,6 @@ type LauncherTurnEndedAnswer struct {
 	Error string `json:"error,omitempty"`
 }
 
-// LauncherSavedReport gives the daemon a report that an agent saved and that has no final answer yet.
-// Request is the saved file, a launcherwire.SavedReport, and a Writer writes its characters as they
-// are: an escape could make the largest file longer than MaxFrameBytes. For a file that cannot be read,
-// Request is an UnreadableReport, and for a refusal that the agent's own command got it is a
-// RefusedReport. The launcher sends it again until a LauncherSavedReportAnswer without an Error comes.
-type LauncherSavedReport struct {
-	ID         string          `json:"id"`
-	Generation uint64          `json:"generation"`
-	Request    json.RawMessage `json:"request"`
-}
-
-// UnreadableReport stands in the place of a saved report whose file cannot be read. File is its path,
-// and Error says why.
-type UnreadableReport struct {
-	File  string `json:"file"`
-	Error string `json:"error"`
-}
-
-const unreadableKind = "unreadable"
-
-func (u UnreadableReport) MarshalJSON() ([]byte, error) {
-	type plain UnreadableReport
-	return json.Marshal(struct {
-		Kind string `json:"kind"`
-		plain
-	}{unreadableKind, plain(u)})
-}
-
-// ReadUnreadableReport returns false for a request that is a saved file.
-func ReadUnreadableReport(request json.RawMessage) (UnreadableReport, bool) {
-	var read struct {
-		Kind string
-		UnreadableReport
-	}
-	err := json.Unmarshal(request, &read)
-	return read.UnreadableReport, err == nil && read.Kind == unreadableKind
-}
-
-// RefusedReport stands in the place of a saved report that was refused to the agent's own command. The
-// daemon tells the architect and sends nothing to Dispatch, where the answer can be another one by now.
-// Report has an empty body.
-type RefusedReport struct {
-	Report launcherwire.SavedReport `json:"report"`
-	Status int                      `json:"status"`
-	Answer string                   `json:"answer"`
-}
-
-const refusedKind = "refused"
-
-func (r RefusedReport) MarshalJSON() ([]byte, error) {
-	type plain RefusedReport
-	return json.Marshal(struct {
-		Kind string `json:"kind"`
-		plain
-	}{refusedKind, plain(r)})
-}
-
-// ReadRefusedReport returns false for a request that is a saved file.
-func ReadRefusedReport(request json.RawMessage) (RefusedReport, bool) {
-	var read struct {
-		Kind string
-		RefusedReport
-	}
-	err := json.Unmarshal(request, &read)
-	return read.RefusedReport, err == nil && read.Kind == refusedKind
-}
-
 // LostToACorrection reports whether Dispatch refused a saved report because another report of its
 // launch, with other facts, holds that launch's submission. The other report may count, or it may
 // have come after its launch was over and count for nothing; only its own answer tells which.
@@ -254,16 +183,6 @@ func LostToACorrection(status int, body string) bool {
 	var said struct{ Code, Error string }
 	return status == http.StatusConflict && json.Unmarshal([]byte(body), &said) == nil &&
 		said.Code == "RUN_REPORT_CONFLICT" && said.Error == "this submission already holds different report facts"
-}
-
-// LauncherSavedReportAnswer is the final answer to a saved report: the status and the body that
-// Dispatch gave, or the daemon's own refusal in the same form. Without a final answer it comes with an
-// Error, which says why.
-type LauncherSavedReportAnswer struct {
-	ID     string `json:"id"`
-	Status int    `json:"status,omitempty"`
-	Body   string `json:"body,omitempty"`
-	Error  string `json:"error,omitempty"`
 }
 
 // LauncherCancelTurn orders the end of Turn, the open turn that the controller saw, and of no other.
@@ -341,34 +260,6 @@ func (f LauncherCompact) MarshalJSON() ([]byte, error) {
 func (f LauncherCompactAnswer) MarshalJSON() ([]byte, error) {
 	type plain LauncherCompactAnswer
 	return marshalFrame(TypeLauncherCompactAnswer, plain(f))
-}
-
-func (LauncherSavedReport) FrameType() string       { return TypeLauncherSavedReport }
-func (LauncherSavedReportAnswer) FrameType() string { return TypeLauncherSavedReportAnswer }
-
-func (f LauncherSavedReport) MarshalJSON() ([]byte, error) {
-	return f.line()
-}
-
-func (f LauncherSavedReport) line() ([]byte, error) {
-	if !json.Valid(f.Request) {
-		return nil, fmt.Errorf("%w: launcher_saved_report carries a request that is no JSON", ErrMalformedFrame)
-	}
-	head, err := marshalFrame(TypeLauncherSavedReport, struct {
-		ID         string `json:"id"`
-		Generation uint64 `json:"generation"`
-	}{f.ID, f.Generation})
-	if err != nil {
-		return nil, err
-	}
-	line := append(bytes.TrimSuffix(head, []byte("}")), `,"request":`...)
-	line = append(line, bytes.ReplaceAll(f.Request, []byte("\n"), []byte(" "))...)
-	return append(line, '}'), nil
-}
-
-func (f LauncherSavedReportAnswer) MarshalJSON() ([]byte, error) {
-	type plain LauncherSavedReportAnswer
-	return marshalFrame(TypeLauncherSavedReportAnswer, plain(f))
 }
 
 func (LauncherStartTask) FrameType() string       { return TypeLauncherStartTask }
@@ -470,28 +361,6 @@ func (f LauncherStartTaskAnswer) Validate() error {
 		return fmt.Errorf("%w: launcher_start_task_answer %s carries a launch", ErrMalformedFrame, f.State)
 	case f.State == StartTaskWait && f.Reason == "":
 		return fmt.Errorf("%w: launcher_start_task_answer wait carries no reason", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func (f LauncherSavedReport) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_saved_report carries no id", ErrMalformedFrame)
-	case f.Generation == 0:
-		return fmt.Errorf("%w: launcher_saved_report carries no generation", ErrMalformedFrame)
-	case len(f.Request) == 0:
-		return fmt.Errorf("%w: launcher_saved_report carries no request", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func (f LauncherSavedReportAnswer) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_saved_report_answer carries no id", ErrMalformedFrame)
-	case (f.Status == 0) == (f.Error == ""):
-		return fmt.Errorf("%w: launcher_saved_report_answer status is %d with the error %q, want one of them", ErrMalformedFrame, f.Status, f.Error)
 	}
 	return nil
 }

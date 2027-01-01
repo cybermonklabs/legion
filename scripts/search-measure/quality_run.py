@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from dispatch_read import (AnswerMalformed, DispatchRefused, DispatchUnanswered, NoRedirect, ReadOnlyDispatch,
-                           SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT, _ProxyConnection, page_of, program_wrong, refusal_of)
+from dispatch_read import (DispatchRefused, DispatchUnanswered, NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION,
+                           SEARCH_USER_AGENT, _ProxyConnection, read_bearer)
 from quality_output import (OutputRefused, PublicOutput, choice, commit as checked_commit, fields, message, phrase,
                             token as public_token)
 from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, jsonl_object_lines, read_set,
@@ -424,40 +424,40 @@ class _SearchDispatch(ReadOnlyDispatch):
                 payload = answer.read()
             finally:
                 connection.close()
-            if 200 <= answer.status < 300:
-                return answer.status, payload
-            code = _proxy_fault_code(payload)
+            code = None if 200 <= answer.status < 300 else _proxy_fault_code(payload)
             if code is not None:
                 raise _ProxyFault(code)
-            raise urllib.error.HTTPError(self.base + path, answer.status, answer.reason, answer.headers,
-                                         io.BytesIO(payload))
+            return answer.status, payload
         request = urllib.request.Request(self.base + path, method="GET",
                                          headers={**headers, "Authorization": "Bearer " + self.token})
-        with self.opener.open(request, timeout=self.timeout) as answer:
-            return answer.status, answer.read()
+        try:
+            with self.opener.open(request, timeout=self.timeout) as answer:
+                return answer.status, answer.read()
+        except urllib.error.HTTPError as error:
+            error.close()
+            return error.code, b""
 
     def search(self, parameters, *, result_hook=None, headers=None):
-        route = "/api/v2/search-results"
-        query = "?" + urllib.parse.urlencode(parameters)
+        path = "/api/v2/search-results?" + urllib.parse.urlencode(parameters)
         at, started = _now(), time.monotonic()
-        status, error_name, body, results = None, None, {}, []
+        status, error_name, body = None, None, None
         try:
-            status, payload = self._answer(route + query, {**(headers or {}), "User-Agent": self.user_agent})
+            status, payload = self._answer(path, {**(headers or {}), "User-Agent": self.user_agent})
             if status == 200:
                 body = json.loads(payload)
-                results, _ = page_of(body, route)
-        except AnswerMalformed as error:
-            raise RunRefused(str(error)) from None
-        except urllib.error.HTTPError as error:
-            status, error_name = error.code, f"{type(error).__name__} {error.code}"
-            refusal = refusal_of(error)
-            if program_wrong(refusal):
-                raise RunRefused(f"GET {route} answered {refusal.code}") from None
+            elif not 200 <= status < 300:
+                error_name = f"HTTPError {status}"
         except (OSError, http.client.HTTPException) as error:
             status, error_name = None, str(error) if isinstance(error, _ProxyFault) else type(error).__name__
         except (ValueError, RecursionError):
             raise RunRefused("search answered 200 with invalid JSON") from None
         wall_ms = (time.monotonic() - started) * 1000
+        if status == 200 and not isinstance(body, dict):
+            raise RunRefused("search answered 200 without an object")
+        if status == 200 and not isinstance(body.get("items"), list):
+            raise RunRefused("search answered 200 without a list of items")
+        body = body or {}
+        results = body.get("items", [])
         candidate_receipt = None
         if status == 200 and result_hook is not None and not parameters.get("keywords_only") and results:
             results, candidate_receipt = result_hook(parameters["q"], parameters.get("project"), results)
@@ -510,17 +510,12 @@ def search_token(base_url, bearer_file, label, source):
 
 def read_search_token(path, label):
     try:
-        token = Path(path).read_text(encoding="utf-8").strip()
+        return read_bearer(path)
     except (OSError, UnicodeError) as error:
         raise with_diagnostics(RunRefused(f"{label}: cannot read bearer file {path}"),
                                Diagnostic(label, "cannot read bearer file")) from error
-    if not token:
-        reason = "bearer file is empty"
-        raise with_diagnostics(RunRefused(f"{label}: {reason}"), Diagnostic(label, reason))
-    if not all("!" <= character <= "~" for character in token):
-        reason = "invalid bearer file contents"
-        raise with_diagnostics(RunRefused(f"{label}: {reason}"), Diagnostic(label, reason))
-    return token
+    except ValueError as error:
+        raise with_diagnostics(RunRefused(f"{label}: {error}"), Diagnostic(label, str(error))) from None
 
 
 def _check_output(path):
@@ -589,7 +584,7 @@ def server_address(url):
 def run_start(run):
     """When the run began, or None if its header names no time with a zone."""
     try:
-        at = _parse_time(run.header["started_at"])
+        at = parse_time(run.header["started_at"])
     except (KeyError, AttributeError, ValueError):
         return None
     return at if at.tzinfo is not None else None
@@ -620,7 +615,8 @@ def _rfc3339(at):
     return at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _parse_time(text):
+def parse_time(text):
+    """The time that text names in ISO 8601, where a final Z stands for UTC."""
     return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
@@ -689,7 +685,7 @@ class ProductionChecks:
             search_id = request.get("search_id")
             if search_id:
                 wanted[search_id] = request
-        self._read_records(wanted, _parse_time(runs[0].header["started_at"]))
+        self._read_records(wanted, parse_time(runs[0].header["started_at"]))
 
     def _read_records(self, wanted, start):
         query = {"from": _rfc3339(start - _CLOCK_MARGIN), "to": _rfc3339(_wall() + _CLOCK_MARGIN),

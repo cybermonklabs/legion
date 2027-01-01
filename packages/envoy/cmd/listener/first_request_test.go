@@ -95,7 +95,7 @@ func leaveUnconfirmed(t *testing.T, consumers *bus.SessionConsumers, sessionID s
 	if err != nil {
 		t.Fatalf("read the consumer of %s: %v", sessionID, err)
 	}
-	ended, err := consumers.Pull(testwait.Context(t), sessionID, info.Name, bus.PullRequeued(n))
+	ended, err := consumers.Pull(testwait.Context(t), sessionID, info.Name, nil, bus.PullRequeued(n))
 	if err != nil {
 		t.Fatalf("pull as a listener that ends: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestARelayAsksForOneMessageOfASilentSessionAndLeavesNoRequestWaiting(t *tes
 	made := rig.sessionConsumer(t, sessionID)
 	tap := tapPullRequests(t, rig.url, fixedConsumerName(t, sessionID))
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, 1), unread[0])
 	rig.requireNoRequestWaits(t, sessionID, 1)
 	rig.requireProbeOf(t, fake, standIn, unread[0])
@@ -165,7 +165,7 @@ func TestARelayAsksForExactlyTheMessagesItsRestartPutBack(t *testing.T) {
 	made := rig.sessionConsumer(t, sessionID)
 	tap := tapPullRequests(t, rig.url, fixedConsumerName(t, sessionID))
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, putBack), unread[:putBack]...)
 	rig.requireNoRequestWaits(t, sessionID, putBack)
 	rig.requireProbeOf(t, fake, standIn, unread[0])
@@ -183,7 +183,7 @@ func TestARelayAsksForAFullBatchOnceItsSessionAnswers(t *testing.T) {
 	unread := rig.storeEvents(t, sessionID, 40)
 	tap := tapPullRequests(t, rig.url, fixedConsumerName(t, sessionID))
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, len(unread)), unread...)
 	rig.noneThroughMarker(t, standIn, sessionID)
 	tap.requireBatches(t, "an awake session's pull", 1, bus.SessionConsumerMaxAckPending)
@@ -202,7 +202,7 @@ func TestARelayAsksForAFullBatchAfterAnyWordOfItsSession(t *testing.T) {
 			unread := rig.storeEvents(t, sessionID, 2)
 			tap := tapPullRequests(t, rig.url, fixedConsumerName(t, sessionID))
 
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			first := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{first}, unread[0])
 			standIn.reply(first, word)
@@ -227,7 +227,7 @@ func TestARelayAsksForTwiceAsManyWhileItSettlesEveryMessageItself(t *testing.T) 
 	shown := rig.storeEvents(t, sessionID, 1)[0]
 	tap := tapPullRequests(t, rig.url, fixedConsumerName(t, sessionID))
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, shown)
 	standIn.reply(frame, bus.RelayReplyReceived)
@@ -244,7 +244,7 @@ func TestAnIdleSessionsSmallRequestIsSentAgainAndBringsALaterMessage(t *testing.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	tap := tapPullRequests(t, url, fixedConsumerName(t, sessionID))
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	for _, what := range []string{"the first request", "the request after the first ran out"} {
 		if batch := batchOf(t, tap.next(t, what)); batch != 1 {
 			t.Fatalf("%s of an idle session's relay asked for %d messages, want 1", what, batch)
@@ -270,7 +270,7 @@ func TestAPullAfterALostConnectionStartsSmallThoughTheSessionAnsweredBefore(t *t
 	standIn := startSessionStandIn(t, url, sessionID, answerReceived)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	tap := tapPullRequests(t, url, fixedConsumerName(t, sessionID))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	held := rig.storeEvents(t, sessionID, 1)[0]
 	requireFrames(t, standIn.receive(t, 1), held)
 	testwait.Until(t, "the relay's full request to wait at the server", func() (int, bool) {
@@ -301,7 +301,7 @@ func TestAWithheldAnswerFreesTheNextRequestAndIsNoAnswerOfTheSession(t *testing.
 	unread := rig.storeEvents(t, sessionID, 4)
 	tap := tapPullRequests(t, rig.url, fixedConsumerName(t, sessionID))
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	first := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{first}, unread[0])
 	withheld := natsgo.NewMsg(first.msg.Reply)
@@ -337,7 +337,7 @@ func TestARoleMessageBehindAnAnsweredOneReachesTheRolesNewHolder(t *testing.T) {
 	rig.post(t, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, former, contracts.RoleTopicPrefix+role))
 	claimRoles(t, rig.harness.registry, next, role)
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, unread)
 	standIn.reply(frame, bus.RelayReplyDone)

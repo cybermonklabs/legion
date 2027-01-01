@@ -104,15 +104,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 		return strings.Join(held, " ")
 	}
 	bob := apitest.OutsidePerson(apitest.MentionBob)
-	takeOut := func(caller apitest.OutsideCaller) write {
-		return func(t *testing.T, issue apitest.OutsideIssue, ask string) *httptest.ResponseRecorder {
-			t.Helper()
-			return send(caller, http.MethodPost, "/api/v2/artifacts/{spec}/edits", map[string]any{
-				"ops":          []map[string]string{{"op": "delete", "block": "way"}},
-				"precondition": map[string]any{"document": apitest.ReadDocumentPrecondition(t, rig.handler, issue.Spec).Token},
-			})(t, issue, ask)
-		}
-	}
+	takeOut := map[string]any{"ops": []map[string]string{{"op": "delete", "block": "way"}}}
 	withBlock := "A spec.\n\n" + apitest.OutsideAskBlock("way", "Which way?")
 	beside := apitest.CreateOutsideIssue(t, rig.handler, "ODDWRITES", "The asks that give or take a node's answer", "A spec.\n")
 
@@ -196,7 +188,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 		},
 		{
 			name: "an edit that takes out the question's block", spec: withBlock, ask: block, status: http.StatusBadRequest, code: "INVALID_ASK_BLOCK",
-			write: takeOut(alice),
+			write: send(alice, http.MethodPost, "/api/v2/artifacts/{spec}/edits", takeOut),
 		},
 		{
 			name: "a browser that takes out the question's block", spec: withBlock, ask: block, state: "resolved retracted", events: []string{"artifact.version", "ask.resolved of the ask"},
@@ -226,11 +218,11 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 		},
 		{
 			name: "a session's edit that takes out an answered block", spec: withBlock, ask: block, decide: put(alice, west), status: http.StatusConflict, code: "ANSWERED_ASK_KEPT",
-			write: takeOut(session),
+			write: send(session, http.MethodPost, "/api/v2/artifacts/{spec}/edits", takeOut),
 		},
 		{
 			name: "a person's edit that takes out an answered block", spec: withBlock, ask: block, decide: put(alice, west), status: http.StatusOK, events: []string{"artifact.version"},
-			write: takeOut(alice), removed: "removed_by alice",
+			write: send(alice, http.MethodPost, "/api/v2/artifacts/{spec}/edits", takeOut), removed: "removed_by alice",
 		},
 		{
 			name: "an edit that puts back the block that a browser took out", spec: withBlock, ask: block, state: "open", status: http.StatusOK, events: []string{"artifact.version", "ask.opened of the ask"},

@@ -234,6 +234,7 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	var credentialRefusal *WriteCredentialRefusal
 	if errors.As(err, &credentialRefusal) {
+		docs.EndWrite(r.Context())
 		ForgetEndedCaller(r.Context(), w.Header(), credentialRefusal.Err)
 		s.WriteAuthenticationError(w, r, credentialRefusal.Err)
 		return
@@ -323,7 +324,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
-	// (RefuseOpenForeignChildren in issue_parent.go).
 	var open OpenForeignChildrenError
 	if errors.As(err, &open) {
 		WriteBody(w, r, apicode.ForeignChildOpen, 0, func(name string) any {
@@ -332,7 +332,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if docs.IsTransactionSchemaChanged(err) {
-		writeSchemaOvertook(w, r, docs.ErrSchemaChangedDuringWrite)
+		WriteError(w, r, apicode.DocServiceUnavailable, docs.ErrServiceUnavailable.Error())
 		return
 	}
 	var ambiguousID *refs.ErrPrefixAmbiguous
@@ -340,18 +340,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
-	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) && !errors.Is(err, docs.ErrServiceUnavailable) {
-		err = fmt.Errorf("%w: %w", docs.ErrSchemaChangedDuringRead, err)
-	}
 	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		for _, changed := range []error{docs.ErrSchemaChangedDuringRead, docs.ErrSchemaChangedDuringWrite} {
-			if errors.Is(err, changed) {
-				writeSchemaOvertook(w, r, changed)
-				return
-			}
-		}
 		WriteError(w, r, documentCode, UnreadableDocumentWords(err))
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
@@ -405,11 +396,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var invalidPrecondition *docs.ErrInvalidPrecondition
 	if errors.As(err, &invalidPrecondition) {
 		WriteError(w, r, apicode.InvalidPrecondition, invalidPrecondition.Error())
-		return
-	}
-	var missingPrecondition *docs.ErrPreconditionMissing
-	if errors.As(err, &missingPrecondition) {
-		WriteError(w, r, apicode.EditPreconditionRequired, missingPreconditionText(missingPrecondition))
 		return
 	}
 	var turn *store.TurnRefusedError
@@ -512,6 +498,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if errors.Is(err, pmdoc.ErrTargetNotFound) {
 		WriteError(w, r, apicode.TargetNotFound, err.Error())
+		return
+	}
+	var indexOwed *docs.BlockIndexOwedError
+	if errors.As(err, &indexOwed) {
+		s.WriteHandlerError(w, r, BlockIndexOwed(r.Context(), indexOwed.Document, indexOwed.Block, indexOwed.Version))
 		return
 	}
 	if errors.Is(err, docs.ErrInvalidMarkdown) || errors.Is(err, pmdoc.ErrBlockPointer) {
@@ -625,13 +616,6 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 	return sentinel.Error(), true
 }
 
-func writeSchemaOvertook(w http.ResponseWriter, r *http.Request, changed error) {
-	if r != nil {
-		r = r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil))
-	}
-	WriteError(w, r, apicode.DocServiceUnavailable, changed.Error())
-}
-
 type ErrorAnswer struct {
 	Outer        http.ResponseWriter `json:"-" dispatch:"private"`
 	HeaderForAPI http.Header         `json:"-" dispatch:"private"`
@@ -681,21 +665,6 @@ type ambiguousIDError struct {
 	Error      string           `json:"error"`
 }
 
-func missingPreconditionText(missing *docs.ErrPreconditionMissing) string {
-	text := missing.Error() + " Read the document with dispatch doc-read or GET /api/v2/artifacts/{id}?include=text, check what the " +
-		"operation removes, and send the edit again with the document token of that read in precondition.document."
-	switch {
-	case !missing.Tokenless:
-		return text + " Or send in precondition.blocks the token of each block that the edit names, removes, rewrites or quotes text in, " +
-			"once you have looked at that block's present text. GET /api/v2/artifacts/{id}?include=text,blocks gives the text and " +
-			"these tokens in one read. dispatch doc-read --blocks gives the tokens with only the opening words of each block, so run " +
-			"it first and dispatch doc-read, which gives the text, after it."
-	case missing.Item != "":
-		return text + " A list item has no token of its own."
-	}
-	return text + fmt.Sprintf(" Block %q has no token of its own.", missing.Block)
-}
-
 func UnreadableDocumentWords(err error) string {
 	var newer *docs.NewerContentError
 	var outside *docs.OutsideSchemaError
@@ -706,8 +675,7 @@ func UnreadableDocumentWords(err error) string {
 		return outside.Error()
 	}
 	for _, own := range []error{
-		docs.ErrSchemaChangedDuringRead, docs.ErrSchemaChangedDuringWrite, docs.ErrServiceUnavailable,
-		docs.ErrDocumentUnloadable, docs.ErrDocNewerContent, docs.ErrDocSchema, pmdoc.ErrSchemaChangedTwice,
+		docs.ErrServiceUnavailable, docs.ErrDocumentUnloadable, docs.ErrDocNewerContent, docs.ErrDocSchema,
 	} {
 		if errors.Is(err, own) {
 			return own.Error()

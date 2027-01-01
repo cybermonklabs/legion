@@ -63,24 +63,6 @@ type RegistryEntry struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// NativeRead is one candidate request of one native-context head read. A nil Response is written
-// as null, a read with no decoded response, and a zero StartedAt or CompletedAt as no key.
-type NativeRead struct {
-	ReadID         string            `json:"read_id"`
-	Kind           string            `json:"kind"`
-	Day            string            `json:"day"`
-	StartedAt      time.Time         `json:"started_at,omitzero"`
-	CompletedAt    time.Time         `json:"completed_at,omitzero"`
-	Mode           string            `json:"mode"`
-	Account        string            `json:"account"`
-	StoreAccount   string            `json:"store_account"`
-	StoreAccounts  []string          `json:"store_accounts"`
-	ReaderAccounts map[string]string `json:"reader_accounts"`
-	BucketStore    string            `json:"bucket_store"`
-	Result         string            `json:"result"`
-	Response       json.RawMessage   `json:"response"`
-}
-
 // Input is what a query file reads: the window's bounds and the files of the copy and the reads.
 type Input struct {
 	WindowStart, WindowEnd time.Time
@@ -89,11 +71,9 @@ type Input struct {
 	Stream                 []StoredMessage
 	Consumers              []Consumer
 	Registry               []RegistryEntry
-	NativeReads            []NativeRead
 }
 
-// Query is the text of the file name of packages/envoy/docs/queries, a query file or the
-// native-context head read's request native_context_head_request.json, as the docs hold it.
+// Query is the text of the query file name of packages/envoy/docs/queries, as the docs hold it.
 func Query(t testing.TB, name string) string {
 	t.Helper()
 	text, err := queries.Files.ReadFile(name)
@@ -137,7 +117,6 @@ func Rows(t testing.TB, sql string, in Input) ([]string, error) {
 	}
 	consumerFile := writeRows(t, filepath.Join(dir, "consumers.json"), consumers)
 	registry := writeRows(t, filepath.Join(dir, "registry.json"), in.Registry)
-	nativeReads := writeRows(t, filepath.Join(dir, "native_reads.json"), in.NativeReads)
 	query := filepath.Join(dir, "query.sql")
 	if err := os.WriteFile(query, []byte(sql), 0o600); err != nil {
 		t.Fatalf("linequery: write the query: %v", err)
@@ -149,7 +128,6 @@ func Rows(t testing.TB, sql string, in Input) ([]string, error) {
 		"SET VARIABLE stream = " + sqlList([]string{stream}),
 		"SET VARIABLE consumers = " + sqlList([]string{consumerFile}),
 		"SET VARIABLE registry = " + sqlList([]string{registry}),
-		"SET VARIABLE native_reads = " + sqlList([]string{nativeReads}),
 	}, "; ") + ";"
 	cmd := exec.CommandContext(testwait.Context(t), program, "-no-init", "-no-agent", "-bail", "-jsonlines", "-cmd", variables, "-f", query)
 	var stdout, stderr bytes.Buffer
