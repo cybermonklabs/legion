@@ -520,9 +520,11 @@ func TestAnAgentsCloseWithNoMergedHeadAttributedIsRefusedBeforeAnyStepOnEveryRou
 // issue that holds a task attempt (INFRA-10393). A production check holds a close only through the
 // result attempt of the task it checks, so an issue with no task attempt holds none, and most agent
 // closes are of such issues with no merged head. The agent's status write to done is taken, and it
-// sends no statement of the workflow's attempts read, the one statement that joins
-// workflow_task_failure_rounds. The counter must see some statement of the close, or the check could
-// not fail.
+// sends no statement of the workflow's attempts read (workflowstore's readTaskAttempts, the only
+// statement that selects from workflow_task_attempts joined to workflow_task_failure_rounds). The
+// close's event append also names workflow_task_failure_rounds, in its unmet-blockers payload, so the
+// check matches the attempts read's own from clause. The counter must see some statement of the
+// close, or the check could not fail.
 func TestAnAgentsCloseOfAnIssueWithNoTaskAttemptReadsNoWorkflow(t *testing.T) {
 	t.Parallel()
 	counter := &testserver.RoundTrips{}
@@ -550,8 +552,9 @@ func TestAnAgentsCloseOfAnIssueWithNoTaskAttemptReadsNoWorkflow(t *testing.T) {
 	if len(statements) == 0 {
 		t.Fatalf("the counter saw no statement of the agent's close of %s, so it cannot see a workflow read", issue.Key)
 	}
+	const attemptsRead = "from workflow_task_attempts a left join workflow_task_failure_rounds round"
 	for _, statement := range statements {
-		if strings.Contains(statement, "workflow_task_failure_rounds") {
+		if strings.Contains(strings.Join(strings.Fields(statement), " "), attemptsRead) {
 			t.Errorf("the agent's close of %s, which holds no task attempt, read the workflow's task attempts:\n%s", issue.Key, statement)
 		}
 	}
