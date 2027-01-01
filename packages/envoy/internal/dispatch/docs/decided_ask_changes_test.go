@@ -1643,11 +1643,21 @@ func (j *judgedChange) standsOnAMovedWord(id string, marked markedWords) bool {
 		!strings.Contains(j.left.textOf(row.block), quote) && strings.Contains(j.settled.textOf(row.block), quote)
 }
 
-func (j *judgedChange) mayName(block string, was commentRow) bool {
+func (j *judgedChange) mayName(block string, was commentRow, stands []markedWords) bool {
 	if block == was.block || block == "" {
 		return block == was.block || j.left.ids[was.block] != 1 || j.settled.ids[was.block] == 0
 	}
-	return j.left.ids[was.block] != 1 && j.settled.ids[block] == 1 && strings.Contains(j.settled.textOf(block), strings.TrimSpace(was.quote))
+	return j.left.ids[was.block] != 1 && j.settled.ids[block] == 1 &&
+		(strings.Contains(j.settled.textOf(block), strings.TrimSpace(was.quote)) || j.settled.holdsAll(block, stands))
+}
+
+func (d *changedDocument) holdsAll(block string, places []markedWords) bool {
+	held := map[string]bool{}
+	pmdoc.Walk(d.named[block], func(node *pmdoc.Node) bool {
+		held[node.ID()] = true
+		return true
+	})
+	return !slices.ContainsFunc(places, func(place markedWords) bool { return !held[place.paragraph] })
 }
 
 func (j *judgedChange) judgeCopiedComment(id string) {
@@ -1700,7 +1710,7 @@ func (j *judgedChange) judgeRows() {
 			j.fault("comment twice: the %s one stands on %v", what, j.settled.comments[id])
 		case len(stands) > 0 && row.orphaned:
 			j.fault("row: the %s comment stands on %s, and its row is an orphan", what, stands[0].place)
-		case len(stands) > 1 && !j.mayName(row.block, was):
+		case len(stands) > 1 && !j.mayName(row.block, was, stands):
 			j.fault("row: the %s comment stands on %v, and its row names %q, not the block %q that it named", what, j.settled.comments[id], row.block, was.block)
 		case len(stands) > 1 && row.quote != was.quote && slices.ContainsFunc(left, func(marked markedWords) bool { return strings.Contains(marked.words, was.quote) }):
 			j.fault("row: the %s comment stands on %v, and its row has the quote %q, not %q", what, j.settled.comments[id], row.quote, was.quote)
@@ -1721,7 +1731,7 @@ func (j *judgedChange) judgeLostComment(id string, place commentSpot, was, now d
 	switch {
 	case j.before[id].resolved:
 		j.limits["a resolved comment does not go back to its decided line"] = place.String()
-	case wordStandsTwice(now.days[place.slot], was, now, j.left.lines[place.line]):
+	case wordStandsTwice(now.days[place.slot], was, now, j.left.lines[place.line]), wordStandsTwice(strings.TrimSpace(j.before[id].quote), j.left.lines[place.line]):
 		j.limits[limitByWord] = place.String()
 	case replaced:
 		j.limits["a comment is orphaned where an agent changed its word and the settlement put it back"] = place.String()
