@@ -6,11 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -76,8 +77,7 @@ func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
 				t.Fatalf("the counts transaction still waits behind the held lock after %s, want SQLSTATE 57014 at its own bound of %s", time.Since(started), tc.bound)
 			}
 			waited := time.Since(started)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+			if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 				t.Fatalf("the counts transaction answered %v after %s behind the held lock, want SQLSTATE 57014 at its own bound of %s", err, waited, tc.bound)
 			}
 			if waited < tc.bound-time.Millisecond || waited >= tc.roleDefault {

@@ -144,6 +144,7 @@ for (const [width, height] of [
         faces.map((face) => face.getBoundingClientRect().height)
       );
     expect(await heights("choices")).toEqual([height, height, height]);
+    expect(await heights("small choices")).toEqual([height, height, height]);
     expect(await heights("stated")).toEqual([height, height, height, height]);
     expect(await heights("states")).toEqual([height, height, height]);
     const [button, text] = await Promise.all(
@@ -171,6 +172,43 @@ for (const [width, height] of [
     expect(cut).toMatchObject({ height, inColumn: true });
   });
 }
+
+for (const [width, small] of [
+  [390, "12px"],
+  [767, "12px"],
+  [768, "14px"],
+  [1440, "14px"],
+] as const) {
+  test(`the words of small choices are ${small} at ${width} px, and those of the others 14px`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    for (const [name, size] of [
+      ["small choices", small],
+      ["wrapped choices", "14px"],
+    ] as const) {
+      const drawn = await looks(row(page, "page", name));
+      expect(drawn.map(([words, type]) => [words, type])).toEqual([
+        ["All", `${size} 600`],
+        ["Failing", `${size} 600`],
+        ["Passing", `${size} 600`],
+      ]);
+    }
+  });
+}
+
+test("the words of a chip that is wider than they are stand in its middle", async ({ page }) => {
+  await open(page, 1440);
+  const room = await row(page, "page", "wide").evaluate((chip) => {
+    const words = document.createRange();
+    words.selectNodeContents(chip);
+    const [face, text] = [chip, words].map((part) => part.getBoundingClientRect());
+    if (face === undefined || text === undefined) return null;
+    return { after: face.right - text.right, before: text.left - face.left };
+  });
+  expect(room?.before).toBeGreaterThan(50);
+  expect(room?.after).toBeCloseTo(room?.before ?? 0, 0);
+});
 
 test("a chip shows the shared focus outline and is chosen by keyboard", async ({ page }) => {
   await open(page, 1440);
@@ -254,7 +292,7 @@ test.describe("with a touch screen", () => {
   for (const width of [1440, 390]) {
     test(`each chip keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
       await open(page, width);
-      await expectOwnTouchTargets(page, 62);
+      await expectOwnTouchTargets(page, 76);
     });
   }
 });
