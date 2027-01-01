@@ -272,25 +272,20 @@ async function readingOf(page: Page, surface: Surface, seeded: Seeded): Promise<
 
 const SETTLE_MS = 3_000;
 
-async function settledReading(
-  page: Page,
-  surface: Surface,
-  seeded: Seeded,
-  target: Reading | undefined
-): Promise<Reading> {
+async function settled<T>(page: Page, read: () => Promise<T>, target?: T): Promise<T> {
   const deadline = Date.now() + SETTLE_MS;
-  let last = await readingOf(page, surface, seeded);
+  let last = await read();
   while (Date.now() < deadline) {
     if (target === undefined || isDeepStrictEqual(last, target)) {
       await nextFrames(page);
       await sleep(150);
-      const again = await readingOf(page, surface, seeded);
+      const again = await read();
       if (isDeepStrictEqual(again, last)) return again;
       last = again;
       continue;
     }
     await sleep(50);
-    last = await readingOf(page, surface, seeded);
+    last = await read();
   }
   return last;
 }
@@ -760,13 +755,13 @@ async function walk(
     }
     if (step.inbox === undefined) {
       observed.push({
-        reading: await settledReading(page, surface, seeded, undefined),
+        reading: await settled(page, () => readingOf(page, surface, seeded)),
         step: step.name,
       });
       continue;
     }
     const target = targetOf(readings.length);
-    const reading = await settledReading(page, surface, seeded, target);
+    const reading = await settled(page, () => readingOf(page, surface, seeded), target);
     readings.push({ reading, step: step.name });
     if (stopAtMiss && !isDeepStrictEqual(reading, target)) {
       return { observed, readings, stopped: `${step.name}: missed` };
@@ -1290,26 +1285,13 @@ async function openClockThread(page: Page, place: EscapePlace, seeded: Seeded): 
   return page.locator(THREADS.pane).getByRole("textbox", { name: "Reply" });
 }
 
-async function steadyReading<T>(page: Page, read: () => Promise<T>): Promise<T> {
-  const deadline = Date.now() + SETTLE_MS;
-  let last = await read();
-  while (Date.now() < deadline) {
-    await nextFrames(page);
-    await sleep(150);
-    const again = await read();
-    if (isDeepStrictEqual(again, last)) return again;
-    last = again;
-  }
-  return last;
-}
-
 async function afterEscape(
   page: Page,
   box: Locator,
   rowId: string,
   at: Pick<EscapeReading, "control" | "place" | "width">
 ): Promise<EscapeReading> {
-  const reading = await steadyReading(page, async () => {
+  const reading = await settled(page, async (): Promise<EscapeReading> => {
     const focus = await page.evaluate((row) => {
       const active = document.activeElement;
       if (active === null || active === document.body || active === document.documentElement) {
@@ -1324,9 +1306,9 @@ async function afterEscape(
     const shown = await box.isVisible();
     return {
       ...at,
-      drawer: (await drawer(page).isVisible()) ? ("open" as const) : ("closed" as const),
+      drawer: (await drawer(page).isVisible()) ? "open" : "closed",
       focus,
-      thread: shown ? ("open" as const) : ("closed" as const),
+      thread: shown ? "open" : "closed",
       words: shown ? await box.inputValue() : "",
     };
   });
