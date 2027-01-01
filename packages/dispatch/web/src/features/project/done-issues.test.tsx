@@ -527,6 +527,32 @@ test("a project that went out of reach shows no 0 on the tab that is not open", 
   await screen.findByRole("heading", { name: "Page not found" });
 });
 
+test.each([
+  { read: "waits", says: "Loading closed issues…" },
+  { read: "fails", says: /Could not load closed issues/ },
+])(
+  "the open tab shows no number from before its table's own when a filter's read $read",
+  async ({ read, says }) => {
+    const server = answerDoneReads();
+    const client = openProject();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "Open 0" }));
+    server.issues = [doneIssue(1, { closed_at: null, status: "todo" })];
+    act(() => void client.invalidateQueries());
+    expect(await screen.findByRole("tab", { name: "Open 1" })).toBeVisible();
+
+    const whole = Promise.withResolvers<void>();
+    if (read === "fails") server.failing = true;
+    else server.hold = { wholes: whole.promise };
+    await user.click(screen.getByRole("button", { name: /^Filter Status/ }));
+    await user.click(screen.getByRole("option", { name: /^Done/ }));
+    expect(await screen.findByText(says)).toBeVisible();
+    expect(keysShown()).toEqual(["CORE-1"]);
+    expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
+    whole.resolve();
+  }
+);
+
 test("the Board picked in Done opens the Board of the open issues", async () => {
   answerBoardReads([]);
   answerDoneReads({ issues: doneIssues(1) });
