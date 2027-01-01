@@ -168,12 +168,13 @@ test("sent back counts the failed test and review runs, and no other result or r
   expect(sentBack(task)).toBe(2);
 });
 
-test("a task's agents are its distinct sessions", () => {
+test("a task's agents are its distinct sessions, and a run with no session is no agent", () => {
   const task = timelineTask("t1", {
     runs: [
       timelineRun("implement", -3, -2, { session_id: "one" }),
       timelineRun("implement", -2, -1, { session_id: "one" }),
       timelineRun("review", -1, null, { session_id: "two" }),
+      timelineRun("merge", null, 0, { session_id: "" }),
     ],
   });
   expect(agentCount(task)).toBe(2);

@@ -81,7 +81,7 @@ export function sentBack(task: TimelineTask): number {
 }
 
 export function agentCount(task: TimelineTask): number {
-  return new Set(task.runs.map((run) => run.session_id)).size;
+  return new Set(task.runs.flatMap((run) => run.session_id || [])).size;
 }
 
 export function taskState(task: TimelineTask): TaskState {
