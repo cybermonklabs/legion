@@ -108,6 +108,7 @@ type DepsInput struct {
 	PushEndpointOrigins []string
 	EnvoyURL            string
 	EnvoyDirectory      func(*envoy.Client) envoy.Directory
+	NativeFollowers     envoy.NativeFollowers
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
 	EnvoyToken string
@@ -289,6 +290,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		GoingDeps:                core.GoingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
 		Envoy:                    directory,
+		NativeFollowers:          input.NativeFollowers,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GithubDeps:               gitHub,
