@@ -421,6 +421,13 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	if current := h.pane(worker); !sameRollbackPane(original, current) || taskImportWorkspace(t, current) != originalWorkspace {
 		t.Fatal("the first daemon crash changed the original worker or its workspace")
 	}
+	if input.Server.Ref == "legion-v34.1.0" {
+		changed, err := r.st.Pool().Exec(t.Context(), `update task_workflow_imports set imported_at = now()
+			where issue = $1 and imported_at is null`, r.key)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("plant the premature import completion: rows %d, error %v", changed.RowsAffected(), err)
+		}
+	}
 	localStage, err := store.ReadTaskWorkflowImport(t.Context(), r.st.Pool(), r.key)
 	if err != nil || localStage.Imported {
 		t.Fatalf("the daemon marked an unreceived import as complete: %+v, error %v", localStage, err)
