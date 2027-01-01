@@ -443,7 +443,6 @@ export async function bootRecordedHost(
   stillOn(ownRow, "starting the session on its journal");
   const fixture = createPi();
   let journal = first;
-  let started = false;
   let busy = false;
   let inboxes = 0;
   const queued: QueuedInput[] = [];
@@ -545,7 +544,6 @@ export async function bootRecordedHost(
     sendUserInput: options.sendUserInput ?? sendUserInput,
   } as unknown as PiApi);
   const stop = rowSessionShutdown(fixture, context);
-  started = true;
   await emit("session_start");
   await settle();
 
