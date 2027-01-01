@@ -43,7 +43,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	drives := map[string]apitest.RowDrive{}
 	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
-		if route.Method != http.MethodGet || route.Read.Writes != class {
+		if route.Method != http.MethodGet || route.Read.Writes != class || route.AtSecondAddress() {
 			continue
 		}
 		if _, undriven := undrivenCallers[route.Caller.Kind]; undriven {

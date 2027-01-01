@@ -54,6 +54,7 @@ type bootConfig struct {
 	SuggestionOutcomePeriod  time.Duration
 	HNSWFreezeThreshold      int64
 	HNSWFreezeInterval       time.Duration
+	HNSWFreezeLockTimeout    time.Duration
 	ProcessHeartbeat         time.Duration
 	SearchFillReadTimeout    time.Duration
 	SearchFillLockTimeout    time.Duration
@@ -112,6 +113,7 @@ type bootConfig struct {
 	ConversationTreeOff bool
 	SessionCopyForm     subjectnames.SessionCopyForm
 	HostedCI            hostedci.Settings
+	RecipientsAtCommit  bool
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {
