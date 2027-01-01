@@ -57,8 +57,10 @@ const FirstLockTimeout = 2 * time.Second
 // declares, then Locking.StatementTimeout, else IndexBuildStatementTimeout), a build until it ends
 // (indexBuildSettings). Where that is longer than what is left of the app container's startup
 // probe of 30 minutes (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
-// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first: pgx's cancel
-// request can then end the statement and leave the index INVALID, or the backend runs it on.
+// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first. pgx's
+// error-close path sends a CancelRequest before closing the connection, which can end the
+// statement and leave the index INVALID; abrupt process termination cannot run that path, so the
+// backend may run the statement on until it detects the lost connection.
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // MigrationStatementTimeout bounds each statement of a transactional migration a runner applies,
