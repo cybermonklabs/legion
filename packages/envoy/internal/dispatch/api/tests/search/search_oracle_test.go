@@ -279,6 +279,32 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		})
 		return written.RowsAffected(), err
 	}
+	issueRows := func(statement string, arguments ...any) (int64, error) {
+		var written pgconn.CommandTag
+		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+			// The insert trigger recomputes each inserted root without descendants.
+			// Compute the same projection for all the roots in this seed transaction.
+			if _, err := tx.Exec(ctx, `alter table public.issues disable trigger issues_issue_resolved_insert`); err != nil {
+				return err
+			}
+			var err error
+			written, err = tx.Exec(ctx, statement, arguments...)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `select public.issue_resolved_recompute(array(
+				select key from public.issues where project_key = any($1::text[])
+			), false)`, searchResultsProjects[:]); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `alter table public.issues enable trigger issues_issue_resolved_insert`)
+			return err
+		})
+		return written.RowsAffected(), err
+	}
 	if err := write([]corpusStep{
 		{"the issues", `
 			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
@@ -286,7 +312,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			       case when n = 1 then 'Wombat wombat wombat census' else 'Wombat census ' || n end,
 			       case when n % 3 = 0 then 'done' else 'todo' end, item.author, lpad(n::text, 20, '0'), item.at, item.at` +
 			searchResultsItem, items, searchResultsItems},
-	}, rows); err != nil {
+	}, issueRows); err != nil {
 		t.Fatal(err)
 	}
 	messages := make(chan error, 1)
