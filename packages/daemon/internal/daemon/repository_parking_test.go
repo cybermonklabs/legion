@@ -758,10 +758,10 @@ func TestARetainedRelistReadsAParkedRepositoryOnlyFromItsStoredAnswer(t *testing
 	h.installs.setFailing(errors.New("GitHub answered 502"), gadgets)
 	h.client.show(issue(key, "orbit/gadgets", "todo", true, "", 1))
 	h.w.wakeIssueReconcile(key)
-	h.runReconciling(t, 10*time.Minute)
+	h.runReconciling(t, 30*time.Minute)
 	before := h.installs.reads(gadgets)
 	if want := h.w.reads().rereads + 1; before != want {
-		t.Fatalf("%d reads of orbit/gadgets 10 min after the wake of %s, want %d: the wake's and the ladder's, then it parks", before, key, want)
+		t.Fatalf("%d reads of orbit/gadgets 30 min after the wake of %s, want %d: the wake's and the ladder's, then it parks", before, key, want)
 	}
 	for drop := range 6 {
 		relist.dropped([]string{key})
