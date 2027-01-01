@@ -278,6 +278,7 @@ go_library(
         "timeline.go",
         "timeline_descendants.go",
         "timeline_done.go",
+        "timeline_estimates.go",
         "timeline_outputs.go",
         "v2_issues.go",
         "v2_lenses.go",

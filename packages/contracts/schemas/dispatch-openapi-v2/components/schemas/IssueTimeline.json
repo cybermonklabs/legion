@@ -19,6 +19,16 @@
         "string"
       ]
     },
+    "estimate_ratio": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/TimelineEstimateRatio"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "issue_key": {
       "type": "string"
     },
@@ -49,6 +59,7 @@
     "closed_at",
     "tasks",
     "omitted_tasks",
+    "estimate_ratio",
     "outputs"
   ],
   "type": "object"

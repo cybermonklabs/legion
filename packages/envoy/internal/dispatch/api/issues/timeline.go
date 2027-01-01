@@ -30,14 +30,15 @@ import (
 )
 
 type issueTimeline struct {
-	IssueKey        string           `json:"issue_key"`
-	AsOf            time.Time        `json:"as_of"`
-	DueDate         *string          `json:"due_date" format:"date"`
-	ClosedAt        *time.Time       `json:"closed_at" required:"true"`
-	Tasks           []timelineTask   `json:"tasks" nullable:"false"`
-	OmittedTasks    int              `json:"omitted_tasks" required:"true"`
-	SignsIncomplete bool             `json:"signs_incomplete,omitempty" description:"At least one optional timeline calculation could not be read within the shared read budget or failed."`
-	Outputs         []timelineOutput `json:"outputs" nullable:"false"`
+	IssueKey        string                 `json:"issue_key"`
+	AsOf            time.Time              `json:"as_of"`
+	DueDate         *string                `json:"due_date" format:"date"`
+	ClosedAt        *time.Time             `json:"closed_at" required:"true"`
+	Tasks           []timelineTask         `json:"tasks" nullable:"false"`
+	OmittedTasks    int                    `json:"omitted_tasks" required:"true"`
+	EstimateRatio   *timelineEstimateRatio `json:"estimate_ratio" required:"true"`
+	SignsIncomplete bool                   `json:"signs_incomplete,omitempty" description:"At least one optional timeline calculation could not be read within the shared read budget or failed."`
+	Outputs         []timelineOutput       `json:"outputs" nullable:"false"`
 }
 
 const issueTimelineSignsBudget = time.Second
@@ -94,7 +95,21 @@ func (s *Server) getIssueTimeline(w http.ResponseWriter, r *http.Request) {
 		if !core.ProjectSeen(ctx)(project) {
 			return pgx.ErrNoRows
 		}
-		return answer.readFacts(legionkit.TaskDependencyContext(ctx, tie), tx, viewer, s.Deps.MergeWindowRepos, title)
+		if err := answer.readFacts(legionkit.TaskDependencyContext(ctx, tie), tx, viewer, s.Deps.MergeWindowRepos, title); err != nil {
+			return err
+		}
+		var ratio *timelineEstimateRatio
+		if err := answer.readOptionalSigns(ctx, tx, func(q store.Queryer) error {
+			estimate, readErr := readEstimateRatio(ctx, q, project, viewer, answer.AsOf)
+			ratio = estimate
+			return readErr
+		}); err != nil {
+			return err
+		}
+		if !answer.SignsIncomplete {
+			answer.EstimateRatio = ratio
+		}
+		return nil
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
