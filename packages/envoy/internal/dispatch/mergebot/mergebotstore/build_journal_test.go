@@ -1191,3 +1191,31 @@ func TestADiscardedLandingOwesTheMainBuildOfItsLastMerge(t *testing.T) {
 		})
 	}
 }
+
+// A landing whose last member leaves, with no merge after #1's, owes the main build of #1's merge:
+// NextMainBuild gives nothing before the landing ends, and then #1's exact squash, parent and tree.
+func TestALandingWhoseLastMemberLeftOwesTheMainBuildOfTheMergeBefore(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	ctx := t.Context()
+	g := pushedBuildStaging(t, s, "acme/widgets", false)
+	if ok, err := s.EndStaging(ctx, g.Repo, g.ID, 2, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+		t.Fatalf("EndStaging = %t, %v", ok, err)
+	}
+	id, err := s.IntendMerge(ctx, g.Repo, g.ID, g.Members[:1], g.BaseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	landed := mergebot.MergeLayer{Commit: "landed", Parent: "original-base", Tree: "landed-tree"}
+	if err := s.ConfirmMerge(ctx, id, []mergebot.MergeLayer{landed}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordLandingDepartures(ctx, []mergebot.StagingLeft{{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftNotReady}}); err != nil {
+		t.Fatal(err)
+	}
+	requireMainBuildIntent(t, s, g, mergebot.MergeLayer{})
+	if ok, err := s.FinishLanding(ctx, g.Repo, g.ID); !ok || err != nil {
+		t.Fatalf("FinishLanding = %t, %v", ok, err)
+	}
+	requireMainBuildIntent(t, s, g, landed)
+}
