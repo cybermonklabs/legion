@@ -890,7 +890,6 @@ type onePlacePieces struct {
 	stored         onePlaceWant
 	change         onePlaceEdit
 	changed        onePlaceWant
-	accepted       string
 }
 
 func moveOutOfTheList(item int) onePlaceEdit {
@@ -906,75 +905,75 @@ var onePlaceInPieces = []onePlacePieces{
 	{"two paragraphs, one written between", "Intro.\n\nblue sky\n\ngreen sea\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between.")},
 		onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [green sea] | Tail.", quote: "blue sky", names: "no block of the document"},
 		changeWords(1, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [azure sky] | Between. | [green sea] | Tail.", quote: "azure sky green sea", names: "no block of the document"}, ""},
+		onePlaceWant{drawn: "Intro. | [azure sky] | Between. | [green sea] | Tail.", quote: "azure sky green sea", names: "no block of the document"}},
 	{"three paragraphs, the middle one moved", "Intro.\n\nblue sky\n\ngreen sea\n\nred sun\n\nTail.\n", []int{1, 2, 3}, []onePlaceEdit{moveBlock(2, 4)},
 		onePlaceWant{drawn: "Intro. | [blue sky] | [red sun] | Tail. | [green sea]", quote: "blue sky red sun", names: "no block of the document"},
 		changeWords(2, "red", "low"),
-		onePlaceWant{drawn: "Intro. | [blue sky] | [low sun] | Tail. | [green sea]", quote: "blue sky low sun green sea", names: "no block of the document"}, ""},
+		onePlaceWant{drawn: "Intro. | [blue sky] | [low sun] | Tail. | [green sea]", quote: "blue sky low sun green sea", names: "no block of the document"}},
 	{"two paragraphs, the second holds the words of the first", "Intro.\n\nblue\n\nblue sky\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between.")},
 		onePlaceWant{drawn: "Intro. | [blue] | Between. | [blue sky] | Tail.", quote: "blue", names: "no block of the document"},
 		changeWords(1, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [azure] | Between. | [blue sky] | Tail.", quote: "blue", names: "no block of the document"}, ""},
+		onePlaceWant{drawn: "Intro. | [azure] | Between. | [blue sky] | Tail.", quote: "blue", names: "no block of the document"}},
 	{"one paragraph, words written inside", "Intro.\n\nblue sky\n\nTail.\n", []int{1}, []onePlaceEdit{pasteUnmarked(1, "blue", " big")},
 		onePlaceWant{drawn: "Intro. | [blue] big[ sky] | Tail.", quote: "blue", names: "block 1"},
 		changeWords(1, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [azure] big[ sky] | Tail.", quote: "azure sky", names: "block 1"}, ""},
+		onePlaceWant{drawn: "Intro. | [azure] big[ sky] | Tail.", quote: "azure sky", names: "block 1"}},
 	{"one paragraph, words written behind a small first word", "Intro.\n\nthe blue sky is the limit\n\nTail.\n", []int{1}, []onePlaceEdit{pasteUnmarked(1, "the", " very")},
 		onePlaceWant{drawn: "Intro. | [the] very[ blue sky is the limit] | Tail.", quote: "the", names: "block 1"},
 		changeWords(1, "the", "that"),
-		onePlaceWant{drawn: "Intro. | [that] very[ blue sky is the limit] | Tail.", quote: "the", names: "block 1"}, ""},
+		onePlaceWant{drawn: "Intro. | [that] very[ blue sky is the limit] | Tail.", quote: "the", names: "block 1"}},
 	{"one paragraph, Enter inside and a paragraph written between", "Intro.\n\nblue sky\n\nTail.\n", []int{1}, []onePlaceEdit{splitBlock(1, " sky"), writeBehind(1, "Between.")},
 		onePlaceWant{drawn: "Intro. | [blue] | Between. | [ sky] | Tail.", quote: "blue", names: "block 1"},
 		changeWords(1, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [azure] | Between. | [ sky] | Tail.", quote: "azure", names: "block 1"}, ""},
+		onePlaceWant{drawn: "Intro. | [azure] | Between. | [ sky] | Tail.", quote: "azure", names: "block 1"}},
 	{"two alike list items, one written between", "Intro.\n\n- Check the left pump\n- Check the right pump\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between")},
 		onePlaceWant{drawn: "Intro. | [Check the left pump] | Between | [Check the right pump] | Tail.", quote: "Check the left pump", names: "bullet_list"},
 		changeWords(1, "left", "old"),
-		onePlaceWant{drawn: "Intro. | [Check the old pump] | Between | [Check the right pump] | Tail.", quote: "Check the old pump Check the right pump", names: "bullet_list"}, ""},
+		onePlaceWant{drawn: "Intro. | [Check the old pump] | Between | [Check the right pump] | Tail.", quote: "Check the old pump Check the right pump", names: "bullet_list"}},
 	{"two list items, a word written behind the first", "Intro.\n\n- blue sky\n- green sea\n\nTail.\n", []int{1, 2}, []onePlaceEdit{pasteUnmarked(1, "blue sky", " now")},
 		onePlaceWant{drawn: "Intro. | [blue sky] now | [green sea] | Tail.", quote: "blue sky", names: "bullet_list"},
 		changeWords(1, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [azure sky] now | [green sea] | Tail.", quote: "azure sky green sea", names: "bullet_list"}, ""},
+		onePlaceWant{drawn: "Intro. | [azure sky] now | [green sea] | Tail.", quote: "azure sky green sea", names: "bullet_list"}},
 	{"two list items, the second moved out of the list", "Intro.\n\n- blue sky\n- green sea\n- red sun\n\nTail.\n", []int{1, 2}, []onePlaceEdit{moveOutOfTheList(1)},
 		onePlaceWant{drawn: "Intro. | [blue sky] | red sun | Between. | [green sea] | Tail.", quote: "blue sky", names: "bullet_list"},
 		changeWords(1, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [azure sky] | red sun | Between. | [green sea] | Tail.", quote: "azure sky", names: "bullet_list"}, ""},
+		onePlaceWant{drawn: "Intro. | [azure sky] | red sun | Between. | [green sea] | Tail.", quote: "azure sky", names: "bullet_list"}},
 	{"two list items, the first moved out of the list, and the second begins with its words", "Intro.\n\n- Check\n- Check the right pump\n- red sun\n\nTail.\n", []int{1, 2}, []onePlaceEdit{moveOutOfTheList(0)},
 		onePlaceWant{drawn: "Intro. | [Check the right pump] | red sun | Between. | [Check] | Tail.", quote: "Check", names: "bullet_list"},
 		changeWords(4, "Check", "Look"),
-		onePlaceWant{drawn: "Intro. | [Check the right pump] | red sun | Between. | [Look] | Tail.", quote: "Check", names: "bullet_list"}, ""},
+		onePlaceWant{drawn: "Intro. | [Check the right pump] | red sun | Between. | [Look] | Tail.", quote: "Check", names: "bullet_list"}},
 	{"two list items of equal words, the first moved out of the list", "Intro.\n\n- blue sky\n- blue sky\n- red sun\n\nTail.\n", []int{1, 2}, []onePlaceEdit{moveOutOfTheList(0)},
 		onePlaceWant{drawn: "Intro. | [blue sky] | red sun | Between. | [blue sky] | Tail.", quote: "blue sky", names: "bullet_list"},
 		changeWords(4, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [blue sky] | red sun | Between. | [azure sky] | Tail.", quote: "blue sky", names: "bullet_list"}, ""},
+		onePlaceWant{drawn: "Intro. | [blue sky] | red sun | Between. | [azure sky] | Tail.", quote: "blue sky", names: "bullet_list"}},
 	{"two list items of equal words, the first moved out of the list, and a word pasted into the second", "Intro.\n\n- blue sky\n- blue sky\n- red sun\n\nTail.\n", []int{1, 2}, []onePlaceEdit{moveOutOfTheList(0), pasteUnmarked(1, "blue", " big")},
 		onePlaceWant{drawn: "Intro. | [blue] big[ sky] | red sun | Between. | [blue sky] | Tail.", quote: "blue sky", names: "bullet_list"},
 		changeWords(4, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [blue] big[ sky] | red sun | Between. | [azure sky] | Tail.", quote: "blue sky", names: "bullet_list"}, ""},
+		onePlaceWant{drawn: "Intro. | [blue] big[ sky] | red sun | Between. | [azure sky] | Tail.", quote: "blue sky", names: "bullet_list"}},
 	{"two paragraphs of a quote, one written between", "Intro.\n\n> blue sky\n>\n> green sea\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between.")},
 		onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [green sea] | Tail.", quote: "blue sky", names: "blockquote"},
 		changeWords(1, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [azure sky] | Between. | [green sea] | Tail.", quote: "azure sky green sea", names: "blockquote"}, ""},
+		onePlaceWant{drawn: "Intro. | [azure sky] | Between. | [green sea] | Tail.", quote: "azure sky green sea", names: "blockquote"}},
 	{"two paragraphs of a callout, one written between", "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nblue sky\n\ngreen sea\n:::\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between.")},
 		onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [green sea] | Tail.", quote: "blue sky", names: "callout"},
 		changeWords(1, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [azure sky] | Between. | [green sea] | Tail.", quote: "azure sky green sea", names: "callout"}, ""},
+		onePlaceWant{drawn: "Intro. | [azure sky] | Between. | [green sea] | Tail.", quote: "azure sky green sea", names: "callout"}},
 	{"two cells of a table row, a word written behind the first", "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| blue sky | green sea |\n\nTail.\n", []int{3, 4}, []onePlaceEdit{pasteUnmarked(3, "blue sky", " now")},
 		onePlaceWant{drawn: "Intro. | h1 | h2 | [blue sky] now | [green sea] | Tail.", quote: "blue sky", names: "table_row"},
 		changeWords(3, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | h1 | h2 | [azure sky] now | [green sea] | Tail.", quote: "azure sky green sea", names: "table_row"}, ""},
+		onePlaceWant{drawn: "Intro. | h1 | h2 | [azure sky] now | [green sea] | Tail.", quote: "azure sky green sea", names: "table_row"}},
 	{"two paragraphs of equal words, one written between", "Intro.\n\nblue sky\n\nblue sky\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between.")},
 		onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [blue sky] | Tail.", quote: "blue sky", names: "no block of the document"},
 		changeWords(1, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [azure sky] | Between. | [blue sky] | Tail.", quote: "blue sky", names: "no block of the document"}, ""},
+		onePlaceWant{drawn: "Intro. | [azure sky] | Between. | [blue sky] | Tail.", quote: "blue sky", names: "no block of the document"}},
 	{"two list items of equal words, one written between", "Intro.\n\n- blue sky\n- blue sky\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between")},
 		onePlaceWant{drawn: "Intro. | [blue sky] | Between | [blue sky] | Tail.", quote: "blue sky", names: "bullet_list"},
 		changeWords(1, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [azure sky] | Between | [blue sky] | Tail.", quote: "blue sky", names: "bullet_list"}, ""},
+		onePlaceWant{drawn: "Intro. | [azure sky] | Between | [blue sky] | Tail.", quote: "blue sky", names: "bullet_list"}},
 	{"two cells of equal words, a word written behind the first", "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| yes | yes |\n\nTail.\n", []int{3, 4}, []onePlaceEdit{pasteUnmarked(3, "yes", " now")},
 		onePlaceWant{drawn: "Intro. | h1 | h2 | [yes] now | [yes] | Tail.", quote: "yes", names: "table_row"},
 		changeWords(3, "yes", "no"),
-		onePlaceWant{drawn: "Intro. | h1 | h2 | [no] now | [yes] | Tail.", quote: "yes", names: "table_row"}, ""},
+		onePlaceWant{drawn: "Intro. | h1 | h2 | [no] now | [yes] | Tail.", quote: "yes", names: "table_row"}},
 }
 
 func (p onePlacePieces) store(t *testing.T, service *Service, kinds ...onePlaceKind) *onePlaceDocument {
@@ -1053,15 +1052,7 @@ func TestACommentStoredInPiecesKeepsEachOfThem(t *testing.T) {
 				d.peerEdits(t, row.change)
 				d.settle(t)
 				d.require(t, row.changed)
-				if row.accepted == "" {
-					d.requireRefusedAccept(t, bob)
-					return
-				}
-				if err := d.accept(bob); err != nil {
-					t.Fatalf("accept the replace: %v", err)
-				}
-				d.anchors = d.anchors[:1]
-				d.requireDrawnUntilSettled(t, "after the accept", row.accepted)
+				d.requireRefusedAccept(t, bob)
 			})
 			t.Run("an accept before any settlement", func(t *testing.T) {
 				row.store(t, service, onePlaceReplace).requireRefusedAccept(t, bob)

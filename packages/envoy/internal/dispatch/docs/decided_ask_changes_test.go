@@ -1863,7 +1863,7 @@ func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T)
 		seeds = append(seeds, uint64(seed)+1)
 	}
 	var counting sync.Mutex
-	broken, limited, reached, lockWaited := map[string]int{}, map[string]int{}, map[string]int{}, 0
+	broken, limited, reached, lockWaited, played := map[string]int{}, map[string]int{}, map[string]int{}, 0, 0
 	letPass := map[string][]uint64{}
 	t.Cleanup(func() {
 		t.Logf("COUNTS %d documents, %d settled past a busy copy lock, broken by kind %v, limits %v", len(seeds), lockWaited, broken, limited)
@@ -1871,6 +1871,14 @@ func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T)
 		for _, limit := range []string{limitByLabel, limitByEither, limitByChange, limitBySwap} {
 			slices.Sort(letPass[limit])
 			t.Logf("COUNTS seeds %v: %s", letPass[limit], limit)
+		}
+		if played < changedAskCount {
+			return
+		}
+		for _, what := range []string{"a block id twice", "a comment on several texts", "a comment on several texts that no block decides"} {
+			if reached[what] == 0 || reached[what+", the copy lock busy"] == 0 {
+				t.Errorf("no document of %d holds %s, or none with the copy lock busy", played, what)
+			}
 		}
 	})
 	for batch := range slices.Chunk(seeds, changedAskBatch) {
@@ -1884,6 +1892,7 @@ func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T)
 				faults := rig.play(t, made)
 				counting.Lock()
 				lockWaited += rig.lockWaited
+				played++
 				for limit := range rig.limited {
 					limited[limit]++
 					letPass[limit] = append(letPass[limit], seed)

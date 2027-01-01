@@ -512,6 +512,11 @@ func TestAClosedOrphanThatNamesNoBlockStandsAgainWhereItsMarkComesBack(t *testin
 				if _, err := d.service.store.Pool.Exec(context.Background(), row.reopen, d.anchors[0].id); err != nil {
 					t.Fatalf("reopen %s: %v", row.kind.name, err)
 				}
+				d.settle(t)
+				d.requireDrawn(t, "reopened without its mark", "Intro. | blue then , done. | Tail.")
+				if stored := d.row(t, d.anchors[0]); !stored.orphaned || stored.quote != "blue" {
+					t.Fatalf("%s, reopened without its mark, reads %s, want an orphan with the quote %q", row.kind.name, stored.raw, "blue")
+				}
 			}
 			d.peerEdits(t, putMark(1, "blue", &held))
 			d.settle(t)

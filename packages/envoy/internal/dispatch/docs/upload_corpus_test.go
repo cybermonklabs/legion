@@ -410,6 +410,9 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string, quotes []str
 	}
 	headPlaces := make(map[pmdoc.MarkRef]pmdoc.Range, len(placed))
 	for ref, places := range placed {
+		if len(places) != 1 {
+			t.Fatalf("%s: HEAD puts mark %s, which stands on one text, on %d places", name, ref.ID, len(places))
+		}
 		headPlaces[ref] = places[0]
 	}
 	if misplace != nil {
