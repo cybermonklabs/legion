@@ -7,9 +7,6 @@ export interface DispatchWritingBoxReach extends DispatchWritingBoxRow {
   readonly reason?: string;
 }
 
-const SETTINGS_REASON =
-  "One setting per line rather than prose: a job name, a login or an owner/repo, which a reference would not name.";
-
 const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
   {
     box: "conversation-composer",
@@ -330,30 +327,6 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
     reach: "Issue title",
     reason: "A title is one line of text that holds no markup, so the box takes no picker.",
     write: "issue-title",
-  },
-  {
-    box: "delivery-production-jobs",
-    covered: false,
-    files: ["packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx"],
-    reach: "Production jobs",
-    reason: SETTINGS_REASON,
-    write: "delivery-settings",
-  },
-  {
-    box: "delivery-population-authors",
-    covered: false,
-    files: ["packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx"],
-    reach: "Population authors",
-    reason: SETTINGS_REASON,
-    write: "delivery-settings",
-  },
-  {
-    box: "delivery-excluded-repos",
-    covered: false,
-    files: ["packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx"],
-    reach: "Excluded repositories",
-    reason: SETTINGS_REASON,
-    write: "delivery-settings",
   },
 ];
 

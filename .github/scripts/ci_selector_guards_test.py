@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from unittest import mock
 
 
@@ -264,6 +265,9 @@ exit "${STATUS:-0}"
 
 
 class RequiredTest(RequiredFixture):
+    MUTATED = 'packages/envoy/sub'
+    ENVOY_VETS = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
+
     def test_a_live_test_or_its_selection_selects_the_proof_selection_check(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
         cases = (
@@ -617,10 +621,100 @@ class RequiredTest(RequiredFixture):
                 self.assertEqual({f'//{routes}:no_database_test'} if expected else set(),
                                  related({package}, {routes: '100644'}, set(), False))
 
+    def write_mutant(self):
+        self.write(self.MUTATED + '/named.go', 'old\n')
+        self.write(self.MUTATED + '/unnamed.go', 'old\n')
+        self.write(self.MUTATED + '/checks/only_test.go')
+        self.write(self.MUTATED + '/testdata/mutants/nats-one.patch', f'''# package: ./sub/checks/
+# must fail: TestOne
+--- a/{self.MUTATED}/named.go
++++ b/{self.MUTATED}/named.go
+@@ -1 +1 @@
+-old
++new
+--- /dev/null
++++ b/{self.MUTATED}/created.go
+@@ -0,0 +1 @@
++new
+''')
+
+    def test_what_the_mutant_patches_read_selects_every_part_of_their_apply_test(self):
+        scripts = 'packages/envoy/scripts'
+        self.write(scripts + '/BUILD.bazel')
+        self.write_mutant()
+        self.base = self.commit()
+        cases = (
+            ('a named file changed', {'named.go': 'changed\n'}, True, True),
+            ('a named file deleted', {'named.go': None}, True, True),
+            ('a named file renamed', {'named.go': None, 'renamed.go': 'old\n'}, True, True),
+            ('a named file added', {'created.go': 'other\n'}, True, True),
+            ('a patch changed', {'testdata/mutants/nats-one.patch': 'changed\n'}, True, False),
+            ('a patch deleted', {'testdata/mutants/nats-one.patch': None}, True, True),
+            ('a patch added', {'testdata/mutants/nats-two.patch': 'added\n'}, True, True),
+            ('a named directory emptied', {'checks/only_test.go': None}, True, True),
+            ('an unnamed file changed', {'unnamed.go': 'changed\n'}, False, True),
+            ('an unnamed file deleted', {'unnamed.go': None}, False, True),
+            ('a file of a named directory changed', {'checks/only_test.go': 'changed\n'}, False, True),
+        )
+        heads = []
+        for _, files, _, _ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            for name, data in files.items():
+                if data is None:
+                    (self.root / self.MUTATED / name).unlink()
+                else:
+                    self.write(f'{self.MUTATED}/{name}', data)
+            heads.append(self.commit())
+        parts = [f'//{scripts}:airlock_mutants_apply_part_{part}_test' for part in range(1, 6)]
+        own = f'source file //{self.MUTATED}:BUILD.bazel\ngo_test rule //{self.MUTATED}:sub_test\n'
+        related = f'source file //{scripts}:BUILD.bazel\nsh_test rule //{scripts}:other_test\n'
+        related += ''.join(f'sh_test rule {label}\n' for label in parts)
+        workspace = self.comparison('')
+        for (change, _, selected, gazelle), head in zip(cases, heads):
+            with self.subTest(change=change):
+                self.git('checkout', '-q', '--detach', head)
+                rows = own + related * selected
+                self.results(rows, path=workspace / 'results')
+                expected = parts * selected + ['//:gazelle_test'] * gazelle + [f'//{self.MUTATED}:sub_test']
+                self.assertEqual(sorted(expected + self.ENVOY_VETS), self.select(head, rows).stdout.splitlines())
+                self.assertEqual(selected, f'//{scripts}:*' in (self.root / 'query').read_text())
+        self.git('checkout', '-q', '--detach', heads[0])
+        self.assertEqual('', self.select(heads[0], f'source file //{self.MUTATED}:BUILD.bazel\n', mode=('larger',)).stdout)
+        self.results(own + related, path=workspace / 'results')
+        self.results(f'source file //{scripts}:BUILD.bazel\nsh_test rule {parts[4]}\n', path='present')
+        rejected = self.select(heads[0], own + related, tags={parts[4]: ['manual']}, fails=True)
+        self.assertIn('no longer small and nonmanual: ' + parts[4], rejected.stderr)
+
+    def test_a_named_file_changes_in_a_tree_without_the_apply_test(self):
+        scripts = 'packages/envoy/scripts'
+        self.write_mutant()
+        workspace = None
+        for package in (False, True):
+            with self.subTest(package=package):
+                if package:
+                    self.git('worktree', 'remove', '--force', str(workspace))
+                    self.write(scripts + '/BUILD.bazel')
+                self.base = self.commit()
+                self.write(self.MUTATED + '/named.go', f'changed {package}\n')
+                head = self.commit()
+                rows = f'source file //{self.MUTATED}:BUILD.bazel\ngo_test rule //{self.MUTATED}:sub_test\n'
+                rows += f'source file //{scripts}:BUILD.bazel\nsh_test rule //{scripts}:other_test\n' * package
+                workspace = self.comparison(rows)
+                result = self.select(head, rows, fails=package)
+                if package:
+                    self.assertIn(f'Bazel lists no small nonmanual test at //{scripts}:airlock_mutants_apply*_test',
+                                  result.stderr)
+                else:
+                    self.assertEqual(['//:gazelle_test', f'//{self.MUTATED}:sub_test', *self.ENVOY_VETS],
+                                     result.stdout.splitlines())
+                self.assertEqual(package, f'//{scripts}:*' in (self.root / 'query').read_text())
+
 
 class ApiDocumentTest(RequiredFixture):
     contracts = 'packages/contracts'
     route = contracts + '/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues.json'
+    v1_route = contracts + '/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues.json'
+    documents, generated = '//packages/contracts:api_documents', '//packages/contracts:api_generated'
     readers = [
         '//packages/envoy/cmd/dispatch:openapi_check',
         '//packages/envoy/cmd/dispatch:openapi_hooks_check',
@@ -640,12 +734,13 @@ class ApiDocumentTest(RequiredFixture):
         self.packages = sorted({label[2:].partition(':')[0] for label in self.tests})
         for package in (self.contracts, *self.packages):
             self.write(package + '/BUILD.bazel')
-        self.write('packages/envoy-client/BUILD.bazel', 'sh_test(data = ["//packages/contracts:api_generated"])')
+        self.write('packages/envoy-client/BUILD.bazel', f'sh_test(data = ["{self.documents}", "{self.generated}"])')
         self.write(self.route, '{"get": {"summary": "old"}, "post": {}}')
+        self.write(self.v1_route, '{"get": {}}')
         self.write('rule-bazel', RULE_BAZEL)
         (self.root / 'rule-bazel').chmod(0o755)
         client = '//packages/envoy-client:'
-        documents, generated = '//packages/contracts:api_documents', '//packages/contracts:api_generated'
+        documents, generated = self.documents, self.generated
         self.write('rules.json', json.dumps({client + name: {'kind': 'sh_test', 'size': 'small', **rule} for name, rule in {
             'data_test': {'data': ['//:other', documents], 'tags': ['cpu:2']},
             'generated_test': {'generated': [generated]},
@@ -704,12 +799,48 @@ class ApiDocumentTest(RequiredFixture):
             with self.subTest(change=change):
                 self.assertEqual(tests, self.selected(self.route, text, self.packages))
 
+    def test_a_path_file_that_leaves_the_v1_document_or_gets_a_new_name_is_a_removed_route(self):
+        routes_removed = runpy.run_path(str(SCRIPT))['routes_removed']
+        left = self.change(self.v1_route, None)
+        self.git('checkout', '-q', '--detach', self.base)
+        self.git('mv', self.route, self.route.replace('issues', 'tasks'))
+        for change, head in (('left the /api/v1 document', left), ('got a new name', self.commit())):
+            with self.subTest(change=change), contextlib.chdir(self.root):
+                self.assertTrue(routes_removed(self.base, head))
+
+    def test_the_packages_that_name_the_documents_are_those_of_the_head(self):
+        before, after = '//packages/envoy-client:before_test', '//packages/pi-legion:after_test'
+        self.write('rules.json', json.dumps({
+            label: {'kind': 'sh_test', 'size': 'small', 'data': [self.generated]} for label in (before, after)}))
+        self.write('packages/envoy-client/BUILD.bazel')
+        self.write('packages/pi-legion/BUILD.bazel', f'sh_test(data = ["{self.documents}", "{self.generated}"])')
+        self.assertEqual(sorted(['//:gazelle_test', *self.tests, after]),
+                         self.selected(self.route, None, [*self.packages, 'packages/envoy-client']))
+
     def test_a_removed_route_that_no_test_would_notice_fails_selection(self):
         self.write('rules.json', '{}')
         rows = self.rows([self.contracts, *self.packages])
         self.results(rows, path=self.workspace / 'results')
         self.assertIn('No small test holds the API documents',
                       self.select(self.change(self.route, None), rows, fails=True).stderr)
+
+    def test_a_removed_route_is_refused_where_no_file_names_a_target_of_the_documents(self):
+        route_tests = runpy.run_path(str(SCRIPT))['route_tests']
+        for named, unnamed in (((), f'{self.documents} or {self.generated}'),
+                               ((self.generated,), self.documents), ((self.documents,), self.generated),
+                               ((self.documents + '-v2', self.generated), self.documents)):
+            head = self.change('packages/envoy-client/BUILD.bazel', f'sh_test(data = {json.dumps(named)})')
+            with self.subTest(unnamed=unnamed), contextlib.chdir(self.root), \
+                    self.assertRaisesRegex(SystemExit, f'^No BUILD or .bzl file names {unnamed}, so'):
+                route_tests(head, {'packages/envoy-client': '100644'})
+
+    def test_a_search_of_the_build_files_that_a_signal_ends_gives_no_list(self):
+        build_files_naming = runpy.run_path(str(SCRIPT))['build_files_naming']
+        self.write('bin/git', "#!/bin/sh\nprintf 'HEAD:packages/envoy-client/BUILD.bazel\\0'\nkill -9 $$\n")
+        (self.root / 'bin/git').chmod(0o755)
+        with unittest.mock.patch.dict(os.environ, PATH=f'{self.root / "bin"}:{os.environ["PATH"]}'), \
+                self.assertRaises(subprocess.CalledProcessError):
+            build_files_naming(self.documents, 'HEAD')
 
     def test_a_package_that_names_the_documents_through_a_bzl_file_is_found(self):
         self.write('macros/BUILD.bazel')
@@ -902,17 +1033,20 @@ class DroppedRequiredTest(RequiredFixture):
                 if package != census:
                     self.assertNotIn(f'//{census}:other_small_test', labels)
 
-    def test_a_change_below_the_stores_migrations_selects_the_test_of_the_previous_release_on_the_schema(self):
+    def test_a_change_below_the_stores_migrations_selects_the_tests_that_read_them(self):
         store, server = 'packages/envoy/internal/dispatch/store', 'packages/envoy/cmd/dispatch'
-        schema = f'//{server}:dispatch_previous_schema_test'
+        issues = 'packages/envoy/internal/dispatch/api/tests/issues'
+        readers = [f'//{server}:dispatch_previous_schema_test', f'//{issues}:source_guards_test']
         rules = {store: [['go_test', 'own_test', []]],
-                 server: [['go_test', 'own_test', []], ['sh_test', 'dispatch_previous_schema_test', []]]}
+                 server: [['go_test', 'own_test', []], ['sh_test', 'dispatch_previous_schema_test', []]],
+                 issues: [['go_test', 'own_test', []], ['go_test', 'issue_key_census_test', []],
+                          ['go_test', 'source_guards_test', []]]}
         merged = f'{store}/migrations/0001_first.up.sql'
         cases = (
-            ('A', f'{store}/migrations/0002_second.up.sql', [schema]),
-            ('A', f'{store}/migrations/0002_second.down.sql', [schema]),
-            ('M', merged, [schema]),
-            ('D', merged, [schema]),
+            ('A', f'{store}/migrations/0002_second.up.sql', readers),
+            ('A', f'{store}/migrations/0002_second.down.sql', readers),
+            ('M', merged, readers),
+            ('D', merged, readers),
             ('M', f'{store}/store.go', []),
             ('M', f'{store}/migrations_written_once_test.go', []),
             ('M', f'{store}/testdata/older_migrations.txt', []),
@@ -936,7 +1070,7 @@ class DroppedRequiredTest(RequiredFixture):
             with self.subTest(status=status, path=path):
                 self.git('checkout', '-q', '--detach', head)
                 labels = self.select(head).stdout.splitlines()
-                self.assertEqual(expected, [label for label in labels if label.startswith(f'//{server}:')])
+                self.assertEqual(expected, [label for label in labels if label.startswith((f'//{server}:', f'//{issues}:'))])
                 self.assertIn(f'//{store}:own_test', labels)
 
     def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
@@ -951,6 +1085,52 @@ class DroppedRequiredTest(RequiredFixture):
         self.comparison('')
         self.assertIn('Removed or renamed a required test that the selector names: '
                       f'//{server}:dispatch_previous_schema_test\n', self.select(head, fails=True).stderr)
+
+    def test_a_change_of_the_api_selects_each_part_of_the_sight_walk(self):
+        api = 'packages/envoy/internal/dispatch/api'
+        access = api + '/tests/access'
+        names = [f'sight_walk_{part}_test' for part in range(1, 13)]
+        parts = sorted(f'//{access}:{name}' for name in names)
+        probes = {
+            f'{api}/graph/route_api_v2_references+get.go': parts,
+            f'{api}/graph/reference_graph_reads.go': parts,
+            f'{api}/events.go': parts,
+            f'{api}/tests/graph/references_test.go': [],
+            'packages/envoy/internal/dispatch/processes/run.go': [],
+        }
+        packages = {path: path.rpartition('/')[0] for path in probes}
+        rules = {package: [['go_test', 'own_test', []]] for package in packages.values()}
+        listed = [['go_test', name, []] for name in ('own_test', *names)]
+        issues = api + '/tests/issues'
+        for path in (*probes, *(f'{package}/BUILD.bazel' for package in (*rules, access, issues))):
+            self.write(path)
+        census = {issues: [['go_test', 'issue_key_census_test', []]]}
+        self.query_bazel(rules | census | {access: listed})
+        self.base = self.commit()
+        heads = {}
+        for path in probes:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed')
+            heads[path] = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.query_bazel(rules | census | {access: [rule for rule in listed if rule[1] != names[6]]})
+        lacks = self.commit()
+        self.write(f'{api}/events.go', 'changed')
+        lost = self.commit()
+        workspace = self.comparison('')
+        for path, expected in probes.items():
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', heads[path])
+                labels = self.select(heads[path]).stdout.splitlines()
+                self.assertEqual(expected, [label for label in labels if label.startswith(f'//{access}:')])
+                self.assertIn(f'//{packages[path]}:own_test', labels)
+        self.git('checkout', '-q', '--detach', lost)
+        for base, message in ((self.base, 'Removed or renamed a required test that the selector names: '),
+                              (lacks, 'Bazel lists no small nonmanual test at ')):
+            with self.subTest(part_missing=message):
+                self.git('-C', str(workspace), 'checkout', '-q', '--detach', base)
+                self.base = base
+                self.assertIn(f'{message}//{access}:{names[6]}\n', self.select(lost, fails=True).stderr)
 
     def test_a_census_part_that_bazel_does_not_list_fails_the_selection(self):
         api = 'packages/envoy/internal/dispatch/api'

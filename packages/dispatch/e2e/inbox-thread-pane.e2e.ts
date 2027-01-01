@@ -24,7 +24,7 @@ import {
 } from "./api";
 import { readsDocument } from "./document-reads";
 import { drawer } from "./inbox-drawer";
-import { inboxPane } from "./inbox-pane";
+import { inboxPane, selectRow as openRow, readingView } from "./inbox-pane";
 import { inboxAt, restingColumn } from "./inbox-pane-scroll";
 import { seedOpenPage } from "./inbox-reading-pane";
 import {
@@ -197,6 +197,80 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     await alice.close();
   }
 });
+
+const LONG_SECTION = [
+  "# Mirror runbook",
+  "",
+  `## ${SECTION_HEADING}`,
+  "",
+  ...Array.from({ length: 60 }, (_, index) => [
+    `Window note ${index + 1}: the replay budget is three attempts per lease.`,
+    "",
+  ]).flat(),
+  ANCHORED_LINE,
+  "",
+  ...RUNBOOK_NOTES,
+].join("\n");
+
+for (const { height, width } of [
+  { height: 900, width: 1440 },
+  { height: 844, width: 390 },
+]) {
+  // SLOW(>=2s): a document with a long section and a comment with a reply is seeded, then opened.
+  test(`at ${width} px a comment on words far down a long section opens with the comment in sight and its quoted words right above it`, async ({
+    browser,
+  }) => {
+    const { blockId, markId, root } = await seedAnchoredThread(LONG_SECTION);
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height, width });
+      await holdReadMarks(page);
+      await page.goto("/");
+      await openRow(page, replyRowId(root.id));
+      const column = (width >= 1024 ? inboxPane(page) : readingView(page)).getByTestId(
+        "inbox-pane-scroller"
+      );
+      await expect(
+        column
+          .locator(`[data-dispatch-thread-anchor="${blockId}"] [data-inbox-thread-turn]`)
+          .first()
+      ).toContainText("How far back does a cold start replay?");
+      await expect
+        .poll(() =>
+          column.evaluate(
+            (scroller, { block, mark }) => {
+              const box = scroller.getBoundingClientRect();
+              const head = scroller.querySelector("[data-pane-head-line]");
+              const top = Math.max(box.top, head?.getBoundingClientRect().bottom ?? box.top);
+              const turn = scroller.querySelector(
+                `[data-dispatch-thread-anchor="${block}"] [data-inbox-thread-turn]`
+              );
+              const words = [...scroller.querySelectorAll(`[data-id="${mark}"]`)].map((span) =>
+                span.getBoundingClientRect()
+              );
+              if (turn === null || words.length === 0) return "the comment or its words not drawn";
+              const comment = turn.getBoundingClientRect();
+              const wordsTop = Math.min(...words.map((line) => line.top));
+              const wordsBottom = Math.max(...words.map((line) => line.bottom));
+              return [
+                comment.top >= top - 1 && comment.bottom <= box.bottom + 1
+                  ? "the comment in sight"
+                  : `the comment from ${Math.round(comment.top - top)} px under the top to ${Math.round(comment.bottom - box.bottom)} px past the bottom`,
+                wordsTop >= top - 1 && wordsBottom <= comment.top + 1
+                  ? "its quoted words above it in sight"
+                  : `its quoted words ${Math.round(wordsTop - top)} px under the top, the comment ${Math.round(comment.top - top)} px`,
+              ].join(", ");
+            },
+            { block: blockId ?? "", mark: markId ?? "" }
+          )
+        )
+        .toBe("the comment in sight, its quoted words above it in sight");
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 const DIAGRAM_STEP = "Ledger --> Mirror";
 

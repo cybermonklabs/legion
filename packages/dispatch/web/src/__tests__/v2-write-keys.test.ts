@@ -198,17 +198,6 @@ const CHANGES: Readonly<Record<string, Send>> = {
     api.send(projectAccessPersonRequest("CORE", "bob@example.com", true), bounds),
   "PUT /api/v2/projects/{}/architecture-sources/{}/{}": (api, bounds) =>
     api.putArchitectureSource("CORE", "acme/infra", { branch: "main" }, bounds),
-  "PUT /api/v2/settings/delivery": (api, bounds) =>
-    api.putDeliverySettings(
-      {
-        deploy_repo: "acme/widgets",
-        deploy_workflow_path: "deploy.yml",
-        population_authors: ["octocat"],
-        pr_checks_workflow_path: "checks.yml",
-        production_job_names: ["release"],
-      },
-      bounds
-    ),
 };
 
 const REPEATED_FROM_A_KEPT_WRITE_ONLY = ["DELETE /api/v1/artifacts/{}"];
@@ -264,7 +253,7 @@ test("each PUT and DELETE to /api/v2 carries its press's key exactly where the s
     expect(request.key, change).toBe(reads ? `press of ${change}` : null);
     if (!reads) withoutKey.push(change);
   }
-  expect(withoutKey).toEqual(["PUT /api/v2/settings/delivery"]);
+  expect(withoutKey).toEqual([]);
 });
 
 test.each([
