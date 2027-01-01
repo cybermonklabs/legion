@@ -109,7 +109,7 @@ func (n *taskwayNotices) reached(session string, at time.Time) {
 // resumed takes the end of a project pause: each notice goes out again under its own key, so Envoy gives it only to an
 // agent that it did not reach.
 func (n *taskwayNotices) resumed() {
-	n.again(func(*taskNoticeState) bool { return true })
+	n.again(func(*taskNoticeState) bool { return false })
 }
 
 func (n *taskwayNotices) again(of func(*taskNoticeState) bool) {
