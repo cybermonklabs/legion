@@ -191,6 +191,10 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		AlsoStatement: apitest.GateVersionProbe},
 	"GET /api/v2/me/inbox": {Target: "/api/v2/me/inbox", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`),
 		AlsoStatement: apitest.GateVersionProbe},
+	"GET /api/v2/events/{id}": {
+		Target:    "/api/v2/events/$approvalEvent?assignee=me&kind=approval&project=$project",
+		Statement: apitest.StatementOf(`\bwhere\s+e\.id\s*=\s*\$1\s+and\s+e\.id\s*<=\s*\$2\s+and\s+e\.type\s+in\b`),
+	},
 	"GET /api/v2/me/asks/waiting-count": {Target: "/api/v2/me/asks/waiting-count", Statement: apitest.InboxCountsStatement},
 	"GET /api/v1/me/asks/by-session":    {Target: "/api/v1/me/asks/by-session", Statement: apitest.InboxCountsStatement},
 	"GET /api/v1/me/answers":            {Target: "/api/v1/me/answers", Statement: apitest.StatementOf(`\bfrom\s+person_answers\b`)},

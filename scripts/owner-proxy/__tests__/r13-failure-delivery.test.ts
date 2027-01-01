@@ -24,6 +24,7 @@ const fixtureFile = "file:owner-reports.jsonl";
 const sourceFailure = "The Dispatch question grant could not read the source.";
 
 const transport = join(import.meta.dir, "fixtures", "r13-fast-transport.ts");
+const monitoring = join(import.meta.dir, "fixtures", "monitoring.ts");
 const root = memoryRoot();
 const activeFixtures = new Set<() => Promise<void>>();
 afterEach(async () => {
@@ -348,6 +349,7 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
   const ledgerPath = options.ledger ?? join(directory, "ledger.md");
   const state = join(directory, "state");
   const probe = join(directory, "wake.ts");
+  const monitoringPreload = join(directory, "monitoring.ts");
   const configuration = {
     owner: { email: "owner@example.org", github: "example-owner" },
     ledger: ledgerPath,
@@ -359,6 +361,12 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
   };
   await writeFile(config, JSON.stringify(configuration));
   await writeFile(probe, wake);
+  await writeFile(
+    monitoringPreload,
+    `import { installMonitoringStartFixture } from ${JSON.stringify(monitoring)};
+installMonitoringStartFixture("REPORTS-10", ${JSON.stringify(join(directory, "markers.jsonl"))});
+`
+  );
   await writeFile(
     join(directory, "dispatch"),
     '#!/bin/sh\nexec "$FIXTURE_BUN" --no-env-file "$FIXTURE_DISPATCH_SCRIPT" "$@"\n',
@@ -373,6 +381,7 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
     FIXTURE_CONFIG: config,
     FIXTURE_BUN: process.execPath,
     FIXTURE_DISPATCH_SCRIPT: transport,
+    OWNER_PROXY_DOWNTIME_ISSUE: "REPORTS-10",
     ...attestDispatchFixture(directory, server.url.origin),
   };
   async function run(args: string[], extra: Record<string, string | undefined> = {}) {
@@ -467,7 +476,7 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
     },
     cli: (action, attested = true) =>
       run(
-        [`${scripts}owner-proxy.ts`, action, "--config", config],
+        ["--preload", monitoringPreload, `${scripts}owner-proxy.ts`, action, "--config", config],
         attested
           ? {}
           : {
@@ -529,6 +538,8 @@ test.each(["start", "wake"] as const)(
 
 test("R13 writes to the named file without invoking a Dispatch sender", async () => {
   await withFixture(fixtureFile, async (rig) => {
+    const initial = await rig.cli("start");
+    expect(initial.code, initial.stdout + initial.stderr).toBe(0);
     const result = await rig.cli("start", false);
     expect(result.code, result.stdout + result.stderr).toBe(0);
     await rig.wake(incidents(1, false));
