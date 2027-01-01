@@ -18,7 +18,7 @@ import { readSent } from "./read-sent";
 import { readingOf } from "./reading";
 import { pauseOf, receiptSent } from "./receipts";
 import { refuseFaults } from "./refuse-sent";
-import { restoredTopics } from "./restoration";
+import { isWordUnsaved, restoredTopics } from "./restoration";
 import { begins } from "./standstill";
 import { callKey, type SessionRequest } from "./types";
 import { surelyWaits, waitsOfCall, waitUntil } from "./waits";
@@ -91,7 +91,7 @@ export function sentFacts(
       faults.push(...confirmingFaults(facts, list, now));
       if (list.start && facts.listObservations.some((one) => restoredTopics(one).length > 0))
         faults.push("follows: a restored topic's notice is not saved before the sign-in");
-      if (facts.listObservations.some((one) => one.saysKnown && !one.wasSaved))
+      if (facts.listObservations.some(isWordUnsaved))
         faults.push("follows: a list goes out before the host has saved that the service knew one");
       if (facts.storedList === undefined && !list.start) fail("no_start");
       if (list.new_session && facts.storedList !== undefined) fail("new_session");
