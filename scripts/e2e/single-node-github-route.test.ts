@@ -481,12 +481,17 @@ const guardOn = (line: string) => `evidence=$work/evidence daemon_pid=4242 ptoke
 mkdir -p "$evidence/logs" && printf '%s\\n' 'daemon: serving' ${shellQuote(line)} >"$evidence/logs/daemon.log"
 stop_pid() { printf 'stopped %s\\n' "$1" >>"$work/stopped"; }
 printf '#!/bin/sh\\nexit 0\\n' >"$work/bin/tmux" && chmod +x "$work/bin/tmux"
-airlock_guard 1893553445 >/dev/null 2>&1 &
-guard=$!
-for ((i = 0; i < 40; i++)); do kill -0 "$guard" 2>/dev/null || break; sleep 0.05; done
-kill "$guard" 2>/dev/null || :
-wait "$guard" 2>/dev/null || :
-cat "$evidence/pane-endpoint-violation.txt" 2>/dev/null || echo "no violation"
+sleep() {
+  [ "$1" = 10 ] || exit 2
+  printf 'no violation\\n' >"$work/guard-read"
+  exit 0
+}
+(airlock_guard 1893553445)
+if [ -f "$evidence/pane-endpoint-violation.txt" ]; then
+  cat "$evidence/pane-endpoint-violation.txt"
+else
+  cat "$work/guard-read"
+fi
 cat "$work/stopped" 2>/dev/null || :`;
 
 for (const line of [
