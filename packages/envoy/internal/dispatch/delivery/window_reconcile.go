@@ -2207,7 +2207,7 @@ func (r *WindowReconcile) readChecksWithPage(ctx context.Context, repo windowRep
 	}
 	clear := func(tx pgx.Tx) error { return clearChecksReasons(ctx, tx, repo, number, false) }
 	if usePage {
-		_, err := writeWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, fromPage.view, false, clear)
+		_, err := writeWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, fromPage.view, true, clear)
 		if !errors.Is(err, errWindowPageEvidenceStale) {
 			return err
 		}
