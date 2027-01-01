@@ -276,6 +276,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/posts",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
@@ -330,7 +331,6 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
-        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
 )

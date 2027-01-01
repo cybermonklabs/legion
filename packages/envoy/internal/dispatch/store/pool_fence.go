@@ -1,16 +1,25 @@
 package store
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 type fenceStepKey struct{}
 
+// ErrFenceRefused is the refusal of a transaction whose write a raise of the Legion fence overtook
+// (legion.StaleEpochError is it, by errors.Is). A step that could not read the fence returns another
+// error.
+var ErrFenceRefused = errors.New("the Legion fence refused the transaction")
+
 // WithFenceStep returns ctx carrying step in the Legion fence's slot, which every transaction this
-// pool opens under ctx, or a context derived from it, takes before it commits (BeforeCommit), but a
-// ReadSnapshot, which is read-only and takes none, ahead of the request-write steps and the commit
-// mark (WithBeforeRequestWriteCommit, WithBeforeCommit), so a transaction the fence refuses marks no
-// key committed. The API puts the step of a Legion daemon's write here (legion.TransactionStep);
-// WithBeforeRequestWriteCommit, WithBeforeCommit and WithoutBeforeCommit leave it as it is. A second
-// call replaces the step of the first.
+// pool opens under ctx, or a context derived from it, takes before it commits (BeforeCommit), but one
+// that began read-only, ahead of the request-write steps and the commit mark
+// (WithBeforeRequestWriteCommit, WithBeforeCommit), so a transaction the fence refuses marks no key
+// committed. It runs also where the transaction's record holds no write, such as a request's own
+// books. The API puts the step of a Legion daemon's write here (legion.TransactionStep);
+// WithBeforeRequestWriteCommit, WithBeforeCommit and AsideFromRequest leave it as it is. A second call
+// replaces the step of the first.
 func WithFenceStep(ctx context.Context, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, fenceStepKey{}, step)
 }

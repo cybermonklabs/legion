@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -101,9 +100,6 @@ func (q *QueueSubscriptions) subscribe(conn *nats.Conn, subject string) error {
 	switch {
 	case err != nil:
 		return err
-	case errors.Is(refusal, context.DeadlineExceeded):
-		q.client.releaseAttempt(conn, sub)
-		return fmt.Errorf("the server's answer was not clear within %s: %w", coreSendAnswerWait, refusal)
 	case refusal != nil:
 		q.client.releaseAttempt(conn, sub)
 		return refusal
@@ -111,15 +107,15 @@ func (q *QueueSubscriptions) subscribe(conn *nats.Conn, subject string) error {
 		_ = sub.Drain()
 		return errQueueEnded
 	}
-	if late, _ := heard.find(conn, refusesSubscription(sent.refusedBy)); late != nil {
+	late := heard.refused(conn, sent.refusedBy)
+	if late != nil {
 		q.drop(subject)
-		return late
 	}
-	return nil
+	return late
 }
 
 func (q *QueueSubscriptions) refused(refusal subscriptionRefusalText) {
-	if refusal.revoked || refusal.queue == q.queue {
+	if (recoverableSubscription{subject: refusal.subject, queue: q.queue}).refusedBy(refusal) {
 		q.drop(refusal.subject)
 	}
 }
