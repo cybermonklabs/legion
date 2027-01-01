@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -281,7 +283,7 @@ func TestAHelpersTimeHoldsTheImportOfItsSnapshot(t *testing.T) {
 		{"at a past time", asof.WithCut(t.Context(), w.Cut(t))},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			exporting, err := w.database.Pool.BeginTx(t.Context(), core.PresentSearchTxForTest)
+			exporting, err := w.database.Pool.Snapshot(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -302,6 +304,41 @@ func TestAHelpersTimeHoldsTheImportOfItsSnapshot(t *testing.T) {
 				t.Errorf("the helper held its connection %s, want the %s of its snapshot's import and less than a minute more", held, importMoves)
 			}
 		})
+	}
+}
+
+func TestAHelperOnARequestPoolReadsUnderTheSearchsViewer(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "PHRQ")
+	deps := *api.ServerDepsForTest(w.served)
+	deps.Store = storetest.Request(t, w.database)
+	served := testserver.DirectServer(deps)
+	served.MeaningArmsAcquire = time.Minute
+	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"PHRQ"}})
+	exporting, err := deps.Store.Pool.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = exporting.Rollback(context.Background()) }()
+	var snapshot string
+	if err := exporting.QueryRow(ctx, core.MeaningArmsExportSQLForTest).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	q := core.ServerNewMeaningQueueForTest(served.Server, core.SearchParameters{Clock: clock.Real()}, nil, nil, time.Now().Add(time.Hour), "", nil)
+	helper, release, err := core.MeaningQueueOpenHelperForTest(q, ctx, snapshot)
+	if err != nil {
+		t.Fatalf("open a helper on a request pool: %v", err)
+	}
+	defer release()
+	viewer := func(tx pgx.Tx) (as string) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, `select concat_ws(' ', current_user, current_setting('dispatch.viewer_person'), current_setting('dispatch.viewer_sees'))`).Scan(&as); err != nil {
+			t.Fatal(err)
+		}
+		return as
+	}
+	if got, want := viewer(helper), viewer(exporting); got != want || !strings.HasSuffix(got, " alice PHRQ") {
+		t.Errorf("the helper reads as %q and the search as %q, want both as alice, who sees PHRQ", got, want)
 	}
 }
 
