@@ -72,7 +72,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, documentkit.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
-			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, ParentStatusConflictRefusal, GraphMovedRefusal,
+			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, ParentStatusConflictRefusal, GraphMovedRefusal, ParentTooDeepRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged})...),

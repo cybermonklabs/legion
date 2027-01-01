@@ -91,7 +91,10 @@ const planInputText = "The id must be a UUID: plan validation refuses any other 
 	"value, so plan validation refuses a null source with 400 PLAN_INPUT. "
 
 var (
-	ParentLoopRefusal     = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}
+	ParentLoopRefusal = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}
+	// ParentTooDeepRefusal is declared by each route whose write loads the issue (issuekit.LoadIssue), which
+	// refuses an issue whose stored parent chain is past the depth limit (core.RefuseChainPastLimit).
+	ParentTooDeepRefusal  = apicode.Refusal{Condition: apicode.ParentChainTooDeep, Code: apicode.ParentTooDeep}
 	dependencyLoopRefusal = apicode.Refusal{Condition: apicode.DependencyLoop, Code: apicode.DependencyCycle}
 
 	dependencyTreesRefusal = apicode.Refusal{Condition: apicode.DependencyTreesPastBound, Code: apicode.DependencyCycle}
@@ -113,7 +116,7 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.DueDateInvalid, Code: apicode.DueDateInput},
 		{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
 		{Condition: apicode.ParentInvalid, Code: apicode.ParentInput},
-		{Condition: apicode.ParentChainTooDeep, Code: apicode.ParentTooDeep},
+		ParentTooDeepRefusal,
 	}, more...)
 }
 
@@ -125,7 +128,7 @@ var (
 func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
-		core.EnvoyUnreachableRefusal, apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
+		core.EnvoyUnreachableRefusal, apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged}, ParentTooDeepRefusal,
 	}, more...)
 }
 
