@@ -1,5 +1,6 @@
 import type { RunContext } from "../going/plan-card/run-api";
 import { type ChangeRun, startChangeRun } from "../going/plan-card/run-api";
+import { planSizeWords } from "../inbox/waiting-plans";
 import { issueKeyPattern } from "../refs/page-routes";
 
 export interface NewIssueWrite {
@@ -21,6 +22,10 @@ export function fileNewIssue({
     { context, key, kind: "new_issue", level: "fast", line: "file", words },
     login
   );
+}
+
+export function notFiledYetWords(changes: number): string {
+  return `Nothing is filed yet: a plan of ${planSizeWords({ changes, issues: 0 })} waits for your approval.`;
 }
 
 export function filedIssue(run: ChangeRun | undefined): string {
