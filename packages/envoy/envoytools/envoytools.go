@@ -414,7 +414,13 @@ func callRoleSet(ctx context.Context, c *caller, a arguments) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return claimed{interestRow: rowOf(result.Session), Role: result.Answer.Role, Released: result.Answer.Released, Warnings: result.Answer.Warnings}, nil
+	self, err := c.ops.ViewSelf(ctx)
+	if err != nil {
+		p := envoyops.Problem(err)
+		p.Applied = problem.AppliedYes
+		return nil, problemError{p}
+	}
+	return claimed{interestRow: rowOf(self.Socket), Role: result.Answer.Role, Released: result.Answer.Released, Warnings: result.Answer.Warnings}, nil
 }
 
 func callRoleGet(ctx context.Context, c *caller, a arguments) (any, error) {
