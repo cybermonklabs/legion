@@ -11,7 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(issueHandoffWriteRow)
+
+func issueHandoffWriteRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.HandoffForbidden}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
@@ -48,4 +50,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		RefusalForm: core.RefusalProblem,
 	}
-})
+}

@@ -356,6 +356,14 @@ func threadsTourSteps() []TourStep {
 			Setup:   on("key", issueKey, nil, map[string]any{"actor": asRecipient, "phase": "plan", "body": `{"plan":"the tour"}`}, recipient),
 			Missing: issueMissing,
 		},
+		{
+			Method: http.MethodPost, Pattern: "/handoffs", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Body: map[string]any{"issue": tour.Issue(t).Key, "actor": asRecipient, "phase": "plan", "body": `{"plan":"the tour"}`}, As: recipient,
+				}
+			},
+		},
 	}
 }
 
