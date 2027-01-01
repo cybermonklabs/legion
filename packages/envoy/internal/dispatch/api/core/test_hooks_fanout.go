@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -70,7 +71,7 @@ type testHookAck struct {
 type TestHookFanout struct {
 	Server   *Server         `json:"-" dispatch:"private"`
 	Lifetime context.Context `json:"-" dispatch:"private"`
-	Running  sync.WaitGroup  `json:"-" dispatch:"private"`
+	Running  duty.Work       `json:"-" dispatch:"private"`
 
 	mu      sync.Mutex
 	key     int32
@@ -88,8 +89,6 @@ type TestHookWait struct {
 	byProcess bool
 	arrived   chan struct{}
 }
-
-func (f *TestHookFanout) Wait() { f.Running.Wait() }
 
 func (f *TestHookFanout) Dial(ctx context.Context) (*pgx.Conn, error) {
 	f.mu.Lock()

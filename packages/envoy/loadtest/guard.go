@@ -555,16 +555,20 @@ func resolveEndpoints(f endpointFlags, st *stackFile) (endpoints, error) {
 }
 
 func checkStack(ctx context.Context, e endpoints) error {
+	return checkStackAt(ctx, e, "/api/v2/projects")
+}
+
+func checkStackAt(ctx context.Context, e endpoints, projects string) error {
 	client := &http.Client{Timeout: 10 * time.Second}
 	if err := checkNATSServerName(ctx, client, e.natsMon, e.natsServerName); err != nil {
 		return err
 	}
-	status, body, err := guardGet(ctx, client, e.dispatch+"/api/v1/projects", e.token)
+	status, body, err := guardGet(ctx, client, e.dispatch+projects, e.token)
 	if err != nil {
 		return fmt.Errorf("guard: dispatch check failed: %w", err)
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("guard: dispatch check failed: GET %s/api/v1/projects with the stack's agent token answered %d %s", redactURL(e.dispatch), status, trunc(body))
+		return fmt.Errorf("guard: dispatch check failed: GET %s%s with the stack's agent token answered %d %s", redactURL(e.dispatch), projects, status, trunc(body))
 	}
 	listener := newListenerClient(e.listener, e.listenerToken, client)
 	_, err = listener.Call(ctx, http.MethodGet, listenerSessionsRoute, nil, nil)

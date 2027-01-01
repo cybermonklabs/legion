@@ -898,7 +898,7 @@ func roomsTable(md *markdown, steps []stepData) {
 
 func routesTable(md *markdown, steps []stepData) {
 	md.line("\n## Requests by route\n")
-	md.line("p50 / p99 ms (failures / count; then the refusals among the failures, by code, when there were any). A failure is a status outside 2xx, a transport error or an issue-list form's body that ended early; a tolerated answer, such as a 304 to a conditional read, is none.\n")
+	md.line("p50 / p99 ms (failures / count; then the refusals among the failures, by code, when there were any; then, for a row that reads later pages of a list, how many the step had to draw from, and at 0 the row read first pages). A failure is a status outside 2xx, a transport error or an issue-list form's body that ended early; a tolerated answer, such as a 304 to a conditional read, is none.\n")
 	cells := []string{"route"}
 	routes := map[string]bool{}
 	for _, s := range steps {
@@ -925,6 +925,9 @@ func routesTable(md *markdown, steps []stepData) {
 			counts := num(float64(r.Failures), 0) + "/" + num(float64(r.Count), 0)
 			if len(refused) > 0 {
 				counts += "; " + strings.Join(refused, ", ")
+			}
+			if r.LaterPages != nil {
+				counts += "; later pages " + num(float64(*r.LaterPages), 0)
 			}
 			cells = append(cells, fmt.Sprintf("%s (%s)", pair(r.LatencyMs, p50, p99, 0), counts))
 		}

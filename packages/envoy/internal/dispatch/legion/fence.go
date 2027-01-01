@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -86,6 +86,9 @@ func (e *StaleEpochError) Error() string {
 	return fmt.Sprintf("the Legion fence of %s stands at epoch %d, above this write's epoch %d: a newer daemon leader of the project raised it",
 		e.Project, e.Fence, e.Epoch)
 }
+
+// Is makes a StaleEpochError store.ErrFenceRefused.
+func (e *StaleEpochError) Is(target error) bool { return target == store.ErrFenceRefused }
 
 // ErrFenceIsolation is a daemon write's transaction that wrote at an isolation level other than
 // read committed, where the fence's check cannot hold: its read of the fence would read the
@@ -294,8 +297,7 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 	}
 	hooks.beforeLocks()
 	failed := func(err error) (RaiseResult, error) {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return RaiseResult{Fence: read}, fmt.Errorf("raise the Legion fence of %s to %d: %w: %w", project, epoch, ErrFenceBusy, err)
 		}
 		return RaiseResult{Fence: read}, fmt.Errorf("raise the Legion fence of %s to %d: %w", project, epoch, err)

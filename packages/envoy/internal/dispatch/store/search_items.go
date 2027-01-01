@@ -505,11 +505,10 @@ func nextBM25CountsFillBatch(size int, batch bm25CountsFillBatchResult) int {
 const bm25CountsFillScanQuery = `
 	select s.kind, s.id,
 	       case when octet_length(s.text) > search_items_bm25_min_bytes()
-	            then $3 or c.kind is null
-	              or c.stamp is distinct from (select search_items_bm25_fingerprint(search_items_bm25_config()))
-	            else c.kind is not null end
+	            then $3 or counted.stamp is distinct from (select search_items_bm25_fingerprint(search_items_bm25_config()))
+	            else counted.stamp is not null end
 	  from search_items s
-	  left join search_items_bm25_terms c on (c.kind, c.id) = (s.kind, s.id)
+	 cross join lateral (select (select c.stamp from search_items_bm25_terms c where (c.kind, c.id) = (s.kind, s.id)) as stamp) counted
 	 where (s.kind, s.id) > ($1, $2)
 	 order by s.kind, s.id
 	 limit $4`
