@@ -96,7 +96,7 @@ func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	indexes := map[string]int{}
 	var walked, drawn []string
 	first := &pgx.Batch{}
-	first.Queue(`select key from issues where key = $1`, key).QueryRow(func(row pgx.Row) error {
+	first.Queue(issueKeyQuery, key).QueryRow(func(row pgx.Row) error {
 		var found string
 		err := row.Scan(&found)
 		if errors.Is(err, pgx.ErrNoRows) {

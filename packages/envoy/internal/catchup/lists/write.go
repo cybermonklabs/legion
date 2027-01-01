@@ -3,7 +3,6 @@ package lists
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
@@ -11,24 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
-const (
-	storeTimeout = 3 * time.Second
-	sendRounds   = 4
-)
-
-func writeTimeout(ctx context.Context) time.Duration {
-	deadline, bounded := ctx.Deadline()
-	if !bounded {
-		return storeTimeout
-	}
-	return min(storeTimeout, time.Until(deadline)/2)
-}
+const sendRounds = 4
 
 // Write brings next into the copy as an entry that is being written, then into the log, and then into the copy as the
 // newest one. A stop between two of these leaves an entry that whoever meets it finishes. One that somebody else has
 // finished in between counts as stored by this call.
-//
-// Each write has at most half of the time that is left, since one without an answer needs a reading after it.
 func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next Next) (State, error) {
 	return k.write(ctx, &call{store: store, ask: at.ask, gap: at.Gap}, at, next)
 }
@@ -164,15 +150,15 @@ func (k *Keeper) finish(ctx context.Context, c *call, r *reading, again bool) er
 }
 
 func (k *Keeper) takeUp(ctx context.Context, c *call, r *reading) error {
-	if err := k.noteLoss(ctx, c, r); err != nil {
-		return err
-	}
-	send, err := k.sending(c, r, true)
-	if err != nil {
-		return err
-	}
 	next, writing := r.Copy, *r.Copy.Writing
-	writing.TakenUp, writing.Above = &c.now, send.Write.Above
+	if Why(writing.Why) != Lost || writing.Noted {
+		send, err := k.sending(c, r, true)
+		if err != nil {
+			return err
+		}
+		writing.Above = send.Write.Above
+	}
+	writing.TakenUp = &c.now
 	next.Writing = &writing
 	return k.copy(ctx, c, r, next)
 }
@@ -190,9 +176,9 @@ func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
 		return k.failed(r.Session, "the names of the replaced sessions were not read", err)
 	}
 	if err := k.tell(ctx, c, r, gap, func(record *stores.Session) error {
-		reopen(record, names)
+		forms.PutUnfinished(record, names)
 		return nil
-	}, false); err != nil {
+	}, len(names) != 0); err != nil {
 		return err
 	}
 	r.owes = nil
@@ -248,7 +234,7 @@ func (k *Keeper) send(ctx context.Context, c *call, r *reading, again bool) (boo
 		return false, err
 	}
 	attempt := decision.Write
-	got, err := c.store.WriteList(ctx, writeTimeout(ctx), r.Session, r.Log.Info.ID, attempt.After, forms.Entry(attempt, r.bodies[attempt.Entry.WriteID]), again)
+	got, err := c.store.WriteList(ctx, stores.WriteTimeout(ctx), r.Session, r.Log.Info.ID, attempt.After, forms.Entry(attempt, r.bodies[attempt.Entry.WriteID]), again)
 	if err != nil {
 		return false, k.failed(r.Session, "the log did not take the list", fromLog(err))
 	}
@@ -341,7 +327,7 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 	previous, through, _ := r.Log.Previous()
 	d := mailrules.BeforeListRewrite(mailrules.LandingFacts{
 		LogID: r.Log.Name, RecordLogID: r.recordLog(), Finished: finished, Recovered: recovered, Before: r.before, Landing: landing,
-		Fanout: r.fanout, Row: r.row, RowID: r.rowID, Base: r.Base, Above: above, LogLast: r.Log.Info.State.LastSeq,
+		Fanout: r.fanout, Row: r.row, RowID: r.rowID, RowLogID: r.Row.LogID, Base: r.Base, Above: above, LogLast: r.Log.Info.State.LastSeq,
 		PreviousRead: true, PreviousLogID: previous, Through: through,
 	})
 	if taken := d.Take; taken != nil {
@@ -364,8 +350,13 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 	}
 	stored := r.Copy
 	stored.Writing, stored.WholeWanted = next, storedMark(r.Copy, r.Copy.LogID, mark)
-	k.settings.Done(Repaired)
-	return false, k.copy(ctx, c, r, stored)
+	if err := k.copy(ctx, c, r, stored); err != nil {
+		return false, err
+	}
+	if c.wrote {
+		k.settings.Done(Repaired)
+	}
+	return false, nil
 }
 
 func (k *Keeper) settleOn(ctx context.Context, c *call, r *reading, taken mailrules.ListEntry, landedAgain bool, begun *mailrules.ListWrite, mark *mailrules.WholeWanted) error {
