@@ -642,7 +642,11 @@ func (c *campaign) catalogText() string {
 		if d.Writes != nil {
 			for _, op := range d.Writes.Operations {
 				for _, t := range op.Tables {
-					writes = append(writes, fmt.Sprintf("| %s | %s | %s | %d | %.4g |\n", d.Name, op.Operation, t.Table, t.Tuples, t.Share))
+					share := fmt.Sprintf("%.4g", t.Share)
+					if t.Upserts != nil {
+						share = fmt.Sprintf("%.0f upserts", t.Upserts.sum())
+					}
+					writes = append(writes, fmt.Sprintf("| %s | %s | %s | %d | %s |\n", d.Name, op.Operation, t.Table, t.Tuples, share))
 				}
 			}
 		}
@@ -654,7 +658,7 @@ func (c *campaign) catalogText() string {
 		}
 	}
 	if len(writes) > 0 {
-		b.WriteString("\nEach operation's writes, divided across its tables by the pair's pg_stat_user_tables counts, each table's tuples between the two snapshots and its share:\n\n" +
+		b.WriteString("\nEach operation's writes, divided across its tables by the pair's pg_stat_user_tables counts, each table's tuples between the two snapshots and its share, or the statements of one row that a table takes which the daemon upserts:\n\n" +
 			"| Database | Operation | Table | Tuples | Share |\n| --- | --- | --- | ---: | ---: |\n" + strings.Join(writes, ""))
 	}
 	if len(idle) > 0 {

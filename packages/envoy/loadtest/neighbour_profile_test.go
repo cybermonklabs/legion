@@ -486,6 +486,71 @@ func TestANeighbourMixUnderATenthOfItsWorkTakesTheNextSource(t *testing.T) {
 	}
 }
 
+// TestTheTablesThatTheDaemonUpsertsAreWrittenByInserts: the pair counts an upsert among the table's updates,
+// and the statement is an INSERT. Such a table takes one statement of one row for each row that the pair
+// counted, out of the INSERT's own statements and tuples, and the database's UPDATE statements are the other
+// tables' alone. Where the INSERT has too few for them, it gives all that it has and the profile says so.
+func TestTheTablesThatTheDaemonUpsertsAreWrittenByInserts(t *testing.T) {
+	dir := writeNeighbourTestSeries(t, nil)
+	for _, c := range []struct {
+		what      string
+		positions int64
+		want      map[string]float64
+		gap       bool
+	}{
+		{"40 and 20 rows an hour", 40, map[string]float64{"consumer_positions": 400, "state_published": 200}, false},
+		{"more rows than the INSERT has", 980, map[string]float64{"consumer_positions": 3540 * 0.98, "state_published": 3540 * 0.02}, true},
+	} {
+		snapshots, _, _ := neighbourTestSnapshots(t, func(older, newer *catalogSnapshot) {
+			was, is := neighbourTestSnapshotDatabase(older, "legion_infra"), neighbourTestSnapshotDatabase(newer, "legion_infra")
+			was.Relations = append(was.Relations, catalogTestRelation("public", "consumer_positions", 8192, 3, 1000, 0))
+			is.Relations = append(is.Relations, catalogTestRelation("public", "consumer_positions", 8192, 3, 1000+c.positions, 0),
+				catalogTestRelation("public", "state_published", 8192, 1, 19, 0))
+		})
+		p, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-catalog-snapshots", snapshots)
+		if err != nil {
+			t.Fatalf("neighbour-profile with %s: %v", c.what, err)
+		}
+		infra := profileDatabase(t, p, "legion_infra")
+		upserts, shares := map[string]float64{}, map[string]float64{}
+		insert := profileWriteOp(t, infra, "INSERT")
+		for _, table := range insert.Tables {
+			if table.Upserts == nil {
+				shares[table.Table] = table.Share
+				continue
+			}
+			upserts[table.Table] = table.Upserts.sum()
+			if table.Share != 0 || table.Upserts[9] != 0 || !nearRel(table.Upserts[3], table.Upserts.sum()/59) {
+				t.Errorf("%s: %s has the share %g and %v upserts; want none, and as many in each minute but the one of no INSERT", c.what, table.Table, table.Share, table.Upserts)
+			}
+		}
+		if !maps.EqualFunc(upserts, c.want, nearRel) || !maps.Equal(shares, map[string]float64{"claims": 0.75, "pending_task_deliveries": 0.25}) {
+			t.Errorf("%s: the INSERT upserts %v and divides the rest by %v, want the pair's rows at ten times, %v, and the other tables' inserts alone", c.what, upserts, shares, c.want)
+		}
+		if update := profileWriteOp(t, infra, "UPDATE"); len(update.Tables) != 1 || update.Tables[0].Table != "claims" || update.Tables[0].Share != 1 {
+			t.Errorf("%s: the UPDATE statements are on %+v, want claims alone", c.what, update.Tables)
+		}
+		if said := slices.ContainsFunc(infra.Gaps, func(g string) bool { return strings.Contains(g, "upsert") }); said != c.gap {
+			t.Errorf("%s: the gaps are %q, want one of the upserts %t", c.what, infra.Gaps, c.gap)
+		}
+		stored, differs := neighbourWrites{Operations: slices.Clone(infra.Writes.Operations)}, []string{}
+		stored.Operations[0].Tables = slices.Clone(insert.Tables)
+		for i, table := range insert.Tables {
+			if table.Table == "consumer_positions" {
+				stored.Operations[0].Tables[i].Upserts = new(table.Upserts.scaled(0.5))
+			}
+		}
+		checkNeighbourWrites("legion_infra", &stored, infra.Writes, func(what string, got, want neighbourMinutes) {
+			if got != want {
+				differs = append(differs, what)
+			}
+		}, func(what string) { differs = append(differs, what) })
+		if !slices.Equal(differs, []string{"legion_infra's INSERT consumer_positions upserts"}) {
+			t.Errorf("%s: a profile with half of consumer_positions' upserts differs from its recount in %q, want those upserts alone", c.what, differs)
+		}
+	}
+}
+
 func TestTheNeighbourWritesAreTheSeriesTotalsDividedByEachTablesShare(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, nil)
 	snapshots, olderAt, newerAt := neighbourTestSnapshots(t, nil)

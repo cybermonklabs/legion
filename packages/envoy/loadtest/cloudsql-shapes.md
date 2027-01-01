@@ -264,9 +264,12 @@ A load that sent under 95% of its calls in a minute of the hour misses, however 
 A minute of a stored series with a part that no interval covers is no reading.
 When an operation has tuples but no statements in a minute, the tuple target is divided across the measured table shares and sent with one synthetic statement per table receiving tuples.
 The profile and run retain the zero production count beside `synthetic_statements`, the additional calls needed only in tuple-only minutes; the comparison names the affected minute without attributing a cause.
-A write asks for the mean tuples a statement of its operation in that minute, on each of the operation's tables alike.
+A write asks for the mean tuples a statement of its operation in that minute, on each of the operation's tables alike, but on the daemon's three tables that it upserts (`consumer_positions`, `state_publication` and `state_published`).
+Postgres counts a row that `insert … on conflict do update` updates among the table's updates, and its statement is an `INSERT`: so each of those tables takes one such insert of one row for each row that the snapshot pair counts, at the multiple (`upserts` in the profile), and no `UPDATE`.
+Those statements and rows come out of the `INSERT` operation's own, in each minute by the lesser of its statements and tuples, and the other tables share the rest by their counts.
+A table that the daemon upserts seldom, `admission_rank` or `state_admission_blocks`, still takes a share of the `UPDATE` statements.
 An insert makes rows until enough of them meet the table's checks, a delete or an update reads on from the table's first row past its last, and both pass over the rows that another write holds.
-An update still writes fewer on a table of fewer rows than it asks for, as in a daemon's tables of one row: production writes those one row a statement, most of them by `insert … on conflict do update`, which the snapshot pair counts as the table's updates and Query Insights as an insert.
+An update still writes fewer on a table of fewer rows than it asks for, as in a daemon's other tables of one row.
 The comparison names each write that wrote under 95% of the tuples it asked for.
 `neighbour-drive -start-minute S -minutes W` measures profile minutes S through S+W−1, with minute m running at window minute m−S; its arrays and `schedule_minutes` keep the replayed hour's minute labels.
 `shape --neighbour-start-minute S` selects that start for the neighbour load, with its measured length taken from the step's duration; the schedule's sent-share check and the CPU and block comparison use only those measured minutes.

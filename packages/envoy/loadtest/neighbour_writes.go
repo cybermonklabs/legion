@@ -20,9 +20,17 @@ var neighbourWriteOperations = []struct{ op, column string }{
 const neighbourWritesRule = "each database's INSERT, UPDATE and DELETE statements and tuples in each minute are its own " +
 	"statements_executed_count and tuples_processed_count of that operation in the replayed hour, at the multiple; " +
 	"the catalog snapshot pair sets only how each operation divides across its tables (each relation's inserts, updates or deletes " +
-	"in the newer snapshot less the older, a relation the older lacks counting from 0), never a total; where an operation's tuples have no statements " +
+	"in the newer snapshot less the older, a relation the older lacks counting from 0), never a total, but for the tables that the daemon upserts: " +
+	"each takes one INSERT statement of one row for each row that the pair counts inserted or updated, at the multiple, out of the INSERT's own statements and tuples, " +
+	"and no UPDATE; where an operation's tuples have no statements " +
 	"in a minute, tuples decide: the integer tuple target is divided by largest remainder across those shares, " +
 	"with one additional synthetic statement per table receiving tuples and the zero measured statement count preserved"
+
+// neighbourUpserted are the daemon's tables whose rows it writes one at a time by insert … on conflict do
+// update. Postgres counts such a row among the table's updates, though no UPDATE statement wrote it: shared
+// out by the counts, the database's UPDATE statements would ask these tables of one to four rows for as many
+// rows as an UPDATE of the others takes, and the others would get too few of them.
+var neighbourUpserted = []string{"consumer_positions", "state_publication", "state_published"}
 
 const neighbourTupleOnlyReason = "tuples with no statement of that operation; cause not measured"
 
@@ -45,8 +53,9 @@ func (tw *neighbourTableWrites) keepRows(inserts *neighbourWriteOp, deletes *nei
 	}
 	inserted := map[string]float64{}
 	if inserts != nil {
+		_, tuples := inserts.shared()
 		for _, t := range inserts.Tables {
-			inserted[t.Table] = t.Share * inserts.Tuples.sum()
+			inserted[t.Table] = t.Share * tuples.sum()
 		}
 	}
 	largest, over := 0, 0.0
@@ -66,6 +75,49 @@ func (tw *neighbourTableWrites) keepRows(inserts *neighbourWriteOp, deletes *nei
 	deletes.Tables[largest].Share += over / total
 }
 
+// upsert gives each table of neighbourUpserted its calls. Each is one statement of one row, so they divide over
+// the minutes by the lesser of the operation's statements and tuples, which leaves the other tables' never
+// under 0. It returns what the operation has too few for.
+func (tw *neighbourTableWrites) upsert(op *neighbourWriteOp, multiple float64) string {
+	var room neighbourMinutes
+	for m := range room {
+		room[m] = min(op.Statements[m], op.Tuples[m])
+	}
+	counted, all := map[string]int64{}, int64(0)
+	for _, table := range neighbourUpserted {
+		counted[table] = tw.byOp["INSERT"][table] + tw.byOp["UPDATE"][table]
+		all += counted[table]
+	}
+	asked := float64(all) * multiple / tw.second.Sub(tw.first).Hours()
+	for _, table := range neighbourUpserted {
+		if n := counted[table]; n > 0 {
+			calls := room.scaled(ratio(min(asked, room.sum())*float64(n)/float64(all), room.sum()))
+			op.Tables = append(op.Tables, neighbourTableShare{Table: table, Tuples: n, Upserts: &calls})
+		}
+	}
+	if asked > room.sum() {
+		return fmt.Sprintf("%s: the tables that the daemon upserts took %g rows an hour at the multiple, and the operation holds only %g statements of one row for them",
+			op.Operation, asked, room.sum())
+	}
+	return ""
+}
+
+// shared is what the operation's tables divide by their shares: its statements and tuples beside the upserts,
+// to a millionth, so that a minute that the upserts take whole leaves none.
+func (op neighbourWriteOp) shared() (statements, tuples neighbourMinutes) {
+	statements, tuples = op.Statements, op.Tuples
+	less := func(all, n float64) float64 { return max(0, math.Round(1e6*(all-n))/1e6) }
+	for _, t := range op.Tables {
+		if t.Upserts == nil {
+			continue
+		}
+		for m, n := range t.Upserts {
+			statements[m], tuples[m] = less(statements[m], n), less(tuples[m], n)
+		}
+	}
+	return statements, tuples
+}
+
 func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *neighbourTableWrites, missing string) (*neighbourWrites, []string) {
 	var gaps []string
 	out := &neighbourWrites{}
@@ -79,7 +131,12 @@ func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *
 		}
 		op := neighbourWriteOp{Operation: w.op, Statements: statements.scaled(multiple), Tuples: tuples.scaled(multiple)}
 		if tw != nil {
-			counts := tw.byOp[w.op]
+			counts := maps.Clone(tw.byOp[w.op])
+			if w.op != "DELETE" {
+				for _, table := range neighbourUpserted {
+					delete(counts, table)
+				}
+			}
 			var total int64
 			for _, n := range counts {
 				total += n
@@ -90,6 +147,11 @@ func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *
 			if total == 0 {
 				gaps = append(gaps, fmt.Sprintf("%s: the catalog snapshot pair counts no table's %s between its snapshots, so its %g statements at the multiple run on no table",
 					w.op, w.column, op.Statements.sum()))
+			}
+		}
+		if tw != nil && w.op == "INSERT" {
+			if gap := tw.upsert(&op, multiple); gap != "" {
+				gaps = append(gaps, gap)
 			}
 		}
 		if tw != nil && w.op == "DELETE" {
@@ -205,6 +267,7 @@ func checkNeighbourWrites(db string, got, want *neighbourWrites, minutes func(wh
 				add(fmt.Sprintf("%s's %s share of %s is %g, recomputed %g", db, t.Table, w.op, got.Share, t.Share))
 			}
 			minutes(fmt.Sprintf("%s's %s %s synthetic statements", db, w.op, t.Table), got.SyntheticStatements, t.SyntheticStatements)
+			minutes(fmt.Sprintf("%s's %s %s upserts", db, w.op, t.Table), got.upserts(), t.upserts())
 			delete(tables, t.Table)
 		}
 		for _, table := range slices.Sorted(maps.Keys(tables)) {
@@ -213,7 +276,18 @@ func checkNeighbourWrites(db string, got, want *neighbourWrites, minutes func(wh
 	}
 }
 
+func (t neighbourTableShare) upserts() neighbourMinutes {
+	if t.Upserts == nil {
+		return neighbourMinutes{}
+	}
+	return *t.Upserts
+}
+
 const neighbourOriginWrites = "writes"
+
+// neighbourUpsert is the write of an upserted table: the row of a key, inserted whole again, so that it meets
+// itself and is updated.
+const neighbourUpsert = "UPSERT"
 
 func neighbourWriteBase(start time.Time) int64 { return 1_000_000_000 + start.Unix()%1_000_000*1000 }
 
@@ -251,7 +325,7 @@ func (w *neighbourWrite) args(r *mrand.Rand, measured bool, m int) ([]any, int64
 		n = int64(math.Floor(w.carry + per))
 		w.carry += per - float64(n)
 	}
-	if w.op != "INSERT" {
+	if len(w.key.rows) > 0 {
 		return []any{neighbourDraw{}.row(r, w.key)[0], n}, n
 	}
 	made := n
@@ -323,8 +397,15 @@ func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourD
 	var notRun []neighbourNotRun
 	for _, op := range db.Writes.Operations {
 		tupleOnly := neighbourTupleOnlyTuples(op)
+		otherCalls, otherTuples := op.shared()
 		for i, share := range op.Tables {
-			calls, tuples := op.Statements.scaled(share.Share), op.Tuples.scaled(share.Share)
+			by, allCalls, allTuples := op.Operation, otherCalls, otherTuples
+			calls, tuples := allCalls.scaled(share.Share), allTuples.scaled(share.Share)
+			if share.Upserts != nil {
+				by, allCalls, allTuples = neighbourUpsert, *share.Upserts, *share.Upserts
+				calls, tuples = allCalls, allTuples
+			}
+			part := ratio(tuples.sum(), op.Tuples.sum())
 			var perCall neighbourMinutes
 			var synthetic [60]int64
 			var extra int64
@@ -340,19 +421,19 @@ func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourD
 						extra++
 					}
 				} else {
-					perCall[m] = ratio(op.Tuples[m], op.Statements[m])
+					perCall[m] = ratio(allTuples[m], allCalls[m])
 				}
 			}
 			hash := op.Operation + " " + share.Table
 			miss := func(text, why string) {
-				notRun = append(notRun, neighbourNotRun{Hash: hash, Text: text, Error: truncText(why, 300), Share: share.Share})
+				notRun = append(notRun, neighbourNotRun{Hash: hash, Text: text, Error: truncText(why, 300), Share: part})
 			}
 			t := byName[share.Table]
 			if t == nil {
 				miss("", "the schema holds no such table")
 				continue
 			}
-			hourPerCall := ratio(op.Tuples.sum(), op.Statements.sum())
+			hourPerCall := ratio(allTuples.sum(), allCalls.sum())
 			if tupleOnly != nil {
 				hourPerCall = ratio(tuples.sum(), calls.sum()+float64(extra))
 			}
@@ -361,12 +442,12 @@ func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourD
 				w.tupleOnly[m] = op.Statements[m] == 0 && op.Tuples[m] > 0
 			}
 			var text, why string
-			if op.Operation == "INSERT" {
+			if by == "INSERT" {
 				w.next = base
 				text, why, err = neighbourWriteInsert(ctx, fill, t, deleted, w, pool)
 			} else {
-				text, why, err = neighbourWriteByKey(op.Operation, tables, t, inserted, keys[t.oid], w, pool)
-				if op.Operation == "UPDATE" {
+				text, why, err = neighbourWriteByKey(by, tables, t, inserted, keys[t.oid], w, pool)
+				if by != "DELETE" {
 					w.key.skewed(db.Distribution.DrawSkew)
 				}
 			}
@@ -381,9 +462,9 @@ func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourD
 				miss(text, err.Error())
 				continue
 			}
-			ds := &neighbourDrivenStatement{s: neighbourStatement{Hash: hash, Text: text, Origin: neighbourOriginWrites, Calls: calls, Share: share.Share},
+			ds := &neighbourDrivenStatement{s: neighbourStatement{Hash: hash, Text: text, Origin: neighbourOriginWrites, Calls: calls, Share: part},
 				write: w, calls: calls}
-			ds.run = neighbourStatementRun{Hash: hash, Text: text, Origin: neighbourOriginWrites, Share: share.Share, ProfileCalls: calls,
+			ds.run = neighbourStatementRun{Hash: hash, Text: text, Origin: neighbourOriginWrites, Share: part, ProfileCalls: calls,
 				SyntheticStatements: synthetic, ProductionTuples: &tuples, Tuples: &[60]int64{}, TuplesWritten: &[60]int64{}}
 			out = append(out, ds)
 		}
@@ -495,6 +576,21 @@ func neighbourWriteByKey(op string, tables []*fillTable, t *fillTable, inserted 
 			}
 		}
 		return fmt.Sprintf("update %s set %s = %s where %s", t.ident, set, set, neighbourRowsFrom(t.ident, k, "", "no key update")), "", nil
+	}
+	if op == neighbourUpsert {
+		var cols, set []string
+		for _, c := range t.cols {
+			if c.generated {
+				continue
+			}
+			col := pgx.Identifier{c.name}.Sanitize()
+			cols = append(cols, col)
+			if c.name != key {
+				set = append(set, col+" = excluded."+col)
+			}
+		}
+		return fmt.Sprintf("insert into %[1]s (%[2]s) overriding system value select %[2]s from %[1]s as w where w.%[3]s = $1 limit $2 on conflict (%[3]s) do update set %[4]s",
+			t.ident, strings.Join(cols, ", "), k, strings.Join(set, ", ")), "", nil
 	}
 	var free []string
 	for _, c := range tables {

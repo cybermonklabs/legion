@@ -421,6 +421,9 @@ type neighbourTableShare struct {
 	Tuples              int64            `json:"tuples"`
 	Share               float64          `json:"share"`
 	SyntheticStatements neighbourMinutes `json:"synthetic_statements"`
+	// Upserts are the calls of a table of neighbourUpserted, each of one row. Such a table has no Share,
+	// which divides the operation's other statements and tuples.
+	Upserts *neighbourMinutes `json:"upserts,omitempty"`
 }
 
 type neighbourRelation struct {
