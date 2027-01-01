@@ -8,6 +8,8 @@ A new test of a subject that has more than one goes to the one of its topic:
 
 |Package|What it tests|
 |---|---|
+|`access`|who a caller is: tokens, sessions and sign-in|
+|`sight`|what a caller may see, its private projects and hidden targets, and what its requests are charged|
 |`documents`|a document's text, blocks, anchors and edits|
 |`artifacts`|artifacts: uploads, versions, approvals, reviews and reads, a document's socket and its search, and suggestions of similar issues|
 |`issues`|an issue's fields, tree, links and steps|
