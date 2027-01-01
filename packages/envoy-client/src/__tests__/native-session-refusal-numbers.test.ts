@@ -323,6 +323,51 @@ describe("rules 2, 4 and 8: a mailbox that has gone back under its old id, and a
     expect(currentReceipt(rig).handled).toMatchObject({ message_id: "X", log_seq: 10n });
   });
 
+  test("a message that the host puts off comes again, though another one has been handled under its number and a gap is confirmed after it", () => {
+    const rig = idle();
+    saveAll(rig);
+    comes(comes(rig, numbered([1, "X"])), numbered([1, "Z"]));
+    rig.answer("mail", { ...shown(1, [[1, "Z"]]), gaps: [gap()] });
+    ack(rig.word("X", "not-now").word("Z", "handled"));
+    giveGap(rig, "handled").advance(rig.now + 5_000);
+    expect(messages(rig)).toEqual(["X", "Z", "X"]);
+  });
+
+  test("two refused messages that have changed numbers are refused once a page has gone over both", () => {
+    const rig = idle();
+    saveAll(rig);
+    comes(comes(rig, numbered([1, "X"])), numbered([2, "Y"]));
+    comes(comes(rig, numbered([1, "Y"])), numbered([2, "X"]));
+    rig.word("X", "never").word("Y", "never");
+    expect(refused(rig)).toEqual([]);
+    const changed = shown(2, [
+      [1, "Y"],
+      [2, "X"],
+    ]);
+    rig.answer("mail", changed);
+    expect(refused(rig).sort()).toEqual(["m1#1", "m1#2"]);
+  });
+
+  test("no refusal goes under a number that a page has given to a hidden entry of the log, and the place goes over it", () => {
+    const rig = opened();
+    const through = new Map([[session, { seq: 2n, log_seq: 30n, log_id: "l1" }]]);
+    reconnect(rig).answer("mail", { ...page(), through });
+    ack(rig.word("X", "never"));
+    expect([refused(rig), places(rig).at(-1)]).toEqual([[], 2n]);
+  });
+
+  test("a late page of a mailbox that was left gives the host nothing, also where numbers of the present one are in doubt", () => {
+    const rig = idle();
+    saveAll(rig);
+    beat(rig, { ...known(), mailbox_id: "m2" }).answer("mail", shown(0, [], "m2"));
+    comes(rig, numbered([1, "Z"]), "m1");
+    const older = rig.last("mail");
+    rig.event({ kind: "live-unreadable", own: true, mailbox: { id: "m2", seq: 2n } }).run();
+    comes(rig, { ...numbered([2, "X"]), before: 0n }, "m2");
+    answerTo(rig, older, { result: shown(1, [[1, "Z"]], "m1") });
+    expect(messages(rig)).toEqual(["X"]);
+  });
+
   test("a message that has lost its number is named in a receipt once the host has handled it", () => {
     const rig = goneBack();
     comes(rig, { ...numbered([1, "Y"]), before: 0n });

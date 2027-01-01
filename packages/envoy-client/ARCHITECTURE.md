@@ -883,7 +883,7 @@ The gap that only a dropped page has named holds the number of its `last_lost` t
 No read goes for that gap alone, and the library forgets it: a later page names it again, or the service has the loss under another `gap_id`.
 While the host has that message open, no page ends the hold: a lower number of it can still come back.
 Each number of a message holds by itself, also while the host has the message under another number.
-A refused message is the exception: it holds no number that a page has gone over, because what that page has shown there counts (`leavePassedNumbers`).
+A refused message is the exception: it holds no number that a page has gone over, and none that a page gave to another entry of the log, because what that page has shown there counts (`leavePassedNumbers`).
 Once the present reading has gone over such a number, a read from the start is owed as long as it holds.
 That read names the number in `reach`, or a copy of the service that is behind would answer with a page that ends below it.
 A number above the reading that came while another mailbox was the present one asks for one read and no more: after a restore the service may never reach it, and a read that waited for it would go out for ever.
@@ -892,6 +892,7 @@ A dropped copy at or below the answered place holds the place like any other: th
 Only a message that the library still knows as finished holds nothing, so a late copy of one that it has forgotten costs one read more.
 The wait that a page names belongs to its mailbox and goes with that page: of those of one mailbox the longest counts, and an answer from between two pages ends that of the first alone.
 A message that the host still has holds back no place at its number once the present reading shows another one there, since the mailbox has gone back since then (`isSafe`).
+Nor does it at or below the answered place, which has gone over that number already: to hold back the receipt of a gap there would only take the message from the row.
 The last message that the host finished is kept for each log and outlives its mailbox, because a receipt names it to a session record that has lost its own.
 A receipt confirms a gap only where no page has named that gap since the receipt went out, or a loss that was noted anew would be confirmed unheard.
 A gap that is confirmed stays known, so a page that still brings it is confirmed once more and the host hears nothing of it.
@@ -1104,6 +1105,7 @@ The host gets that copy at once, also past a copy in the row that a break has em
 Its number then belongs to neither message until a page of a later read has gone over it: a mark holds the receipts there, the reading begins anew, and a page whose read is out by then raises no place, ends no hold and settles no number (`goesOverOther`).
 Its copies go to the host all the same, since a mailbox that has gone back may never show them again (`doubted`).
 They stay dropped where that page is late for another reason too: a new connection, new rights, another mailbox, or a "not now" that begins the reading anew.
+So do the copies of such a page that is itself of another mailbox than the present one.
 The same mark holds a number where a page shows another message under it than a live copy that came after its read had gone out (`since`), and it stays where the host has handled one of the two messages or both (`isOverOther`).
 A message that loses its number in this way is still named in a receipt once the host has handled it (`completeByHost`).
 An end waits for a refusal without a number until the first page of the connection has come.
