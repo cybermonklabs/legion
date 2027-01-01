@@ -251,6 +251,13 @@ func CheckSources() Option {
 	return func(s *State) { s.checkSources = true }
 }
 
+// TopicsOf says whose topics route keeps; without it, everybody's. fn has to name each session that Owns may
+// ever name, and its answer must not change: route drops another session's topics as it reads the list, and
+// Load can bring that list again only under a lower number, which no longer counts.
+func TopicsOf(fn func(session string) bool) Option {
+	return func(s *State) { s.keeps = fn }
+}
+
 // State is route's knowledge of the entries in force at the place it has read to.
 //
 // Direct mail, what comes on a session's agent subject, on the four lanes that name it or on a
@@ -266,6 +273,7 @@ type State struct {
 	lists   ListDecoder
 	visible Visibility
 	owns    func(session string) bool
+	keeps   func(session string) bool
 
 	border       int64
 	borderSet    bool
@@ -369,6 +377,10 @@ func (s *State) setCurrent(id string, ss *session, e *ListEntry) {
 		ss.patterns = ss.patterns[:0]
 	}
 	ss.current = e
+	if s.keeps != nil && !s.keeps(id) {
+		e.Topics = nil
+		return
+	}
 	if e.Kind == EntryList {
 		ss.patterns = topicPatterns(ss.patterns, e.Topics)
 		s.index.add(id, ss.patterns)

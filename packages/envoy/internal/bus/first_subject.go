@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// HandedOverMark stands in the message id of each message that a listener stores again on the name of the
-// session that replaced its reader. The listener leaves the origin header out where the message is too large
+// HandedOverMark follows that name in the message id of each message that a listener stores again on the name
+// of the session that replaced its reader. The listener leaves the origin header out where the message is too large
 // with it, so the mark alone tells such a message from a new one.
 const HandedOverMark = ":handover:"
 
@@ -23,7 +23,7 @@ func FirstSubject(subject string, header nats.Header) (first string, known bool)
 	if !OriginHeaderTrusted(subject) {
 		return subject, true
 	}
-	if !ConcreteSubject(header.Get(native.HeaderOriginSubject)) && strings.Contains(header.Get(nats.MsgIdHdr), HandedOverMark) {
+	if !ConcreteSubject(header.Get(native.HeaderOriginSubject)) && strings.HasPrefix(header.Get(nats.MsgIdHdr), subject+HandedOverMark) {
 		return "", false
 	}
 	return KeepOf(subject, header).Origin, true
