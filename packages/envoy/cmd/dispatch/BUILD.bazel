@@ -1811,11 +1811,16 @@ go_test_part(
         tools = ["jq"],
     )
     for name, case in {
-        "dispatch_save_after_edits_1_to_20_test": "TestASaveAfterEdits1To20OfALargeDocumentStoresNoSecondBody",
-        "dispatch_save_after_edits_21_to_40_test": "TestASaveAfterEdits21To40OfALargeDocumentStoresNoSecondBody",
-        "dispatch_save_after_edits_41_to_60_test": "TestASaveAfterEdits41To60OfALargeDocumentStoresNoSecondBody",
-        "dispatch_save_after_edits_61_to_80_test": "TestASaveAfterEdits61To80OfALargeDocumentStoresNoSecondBody",
-        "dispatch_save_after_edits_81_to_100_test": "TestASaveAfterEdits81To100OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_1_to_10_test": "TestASaveAfterEdits1To10OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_11_to_20_test": "TestASaveAfterEdits11To20OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_21_to_30_test": "TestASaveAfterEdits21To30OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_31_to_40_test": "TestASaveAfterEdits31To40OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_41_to_50_test": "TestASaveAfterEdits41To50OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_51_to_60_test": "TestASaveAfterEdits51To60OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_61_to_70_test": "TestASaveAfterEdits61To70OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_71_to_80_test": "TestASaveAfterEdits71To80OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_81_to_90_test": "TestASaveAfterEdits81To90OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_91_to_100_test": "TestASaveAfterEdits91To100OfALargeDocumentStoresNoSecondBody",
         "dispatch_save_after_small_document_edits_test": "TestASaveAfter100EditsOfASmallDocumentStoresNoSecondBody",
     }.items()
 ]

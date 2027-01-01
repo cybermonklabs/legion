@@ -31,78 +31,104 @@ const (
 	largeDocumentBytes = 1_000_000
 	smallDocumentBytes = 4_000
 	smallEdits         = 100
+	largeEdits         = 10
 	equalVersions      = 300
 )
 
-func TestASaveAfterEdits1To20OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+func TestASaveAfterEdits1To10OfALargeDocumentStoresNoSecondBody(t *testing.T) {
 	t.Parallel()
-	saveAfterEditsStoresNoSecondBody(t, largeDocumentBytes, 0, 20)
+	saveAfterLargeEditsStoresNoSecondBody(t, 0)
 }
 
-func TestASaveAfterEdits21To40OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+func TestASaveAfterEdits11To20OfALargeDocumentStoresNoSecondBody(t *testing.T) {
 	t.Parallel()
-	saveAfterEditsStoresNoSecondBody(t, largeDocumentBytes, 20, 40)
+	saveAfterLargeEditsStoresNoSecondBody(t, 10)
 }
 
-func TestASaveAfterEdits41To60OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+func TestASaveAfterEdits21To30OfALargeDocumentStoresNoSecondBody(t *testing.T) {
 	t.Parallel()
-	saveAfterEditsStoresNoSecondBody(t, largeDocumentBytes, 40, 60)
+	saveAfterLargeEditsStoresNoSecondBody(t, 20)
 }
 
-func TestASaveAfterEdits61To80OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+func TestASaveAfterEdits31To40OfALargeDocumentStoresNoSecondBody(t *testing.T) {
 	t.Parallel()
-	saveAfterEditsStoresNoSecondBody(t, largeDocumentBytes, 60, 80)
+	saveAfterLargeEditsStoresNoSecondBody(t, 30)
 }
 
-func TestASaveAfterEdits81To100OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+func TestASaveAfterEdits41To50OfALargeDocumentStoresNoSecondBody(t *testing.T) {
 	t.Parallel()
-	saveAfterEditsStoresNoSecondBody(t, largeDocumentBytes, 80, smallEdits)
+	saveAfterLargeEditsStoresNoSecondBody(t, 40)
+}
+
+func TestASaveAfterEdits51To60OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 50)
+}
+
+func TestASaveAfterEdits61To70OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 60)
+}
+
+func TestASaveAfterEdits71To80OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 70)
+}
+
+func TestASaveAfterEdits81To90OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 80)
+}
+
+func TestASaveAfterEdits91To100OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 90)
 }
 
 func TestASaveAfter100EditsOfASmallDocumentStoresNoSecondBody(t *testing.T) {
 	t.Parallel()
-	saveAfterEditsStoresNoSecondBody(t, versionSizeKnob(t, versionSizeBytesEnv, smallDocumentBytes, 1_000), 0, smallEdits)
+	rig := newVersionSizeRig(t)
+	spec := rig.createIssue(t, versionSizeProse(1, versionSizeKnob(t, versionSizeBytesEnv, smallDocumentBytes, 1_000)))
+	rig.await(t, spec, 1)
+	saveAfterEditsStoresNoSecondBody(t, rig, spec, 1, 0, smallEdits)
 }
 
-// The five TestASaveAfterEdits… tests share the 100 places in a document of 1,000,000 bytes at which
-// an edit replaces one six-letter word with another: each makes 20 of the edits, on a server and a
+// saveAfterLargeEditsStoresNoSecondBody edits a small document before it grows, so that the versions
+// of the large one pass the steps that a chain of deltas may take (versions/plan.go) after few edits.
+func saveAfterLargeEditsStoresNoSecondBody(t *testing.T, from int) {
+	t.Helper()
+	rig := newVersionSizeRig(t)
+	spec := rig.createIssue(t, versionSizeProse(1, smallDocumentBytes))
+	rig.await(t, spec, 1)
+	newest := rig.edit(t, spec, 1, from, from+largeEdits)
+	began := time.Now()
+	rig.uploadNext(t, spec, versionSizeProse(1, largeDocumentBytes), rig.text(t, spec).Token, newest)
+	newest++
+	rig.await(t, spec, newest)
+	t.Logf("version %d, of %d bytes, and its writers took %v", newest, len(rig.text(t, spec).Markdown), time.Since(began).Round(time.Millisecond))
+	saveAfterEditsStoresNoSecondBody(t, rig, spec, newest, from, from+largeEdits)
+}
+
+// The ten TestASaveAfterEdits… tests share the 100 places in a document of 1,000,000 bytes at which
+// an edit replaces one six-letter word with another: each makes 10 of the edits, on a server and a
 // database of its own. TestASaveAfter100EditsOfASmallDocumentStoresNoSecondBody makes all 100, one
 // after the other, in one document of VERSION_SIZE_BYTES bytes (default 4,000). Each then saves the
 // unchanged text, and fails when that save stores a second body, when an upload or the save writes
 // another version than the next one, or when a deferred writer does not process a version.
 //
-// Each logs what the edits and that save added to the storage of version text and to each other
+// Each logs what these edits and that save added to the storage of version text and to each other
 // table a version writes: one `version size:` line for each relation and each column sum before the
 // edits and after the save, the bytes added, and the rows inserted, updated and deleted, which
 // VACUUM FULL would otherwise hide. A size counts the rows a relation holds and their indexes: each
 // measure first runs VACUUM FULL. The stop before it can cut off the keyword fill while that narrows
 // the replaced versions, so the figures of search_text_versions differ from run to run. No line
 // fails on a size.
-func saveAfterEditsStoresNoSecondBody(t *testing.T, size, from, to int) {
+func saveAfterEditsStoresNoSecondBody(t *testing.T, rig *versionSizeRig, spec string, newest, from, to int) {
 	t.Helper()
-	rig := newVersionSizeRig(t)
-	began := time.Now()
-	prose := versionSizeProse(1, size)
-	spec := rig.createIssue(t, prose)
-	rig.await(t, spec, 1)
-	t.Logf("the seed of %d bytes of prose, stored as %d bytes, and its writers took %v",
-		len(prose), len(rig.text(t, spec).Markdown), time.Since(began).Round(time.Millisecond))
 	before := rig.measure(t, "before")
 	rig.start(t)
 
-	began = time.Now()
-	newest := 1
-	for edit := from; edit < to; edit++ {
-		current := rig.text(t, spec)
-		edited := sixLetterEdit(t, current.Markdown, edit, smallEdits)
-		if _, number := rig.upload(t, "spec.md", edited, current.Token); number != newest+1 {
-			t.Fatalf("the upload of edit %d of the primary document wrote version %d, want %d", edit+1, number, newest+1)
-		}
-		newest++
-		rig.settle(t, spec, newest)
-	}
-	took := time.Since(began)
-	t.Logf("%d uploads and their writers but the keyword fill took %v, %v each", to-from, took.Round(time.Millisecond), (took / time.Duration(to-from)).Round(time.Millisecond))
+	newest = rig.edit(t, spec, newest, from, to)
 	whole := rig.wholeRows(t, spec)
 	t.Logf("version size: after the primary document's %d versions, %d hold markdown", newest, whole)
 
@@ -333,6 +359,29 @@ func (r *versionSizeRig) upload(t *testing.T, name, content, base string) (strin
 		t.Fatalf("the upload of %s answered no document and version: %v: %.300s", name, err, answer)
 	}
 	return uploaded.Artifact.ID, uploaded.Version.Number
+}
+
+// edit makes the edits from to to-1 of smallEdits, one version each after newest, and answers the
+// newest version.
+func (r *versionSizeRig) edit(t *testing.T, spec string, newest, from, to int) int {
+	t.Helper()
+	began := time.Now()
+	for edit := from; edit < to; edit++ {
+		current := r.text(t, spec)
+		r.uploadNext(t, spec, sixLetterEdit(t, current.Markdown, edit, smallEdits), current.Token, newest)
+		newest++
+		r.settle(t, spec, newest)
+	}
+	took := time.Since(began)
+	t.Logf("%d uploads and their writers but the keyword fill took %v, %v each", to-from, took.Round(time.Millisecond), (took / time.Duration(to-from)).Round(time.Millisecond))
+	return newest
+}
+
+func (r *versionSizeRig) uploadNext(t *testing.T, spec, content, base string, newest int) {
+	t.Helper()
+	if document, number := r.upload(t, "spec.md", content, base); document != spec || number != newest+1 {
+		t.Fatalf("the upload after version %d of the primary document %s wrote version %d of %s, want version %d of the same document", newest, spec, number, document, newest+1)
+	}
 }
 
 func (r *versionSizeRig) nameVersion(t *testing.T, artifactID string) int {
