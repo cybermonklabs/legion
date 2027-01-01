@@ -26,7 +26,8 @@ import (
 // NATSHold is what the NATS writer hold's routes need: the store of the tables they write
 // (internal/cipher/natshold, made by internal/cipher/logindb), the operator's public keys every write
 // must be signed by, the one writer they admit, the operator entry of BROKER_NATS_SERVICES, and
-// the Google callers of BROKER_NATS_HOLD_READERS, which they admit on GET /v1/nats-hold alone.
+// the readers of BROKER_NATS_HOLD_READERS and BROKER_NATS_HOLD_CLUSTER_READERS, which they admit on
+// GET /v1/nats-hold alone.
 // The routes are the only writer of those tables a deployment runs: the operator's commands
 // (envoy-infra hold, through internal/holdrecord) call them, and the auth service reads the hold
 // row they write at every decision while BROKER_NATS_HOLD_READ is true.
@@ -35,14 +36,17 @@ type NATSHold struct {
 	Readers []identity.Account
 	// ReaderToken verifies the API audience, not a NATS service audience.
 	ReaderToken func(context.Context, string) (identity.Caller, error)
-	HoldRead    bool
+	// ClusterReaders present a token that OperatorToken verifies.
+	ClusterReaders []HoldClusterReader
+	HoldRead       bool
 	// Keys are BROKER_NATS_HOLD_SIGNING_KEYS. A write whose signature none of them verifies is
 	// 400 bad_signature, so with none every write is.
 	Keys []ed25519.PublicKey
 	// OperatorToken verifies a platform identity token for the NATS audiences, as the auth service
 	// verifies a service's (cmd/cipherd passes natscallout.PlatformTokens.Verify), and answers the
 	// caller it names: the account, the name of the issuer that signed it, and when the token was
-	// issued and expires. Nil, a broker with no NATS audience, admits no caller.
+	// issued and expires. Nil, a broker with no NATS audience, admits no operator and no cluster
+	// reader.
 	OperatorToken func(ctx context.Context, raw string) (identity.Caller, error)
 	// OperatorAccount is the operator entry's account, of its own kind: the one caller the routes
 	// admit. An empty address, a list with no operator entry, admits none. OperatorIssuers are the
@@ -58,6 +62,12 @@ type NATSHold struct {
 	RowFloor *signedrecord.Floor
 }
 
+// HoldClusterReader is one ServiceAccount of the cluster whose issuer BROKER_K8S_OIDC_ISSUER names Issuer.
+type HoldClusterReader struct {
+	Account identity.Account
+	Issuer  string
+}
+
 // longestOperatorToken is the longest life the operator's or the move tool's token may have from its
 // issue, the bound the auth service holds every service's platform token to (natscallout's
 // longestServiceToken): a token login's, beside the proof clock skew. The operator's commands mint
@@ -65,7 +75,10 @@ type NATSHold struct {
 const longestOperatorToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	verified, err := s.verifyHoldOperator(r)
+	verified, err := s.verifyHoldCaller(r)
+	if err == nil && !s.deps.NATSHold.namesOperator(verified) {
+		err = errNotOperator
+	}
 	if err != nil {
 		s.refuseHoldCaller(w, "verify the operator's platform token", err)
 		return caller{}, false
@@ -92,19 +105,14 @@ func verifyPlatformToken(r *http.Request, verify func(ctx context.Context, raw s
 	return verified, nil
 }
 
-func (s *server) verifyHoldOperator(r *http.Request) (identity.Caller, error) {
+var errNotOperator = errors.New("the caller's token names an account other than the operator entry's")
+
+func (s *server) verifyHoldCaller(r *http.Request) (identity.Caller, error) {
 	hold := s.deps.NATSHold
-	if hold.OperatorToken == nil || hold.OperatorAccount.Address == "" {
+	if hold.OperatorToken == nil || (hold.OperatorAccount.Address == "" && len(hold.ClusterReaders) == 0) {
 		return identity.Caller{}, errors.New("this broker admits no operator: BROKER_NATS_SERVICES lists no operator entry, or no NATS audience verifies its token")
 	}
-	verified, err := verifyPlatformToken(r, hold.OperatorToken)
-	if err != nil {
-		return identity.Caller{}, err
-	}
-	if !hold.namesOperator(verified) {
-		return identity.Caller{}, errors.New("the caller's token names an account other than the operator entry's")
-	}
-	return verified, nil
+	return verifyPlatformToken(r, hold.OperatorToken)
 }
 
 func (s *server) refuseHoldCaller(w http.ResponseWriter, what string, err error) {

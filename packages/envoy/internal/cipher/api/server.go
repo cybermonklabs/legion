@@ -330,7 +330,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.OAuth != nil && (deps.MachineLogin == nil || deps.DeviceLogin == nil || deps.TokenHooks.Before == nil || deps.TokenHooks.After == nil) {
 		panic("api: Deps.OAuth needs MachineLogin, DeviceLogin and both TokenHooks")
 	}
-	if (deps.NATSHold.OperatorToken != nil || deps.NATSHold.ReaderToken != nil || len(deps.NATSHold.Readers) > 0) &&
+	if (deps.NATSHold.OperatorToken != nil || deps.NATSHold.ReaderToken != nil || len(deps.NATSHold.Readers) > 0 || len(deps.NATSHold.ClusterReaders) > 0) &&
 		(deps.NATSHold.Store.Pool == nil || deps.NATSHold.Store.Schema == "") {
 		panic("api: Deps.NATSHold needs Store.Pool and Store.Schema of the hold's tables")
 	}

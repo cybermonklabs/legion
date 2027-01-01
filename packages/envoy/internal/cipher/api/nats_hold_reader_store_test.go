@@ -14,6 +14,7 @@ func TestHoldReaderNeedsTheTransactionalStore(t *testing.T) {
 	for _, hold := range []api.NATSHold{
 		{Readers: []identity.Account{ofGoogle(holdGoogleReader)}},
 		{ReaderToken: func(context.Context, string) (identity.Caller, error) { return identity.Caller{}, nil }},
+		{ClusterReaders: []api.HoldClusterReader{{Account: inCluster(holdClusterReader), Issuer: "example-cluster"}}},
 		{Store: natshold.Store{Schema: "public"}, Readers: []identity.Account{ofGoogle(holdGoogleReader)}},
 	} {
 		func() {

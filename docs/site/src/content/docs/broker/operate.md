@@ -465,7 +465,8 @@ The answer has the time from which the end counts (`ended_at`) and the number th
 `broker_nats_callout_decisions_total`, and the routes of the operator and of the move tool answer it
 403 `service_ended`. **The broker's other HTTP routes do not ask that.** They take such a token until
 it runs out, up to an hour, and a pod that still runs gets new ones: delete the pod as well. An ended
-account of `BROKER_NATS_HOLD_READERS` also goes on reading the writer hold. Before you
+account of `BROKER_NATS_HOLD_READERS` also goes on reading the writer hold, and so does an ended pod
+of an account of `BROKER_NATS_HOLD_CLUSTER_READERS`. Before you
 end the last good pod of the broker, start another one: an ended one cuts nothing.
 A Kubernetes account is refused with `kubernetes_account`: its good pods would stay out with the bad
 one until each has a new token, which takes most of an hour, so end the one pod. While the ends cannot
@@ -1614,11 +1615,15 @@ refuses to start, naming the entry or the account, on:
 - a mapped account that a `BROKER_NATS_SERVICES` entry names, since the person's pod would then be
   answered as that service: by the NATS auth service with that service's NATS grant, and, for an
   edge-listener entry, also by `GET /v1/project-repositories`;
+- a mapped account that a `BROKER_NATS_HOLD_CLUSTER_READERS` entry names, since the person's pod
+  would then read the NATS writer hold's row as a service;
 - a mapped account that either side of a `BROKER_SESSION_ACCOUNT_PAIRS` pair names, since a pair
   lets each account take the session names the other holds.
 - a mapped account that a `BROKER_SESSION_HANDOVERS` entry names in `to` or, as a pod principal,
   in `from`, since a person's account shares no session name with another principal.
 
+A mapped account in `BROKER_PANE_REGISTRARS` is not refused: its panes act for the person that its
+exchange entry names, who is the mapped person.
 A mapped account on the pod side of a `BROKER_POD_REGISTRARS` entry is not refused, so a daemon may
 register a person's pod under a session name. The registration's body carries that pod's token, and
 unless `BROKER_POD_REGISTRATION_AUDIENCE` is set it is a token of an audience
@@ -1895,12 +1900,12 @@ another form; and on an account of another form, a service agent or an account
 rosters, and a `BROKER_SERVICE_LOGINS`, `BROKER_SERVICES` or `BROKER_VM_SERVICES` entry that names
 the service `person`. It also refuses to start, naming the setting and the account, on a
 `BROKER_API_ACCOUNTS`, `BROKER_EXCHANGE_ACCOUNTS`, `BROKER_EXCHANGE_READ_ACCOUNTS`,
-`BROKER_EXCHANGE_JOB_ACCOUNTS`, `BROKER_NATS_SERVICES`, `BROKER_POD_REGISTRARS` (either side),
-`BROKER_SESSION_ACCOUNT_PAIRS` (either side) or `BROKER_SESSION_HANDOVERS` (to or from) entry that
-names a roster namespace's `agent-session` account: every member of that role can run a pod as that
-account, so the entry would give every member's pod its rights. A `BROKER_POD_OPERATORS`,
-`BROKER_SERVICE_LOGINS` or `BROKER_SERVICES` entry may name that account, which makes it that
-setting's account and no person's pod's.
+`BROKER_EXCHANGE_JOB_ACCOUNTS`, `BROKER_NATS_SERVICES`, `BROKER_NATS_HOLD_CLUSTER_READERS`,
+`BROKER_POD_REGISTRARS` (either side), `BROKER_PANE_REGISTRARS`, `BROKER_SESSION_ACCOUNT_PAIRS`
+(either side) or `BROKER_SESSION_HANDOVERS` (to or from) entry that names a roster namespace's
+`agent-session` account: every member of that role can run a pod as that account, so the entry would give every
+member's pod its rights. A `BROKER_POD_OPERATORS`, `BROKER_SERVICE_LOGINS` or `BROKER_SERVICES`
+entry may name that account, which makes it that setting's account and no person's pod's.
 
 `BROKER_PERSON_CONTAINERS` and `BROKER_PERSON_DOMAIN` let each person store their own credentials
 in their own containers through the broker, with no grant on the store
@@ -2142,6 +2147,19 @@ account as a VM service. The remaining fleet settings are optional, subject to t
   `BROKER_GOOGLE_OIDC_AUDIENCE` on `GET /v1/nats-hold` alone, and is answered only a row the
   hold's signing keys verify. It gets no other broker route, no write and no NATS grant. The broker
   refuses to start with the `BROKER_ACTOR_PILOT` account in this list.
+- `BROKER_NATS_HOLD_CLUSTER_READERS`: whitespace-separated
+  `system:serviceaccount:<namespace>:<name>=<issuer name>` entries, for the Kubernetes accounts
+  that read the same row, such as the one of a scheduled `envoy-infra topology check`. Each entry
+  names one issuer of `BROKER_K8S_OIDC_ISSUER`, also where that setting holds one alone, and the
+  account of the same name in another cluster is refused. The account presents its token for
+  `BROKER_NATS_K8S_AUDIENCE` on `GET /v1/nats-hold` alone, and is answered only a row the hold's
+  signing keys verify. The entry gives it no other broker route, no write and no NATS grant. An
+  account that is the operator's too is answered as the operator, whose plain `GET` is also answered
+  a row that no signing key verifies. Unset or empty, no Kubernetes account but the operator reads
+  the row. The broker refuses to start with an entry of another form, an account listed twice, or an
+  entry that names no issuer, more than one or an unknown one. It also refuses a role namespace's
+  `agent-session` account and an account that `BROKER_POD_OPERATORS` maps to a person, since people's
+  own pods run as them.
 - `BROKER_VM_SERVICES`: whitespace-separated `<service>=<service account email>` entries. Use a
   dedicated user-managed account for each fleet: the broker refuses a project's default Compute
   Engine or App Engine account, which every workload in the project runs as by default. Without a

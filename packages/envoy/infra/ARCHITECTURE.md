@@ -139,7 +139,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   A roll that a setting holds passes without a comparison, since a deploy that failed there could not bring the change that ends the hold; the absent proof keeps the stores closed.
 
 - The census reads writer holds through the broker, not its database.
-  The broker admits a listed Google hold reader only on the literal hold-row GET and answers a verified row with the database clock from its transaction.
+  The broker admits a listed hold reader, Google or Kubernetes, only on the literal hold-row GET and answers a verified row with the database clock from its transaction.
   Every census hold read requests verified-snapshot mode through `natsholdwire.SnapshotHeader` (`X-Envoy-Hold-Snapshot: 1`) and requires the matching acknowledgment before accepting a `200` row or `404 no_row`.
   Marked reads verify signatures and the shared floor for every admitted role: a listed reader, Google operator or Kubernetes operator.
   A census read against an older broker fails closed as `hold_unreadable`.

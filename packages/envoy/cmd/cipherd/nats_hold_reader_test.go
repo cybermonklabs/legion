@@ -5,6 +5,7 @@ package main
 import (
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/url"
@@ -161,6 +162,51 @@ func TestTheBrokerStartsWithOnlyAGoogleHoldReader(t *testing.T) {
 		if !maps.Equal(counted, refusals) {
 			t.Fatalf("broker_nats_callout_decisions_total refusals after the reader's connect with audience %s = %v, want %v", row.audience, counted, refusals)
 		}
+	}
+}
+
+func TestTheBrokerStartsWithAClusterHoldReader(t *testing.T) {
+	const (
+		natsAudience = "envoy-nats"
+		reader       = "system:serviceaccount:example-ns:example-topology"
+	)
+	cluster, other := oidctest.New(t), oidctest.New(t)
+	clusterKey, otherKey := cluster.PublishKey(t, "cluster-key"), other.PublishKey(t, "other-key")
+	keys := testnats.NewCalloutKeys(t)
+	hub := testnats.StartWithCallout(t, keys)
+	_, signingKey := holdKeyText(t)
+	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
+	if err := os.WriteFile(memorySecretsFile, []byte(`{"secrets":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	broker := startBroker(t, brokerOptions{Env: append([]string{
+		"BROKER_DATABASE_URL=" + storetest.URL(t),
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + memorySecretsFile,
+		"BROKER_NATS_URLS=" + hub,
+		"BROKER_K8S_OIDC_ISSUER=example-cluster=" + cluster.URL() + ",other-cluster=" + other.URL(),
+		"BROKER_K8S_OIDC_AUDIENCE=example-broker-pod",
+		"BROKER_NATS_K8S_AUDIENCE=" + natsAudience,
+		"BROKER_NATS_SERVICES=operator/-/*=system:serviceaccount:envoy-operator:envoy-operator",
+		"BROKER_NATS_HOLD_SIGNING_KEYS=" + signingKey,
+		"BROKER_NATS_HOLD_CLUSTER_READERS=" + reader + "=example-cluster",
+	}, calloutSeedEnv(t, keys)...)})
+	broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
+	live := newPlainBroker(broker.Addr)
+	token := audienceToken(t, cluster, clusterKey, reader, natsAudience, "", false)
+	if status, body := live.callAs(t, http.MethodGet, "/v1/nats-hold", token, "", ""); status != http.StatusNotFound || body["error"] != "no_row" {
+		t.Fatalf("the reader's read of the hold = %d %v, want 404 no_row", status, body)
+	}
+	if status, body := live.callAs(t, http.MethodGet, "/v1/nats-hold", audienceToken(t, other, otherKey, reader, natsAudience, "", false), "", ""); status != http.StatusForbidden {
+		t.Fatalf("the read of the same account in another cluster = %d %v, want 403", status, body)
+	}
+	if conn, err := nats.Connect(hub, nats.UserInfo(natscred.ServiceUser, token), nats.NoReconnect()); !errors.Is(err, nats.ErrAuthorization) {
+		if err == nil {
+			conn.Close()
+		}
+		t.Fatalf("a hold reader that no NATS service lists connected to the hub with %v, want an authorization refusal", err)
 	}
 }
 

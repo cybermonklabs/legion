@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/natscred"
@@ -235,6 +236,35 @@ func parseNATSHoldReaders(raw string, identities boot.Settings) ([]identity.Acco
 		}
 		seen[account] = true
 		readers = append(readers, account)
+	}
+	return readers, nil
+}
+
+func parseNATSHoldClusterReaders(raw string, identities boot.Settings) ([]api.HoldClusterReader, error) {
+	const setting = "BROKER_NATS_HOLD_CLUSTER_READERS"
+	var readers []api.HoldClusterReader
+	for _, text := range strings.Fields(raw) {
+		address, issuer, named := strings.Cut(text, "=")
+		account, err := boot.ParseAccount(setting, text, address)
+		switch {
+		case err != nil && !errors.Is(err, boot.ErrAccountForm):
+			return nil, err
+		case err != nil || !boot.IsPodKind(account.Kind) || !named || issuer == "":
+			return nil, fmt.Errorf("%s must be system:serviceaccount:<namespace>:<name>=<issuer name> entries, each with the name of an issuer in BROKER_K8S_OIDC_ISSUER, got %q", setting, text)
+		case slices.ContainsFunc(readers, func(listed api.HoldClusterReader) bool { return listed.Account == account }):
+			return nil, fmt.Errorf("%s names the same account twice, got %q", setting, text)
+		}
+		if err := identities.Serves(account.Kind, identity.UseNATS, identity.Site{Setting: setting, Entry: text}); err != nil {
+			return nil, err
+		}
+		issuers, err := identities.EntryIssuers(account, setting, text, issuer)
+		if err != nil {
+			return nil, err
+		}
+		if len(issuers) != 1 {
+			return nil, fmt.Errorf("%s names more than one issuer, got %q: an account of two clusters is two ServiceAccounts, so name one issuer", setting, text)
+		}
+		readers = append(readers, api.HoldClusterReader{Account: account, Issuer: issuers[0]})
 	}
 	return readers, nil
 }
