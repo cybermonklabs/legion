@@ -10,10 +10,12 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/natsversion"
@@ -28,6 +30,11 @@ type relay struct {
 	held  string
 	acks  []func()
 	links []*link
+	// loginLife is the end that the relay adds to what the server says of a user, for users of its configuration:
+	// they have none, and the program refuses such a login.
+	loginLife time.Duration
+	refused   []string
+	asked     map[string]int
 }
 
 type link struct {
@@ -131,6 +138,12 @@ func (r *relay) releaseAnswers() {
 	})
 }
 
+// refusals are the calls that the server refused, each once, with the user that made it.
+func (r *relay) refusals() (refused []string) {
+	r.with(func() { refused = slices.Clone(r.refused) })
+	return refused
+}
+
 func (r *relay) join(client net.Conn) {
 	defer client.Close()
 	l := &link{client: client}
@@ -169,7 +182,33 @@ func (r *relay) join(client net.Conn) {
 	}
 	go func() {
 		defer server.Close()
-		_, _ = io.Copy(server, fromClient)
+		for {
+			line, err := fromClient.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			fields := strings.Fields(string(line))
+			if len(fields) > 1 && (fields[0] == "PUB" || fields[0] == "HPUB") {
+				size, _ := strconv.Atoi(fields[len(fields)-1])
+				payload := make([]byte, size+2)
+				if _, err := io.ReadFull(fromClient, payload); err != nil {
+					return
+				}
+				line = append(line, payload...)
+			}
+			if len(fields) > 1 && (fields[0] == "PUB" || fields[0] == "HPUB" || fields[0] == "SUB") {
+				verb := strings.TrimPrefix(fields[0], "H")
+				r.with(func() {
+					if r.asked == nil {
+						r.asked = map[string]int{}
+					}
+					r.asked[l.user+" "+l.name+" "+verb+" "+fields[1]]++
+				})
+			}
+			if _, err := server.Write(line); err != nil {
+				return
+			}
+		}
 	}()
 	for {
 		sent, err := operation(fromServer, build)
@@ -177,6 +216,12 @@ func (r *relay) join(client net.Conn) {
 			return
 		}
 		r.with(func() {
+			if refusal, is := bytes.CutPrefix(sent, []byte("-ERR ")); is {
+				if said := l.user + ": " + strings.Trim(string(refusal), "'\r\n"); !slices.Contains(r.refused, said) {
+					r.refused = append(r.refused, said)
+				}
+			}
+			sent = withLoginLife(sent, r.loginLife)
 			switch {
 			case l.silent:
 			case r.held != "" && bytes.Contains(sent, []byte(r.held)) && bytes.Contains(sent, []byte(`"seq":`)):
@@ -189,6 +234,18 @@ func (r *relay) join(client net.Conn) {
 			return
 		}
 	}
+}
+
+func withLoginLife(sent []byte, life time.Duration) []byte {
+	const user = `"data":{"user":`
+	line, payload, _ := bytes.Cut(sent, []byte("\r\n"))
+	if life == 0 || !bytes.HasPrefix(line, []byte("MSG ")) || !bytes.Contains(payload, []byte(user)) {
+		return sent
+	}
+	payload = bytes.Replace(payload, []byte(user), fmt.Appendf(nil, `"data":{"expires":%d,"user":`, life), 1)
+	fields := strings.Fields(string(line))
+	fields[len(fields)-1] = strconv.Itoa(len(payload) - len("\r\n"))
+	return fmt.Appendf(nil, "%s\r\n%s", strings.Join(fields, " "), payload)
 }
 
 func operation(server *bufio.Reader, build natsversion.HubBuild) ([]byte, error) {

@@ -3,9 +3,16 @@
 `envoy-fanout` copies each message of the log into the mailbox of every session that it is for, and tells Dispatch who follows a topic.
 It shares the eight slices of the sessions with the other replicas, and each slice has one owner at a time.
 `--help` prints the settings and does not connect to NATS.
+The program does not check a message's stated source against the subject that the message came on: `route.CheckSources` stays off in this release.
 
 The program creates no store.
 `ENVOY_NOTIFICATIONS`, `ENVOY_MAILBOXES`, `envoy_fanout`, `envoy_fanout_liveness`, `envoy_private_projects` and the session records have to exist, and so do the three durable readers of each slice.
+
+## First deployment
+
+The service has to run, and each slice has to have stored its first place, before the first session is put on the new mail path.
+A slice that finds a session's list in the log and no place of its own takes the place for lost, so each session that already has a list gets one `stood_still` gap.
+The order is kept once `/readyz` answers 200 on every replica and `envoy_fanout` holds the keys `place.0` to `place.7`.
 
 ## Settings
 
