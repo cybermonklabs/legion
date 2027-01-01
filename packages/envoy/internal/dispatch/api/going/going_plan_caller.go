@@ -334,7 +334,18 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		if worded {
 			guard = a.goingWordsGuard(caller.Actor, request.Run)
 		}
-		return a.carryOutCall(ctx, request, caller, try, plan.Number, resolved, call, backend.Lookups, busy, guard)
+		moved := func() *apirefusal.AgentRefusal {
+			reader, err := Of(a.S).GoingPlanReader(ctx, pool, caller.Actor)
+			if err != nil {
+				return nil
+			}
+			fresh, err := reader.Observe(ctx, row.Change())
+			if err != nil || goingplan.SameSinceShown(row, fresh, *plan, landings) {
+				return nil
+			}
+			return a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
+		}
+		return a.carryOutCall(ctx, request, caller, try, plan.Number, resolved, call, backend.Lookups, busy, guard, moved)
 	}
 	mutation := &core.GoingRouteMutation{Item: row.Item, Fields: row.Fields, Made: slices.Collect(maps.Values(created))}
 	if row.Issue != "" {
