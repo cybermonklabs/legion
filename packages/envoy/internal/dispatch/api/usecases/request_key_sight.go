@@ -82,6 +82,7 @@ var keptAnswers = map[string]keptAnswer{
 	"PATCH /priorities/{id}":                   keptNoProject,
 	"DELETE /priorities/{id}":                  keptNoProject,
 	"POST /search-records/{id}/opened-hits":    keptNoProject,
+	"PATCH /settings":                          keptNoProject,
 	"PUT /settings/delivery":                   keptNoProject,
 	"DELETE /settings/new-issue":               keptNoProject,
 	"PUT /settings/new-issue":                  keptNoProject,

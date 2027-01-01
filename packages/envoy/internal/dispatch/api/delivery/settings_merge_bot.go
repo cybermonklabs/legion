@@ -28,8 +28,6 @@ import (
 const (
 	mergeBotSettingPart       = "merge_bot"
 	operatorStopReasonMax     = 500
-	operatorStopsDefault      = 50
-	operatorStopsMax          = 200
 	operatorStopsTokenList    = "merge-bot-stops"
 	mergeBotStopsUnconfigured = "this Dispatch holds no merge bot records"
 )
@@ -174,7 +172,7 @@ func mergeBotSettingOf(stop mergebot.OperatorStop) mergeBotSetting {
 
 type mergeBotStopsQuery struct {
 	Repo      string  `query:"repo"`
-	Limit     *int    `query:"limit"`
+	Limit     int     `query:"limit"`
 	PageToken *string `query:"page_token"`
 }
 
@@ -210,13 +208,7 @@ func (s *Server) getMergeBotStops(w http.ResponseWriter, r *http.Request) {
 		}
 		repo = strings.ToLower(owner + "/" + name)
 	}
-	limit := operatorStopsDefault
-	if query.Limit != nil {
-		if limit = *query.Limit; limit < 0 || limit > operatorStopsMax {
-			core.WriteError(w, r, apicode.InvalidLimit, fmt.Sprintf("limit is 0 to %d (got %d)", operatorStopsMax, limit))
-			return
-		}
-	}
+	limit := query.Limit
 	var after *mergebotstore.OperatorStopPlace
 	if query.PageToken != nil {
 		place, filter, ok := decodeOperatorStopPlace(*query.PageToken)

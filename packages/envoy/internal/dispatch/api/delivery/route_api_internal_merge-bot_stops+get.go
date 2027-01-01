@@ -25,6 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch holds no merge bot records.",
 		Handler: (&Server{Server: s}).getMergeBotStops,
 		Query:   mergeBotStopsQuery{},
+		List:    routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true},
 		Shape:   core.RouteShape{Status: http.StatusOK, Response: mergeBotStopRecords{}},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.LimitRefusal, core.RepositoryPathInvalidRefusal,
