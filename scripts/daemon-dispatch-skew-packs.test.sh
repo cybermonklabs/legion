@@ -78,10 +78,10 @@ mkdir -p "$work/bin" "$work/runfiles"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/docker.calls"\nexit 0\n' "$work" >"$work/bin/docker"
 chmod +x "$work/bin/docker"
 refuse_launch() {
-  local want=$1 host=$2 cgroup=$3 status=0 output
+  local want=$1 host=$2 cgroup=$3 arm=${4:-} status=0 output
   rm -rf -- "$work/outputs"
   output=$(PATH="$work/bin:$PATH" TEST_SRCDIR="$work/runfiles" TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs" \
-    TEST_TMPDIR="$work" LEGION_TEST_DOCKER_HOST="$host" LEGION_TEST_NET_CGROUP="$cgroup" bash "$launcher" 2>&1) || status=$?
+    TEST_TMPDIR="$work" LEGION_TEST_DOCKER_HOST="$host" LEGION_TEST_NET_CGROUP="$cgroup" SKEW_LIVE_ARM="$arm" bash "$launcher" 2>&1) || status=$?
   [[ $status == 1 ]] || { printf 'the launcher exited %s, want 1, for %s:\n%s\n' "$status" "$want" "$output" >&2; exit 1; }
   [[ $output == "daemon-dispatch-skew live: $want" ]] || { printf 'expected the launcher to print only %s, got\n%s\n' "$want" "$output" >&2; exit 1; }
   [[ ! -e $work/docker.calls ]] || { echo "the launcher called Docker before it refused: $want" >&2; exit 1; }
@@ -90,20 +90,23 @@ refuse_launch() {
 }
 host=unix:///run/legion-test-docker/docker.sock cgroup=/init/legion-test-net/tests
 isolated='requires the isolated test Docker: LEGION_TEST_DOCKER_HOST unix://<path>/legion-test-docker/docker.sock and LEGION_TEST_NET_CGROUP <prefix>/legion-test-net/tests'
-refuse_launch "$isolated" unix:///var/run/docker.sock "$cgroup"
-refuse_launch "$isolated" "$host" /init/other/tests
-refuse_launch "$isolated" "$host" /init/legion-test-net/tests/more
+refuse_launch "$isolated" unix:///var/run/docker.sock "$cgroup" pass
+refuse_launch "$isolated" "$host" /init/other/tests pass
+refuse_launch "$isolated" "$host" /init/legion-test-net/tests/more failure
 refuse_launch "$isolated" '' ''
+refuse_launch "SKEW_LIVE_ARM is '', not pass or failure" "$host" "$cgroup"
+refuse_launch "SKEW_LIVE_ARM is 'both', not pass or failure" "$host" "$cgroup" both
 mkdir -p "$work/version-fails"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/version.calls"\nexit 1\n' "$work" >"$work/version-fails/docker"
 printf '#!/usr/bin/env bash\nexec bash %q "$@"\n' "$launcher" >"$work/runfiles/with-tools.sh"
 chmod +x "$work/version-fails/docker" "$work/runfiles/with-tools.sh"
+step_form='^daemon-dispatch-skew live: step ([a-z-]+) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z)$'
 reach_docker() {
-  local cgroup=$1 want=$2 status=0 output
+  local cgroup=$1 want=$2 arm=$3 status=0 output steps times
   rm -rf -- "$work/outputs" "$work/version.calls"
   output=$(PATH="$work/version-fails:$PATH" TEST_SRCDIR="$work/runfiles" TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs" \
     TEST_TMPDIR="$work" LEGION_TEST_DOCKER_HOST="$host" LEGION_TEST_NET_CGROUP="$cgroup" SKEW_WITH_TOOLS=with-tools.sh \
-    bash "$launcher" 2>&1) || status=$?
+    SKEW_LIVE_ARM="$arm" bash "$launcher" 2>&1) || status=$?
   printf '%s\n' "$output"
   [[ $status == 1 ]] || { echo "the launcher exited $status, want 1, with LEGION_TEST_NET_CGROUP $cgroup" >&2; exit 1; }
   grep -Fx 'daemon-dispatch-skew live: cannot read the Docker server version (docker version exited 1)' <<<"$output" ||
@@ -114,9 +117,18 @@ reach_docker() {
   ! grep -Fx "process cgroup $want; LEGION_TEST_NET_CGROUP $want; recorded, no verdict" "$work/outputs/cgroups-start.txt" ||
     { echo "the fixture's own cgroup is $want, so the case shows nothing about a process cgroup unlike it" >&2; exit 1; }
   [[ ! -e $work/outputs/memory-guard.txt ]] || { echo 'the launcher wrote memory-guard.txt' >&2; exit 1; }
+  steps=$(sed -En "s/$step_form/\\1/p" "$work/outputs/timing.txt" | paste -sd ' ')
+  [[ $steps == 'launcher-start tools-ready exit-steps-start census-done exit-steps-done' ]] ||
+    { echo "timing.txt names the steps '$steps', want the launcher start, the tools, and the exit steps around the census" >&2; cat "$work/outputs/timing.txt" >&2; exit 1; }
+  [[ $(grep -cvE "$step_form" "$work/outputs/timing.txt") == 0 ]] ||
+    { echo 'timing.txt holds a line that is no step with its UTC time to the millisecond' >&2; cat "$work/outputs/timing.txt" >&2; exit 1; }
+  [[ $(grep -E "$step_form" <<<"$output") == "$(<"$work/outputs/timing.txt")" ]] ||
+    { echo 'the test log and timing.txt hold other step lines' >&2; exit 1; }
+  times=$(sed -En "s/$step_form/\\2/p" "$work/outputs/timing.txt")
+  sort -C <<<"$times" || { printf 'the step times are out of order:\n%s\n' "$times" >&2; exit 1; }
 }
-reach_docker /job/legion-test-net/tests /job/legion-test-net/tests
-reach_docker //legion-test-net/tests /legion-test-net/tests
+reach_docker /job/legion-test-net/tests /job/legion-test-net/tests pass
+reach_docker //legion-test-net/tests /legion-test-net/tests failure
 
 filter=$root/scripts/e2e/daemon-dispatch-skew-event.jq
 event_name=TestTheNamedTest event_package=github.com/sjawhar/legion/daemon/internal/daemon
@@ -409,15 +421,19 @@ wal() {
   [[ $got == "$1" ]] || { echo "the WAL $2 $got '$3' bytes, want $1" >&2; exit 1; }
 }
 wal accepted floor 23709872
-wal refused floor 2621439
-wal accepted floor 2621440
+wal accepted floor 23710344
+wal refused floor 10485759
+wal accepted floor 10485760
+wal refused floor 105568
+wal refused floor 0
 wal refused floor 'UNKNOWN (psql exited 2)'
 wal refused floor ''
 wal refused floor -5
 wal accepted ceiling 105568
 wal accepted ceiling 0
-wal accepted ceiling 262144
-wal refused ceiling 262145
+wal accepted ceiling 1048576
+wal refused ceiling 1048577
+wal refused ceiling 23709872
 wal refused ceiling 'UNKNOWN (psql exited 2)'
 wal refused ceiling ''
 
@@ -763,10 +779,10 @@ cat "$work/record-mutant.err"
 grep -F 'the launcher accepted' "$work/record-mutant.err" ||
   { echo 'control: the launcher without its sha256 comparison failed another way' >&2; exit 1; }
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
-printf 'skew launcher fixture: refused a Docker that is not the test Docker, a cgroup that is not <prefix>/legion-test-net/tests, and neither, each before any Docker call or evidence; reached docker version with /job/legion-test-net/tests and with //legion-test-net/tests, each recording the process cgroup, which is not that cgroup, with no verdict and no memory-guard.txt\n'
+printf 'skew launcher fixture: refused a Docker that is not the test Docker, a cgroup that is not <prefix>/legion-test-net/tests, neither, and a SKEW_LIVE_ARM that is empty or not pass or failure, each before any Docker call or evidence; reached docker version with /job/legion-test-net/tests in the pass arm and with //legion-test-net/tests in the failure arm, each recording the process cgroup, which is not that cgroup, with no verdict and no memory-guard.txt, and writing the same step lines, the launcher start, the tools, and the exit steps around the census, each with its UTC time to the millisecond and in order, to the test log and timing.txt\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
 printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no events file, an empty one or one of text alone, started each record with one line for each failure, kept the first and last 30 lines of each long block, kept the FAIL line of the tested package in a killed run after a copied go test exited 0, printed nothing for a summary line alone at exit 0, listed no path but the tested package outside a test block, and named exit 2 with no terminal event\n'
-printf 'skew launcher Go fixture: imported a pack at its pin and refused a pack of another commit; kept a go-failures.txt that starts with the setup failure from the events, a test-binary-stderr.txt with no download line and no password, the first 400 lines and a count of a longer record, the exit status or UNKNOWN in test-binary.exit, a WAL floor that refuses a pass arm under 2.5 MiB and a WAL ceiling that refuses a failure arm over 256 KiB\n'
+printf 'skew launcher Go fixture: imported a pack at its pin and refused a pack of another commit; kept a go-failures.txt that starts with the setup failure from the events, a test-binary-stderr.txt with no download line and no password, the first 400 lines and a count of a longer record, the exit status or UNKNOWN in test-binary.exit, a WAL floor that refuses a pass arm under 10 MiB, 105568 and 0 bytes among them, and a WAL ceiling that refuses a failure arm over 1 MiB, 23709872 bytes among them\n'
 printf 'skew pack fetch fixture: fetched a commit by its ID into a pack that the import accepts and a files.tar of the modules it pins, the same bytes twice; refused an absent ID, a root tree that is not the pinned tree, and a go.sum that does not match, with no output; a copy without its own tree check failed the test\n'
 printf 'skew build fixture: built a Dispatch-shaped pack from its own files.tar with a record of its kind, commit, command, unchanged sums, testhooks, vcs.revision and sha256; refused a main-like files.tar with go naming example.com/skewdep, a build that wrote go.work.sum with exit 3, and a module archive of another commit, with no output; the launcher kept the record, refused a swapped binary by sha256 and a record of another commit; a launcher without its sha256 comparison failed the test\n'
 printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits, a pack that lacks a blob of its commit, a pack of another commit than the pinned one and a pack whose commit has another tree than the pinned one, before any download; refused a go command that is not an absolute path to an executable file named go\n'

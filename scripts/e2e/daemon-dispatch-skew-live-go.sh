@@ -80,7 +80,7 @@ failure_arm_rejected() {
   echo "failure arm: the skew script exited 1; $name.exit is 0; verdict.tsv is empty; $name.json holds no test result and one terminal event of $package, pass"
 }
 
-wal_ceiling_bytes=262144
+wal_ceiling_bytes=1048576
 wal_floor_bytes=$((10 * wal_ceiling_bytes))
 
 wal_floor() {

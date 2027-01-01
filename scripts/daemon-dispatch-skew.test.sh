@@ -350,6 +350,13 @@ unbounded() {
 }
 said() { grep -Fxc -- "$1" <<<"$output" || true; }
 wal_lines() { grep -E '^wal_(lsn_before|lsn_after|bytes_during)_go_test=' <<<"$output" || true; }
+step_form='^daemon-dispatch-skew: step ([a-z-]+) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z)$'
+steps() {
+  local times
+  times=$(sed -En "s/$step_form/\\2/p" <<<"$output")
+  sort -C <<<"$times" || { echo 'steps out of order'; return; }
+  sed -En "s/$step_form/\\1/p" <<<"$output" | paste -sd ' '
+}
 exit_file() { cat "$case_dir/out/go-test.exit" 2>/dev/null || echo missing; }
 binary_exit_file() { cat "$case_dir/out/test-binary.exit" 2>/dev/null || echo missing; }
 decide() {
@@ -397,6 +404,7 @@ check "$case_name: records both WAL readings and the bytes between them" "$(is "
 check "$case_name: reads the WAL just before and just after go test" "$(is "$(grep -xE 'psql|go' "$case_dir/calls" | paste -sd ' ')" 'psql psql go psql')"
 check "$case_name: measures the WAL from the reading before go test" "$(has_args "$case_dir/psql.args" -c "select l, pg_wal_lsn_diff(l, '0/16B3D28') from (select pg_current_wal_lsn() as l) s")"
 check "$case_name: writes go test's own exit status to go-test.exit" "$(is "$(exit_file)" 0)"
+check "$case_name: prints the UTC time of each step, in order, in lines the launcher copies" "$(is "$(steps)" 'local-start worktrees-start worktrees-done omp-done pg-started wal-before-done tests-done cleanup-start cleanup-done')"
 
 case_name='a remote DOCKER_HOST beside a local DOCKER_CONTEXT'
 docker_host=tcp://fixture.invalid:2375 DOCKER_CONTEXT=local run --daemon-ref historical --dispatch-ref current --group 2

@@ -31,15 +31,17 @@ The launcher refuses a run outside an isolated test Docker:
 `LEGION_TEST_DOCKER_HOST` must name a socket `unix://<path>/legion-test-docker/docker.sock`, and `LEGION_TEST_NET_CGROUP` must be `<prefix>/legion-test-net/tests` for any prefix, after the launcher collapses each run of slashes to one.
 That is the form that the runner's `test-docker.sh` prints: main's full run gives `/legion-bazel/legion-test-net/tests`, and a job cgroup of `/` gives `//legion-test-net/tests`.
 The refusal names the test Docker and both forms.
-`//scripts:daemon_dispatch_skew_packs_test` runs the launcher with a Docker socket or a cgroup that is not the isolated one.
+It also refuses a `SKEW_LIVE_ARM` other than `pass` or `failure`, by its value, the same way: before it calls Docker or writes evidence.
+`//scripts:daemon_dispatch_skew_packs_test` runs the launcher with a Docker socket or a cgroup that is not the isolated one, and with an empty `SKEW_LIVE_ARM` and one of `both`.
 It checks that the launcher refuses each by name before it calls Docker or writes evidence.
-It also runs the launcher with `/job/legion-test-net/tests` and with `//legion-test-net/tests`, with a stand-in `docker` whose `docker version` fails, and checks that each run reaches `docker version`, records its own `/proc/self/cgroup`, which is not that cgroup, with no verdict, and writes no `memory-guard.txt`.
+It also runs the launcher with `/job/legion-test-net/tests` in the pass arm and with `//legion-test-net/tests` in the failure arm, with a stand-in `docker` whose `docker version` fails, and checks that each run reaches `docker version`, records its own `/proc/self/cgroup`, which is not that cgroup, with no verdict, and writes no `memory-guard.txt`.
+It checks that each run writes the same [step lines](#step-times) to the test log and to `timing.txt`: `launcher-start`, `tools-ready`, `exit-steps-start`, `census-done` and `exit-steps-done`, in that order, each with its UTC time to the millisecond, the times in order.
 It sets `umask 077`.
 That test also builds a fixture pack from the module tree that the pack's own files name, and fails to build it from a tree that lacks the version its `go.sum` pins, as [the module files' page](daemon-dispatch-skew-pack-module-files.md) describes.
 It also calls the functions of `daemon-dispatch-skew-live-go.sh` that the launcher calls [below](#the-two-arms), with fixture packs and trees.
 It checks that `import_skew_pack` imports a pack at its pin and refuses a pack of another commit by name.
 It checks that `keep_go_output` writes the exit status from the script's status file to the arm's `test-binary.exit`, or `UNKNOWN` when the script wrote none, a `go-failures.txt` that starts with the setup failure from the events, a `test-binary-stderr.txt` with no `go: downloading` line and no password, and, for 20 failed builds, the record's first 400 lines and a line that counts the rest.
-It checks that `wal_floor` accepts a pass arm of at least 2621440 bytes of WAL and refuses less, that `wal_ceiling` accepts a failure arm of at most 262144 bytes and refuses more, and that both refuse a reading that is not a count.
+It checks that `wal_floor` accepts a pass arm of at least 10485760 bytes of WAL and refuses less, 105568 and 0 among them, that `wal_ceiling` accepts a failure arm of at most 1048576 bytes and refuses more, 23709872 among them, and that both refuse a reading that is not a count.
 It checks that `check_build_record` accepts a fixture binary beside its record and refuses a changed binary by its sha256 and a record of another commit, as [the build script's page](daemon-dispatch-skew-build.md) describes.
 The launcher passes `keep_go_output` the script's `test-binary.exit`, `test-binary.json` and `test-binary.stderr.log`, and calls `failure_arm_rejected` with the name `test-binary`, so it reads the script's `test-binary.exit` and `test-binary.json`;
 `//scripts:daemon_dispatch_skew_test` runs `failure_arm_rejected` with that name on the skew script's own files.
@@ -61,6 +63,35 @@ in main's full run that root holds every concurrent test, so its readings are no
 A reading it cannot take is recorded as `UNKNOWN` and does not stop the run.
 The `--with-tools` run appends `process cgroup <its /proc/self/cgroup>; LEGION_TEST_NET_CGROUP <the collapsed value>; recorded, no verdict`.
 The test's own memory has no bound here; the Postgres container keeps its 2 GiB limit, which `skew-postgres` checks.
+
+## Step times
+
+The launcher writes a line `daemon-dispatch-skew live: step <label> <UTC time to the millisecond>` to the test log and appends it to `timing.txt` when each step ends, so a slow arm, or one that its deadline stopped, shows where its time went.
+A time that `date` cannot give is `UNKNOWN (date exited <n>)`, and a line it cannot append to `timing.txt` stops the run by name.
+Each step runs from the line before it to its own line.
+
+- `launcher-start`: the redactor runs and the outputs directory exists.
+
+- `tools-ready`: `with-tools.sh` has put the tools on `PATH` and the `--with-tools` run has recorded its cgroup.
+
+- `docker-version-done`: `python.txt` and `docker-version.txt` are written.
+
+- `daemon-pack-imported` and `packs-imported`: the daemon pack, then the Dispatch pack, is in the scratch repository.
+
+- `records-checked`: both build records are checked.
+
+- `arm-<arm>-start`: the arm's directories exist and the skew script starts.
+
+- The skew script's own lines, `daemon-dispatch-skew: step <label> <time>`, as [its page](daemon-dispatch-skew.md#step-times) lists them.
+  The launcher copies them from the script's log to `timing.txt` when the script exits, also after a signal, and prints them with the script's other summary lines, whose pattern `daemon-dispatch-skew: .+` they match.
+
+- `arm-<arm>-script-done`: the skew script has exited and its step lines are in `timing.txt`.
+
+- `arm-<arm>-done`: the arm's checks have passed; the WAL bound follows.
+
+- `exit-steps-start`, `census-done` and `exit-steps-done`: [at exit](#at-exit), around the census of step 1 and after the password scan of step 3.
+
+A run that stopped early lacks the lines of the steps it did not reach.
 
 ## Signals
 
@@ -154,11 +185,15 @@ The failure arm is judged from the script's files, not from its log, into which 
 `failure_arm_rejected` of `daemon-dispatch-skew-live-go.sh` requires exit status 1, a `test-binary.exit` of `0`, an empty `verdict.tsv`, and a `test-binary.json` whose every line is a JSON object, with no event of a test whose action is `pass`, `fail` or `skip`, and exactly one terminal event of a package, a `pass` of `github.com/sjawhar/legion/daemon/internal/daemon`.
 It writes its decision to `failure-decision.txt`, and the launcher then writes `failure.txt`.
 Each arm is its own Bazel target, and `SKEW_LIVE_ARM` names it: `//scripts/skew-live:daemon_dispatch_skew_live_test` runs the pass arm and `//scripts/skew-live:daemon_dispatch_skew_live_failure_test` the failure arm.
-After the pass arm, `wal_floor` requires its WAL bytes to be at least 2621440, ten times 262144, and appends its decision to the pass arm's `database.txt`.
-After the failure arm, `wal_ceiling` requires its WAL bytes to be at most 262144, and appends its decision to the failure arm's `database.txt`.
-So a pass of both targets shows that the pass arm wrote at least ten times the WAL of the failure arm.
+After the pass arm, `wal_floor` requires its WAL bytes to be at least 10485760 (10 MiB), ten times 1048576, and appends its decision to the pass arm's `database.txt`.
+After the failure arm, `wal_ceiling` requires its WAL bytes to be at most 1048576 (1 MiB), and appends its decision to the failure arm's `database.txt`.
+So a pass of both targets shows that the pass arm wrote at least ten times the WAL of the failure arm, and at least 1 MiB.
 Both readings are cumulative over the test binary's run, so no sampling gap can miss a write:
 the failure arm runs no test, and a named test that wrote to another server leaves the limited server's WAL near the failure arm's.
+The bounds sit between the counts of two grade runs of the earlier form, which ran the same test at the same pins:
+the pass arm wrote 23709872 and 23710344 bytes, 2.26 times the floor, and the failure arm 105568 bytes in both, a tenth of the ceiling.
+A pass arm whose test binary failed before any test wrote 0 bytes in two other runs.
+Each arm's Postgres runs with `full_page_writes=off`, so a checkpoint during an arm adds no page images to its count.
 The launcher judges the exit status first and the two records after it, so a run that fails both ways names its exit status.
 When a check of an arm fails, the launcher writes the last 80 lines of the script's log, redacted and cut as above, to `unexpected.log`, and the test stops.
 
@@ -234,7 +269,9 @@ The test's undeclared outputs directory, which Bazel archives, holds these files
 
 - `interrupted.txt`, when a signal stopped the run;
 
-- `final-census.txt`, `password-sha256.txt` and `password-scan.txt`.
+- `final-census.txt`, `password-sha256.txt` and `password-scan.txt`;
+
+- `timing.txt`, the [step lines](#step-times) of the launcher and the skew script.
 
 Each of `pass/` and `failure/` holds:
 
@@ -250,7 +287,7 @@ Each of `pass/` and `failure/` holds:
 
 - `unexpected.log`, when a check of the arm failed.
 
-`pass/` also holds `pg-stat-samples.tsv`, `pg-stat-last.tsv`, `pg-stat-sampler.txt` and `named-test.json`, and its `database.txt` ends with the WAL comparison; `failure/` holds `failure-decision.txt` and `failure.txt`.
+`pass/` also holds `pg-stat-samples.tsv`, `pg-stat-last.tsv`, `pg-stat-sampler.txt` and `named-test.json`, and its `database.txt` ends with the WAL floor's decision; `failure/` holds `failure-decision.txt` and `failure.txt`, and its `database.txt` ends with the WAL ceiling's decision.
 A run that stopped early lacks the files of the steps it did not reach.
 
 ## What the full run cannot show
@@ -280,6 +317,6 @@ A run that stopped early lacks the files of the steps it did not reach.
 
 - That an executor that builds the binaries again writes the same bytes: two uncached builds in output bases at different paths gave different sizes and sha256, as [the build script's page](daemon-dispatch-skew-build.md) records, so the launcher checks each binary against the record of the action that wrote it.
 
-- The WAL bounds, a floor of 2621440 bytes for the pass arm and a ceiling of 262144 for the failure arm, come from one run, 23709872 bytes against 105568; a test change that writes much less would need them set again.
+- That the WAL bounds hold for a changed test: the floor of 10485760 bytes and the ceiling of 1048576 come from the counts of the pinned test, 23709872 and 23710344 bytes in the pass arm against 105568 in the failure arm; a test change that writes much less, or a failure arm that writes much more, needs them set again.
 
 - That no container is left when Docker finishes a create after the census's last listing.

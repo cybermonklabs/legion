@@ -7,11 +7,17 @@ root='' work='' daemon_tree='' dispatch_tree='' pg='' password='' verdict_printe
 skew_postgres='' pg_evidence='' pg_private=''
 refuse() { echo "daemon-dispatch-skew: $*" >&2; exit 2; }
 die() { echo "daemon-dispatch-skew: $*" >&2; exit 3; }
+step() {
+  local stamp
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ) || stamp="UNKNOWN (date exited $?)"
+  echo "daemon-dispatch-skew: step $1 $stamp"
+}
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
   local status=$? tree listed leaked scan
   trap - EXIT
   trap '' INT TERM HUP
+  step cleanup-start
   if [ -n "$pg" ]; then
     TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 5 90 "$skew_postgres" remove --name "$pg" \
       --evidence "$pg_evidence" --private "$pg_private" || {
@@ -49,6 +55,7 @@ cleanup() {
     echo "daemon-dispatch-skew: could not remove the scratch directory $work" >&2
     [ "$status" -ne 0 ] || status=3
   fi
+  step cleanup-done
   if [ "$verdict_printed" = false ] || [ "$status" -gt 1 ]; then
     [ "$status" != 0 ] || status=3
     echo "SKEW FAIL (exit $status)"
@@ -198,6 +205,7 @@ if [ "$job" = true ]; then
   case $status in 1) exit 1 ;; 2) exit 2 ;; *) exit 3 ;; esac
 fi
 
+step local-start
 if [[ ${CC:-} == */zig-cc.sh ]]; then
   [ -n "${LEGION_ZIG:-}" ] || die "CC is $CC, which runs the Zig binary that LEGION_ZIG names, and LEGION_ZIG is empty"
   zig=$(realpath -e -- "$LEGION_ZIG") || die "cannot resolve the Zig binary $LEGION_ZIG"
@@ -231,8 +239,10 @@ else
   skew_postgres=$work/skew-postgres
 fi
 
+step worktrees-start
 add_worktree "$daemon_tree" "$daemon_commit"
 add_worktree "$dispatch_tree" "$dispatch_commit"
+step worktrees-done
 
 omp=${LEGION_TEST_OMP:-}
 if [ -z "$omp" ]; then
@@ -252,6 +262,7 @@ if [ -z "$omp" ]; then
   omp="$work/omp/bin/omp"
 fi
 echo "omp      $omp ($("$omp" --version 2>&1))"
+step omp-done
 
 image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 log_dir=${out:-$work}
@@ -270,6 +281,7 @@ started_pg=$(TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 10 600 "$
   --pin "$image" --name "$pg" --prefix "$prefix" --env-file "$work/postgres.env" --evidence "$pg_evidence" --private "$pg_private" -- \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
   -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off) || die "could not start $pg (skew-postgres start exited $?)"
+step pg-started
 started_form=$'^id=[0-9a-f]{64}\naddress=([0-9a-f.:]+)$'
 [[ $started_pg =~ $started_form ]] || die "skew-postgres start of $pg printed other than one id=<64 hexadecimal digits> line and one address= line"
 address=${BASH_REMATCH[1]}
@@ -307,6 +319,7 @@ else
   wal_before=$(psql_reason $?)
 fi
 echo "wal_lsn_before_go_test=$wal_before"
+step wal-before-done
 
 report_py=$(cat <<'PY'
 import json
@@ -395,6 +408,7 @@ run_tests() {
 set +e
 (run_tests) 2>"$work/$form.stderr.raw" | redact | tee "$log_dir/$form.json" | python3 -c "$report_py" "$expected" "$log_dir/verdict.tsv" "$count"
 statuses=("${PIPESTATUS[@]}")
+step tests-done
 redact <"$work/$form.stderr.raw" >"$log_dir/$form.stderr.log"
 stderr_status=$?
 set -e

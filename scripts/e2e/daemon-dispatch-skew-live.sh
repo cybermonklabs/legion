@@ -7,11 +7,21 @@ net_cgroup=${LEGION_TEST_NET_CGROUP:-}
 while [[ $net_cgroup == *//* ]]; do net_cgroup=${net_cgroup//\/\//\/}; done
 [[ ${LEGION_TEST_DOCKER_HOST:-} == unix://*/legion-test-docker/docker.sock && $net_cgroup == */legion-test-net/tests ]] ||
   fail 'requires the isolated test Docker: LEGION_TEST_DOCKER_HOST unix://<path>/legion-test-docker/docker.sock and LEGION_TEST_NET_CGROUP <prefix>/legion-test-net/tests'
+[[ ${SKEW_LIVE_ARM:-} == pass || ${SKEW_LIVE_ARM:-} == failure ]] || fail "SKEW_LIVE_ARM is '${SKEW_LIVE_ARM:-}', not pass or failure"
 umask 077
 evidence=$(realpath -m "${TEST_UNDECLARED_OUTPUTS_DIR:?}")
 cgroup_root=/sys/fs/cgroup
 test_cgroup=$net_cgroup
 docker_cgroup=${test_cgroup%/tests}/dockerd
+
+step() {
+  local stamp line
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ) || stamp="UNKNOWN (date exited $?)"
+  line="daemon-dispatch-skew live: step $1 $stamp"
+  printf '%s\n' "$line"
+  printf '%s\n' "$line" >>"$evidence/timing.txt" ||
+    { echo "daemon-dispatch-skew live: cannot write the step $1 to timing.txt" >&2; return 1; }
+}
 
 cgroup_snapshot() {
   local name=$1 path=$2 key value
@@ -233,9 +243,12 @@ on_signal() {
 
 exit_steps() {
   local rc=0
+  step exit-steps-start || rc=1
   final_census "$1" | tee "$evidence/final-census.txt" || rc=1
+  step census-done || rc=1
   parent_limits | tee "$evidence/cgroups-final.txt" || true
   password_scan | tee "$evidence/password-scan.txt" || rc=1
+  step exit-steps-done || rc=1
   return "$rc"
 }
 
@@ -291,6 +304,7 @@ if (($# == 0)); then
   exec {raw_out}>&1 {raw_err}>&2
   exec > >(redact_stream) 2>&1
   redactor=$!
+  step launcher-start || fail 'cannot write timing.txt'
   { parent_limits || true; } | tee "$evidence/cgroups-start.txt" || fail 'cannot write cgroups-start.txt'
   set +m
   setsid -w "$runfiles/${SKEW_WITH_TOOLS:?}" --with-tools &
@@ -312,7 +326,7 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 # shellcheck source=/dev/null # daemon-dispatch-skew-live-go.sh, beside this script
 source "$here/daemon-dispatch-skew-live-go.sh"
 work=${SKEW_WORK:?}
-[[ ${SKEW_LIVE_ARM:-} == pass || ${SKEW_LIVE_ARM:-} == failure ]] || fail "SKEW_LIVE_ARM is '${SKEW_LIVE_ARM:-}', not pass or failure"
+step tools-ready
 mkdir -p "$work/home"
 export HOME=$work/home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 SKEW_DOCKER=$(command -v docker)
@@ -326,17 +340,21 @@ version=$(timeout --foreground -k 2 30 "$SKEW_DOCKER" version --format '{{.Serve
 [[ -n $version ]] || fail 'cannot read the Docker server version (docker version printed nothing)'
 printf 'Docker server %s\n' "$version" | tee "$evidence/docker-version.txt"
 printf '%s\n' "$SKEW_DOCKER" >"$work/docker-cli"
+step docker-version-done
 export SKEW_POSTGRES=$runfiles/${SKEW_POSTGRES_BINARY:?}
 daemon=a8d1243215896292303a83ca01ebe3213e20485f
 dispatch=05cdb479489f0cb6fca2362c549173e3d85161d2
 git init -q --template= --object-format=sha1 "$repo"
 import_skew_pack daemon "$repo" "$runfiles/${SKEW_DAEMON:?}" "$daemon" e1bb7969bac5f60267fcc32de148782c909a5b50 "$evidence/sources.txt"
+step daemon-pack-imported
 import_skew_pack dispatch "$repo" "$runfiles/${SKEW_DISPATCH:?}" "$dispatch" 96936e289b64c565941acc076dff9ca18bae9ab4 "$evidence/sources.txt"
+step packs-imported
 test_binary=$runfiles/${SKEW_DAEMON_BINARY:?}
 check_build_record daemon "$test_binary" "$runfiles/${SKEW_DAEMON_RECORD:?}" "$daemon" \
   e1bb7969bac5f60267fcc32de148782c909a5b50 "$evidence/sources.txt"
 check_build_record dispatch "$runfiles/${SKEW_DISPATCH_BINARY:?}" "$runfiles/${SKEW_DISPATCH_RECORD:?}" "$dispatch" \
   96936e289b64c565941acc076dff9ca18bae9ab4 "$evidence/sources.txt"
+step records-checked
 mkdir -p "$work/envoy"
 ln -s "$runfiles/$SKEW_DISPATCH_BINARY" "$work/envoy/dispatch"
 mkdir -p "$repo/scripts/e2e"
@@ -468,6 +486,7 @@ run_arm() {
   export DAEMON_DISPATCH_SKEW_PG_PREFIX="skew-live-${work##*.}-$arm"
   log=$SKEW_ARM_PRIVATE/script.log
   mkdir -p "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/tmp" "$SKEW_ARM_PRIVATE/out"
+  step "arm-$arm-start"
   [[ $interrupted == false ]] || fail "$arm arm interrupted before startup"
   TMPDIR="$SKEW_ARM_PRIVATE/tmp" bash "$repo/scripts/e2e/daemon-dispatch-skew.sh" \
     --daemon-ref "$daemon" --dispatch-ref "$dispatch" --run "$pattern" --count 1 --out "$SKEW_ARM_PRIVATE/out" \
@@ -478,6 +497,9 @@ run_arm() {
   wait "$child" || rc=$?
   while [[ $interrupted == true ]] && kill -0 "$child" 2>/dev/null; do wait "$child" || rc=$?; done
   child=''
+  { grep -E '^daemon-dispatch-skew: step [a-z-]+ ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z|UNKNOWN \(date exited [0-9]+\))$' "$log" ||
+    (($? == 1)); } >>"$evidence/timing.txt" || arm_error "cannot copy the $arm arm's step times from its script log to timing.txt"
+  step "arm-$arm-script-done"
   if [[ -n $sampler ]]; then wait "$sampler" || sample_status=$?; sampler=''; fi
 
   printf '%s arm: script exited %s\n' "$arm" "$rc" | tee "$SKEW_ARM_EVIDENCE/exit.txt"
@@ -510,10 +532,12 @@ run_arm() {
   ((database_status == 0)) || arm_error "$arm arm cannot show that its tests used its limited Postgres"
   if [[ $arm == failure ]]; then
     echo 'failure arm: the ^$ selector matched no Go test and the skew script rejected the run' | tee "$SKEW_ARM_EVIDENCE/failure.txt"
+    step "arm-$arm-done"
     return
   fi
   jq -Rrse --arg name "$name" --arg package "$package" -f "$here/daemon-dispatch-skew-event.jq" "$SKEW_ARM_PRIVATE/out/test-binary.json" |
     tee "$SKEW_ARM_EVIDENCE/named-test.json" || arm_error "pass arm recorded no single passing terminal event of $name in $package"
+  step "arm-$arm-done"
 }
 
 case $SKEW_LIVE_ARM in

@@ -115,9 +115,9 @@ A test of a published release runs on the Job's own image helper, which runs the
 
 ## The Bazel test
 
-`//scripts/skew-live:daemon_dispatch_skew_live_test` is a large test tagged `requires-docker`, which main's full run runs with the rest of `//...`.
-It runs this script twice against a PostgreSQL in the isolated test Docker, with the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2`:
-once with one named database test, which must pass, and once with a selector that matches no test, which the script must reject.
+`//scripts/skew-live:daemon_dispatch_skew_live_test` and `//scripts/skew-live:daemon_dispatch_skew_live_failure_test` are small tests tagged `requires-docker`, each with a short timeout and a deadline of 60 s, which main's full run runs with the rest of `//...`.
+Each runs this script once against a PostgreSQL in the isolated test Docker, with the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2`:
+the first with one named database test, which must pass, and the second with a selector that matches no test, which the script must reject.
 The two commits are the build targets `//scripts/skew-live:daemon-pack` and `//scripts/skew-live:dispatch-pack`, which fetch each commit by its ID from GitHub.
 The launcher records the memory and CPU limits of its container's cgroup with no verdict.
 These pages describe the parts of the test:
@@ -172,6 +172,20 @@ Last, it removes its scratch directory, and a removal that fails is named and ha
 The cleanup ignores SIGINT, SIGTERM and SIGHUP.
 SIGINT, SIGTERM and SIGHUP end the run with status 130, 143 and 129 through that cleanup, and each of their traps first ignores all three signals and only then exits.
 So a second signal that comes before the cleanup starts does not run a second `exit` that would end the cleanup at once.
+
+## Step times
+
+When a step ends, the script prints `daemon-dispatch-skew: step <label> <UTC time to the millisecond>`, or `UNKNOWN (date exited <n>)` in place of a time that `date` cannot give.
+The labels, in order, are `local-start`, once the arguments are checked;
+`worktrees-start` and `worktrees-done`, around the two worktrees;
+`omp-done`, once Oh My Pi is found or downloaded;
+`pg-started`, once `skew-postgres start` has returned;
+`wal-before-done`, after the connection check and the first WAL reading;
+`tests-done`, once the tests have ended;
+and `cleanup-start` and `cleanup-done`, around the cleanup at exit, before its last `SKEW FAIL (exit <n>)` line.
+A run in a build Job, and a run that refuses its arguments, prints only the two cleanup lines.
+[The launcher](daemon-dispatch-skew-live.md#step-times) copies these lines to its test log and its `timing.txt`.
+`//scripts:daemon_dispatch_skew_test` checks that a passing group run prints the nine lines in that order, with times in order.
 
 ## Selector regression fixture
 
