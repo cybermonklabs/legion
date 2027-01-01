@@ -286,6 +286,10 @@ export function statusWords(
     }
     case "no-rights":
       return "No messages arrive now: Envoy's sign-in does not say what this session may see. The session asks again by itself.";
+    case "path-unknown":
+      return `No messages arrive now: Envoy's sign-in does not say on which path this session is (${notice.reason}). The session asks again by itself.`;
+    case "old-path":
+      return "This session is on Envoy's old path now, so no messages arrive on the new one.";
     case "presence-refused":
       return `No messages arrive now: Envoy refused this session (${notice.code}). The session asks again by itself.`;
     case "presence-unfit":
