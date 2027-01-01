@@ -141,6 +141,13 @@ export type SampleJournalRecord =
       identity: SampleIdentity;
       key: string;
       attempt: number;
+      unconfirmed?: true;
+    }
+  | {
+      type: "unknown_reported";
+      wakeId: string;
+      identity: SampleIdentity;
+      key: string;
     }
   | {
       type: "refused";
@@ -189,16 +196,18 @@ export interface SampleJournal {
   opened: OpenedSampleDraw[];
   answers: SampleAnswer[];
   settled: Set<string>;
-  unknown: Set<string>;
+  unknown: Map<string, { request: SampleRequest; unconfirmed: boolean; index: number }>;
+  reportedUnknown: Set<string>;
   refusals: Set<string>;
 }
 
 /**
  * What a blocked draw or ask waits for. `dispatch_ask_by_request_key`: the write has no verified
  * ask id and Dispatch has no read that names the ask a request key created. The draw opens no
- * other ask and never matches one by its text. `original_auth_scope`: the key belongs to the
- * login that first sent it, so only that login may replay it. `ask_answer_history`: the ask was
- * read without `include=thread`, so its earliest direct answer is unknown.
+ * other ask and never matches one by its text. `original_auth_scope`: only the login that first
+ * attempted the write can send a subsequent attempt or verify its saved receipt.
+ * `ask_answer_history`: the ask was read without `include=thread`, so its earliest direct
+ * answer is unknown.
  */
 export type SampleRecoveryNeed =
   | "dispatch_ask_by_request_key"
@@ -238,6 +247,11 @@ export interface SampleWakePorts {
   journal: {
     read: () => Promise<readonly SampleJournalRecord[]>;
     append: (record: SampleJournalRecord) => Promise<void>;
+    nativeOutcome?: (
+      key: string,
+      authScope: string,
+      issue: string
+    ) => Promise<Exclude<SampleOpenOutcome, { status: "refused" }> | undefined>;
   };
   dispatch: {
     /**

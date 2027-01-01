@@ -17,7 +17,7 @@ import {
   readSampleJournalInput,
   withSampleJournalFile,
 } from "../../../skills/owner-proxy/scripts/lib/sample-journal-file.ts";
-import { identityOf } from "../../../skills/owner-proxy/scripts/lib/sample-population.ts";
+import { drawKey, identityOf } from "../../../skills/owner-proxy/scripts/lib/sample-population.ts";
 import { auditSampling } from "../sampling-audit";
 import {
   chooseSamples,
@@ -180,11 +180,23 @@ test.each(["unknown", "landed"] as const)(
       outcome: { status },
     };
     await Bun.write(path, `${await Bun.file(path).text()}${JSON.stringify(native)}\n`);
+    const expectedAudit = { selected: 3, answered: 0, unanswered: 2, unknown: 1 };
+    const interrupted = await readSampleJournalInput(path);
+    expect(await auditSampling({ journal: interrupted, owner, movedKinds: [] })).toMatchObject(
+      expectedAudit
+    );
+    expect(await Bun.file(path).text()).not.toContain('"type":"unknown"');
 
     await withSampleJournalFile(path, async (store) => {
-      expect(await store.recoverUnknownRequests()).toEqual([first]);
-      expect(await store.recoverUnknownRequests()).toEqual([first]);
-      expect(await store.nativeOutcome(first.key, first.authScope)).toEqual({ status: "unknown" });
+      const unknown = {
+        draws: new Set([drawKey(first.wakeId, first.identity)]),
+        pendingReports: [{ request: first, unconfirmed: false }],
+      };
+      expect(await store.recoverUnknownRequests()).toEqual(unknown);
+      expect(await store.recoverUnknownRequests()).toEqual(unknown);
+      expect(await store.nativeOutcome(first.key, first.authScope, first.request.issue)).toEqual({
+        status: "unknown",
+      });
     });
     const recovered = await readSampleJournalInput(path);
     expect(recovered.filter(({ type }) => type === "unknown")).toEqual([
@@ -204,6 +216,9 @@ test.each(["unknown", "landed"] as const)(
       answered: 0,
       agreement: null,
     });
+    expect(await auditSampling({ journal: recovered, owner, movedKinds: [] })).toMatchObject(
+      expectedAudit
+    );
   }
 );
 

@@ -10,6 +10,11 @@ const LOCK_EX = 2;
 const LOCK_NB = 4;
 const LOCK_BUSY = 75;
 
+export function tryAcquireExclusiveFlock(fd: number): boolean {
+  checkWakeDeadline();
+  return libc.flock(fd, LOCK_EX | LOCK_NB) === 0;
+}
+
 export function acquireExclusiveFlock(fd: number, waitMs: number): Promise<boolean> {
   return acquireFlock(fd, waitMs, "exclusive");
 }

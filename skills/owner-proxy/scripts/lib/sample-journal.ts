@@ -32,6 +32,7 @@ const RECORD_TYPES: readonly unknown[] = [
   "voided",
   "landed",
   "unknown",
+  "unknown_reported",
   "refused",
 ];
 
@@ -173,24 +174,42 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
     asks.set(record.ask, { draw, index });
   }
 
-  const unknown = new Set<string>();
+  const unknown: SampleJournal["unknown"] = new Map();
   for (const [index, record] of records.entries()) {
     if (record.type !== "unknown" && record.type !== "landed") continue;
     const key = journalDraw(record.wakeId, record.identity);
-    const attempt = key ? openings.get(key)?.at(-1) : undefined;
+    const attempt = key ? sent(key).at(-1) : undefined;
     if (
       !key ||
       !attempt ||
       record.key !== attempt.key ||
       record.attempt !== attempt.attempt ||
       records.indexOf(attempt) >= index ||
-      refusals.has(attemptKey(key, attempt.attempt)) ||
+      (record.unconfirmed !== undefined &&
+        (record.type !== "unknown" || record.unconfirmed !== true)) ||
       openedDraws.has(key) ||
       unknown.has(key)
     ) {
       throw new Error(`Unknown sample request ${record.key} has no single unopened request`);
     }
-    unknown.add(key);
+    unknown.set(key, { request: attempt, unconfirmed: record.unconfirmed === true, index });
+  }
+
+  const reportedUnknown = new Set<string>();
+  for (const [index, record] of records.entries()) {
+    if (record.type !== "unknown_reported") continue;
+    const key = journalDraw(record.wakeId, record.identity);
+    const outcome = key ? unknown.get(key) : undefined;
+    if (
+      !key ||
+      !outcome ||
+      outcome.index >= index ||
+      outcome.request.key !== record.key ||
+      reportedUnknown.has(key)
+    ) {
+      throw new Error(`Sample report ${record.key} has no single preceding unknown outcome`);
+    }
+    reportedUnknown.add(key);
   }
 
   const answers: SampleAnswer[] = [];
@@ -220,6 +239,7 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
     answers,
     settled,
     unknown,
+    reportedUnknown,
     refusals,
   };
 }

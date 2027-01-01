@@ -59,7 +59,7 @@ export async function sampleDispatch(
   const dispatch: SampleWakePorts["dispatch"] = {
     async open({ issue, question, options, multiple, asked_of }, key) {
       if (!/^[A-Z][A-Z0-9]*-\d+$/.test(issue)) throw new Error("Invalid sample issue");
-      const previous = await journal.nativeOutcome(key, authScope);
+      const previous = await journal.nativeOutcome(key, authScope, issue);
       if (previous) return previous;
       const current = await get("/auth/whoami");
       if (field(current, "kind") !== "user" || field(current, "login") !== login)

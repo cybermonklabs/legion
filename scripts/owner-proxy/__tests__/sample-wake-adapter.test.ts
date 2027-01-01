@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
@@ -13,13 +13,23 @@ import {
   LedgerConflictError,
   openLedger,
 } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
-import { runReportPath } from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
+import * as reportFile from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
+import {
+  fixSample,
+  neutralSampleAsk,
+  sampleRequestKey,
+} from "../../../skills/owner-proxy/scripts/lib/sample-commitment.ts";
 import { sampleDispatch } from "../../../skills/owner-proxy/scripts/lib/sample-dispatch-port.ts";
 import { readSampleJournal } from "../../../skills/owner-proxy/scripts/lib/sample-journal.ts";
 import { withSampleJournalFile } from "../../../skills/owner-proxy/scripts/lib/sample-journal-file.ts";
+import {
+  identityOf,
+  samplingPopulation,
+} from "../../../skills/owner-proxy/scripts/lib/sample-population.ts";
+import type { SampleCandidate } from "../../../skills/owner-proxy/scripts/lib/sample-types.ts";
 import { createSampleWakeAdapter } from "../../../skills/owner-proxy/scripts/lib/sample-wake-adapter.ts";
 import { findSampleDraw } from "../../../skills/owner-proxy/scripts/lib/sample-wake-draw.ts";
-import { runWake } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { runWake, type WakeRuntime } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 
 const session = "6f1c4d2e-0000-4000-8000-000000000001";
 const owner = "owner@example.test";
@@ -94,6 +104,8 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
   let clock = new Date(workerAt);
   let row: unknown;
   let committedWithoutReceipt = false;
+  let interruptReceipt = false;
+  let interruptRead = false;
   const notices: ProxyFailure[] = [];
   const posts: Array<{ key: string | null; body: unknown }> = [];
   const server = Bun.serve({
@@ -105,10 +117,13 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
         if (url.pathname === "/auth/whoami")
           return Response.json({ kind: "user", login: "proxy@example.test" });
         if (url.pathname === "/api/v1/whoami") return Response.json({ kind: "agent", session });
-        if (url.pathname === `/api/v1/asks/${original}`)
+        const source = seen.find(
+          ({ item }) => url.pathname === `/api/v1/asks/${item.split("/").at(-1)}`
+        );
+        if (source)
           return Response.json({
             ask: {
-              id: original,
+              id: source.item.split("/").at(-1),
               issue_key: issue,
               kind: "question",
               created_at: source.arrived,
@@ -143,12 +158,15 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
         .trimEnd()
         .split("\n")
         .map((line) => JSON.parse(line));
-      expect(durable.map(({ type }) => type)).toEqual([
-        "population",
-        "selection",
-        "fixed",
-        "opening",
-      ]);
+      if (!posts.length) {
+        expect(durable.map(({ type }) => type)).toEqual([
+          "population",
+          "selection",
+          "fixed",
+          "opening",
+        ]);
+      }
+      expect(durable.at(-1)).toMatchObject({ type: "opening", key });
       expect(key).toMatch(/^owner-proxy\.[0-9a-f]{64}$/);
       posts.push({ key, body });
       row = {
@@ -176,7 +194,12 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
       dispatch: {
         isolatedReportOrigin: () => origin,
         async captureRead(args) {
-          const response = await request(args[args.indexOf("--path") + 1]);
+          const path = args[args.indexOf("--path") + 1];
+          if (interruptRead && path.startsWith(`/api/v2/asks/${copy}?`)) {
+            interruptRead = false;
+            throw new Error("fixture interrupted after saving the receipt");
+          }
+          const response = await request(path);
           return {
             code: response.ok ? 0 : 1,
             stdout: await response.text(),
@@ -190,9 +213,18 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
             headers: { "Content-Type": "application/json", "Idempotency-Key": key },
             body: JSON.stringify(body),
           });
+          const stdout = await response.text();
           return {
             code: response.ok ? 0 : 1,
-            stdout: await response.text(),
+            get stdout() {
+              if (interruptReceipt) {
+                interruptReceipt = false;
+                throw new Error(
+                  "fixture interrupted after Dispatch returned the committed outcome"
+                );
+              }
+              return stdout;
+            },
             stderr: "",
             timedOut: false,
           };
@@ -202,8 +234,9 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
   await ledger.append(
     newEntry({ kind: "proxy", type: "start", session, actor: session, at: clock.toISOString() })
   );
-  async function wake(hook = adapter()) {
+  async function wake(hook = adapter(), timing?: Pick<WakeRuntime, "deadlineMs" | "monotonicNow">) {
     return runWake({
+      ...timing,
       now: clock,
       config,
       session,
@@ -236,6 +269,26 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
         return { ...previous, ownerDelivered: true, errors: [], pending: [] };
       },
     });
+  }
+  async function completeSampleVerdict() {
+    const {
+      work: [work],
+    } = await wake();
+    if (!work) throw new Error("Wake did not queue the source question");
+    await ledger.append(
+      newEntry({
+        ...work,
+        type: "verdict",
+        state: "final",
+        verdict: "cannot_judge",
+        cannot_judge_reason: "The fixture withheld required wording.",
+        session,
+        actor: session,
+        judge_session: session,
+        at: clock.toISOString(),
+        sample: true,
+      })
+    );
   }
   async function judge(work: WorkItem) {
     const started = new Date().toISOString();
@@ -302,10 +355,15 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
     ledger,
     wake,
     judge,
+    completeSampleVerdict,
     posts,
     notices,
-    loseCreateReceipt() {
+    loseCreateReceipt(interrupt = false) {
       committedWithoutReceipt = true;
+      interruptReceipt = interrupt;
+    },
+    interruptReceiptRead() {
+      interruptRead = true;
     },
     server,
     proposals,
@@ -398,29 +456,12 @@ test.each([
 );
 
 test("the wake reports a committed sample with no receipt once across replay", async () => {
-  const at = "2026-03-01T10:00:00Z";
+  const at = "2026-03-01T23:59:59.500Z";
   const f = await fixture(at, 0.25, () => 0.1);
   const restore = captureEnvironment(["XDG_STATE_HOME"]);
   process.env.XDG_STATE_HOME = join(f.root, "report-state");
   try {
-    const {
-      work: [work],
-    } = await f.wake();
-    if (!work) throw new Error("Wake did not queue the source question");
-    await f.ledger.append(
-      newEntry({
-        ...work,
-        type: "verdict",
-        state: "final",
-        verdict: "cannot_judge",
-        cannot_judge_reason: "The fixture withheld required wording.",
-        session,
-        actor: session,
-        judge_session: session,
-        at,
-        sample: true,
-      })
-    );
+    await f.completeSampleVerdict();
     f.loseCreateReceipt();
     f.nextWake();
     await f.wake();
@@ -433,7 +474,7 @@ test("the wake reports a committed sample with no receipt once across replay", a
     expect(opened).toEqual([]);
 
     const committedReports = async () =>
-      (await Bun.file(runReportPath()).text())
+      (await Bun.file(reportFile.runReportPath()).text())
         .trimEnd()
         .split("\n")
         .map((line) => JSON.parse(line))
@@ -466,8 +507,16 @@ test("the wake reports a committed sample with no receipt once across replay", a
     const [notice] = notices();
     expect(notice.key).toMatch(/^owner-proxy:[0-9a-f]{64}$/);
     expect(notice.key).not.toBe(key);
-    expect(notice.message).toContain(item);
-    expect(notice.message).toContain(opening.wakeId);
+    expect(notice.message).not.toContain(item);
+    expect(notice.message).not.toContain(opening.wakeId);
+    expect(notice.message).not.toContain(opening.key);
+    const [report] = await committedReports();
+    expect(report.sampling_draw_id).toMatch(/^[0-9a-f]{64}$/);
+    expect(report.sampling_draw_date).toBe("2026-03-01");
+    expect(notice.item).toBe(`sample draw ${report.sampling_draw_id} on 2026-03-01`);
+    expect(notice.message).toBe(
+      `Dispatch committed the ask for sample draw ${report.sampling_draw_id} on 2026-03-01 without a verifiable receipt.`
+    );
 
     f.nextWake();
     await f.wake(f.adapter());
@@ -483,6 +532,218 @@ test("the wake reports a committed sample with no receipt once across replay", a
       )
     ).toMatchObject([{ delivery_destination: `dispatch://${issue}`, delivery_key: notice.key }]);
     expect(notices()).toHaveLength(1);
+  } finally {
+    restore();
+    await f.server.stop(true);
+  }
+});
+
+test("two unknown draws on successive wakes each get their own opaque notice", async () => {
+  const f = await fixture("2026-03-01T10:00:00Z", 0.25, () => 0.1);
+  const restore = captureEnvironment(["XDG_STATE_HOME"]);
+  process.env.XDG_STATE_HOME = join(f.root, "report-state");
+  try {
+    await f.completeSampleVerdict();
+    f.loseCreateReceipt();
+    f.nextWake();
+    await f.wake();
+
+    const second = `dispatch://${issue}/ask/843b4aec-2804-42a5-9459-000000000003`;
+    f.replaceOriginal({ ...source, item: second });
+    f.nextWake();
+    await f.completeSampleVerdict();
+    f.nextWake();
+    await f.wake();
+
+    expect(f.posts).toHaveLength(2);
+    expect((await f.readJournal()).reportedUnknown.size).toBe(2);
+    const notices = f.notices.filter(({ type }) => type === "dispatch_committed_unattributed");
+    expect(notices).toHaveLength(2);
+    expect(new Set(notices.map(({ item }) => item)).size).toBe(2);
+    for (const notice of notices) {
+      expect(notice.item).toMatch(/^sample draw [0-9a-f]{64} on 2026-03-01$/);
+      expect(notice.message).not.toContain(item);
+      expect(notice.message).not.toContain(second);
+    }
+  } finally {
+    restore();
+    await f.server.stop(true);
+  }
+});
+
+test("a restart with only a durable opening never re-POSTs the sample ask", async () => {
+  const f = await fixture("2026-03-01T10:00:00Z", 0.25, () => 0.1);
+  const restore = captureEnvironment(["XDG_STATE_HOME"]);
+  process.env.XDG_STATE_HOME = join(f.root, "report-state");
+  try {
+    await f.completeSampleVerdict();
+    f.loseCreateReceipt(true);
+    f.nextWake();
+    await f.wake();
+    expect(f.posts).toHaveLength(1);
+    const interrupted = await f.readJournal();
+    expect(interrupted.openings.size).toBe(1);
+    expect(interrupted.unknown.size).toBe(0);
+    expect(await Bun.file(f.journalPath).text()).not.toContain('"type":"native_outcome"');
+
+    f.nextWake();
+    await f.wake(f.adapter());
+    expect(f.posts).toHaveLength(1);
+    expect((await f.readJournal()).unknown.size).toBe(1);
+    expect(f.notices.filter(({ type }) => type === "dispatch_committed_unattributed")).toEqual([]);
+    expect(f.notices.filter(({ type }) => type === "dispatch_create_unknown")).toHaveLength(1);
+    f.nextWake();
+    await f.wake(f.adapter());
+    expect(f.posts).toHaveLength(1);
+    expect((await f.readJournal()).unknown.size).toBe(1);
+    expect(f.notices.filter(({ type }) => type === "dispatch_create_unknown")).toHaveLength(1);
+  } finally {
+    restore();
+    await f.server.stop(true);
+  }
+});
+
+test("a restart reads a saved sample receipt without posting again", async () => {
+  const f = await fixture("2026-03-01T10:00:00Z", 0.25, () => 0.1);
+  const restore = captureEnvironment(["XDG_STATE_HOME"]);
+  process.env.XDG_STATE_HOME = join(f.root, "report-state");
+  try {
+    await f.completeSampleVerdict();
+    f.interruptReceiptRead();
+    f.nextWake();
+    await f.wake();
+    expect(f.posts).toHaveLength(1);
+    expect((await f.readJournal()).opened).toEqual([]);
+    expect(await Bun.file(f.journalPath).text()).toContain('"type":"native_outcome"');
+
+    f.includeSampleAsk();
+    f.nextWake();
+    const woke = await f.wake(f.adapter());
+    const recovered = await f.readJournal();
+    expect(f.posts).toHaveLength(1);
+    expect(recovered.openings.size).toBe(1);
+    expect(recovered.opened.map(({ sample }) => sample.ask)).toEqual([asked]);
+    expect(recovered.unknown.size).toBe(0);
+    expect(woke.work.map(({ item }) => item)).not.toContain(asked);
+  } finally {
+    restore();
+    await f.server.stop(true);
+  }
+});
+
+test("a contended sampler report defers the notice and still returns live work", async () => {
+  const f = await fixture("2026-03-01T10:00:00Z", 0.25, () => 0.1);
+  const restore = captureEnvironment(["XDG_STATE_HOME"]);
+  process.env.XDG_STATE_HOME = join(f.root, "report-state");
+  try {
+    const wakeId = "contended-sample-report";
+    const wokeAt = "2026-03-01T10:00:00Z";
+    const candidate: SampleCandidate = {
+      key: item,
+      kind: "questions",
+      project: source.project,
+      revision: "sampled-revision",
+      source: "dispatch",
+      arrivedAt: source.arrived,
+      sourceObservedAt: source.source_observed_at,
+      mode: "shadow",
+      question: wording.question,
+      options: wording.options.map(({ label }) => label),
+      verdict: { category: "cannot_judge", choice: "", text: "" },
+      verdictEntry: "sampled-verdict",
+      samplingWakeId: wakeId,
+    };
+    const sample = fixSample(candidate, wokeAt);
+    const identity = identityOf(candidate);
+    const key = sampleRequestKey(wakeId, identity);
+    const authScope = JSON.stringify([f.server.url.origin, "proxy@example.test"]);
+    await withSampleJournalFile(f.journalPath, async (journal) => {
+      await journal.appendAll([
+        samplingPopulation({ wakeId, wokeAt, share: 0.25, items: [candidate] }),
+        { type: "selection", wakeId, selected: [identity] },
+        { type: "fixed", wakeId, sample },
+        {
+          type: "opening",
+          wakeId,
+          identity,
+          attempt: 1,
+          hash: sample.hash,
+          key,
+          request: neutralSampleAsk(candidate, owner, issue),
+          authScope,
+          session,
+          at: wokeAt,
+        },
+      ]);
+      await journal.saveOutcome(key, authScope, issue, { status: "unknown" });
+    });
+    const live = `dispatch://${issue}/ask/843b4aec-2804-42a5-9459-000000000003`;
+    f.replaceOriginal({ ...source, item: live });
+    f.nextWake();
+    const adapter = f.adapter();
+    const deadlineMs = 3_500;
+    let clock = 0;
+    const timing = { deadlineMs, monotonicNow: () => clock };
+    let reportAttempts = 0;
+    const timedWaits: number[] = [];
+    const contended = {
+      async beforeWork(input: Parameters<typeof adapter.beforeWork>[0]) {
+        return reportFile.withRunReport(true, async () => {
+          clock = deadlineMs - 100;
+          const append = reportFile.appendRunReportOnce;
+          const reportProbe = spyOn(reportFile, "appendRunReportOnce").mockImplementation(
+            (...args) => {
+              reportAttempts++;
+              return append(...args);
+            }
+          );
+          const spawn = Bun.spawn;
+          const probe = spyOn(Bun, "spawn").mockImplementation(((
+            ...args: Parameters<typeof spawn>
+          ) => {
+            const [command] = args;
+            const timeout = Array.isArray(command) ? command.indexOf("--timeout") : -1;
+            const child = spawn(...args);
+            if (Array.isArray(command) && command[0] === "flock" && timeout !== -1) {
+              timedWaits.push(Number(command[timeout + 1]));
+              void child.exited.then(() => {
+                clock = deadlineMs;
+              });
+            }
+            return child;
+          }) as typeof spawn);
+          try {
+            return await adapter.beforeWork(input);
+          } finally {
+            reportProbe.mockRestore();
+            probe.mockRestore();
+          }
+        });
+      },
+    };
+
+    const woke = await f.wake(contended, timing);
+    expect(woke.deadline_exceeded).toBeUndefined();
+    expect(woke.work.map(({ item }) => item)).toContain(live);
+    expect(timedWaits).toEqual([]);
+    expect(reportAttempts).toBe(1);
+    expect((await f.readJournal()).reportedUnknown.size).toBe(0);
+    expect(f.notices.filter(({ type }) => type === "dispatch_committed_unattributed")).toHaveLength(
+      0
+    );
+
+    f.nextWake();
+    await f.wake();
+    expect(f.notices.filter(({ type }) => type === "dispatch_committed_unattributed")).toHaveLength(
+      1
+    );
+    expect((await f.readJournal()).reportedUnknown.size).toBe(1);
+
+    clock = 0;
+    f.nextWake();
+    const next = await f.wake(contended, timing);
+    expect(next.work.map(({ item }) => item)).toContain(live);
+    expect(reportAttempts).toBe(1);
   } finally {
     restore();
     await f.server.stop(true);

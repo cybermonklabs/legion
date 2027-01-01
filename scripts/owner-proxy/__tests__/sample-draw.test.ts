@@ -110,7 +110,7 @@ function world(draws: number[] = []) {
         }
         const id = create(ask);
         keys.set(key, { id, body });
-        return { status: "opened", id };
+        return state.committed ? { status: "unknown" } : { status: "opened", id };
       },
       read: async (id) => {
         reads.push(id);
@@ -126,17 +126,28 @@ function world(draws: number[] = []) {
   return { journal, asks, posts, reads, slots, state, ports, tick, advance, create };
 }
 
-function losing(ports: SampleWakePorts): SampleWakePorts {
+function losing(ports: SampleWakePorts, save?: (key: string, id: string) => void): SampleWakePorts {
   return {
     ...ports,
     dispatch: {
       ...ports.dispatch,
       open: async (ask, key) => {
-        await ports.dispatch.open(ask, key);
+        const result = await ports.dispatch.open(ask, key);
+        if (result.status === "opened") save?.(key, result.id);
         throw new Error("response lost");
       },
     },
   };
+}
+
+function interruptedAfterSave(ports: SampleWakePorts) {
+  const saved = new Map<string, string>();
+  ports.journal.nativeOutcome = async (key, authScope) => {
+    expect(authScope).toBe(scope);
+    const id = saved.get(key);
+    return id ? { status: "opened", id } : undefined;
+  };
+  return losing(ports, (key, id) => saved.set(key, id));
 }
 
 function answer(row: Row | undefined, fields: Row) {
@@ -628,7 +639,7 @@ test("a retried wake ID that brings a new item is refused before any write; a ne
   ]).toEqual([[id(b)], 1, "unselected", "selected"]);
 });
 
-test("the first request's body, recipient and issue govern every replay and capture", async () => {
+test("the first request's body, recipient and issue govern receipt and answer capture", async () => {
   const moved = { issue: "EXAMPLE-8", owner: "next-owner@example.test" };
   const w = world([0.01]);
   await runSampleWake(wake("wake-1", [candidate("c")]), w.ports);
@@ -638,13 +649,13 @@ test("the first request's body, recipient and issue govern every replay and capt
   expect(captured.answers.map(({ choice, user }) => [choice, user])).toEqual([["Remove", owner]]);
 
   const r = world([0.01]);
-  await expect(runSampleWake(wake("wake-1", [candidate("r")]), losing(r.ports))).rejects.toThrow(
-    "response lost"
-  );
-  const replay = await runSampleWake({ ...wake("wake-2", []), ...moved }, r.ports);
-  expect([r.asks.size, r.posts[1], replay.opened.map(({ ask }) => ask)]).toEqual([
+  await expect(
+    runSampleWake(wake("wake-1", [candidate("r")]), interruptedAfterSave(r.ports))
+  ).rejects.toThrow("response lost");
+  const recovery = await runSampleWake({ ...wake("wake-2", []), ...moved }, r.ports);
+  expect([r.asks.size, r.posts.length, recovery.opened.map(({ ask }) => ask)]).toEqual([
     1,
-    r.posts[0],
+    1,
     [askRef(1)],
   ]);
 });
@@ -766,7 +777,7 @@ test("a withdrawn ask or a token answer stays open for the owner's own earliest 
   }
 });
 
-test("a rerun replays the draw's own key after a lost or refused request and opens one ask", async () => {
+test("a lost outcome stays unknown even when the write did not reach the server", async () => {
   const item = candidate("lost");
   const w = world([0.01]);
   await expect(runSampleWake(wake("wake-1", [item]), losing(w.ports))).rejects.toThrow(
@@ -774,16 +785,10 @@ test("a rerun replays the draw's own key after a lost or refused request and ope
   );
   const result = await runSampleWake(wake("wake-2", [item]), w.ports);
   expect(w.asks.size).toBe(1);
-  expect(new Set(w.posts.map(({ key }) => key)).size).toBe(1);
-  expect(types(w.journal)).toEqual([
-    "population",
-    "selection",
-    "fixed",
-    "opening",
-    "opening",
-    "opened",
-  ]);
-  expect(result.opened.map(({ ask }) => ask)).toEqual([askRef(1)]);
+  expect(w.posts).toHaveLength(1);
+  expect(types(w.journal)).toEqual(["population", "selection", "fixed", "opening", "unknown"]);
+  expect(result.opened).toEqual([]);
+  expect(w.journal.at(-1)).toMatchObject({ type: "unknown", unconfirmed: true, attempt: 1 });
 
   const never = world([0.01]);
   await expect(
@@ -798,16 +803,16 @@ test("a rerun replays the draw's own key after a lost or refused request and ope
     })
   ).rejects.toThrow("refused before the write");
   await runSampleWake(wake("wake-2", [item]), never.ports);
-  expect(never.asks.size).toBe(1);
+  expect(never.asks.size).toBe(0);
+  expect(never.posts).toHaveLength(0);
+  expect(never.journal.at(-1)).toMatchObject({ type: "unknown", unconfirmed: true, attempt: 1 });
 });
 
-test("a committed write without a receipt, or an expired key, stays pending and opens nothing new", async () => {
+test("a committed write without a receipt stays pending and opens nothing new", async () => {
   const item = candidate("committed");
   const w = world([0.01]);
-  await expect(runSampleWake(wake("wake-1", [item]), losing(w.ports))).rejects.toThrow(
-    "response lost"
-  );
   w.state.committed = true;
+  const initial = await runSampleWake(wake("wake-1", [item]), w.ports);
   const first = await runSampleWake(wake("wake-2", []), w.ports);
   const second = await runSampleWake(wake("wake-3", []), w.ports);
   w.advance(day);
@@ -815,40 +820,22 @@ test("a committed write without a receipt, or an expired key, stays pending and 
   const blocked: SampleBlocked[] = [
     { wakeId: "wake-1", identity: id(item), ask: null, needs: "dispatch_ask_by_request_key" },
   ];
-  expect([first, second, expired].map(({ pending, blocked }) => [pending, blocked])).toEqual([
+  expect(
+    [initial, first, second, expired].map(({ pending, blocked }) => [pending, blocked])
+  ).toEqual([
+    [[id(item)], blocked],
     [[id(item)], blocked],
     [[id(item)], blocked],
     [[id(item)], blocked],
   ]);
-  expect([w.asks.size, new Set(w.posts.map(({ key }) => key)).size, w.posts.length]).toEqual([
-    1, 1, 2,
-  ]);
+  expect([w.asks.size, w.posts.length]).toEqual([1, 1]);
   const kinds = new Set(types(w.journal));
   expect([kinds, readSampleJournal(w.journal).opened]).toEqual([
     new Set(["population", "selection", "fixed", "opening", "unknown"]),
     [],
   ]);
 
-  const late = world([0.01]);
-  await expect(
-    runSampleWake(wake("wake-1", [item]), {
-      ...late.ports,
-      dispatch: {
-        ...late.ports.dispatch,
-        open: async () => {
-          throw new Error("refused before the write");
-        },
-      },
-    })
-  ).rejects.toThrow("refused before the write");
-  late.advance(day);
-  const stale = await runSampleWake(wake("wake-2", []), late.ports);
-  expect([stale.pending, stale.blocked, late.posts.length, late.asks.size]).toEqual([
-    [id(item)],
-    blocked,
-    0,
-    0,
-  ]);
+  expect(w.journal.at(-1)).not.toHaveProperty("unconfirmed");
 });
 
 test("a refused post slot keeps the first request, and a later wake sends the same key and body", async () => {
@@ -891,30 +878,26 @@ test("a refused post slot keeps the first request, and a later wake sends the sa
   expect(types(w.journal).slice(3)).toEqual(["opening", "refused", "opening", "opened"]);
 
   const r = world([0.01]);
-  await expect(runSampleWake(wake("wake-1", [item]), losing(r.ports))).rejects.toThrow(
-    "response lost"
-  );
+  await expect(
+    runSampleWake(wake("wake-1", [item]), interruptedAfterSave(r.ports))
+  ).rejects.toThrow("response lost");
   expect(r.slots.length).toBe(1);
   r.state.budget = false;
   const held = await runSampleWake({ ...wake("wake-2", []), ...moved }, r.ports);
-  expect([held.pending, held.blocked, r.slots.length, r.asks.size]).toEqual([[id(item)], [], 1, 1]);
-  expect(types(r.journal).slice(3)).toEqual(["opening", "opening", "refused"]);
+  expect([held.pending, held.blocked, r.slots.length, r.asks.size]).toEqual([[], [], 1, 1]);
+  expect(held.opened.map(({ ask }) => ask)).toEqual([askRef(1)]);
+  expect(types(r.journal).slice(3)).toEqual(["opening", "opened"]);
   r.state.budget = true;
-  const replay = await runSampleWake({ ...wake("wake-3", []), ...moved }, r.ports);
-  expect([replay.opened.map(({ ask }) => ask), r.asks.size, r.slots.length]).toEqual([
-    [askRef(1)],
-    1,
-    2,
-  ]);
-  expect([r.posts[1], r.posts[2]]).toEqual([r.posts[0], r.posts[0]]);
+  const next = await runSampleWake({ ...wake("wake-3", []), ...moved }, r.ports);
+  expect([next.opened, r.posts.length, r.slots.length]).toEqual([[], 1, 1]);
 });
 
-test("a request key is replayed only under the auth scope that first sent it", async () => {
+test("a saved receipt is verified only under the auth scope that first sent its key", async () => {
   const item = candidate("scope");
   const w = world([0.01]);
-  await expect(runSampleWake(wake("wake-1", [item]), losing(w.ports))).rejects.toThrow(
-    "response lost"
-  );
+  await expect(
+    runSampleWake(wake("wake-1", [item]), interruptedAfterSave(w.ports))
+  ).rejects.toThrow("response lost");
   const other = await runSampleWake(
     { ...wake("wake-2", []), authScope: "other-login@example.test" },
     w.ports
@@ -930,7 +913,7 @@ test("a request key is replayed only under the auth scope that first sent it", a
     [askRef(1)],
     [],
     1,
-    2,
+    1,
   ]);
 });
 
@@ -1163,26 +1146,16 @@ test("an ask read back under a session that sent no attempt is not taken as the 
   ]);
 });
 
-test("C9 control: lost responses recover by each draw's own key, never by a same-text ask", async () => {
+test("C9 control: saved receipts recover by each draw's own key despite same-text asks", async () => {
   const twin = {
     question: "Which cache policy should the twins use?",
     options: ["Keep", "Remove"],
   };
   const items = [candidate("p", twin), candidate("q", twin)];
   const w = world([0.01, 0.01]);
-  const landed: string[] = [];
-  const lost: SampleWakePorts = {
-    ...w.ports,
-    dispatch: {
-      ...w.ports.dispatch,
-      open: async (ask, key) => {
-        const outcome = await w.ports.dispatch.open(ask, key);
-        if (outcome.status === "opened") landed.push(outcome.id);
-        throw new Error("response lost");
-      },
-    },
-  };
-  await expect(runSampleWake(wake("wake-1", items), lost)).rejects.toThrow("response lost");
+  await expect(runSampleWake(wake("wake-1", items), interruptedAfterSave(w.ports))).rejects.toThrow(
+    "response lost"
+  );
   const decoy = w.create({
     issue,
     kind: "question",
@@ -1193,14 +1166,14 @@ test("C9 control: lost responses recover by each draw's own key, never by a same
   });
   w.state.session = restarted;
   await runSampleWake(wake("wake-2", [], restarted), w.ports);
-  expect([landed.length, w.asks.size]).toEqual([2, 3]);
+  expect([w.posts.length, w.asks.size]).toEqual([2, 3]);
   expect(
     w.journal.flatMap((record) =>
       record.type === "opened" ? [[record.identity.key, record.ask, record.session]] : []
     )
   ).toEqual([
-    [items[0].key, askRef(landed[0] ?? ""), session],
-    [items[1].key, askRef(landed[1] ?? ""), session],
+    [items[0].key, askRef(1), session],
+    [items[1].key, askRef(2), session],
   ]);
   expect(JSON.stringify(w.journal)).not.toContain(decoy);
 });
@@ -1235,29 +1208,40 @@ test("two refused attempts at one clock tick keep the journal readable, and a la
   ]);
 });
 
-test("the replay window starts at the earliest sent attempt, whatever the journal order", async () => {
-  const item = candidate("window");
+test("an unresolved send followed by an old refusal stays unknown regardless of opening order", async () => {
+  const item = candidate("old-refusal");
   const w = world([0.01]);
-  const half = 12 * 60 * 60 * 1000;
   await expect(runSampleWake(wake("wake-1", [item]), losing(w.ports))).rejects.toThrow(
     "response lost"
   );
-  w.advance(half);
-  await expect(runSampleWake(wake("wake-2", []), losing(w.ports))).rejects.toThrow("response lost");
+  const first = w.journal.find((record) => record.type === "opening");
+  if (!first) throw new Error("Missing fixture opening");
+  w.journal.push(
+    { ...first, attempt: 2, at: w.tick() },
+    {
+      type: "refused",
+      key: first.key,
+      wakeId: first.wakeId,
+      identity: first.identity,
+      attempt: 2,
+      reason: "post budget spent",
+    }
+  );
   const openings = w.journal.filter((record) => record.type === "opening");
   const rest = w.journal.filter((record) => record.type !== "opening");
   w.journal.splice(0, w.journal.length, ...rest, ...openings.reverse());
   expect(
     w.journal.flatMap((record) => (record.type === "opening" ? [record.attempt] : []))
   ).toEqual([2, 1]);
-  w.advance(half);
+  w.advance(day);
   const late = await runSampleWake(wake("wake-3", []), w.ports);
   expect([late.pending, late.blocked, w.posts.length, w.asks.size]).toEqual([
     [id(item)],
     [{ wakeId: "wake-1", identity: id(item), ask: null, needs: "dispatch_ask_by_request_key" }],
-    2,
+    1,
     1,
   ]);
+  expect(w.journal.at(-1)).toMatchObject({ type: "unknown", unconfirmed: true, attempt: 1 });
 });
 
 test("a receipt that Dispatch's clock dates before the local commitment is still the draw's receipt", async () => {
@@ -1375,20 +1359,24 @@ test("a revision drawn under one sampling policy is drawn again under the next; 
   ]).toEqual([[], 1, 2, "selected"]);
 });
 
-test("an old refused attempt does not start the replay window of a later sent attempt", async () => {
+test("a saved receipt after a refused attempt remains recoverable days later", async () => {
   const item = candidate("refused-first");
   const w = world([0.01]);
   w.state.budget = false;
   await runSampleWake(wake("wake-1", [item]), w.ports);
   w.advance(2 * day);
   w.state.budget = true;
-  await expect(runSampleWake(wake("wake-2", []), losing(w.ports))).rejects.toThrow("response lost");
+  await expect(runSampleWake(wake("wake-2", []), interruptedAfterSave(w.ports))).rejects.toThrow(
+    "response lost"
+  );
+  w.advance(2 * day);
   const resumed = await runSampleWake(wake("wake-3", []), w.ports);
   expect([
     resumed.opened.map(({ ask }) => ask),
     resumed.blocked,
     w.asks.size,
     w.slots.length,
-  ]).toEqual([[askRef(1)], [], 1, 2]);
-  expect([w.posts[1], w.posts[2]]).toEqual([w.posts[0], w.posts[0]]);
+  ]).toEqual([[askRef(1)], [], 1, 1]);
+  expect(w.posts).toHaveLength(2);
+  expect(w.posts[1]).toEqual(w.posts[0]);
 });

@@ -126,7 +126,7 @@ Record the linked comparison on the owning issue in production. Use the scratch 
 
 `runSampleWake` saves the eligible revisions and the configured share before drawing. It records the selection, commits the private verdict, and saves each keyed attempt before it opens the neutral ask. The journal order binds the commitment to the Dispatch receipt even when the two clocks differ.
 
-`auditSampling` takes the private journal, the owner's identity and recorded mode transitions. It checks for bias by age, source and verdict at 5%, holding each wake's draw count fixed. It counts draws whose asks never opened as unanswered. Each moved kind stays pending until a draw from a later `decide` wake receives a direct owner answer.
+`auditSampling` takes the private journal, the owner's identity and recorded mode transitions. It checks for bias by age, source and verdict at 5%, holding each wake's draw count fixed. It counts draws with an unknown creation outcome separately from unanswered draws. Each moved kind stays pending until a draw from a later `decide` wake receives a direct owner answer.
 
 `makeShadowRoundReceipt` calculates a kind's live measurement from those records and direct Dispatch answers within the round's cutoff and scope. `makeShadowReportReceipt` joins the owner's acknowledgement to that same live receipt and exact report link. The historical receipt for each Dispatch kind comes from its separate C8 round.
 

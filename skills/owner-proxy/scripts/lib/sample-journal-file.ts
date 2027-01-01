@@ -6,6 +6,7 @@ import { runReportPath } from "./run-report-file.ts";
 import { askRefFits } from "./sample-dispatch.ts";
 import {
   readSampleJournal,
+  type SampleJournal,
   type SampleJournalRecord,
   type SampleOpenOutcome,
   type SampleRequest,
@@ -26,8 +27,15 @@ interface NativeOutcome {
 
 export type SampleJournalStore = SampleWakePorts["journal"] & {
   appendAll(records: readonly SampleJournalRecord[]): Promise<void>;
-  recoverUnknownRequests(): Promise<SampleRequest[]>;
-  nativeOutcome(key: string, authScope: string): Promise<AdmittedOutcome | undefined>;
+  recoverUnknownRequests(options?: { includeInterrupted?: boolean }): Promise<{
+    draws: Set<string>;
+    pendingReports: { request: SampleRequest; unconfirmed: boolean }[];
+  }>;
+  nativeOutcome(
+    key: string,
+    authScope: string,
+    issue: string
+  ): Promise<AdmittedOutcome | undefined>;
   saveOutcome(
     key: string,
     authScope: string,
@@ -131,6 +139,43 @@ function receivedAskRefs(rows: readonly (SampleJournalRecord | NativeOutcome)[])
   });
 }
 
+function* missingUnknownRequests(
+  rows: readonly (SampleJournalRecord | NativeOutcome)[],
+  state: SampleJournal,
+  includeInterrupted = false
+) {
+  const native = new Map(
+    rows.flatMap((row) => (row.type === "native_outcome" ? [[row.key, row] as const] : []))
+  );
+  const opened = new Set(state.opened.map(({ wakeId, sample }) => drawKey(wakeId, sample.item)));
+  for (const [draw, attempts] of state.openings) {
+    if (opened.has(draw) || state.unknown.has(draw)) continue;
+    const request = attempts.findLast(
+      ({ attempt }) => !state.refusals.has(attemptKey(draw, attempt))
+    );
+    if (!request) continue;
+    const outcome = native.get(request.key);
+    if (
+      outcome &&
+      (outcome.authScope !== request.authScope || outcome.issue !== request.request.issue)
+    )
+      throw new Error("Sample outcome does not match its request");
+    const saved = nativeOutcome(outcome?.outcome);
+    if (saved?.status === "opened" || (!saved && !includeInterrupted)) continue;
+    const { key, wakeId, identity, attempt } = request;
+    const unconfirmed = saved === undefined;
+    const record: SampleJournalRecord = {
+      type: "unknown",
+      key,
+      wakeId,
+      identity,
+      attempt,
+      ...(unconfirmed && { unconfirmed: true }),
+    };
+    yield { draw, record, request, unconfirmed };
+  }
+}
+
 export async function readSampleJournalInput(path: string): Promise<SampleJournalRecord[]> {
   const text = await Bun.file(path).text();
   if (!text && !path.endsWith(".jsonl")) throw new Error("Empty sample journal export");
@@ -140,7 +185,8 @@ export async function readSampleJournalInput(path: string): Promise<SampleJourna
   if (!Array.isArray(rows)) throw new Error("A sample journal needs an array of records");
   receivedAskRefs(rows);
   const records = rows.filter((row) => row.type !== "native_outcome");
-  readSampleJournal(records);
+  const state = readSampleJournal(records);
+  for (const { record } of missingUnknownRequests(rows, state)) records.push(record);
   return records;
 }
 
@@ -193,44 +239,33 @@ export async function withSampleJournalFile<T>(
         (await readRecords(file)).filter((record) => record.type !== "native_outcome"),
       append: (record) => appendAll([record]),
       appendAll,
-      async recoverUnknownRequests() {
+      async recoverUnknownRequests({ includeInterrupted = false } = {}) {
         const rows = await readRecords(file);
-        const native = new Map(
-          rows.flatMap((row) => (row.type === "native_outcome" ? [[row.key, row] as const] : []))
-        );
         const state = readSampleJournal(rows.filter((row) => row.type !== "native_outcome"));
-        const opened = new Set(
-          state.opened.map(({ wakeId, sample }) => drawKey(wakeId, sample.item))
-        );
-        const requests: SampleRequest[] = [];
+        const draws = new Set(state.unknown.keys());
+        const pendingReports = [];
         const repaired: SampleJournalRecord[] = [];
-        for (const [draw, attempts] of state.openings) {
-          const sent = attempts.at(-1);
-          if (!sent || opened.has(draw) || state.refusals.has(attemptKey(draw, sent.attempt)))
-            continue;
-          if (!state.unknown.has(draw)) {
-            const outcome = native.get(sent.key);
-            if (
-              !outcome ||
-              nativeOutcome(outcome.outcome)?.status !== "unknown" ||
-              outcome.authScope !== sent.authScope ||
-              outcome.issue !== sent.request.issue
-            )
-              continue;
-            const { key, wakeId, identity, attempt } = sent;
-            repaired.push({ type: "unknown", key, wakeId, identity, attempt });
-          }
-          requests.push(sent);
+        for (const [draw, { request, unconfirmed }] of state.unknown) {
+          if (!state.reportedUnknown.has(draw)) pendingReports.push({ request, unconfirmed });
+        }
+        for (const { draw, record, request, unconfirmed } of missingUnknownRequests(
+          rows,
+          state,
+          includeInterrupted
+        )) {
+          repaired.push(record);
+          draws.add(draw);
+          pendingReports.push({ request, unconfirmed });
         }
         if (repaired.length) await appendAll(repaired);
-        return requests;
+        return { draws, pendingReports };
       },
-      async nativeOutcome(key, authScope) {
+      async nativeOutcome(key, authScope, issue) {
         const previous = (await readRecords(file)).findLast(
           (row): row is NativeOutcome => row.type === "native_outcome" && row.key === key
         );
-        if (previous && previous.authScope !== authScope)
-          throw new Error("Sample receipt belongs to a different Dispatch auth scope");
+        if (previous && (previous.authScope !== authScope || previous.issue !== issue))
+          throw new Error("Sample receipt does not match its request scope and issue");
         return nativeOutcome(previous?.outcome);
       },
       saveOutcome: (key, authScope, issue, outcome) =>

@@ -122,7 +122,10 @@ function samplingBias(wakes: readonly CompletedWake[]) {
 }
 
 export async function readSampleDraws({ journal, owner }: SamplingReadInput) {
-  const { populations, selections, opened, ownerAnswers } = readShadowJournal(journal, owner);
+  const { populations, selections, opened, ownerAnswers, unknown } = readShadowJournal(
+    journal,
+    owner
+  );
   const wakes = [...populations].map(([wakeId, { record: population, eligible }]) => {
     const selection = selections.get(wakeId);
     if (!selection) throw new Error(`Missing selection record for ${wakeId}`);
@@ -159,11 +162,11 @@ export async function readSampleDraws({ journal, owner }: SamplingReadInput) {
       };
     })
   );
-  return { wakes, draws, answered: ownerAnswers.size };
+  return { wakes, draws, answered: ownerAnswers.size, unknown: unknown.size };
 }
 
 export async function auditSampling(input: SamplingAuditInput) {
-  const { wakes, draws, answered } = await readSampleDraws(input);
+  const { wakes, draws, answered, unknown } = await readSampleDraws(input);
   const seenKinds = new Set<ShadowKind>();
   const kinds = input.movedKinds.map(({ kind, at }) => {
     if (!SHADOW_KINDS.includes(kind) || seenKinds.has(kind) || !Number.isFinite(Date.parse(at))) {
@@ -194,7 +197,8 @@ export async function auditSampling(input: SamplingAuditInput) {
     selected: draws.length,
     share: eligible ? draws.length / eligible : null,
     answered,
-    unanswered: draws.length - answered,
+    unanswered: draws.length - answered - unknown,
+    unknown,
     postMove: {
       status:
         kinds.length > 0 && kinds.every(({ status }) => status === "answered")

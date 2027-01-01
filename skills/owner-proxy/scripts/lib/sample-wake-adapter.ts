@@ -32,6 +32,10 @@ interface SampleWakeAdapterOptions {
   clock?: () => string;
 }
 
+function reportSampleDiagnostic(record: Record<string, unknown>): Promise<void> {
+  return appendRunReport(record, { lockWaitSeconds: 0 }).catch(() => undefined);
+}
+
 export function createSampleWakeAdapter(options: SampleWakeAdapterOptions) {
   const readSource = options.readSource ?? readAsDispatchOwner;
   return {
@@ -89,7 +93,7 @@ export function createSampleWakeAdapter(options: SampleWakeAdapterOptions) {
             try {
               candidates.push(await prepareSampleCandidate(draw, config, snapshot, readSource));
             } catch {
-              await appendRunReport({
+              await reportSampleDiagnostic({
                 type: "sample_evidence_unavailable",
                 at: now.toISOString(),
                 item: draw.item.key,
@@ -102,14 +106,11 @@ export function createSampleWakeAdapter(options: SampleWakeAdapterOptions) {
         const opened = new Set(
           replay.opened.map(({ wakeId, sample }) => drawKey(wakeId, sample.item))
         );
-        let unknown = await journal.recoverUnknownRequests();
-        const unknownDraws = new Set(
-          unknown.map(({ wakeId, identity }) => drawKey(wakeId, identity))
-        );
+        let unknown = await journal.recoverUnknownRequests({ includeInterrupted: true });
         const pending = [...replay.selections].some(([wakeId, items]) =>
           items.some((item) => {
             const key = drawKey(wakeId, item);
-            return !opened.has(key) && !unknownDraws.has(key) && replay.fixed.has(key);
+            return !opened.has(key) && !unknown.draws.has(key) && replay.fixed.has(key);
           })
         );
         const unanswered = replay.opened.some(({ sample }) => !replay.settled.has(sample.ask));
@@ -141,40 +142,72 @@ export function createSampleWakeAdapter(options: SampleWakeAdapterOptions) {
               }
             );
             for (const { ask } of result.opened) sampleAsks.add(ask);
-            if (result.blocked.length) {
-              await appendRunReport({
+            const blocked = result.blocked.filter(
+              ({ needs }) => needs !== "dispatch_ask_by_request_key"
+            );
+            if (blocked.length) {
+              await reportSampleDiagnostic({
                 type: "sample_blocked",
                 at: now.toISOString(),
-                items: result.blocked,
+                items: blocked,
               });
             }
           } catch {
-            await appendRunReport({ type: "sample_delivery_unavailable", at: now.toISOString() });
+            await reportSampleDiagnostic({
+              type: "sample_delivery_unavailable",
+              at: now.toISOString(),
+            });
           }
           for (const ask of await journal.receiptedAsks()) sampleAsks.add(ask);
           unknown = await journal.recoverUnknownRequests();
         }
-        for (const { key, identity, wakeId } of unknown) {
-          await appendRunReportOnce({
-            type: "report",
-            kind: "proxy",
-            state: "committed_unattributed",
-            failure_type: "dispatch_committed_unattributed",
-            failure_key: key,
-            failure_item: identity.key,
-            sampling_wake_id: wakeId,
-            write_operation: "sample_ask_create",
-            at: now.toISOString(),
-          });
-          const target = `${identity.key} (sample draw ${wakeId})`;
-          await queueFailureForWake(config, {
-            type: "dispatch_committed_unattributed",
-            kind: "dispatch",
-            key: dispatchCreateKey("sample-ask-unknown-notice", key),
-            item: target,
-            at: now.toISOString(),
-            message: `Dispatch committed the sample ask for ${target} without a verifiable receipt.`,
-          });
+        for (const { request, unconfirmed } of unknown.pendingReports) {
+          try {
+            const { key, identity, wakeId } = request;
+            const cohort = replay.populations.get(wakeId);
+            if (!cohort) throw new Error("Unknown sample request has no recorded draw date");
+            const drawDate = new Date(cohort.record.wokeAt).toISOString().slice(0, 10);
+            const noticeKey = dispatchCreateKey("sample-ask-unknown-notice", key);
+            const drawId = noticeKey.slice("owner-proxy:".length);
+            const failureType = unconfirmed
+              ? "dispatch_create_unknown"
+              : "dispatch_committed_unattributed";
+            const at = now.toISOString();
+            await appendRunReportOnce(
+              {
+                type: "report",
+                kind: "proxy",
+                state: unconfirmed ? "unknown" : "committed_unattributed",
+                failure_type: failureType,
+                failure_key: key,
+                failure_item: identity.key,
+                sampling_wake_id: wakeId,
+                sampling_draw_id: drawId,
+                sampling_draw_date: drawDate,
+                write_operation: "sample_ask_create",
+                at,
+              },
+              0
+            );
+            const draw = `sample draw ${drawId} on ${drawDate}`;
+            const queued = await queueFailureForWake(
+              config,
+              {
+                type: failureType,
+                kind: "dispatch",
+                key: noticeKey,
+                item: draw,
+                at,
+                message: unconfirmed
+                  ? `Dispatch has no verified creation outcome for ${draw}.`
+                  : `Dispatch committed the ask for ${draw} without a verifiable receipt.`,
+              },
+              0
+            );
+            if (queued) await journal.append({ type: "unknown_reported", wakeId, identity, key });
+          } catch {
+            break;
+          }
         }
         return [...sampleAsks];
       });

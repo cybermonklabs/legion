@@ -21,14 +21,13 @@ import {
 } from "./sample-population.ts";
 import type {
   SampleIdentity,
+  SampleOpenOutcome,
   SampleRecoveryNeed,
   SampleWake,
   SampleWakePorts,
   SampleWakeResult,
   SamplingRecord,
 } from "./sample-types.ts";
-
-const KEY_REPLAY_WINDOW_MS = 23 * 60 * 60 * 1000;
 
 function checkWake(wake: SampleWake) {
   checkShare(wake.share);
@@ -122,29 +121,42 @@ export async function runSampleWake(
       result.blocked.push({ wakeId, identity, ask: null, needs });
     };
     if (state.unknown.has(key)) return blocked("dispatch_ask_by_request_key");
-    const at = now();
-    const since = Math.min(...reached.map((sent) => Date.parse(sent.at)));
-    if (reached.length && !(Date.parse(at) - since < KEY_REPLAY_WINDOW_MS)) {
+    const sent = reached.at(-1);
+    const saved =
+      sent && (await journal.nativeOutcome?.(sent.key, sent.authScope, sent.request.issue));
+    if (sent && saved?.status !== "opened") {
+      await journal.append({
+        type: "unknown",
+        wakeId,
+        identity,
+        key: sent.key,
+        attempt: sent.attempt,
+        ...(saved === undefined && { unconfirmed: true }),
+      });
       return blocked("dispatch_ask_by_request_key");
     }
     if (first && first.authScope !== wake.authScope) return blocked("original_auth_scope");
     const owner = first?.request.asked_of ?? wake.owner;
-    const request = neutralSampleAsk(commitment.item, owner, first?.request.issue ?? wake.issue);
-    const requestKey = sampleRequestKey(wakeId, identity);
+    const request =
+      sent?.request ?? neutralSampleAsk(commitment.item, owner, first?.request.issue ?? wake.issue);
+    const requestKey = first?.key ?? sampleRequestKey(wakeId, identity);
     const attempt = attempts.length + 1;
-    await journal.append({
-      type: "opening",
-      wakeId,
-      identity,
-      attempt,
-      hash: commitment.hash,
-      key: requestKey,
-      request,
-      authScope: wake.authScope,
-      session: wake.session,
-      at,
-    });
-    const outcome = await dispatch.open(request, requestKey);
+    let outcome: SampleOpenOutcome | undefined = saved;
+    if (!outcome) {
+      await journal.append({
+        type: "opening",
+        wakeId,
+        identity,
+        attempt,
+        hash: commitment.hash,
+        key: requestKey,
+        request,
+        authScope: wake.authScope,
+        session: wake.session,
+        at: now(),
+      });
+      outcome = await dispatch.open(request, requestKey);
+    }
     if (outcome?.status === "refused") {
       const reason = nonEmpty(outcome.reason)
         ? outcome.reason
@@ -161,7 +173,7 @@ export async function runSampleWake(
       throw new Error(`Dispatch gave no outcome for sample request ${requestKey}`);
     }
     const { id } = outcome;
-    const writers = [...reached.map(({ session }) => session), wake.session];
+    const writers = saved ? reached.map(({ session }) => session) : [wake.session];
     const read = asObject(await dispatch.read(id));
     const receipt = askReceipt(read, id, request, writers);
     await journal.append({
