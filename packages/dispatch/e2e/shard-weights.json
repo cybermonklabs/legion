@@ -2582,10 +2582,8 @@
         "the three sentences stand with their labels in the Contents pane, the Spec filter and the Outline sheet @phone": 28.81
       },
       "issue-page-k.e2e.ts": {
-        "a late Plan chart address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit": 5.57,
         "the Plan filter draws the tasks as ordered steps @phone": 4.48,
         "the Plan view names a needed task by its words, with no mark of their source @phone": 3.21,
-        "the Plan view's chart is reached in order with the keyboard @phone": 7.44,
         "the Plan view's steps are drawn as every row of the outline @phone": 13.12
       },
       "issue-page-l.e2e.ts": {
@@ -5430,10 +5428,8 @@
         "the three sentences stand with their labels in the Contents pane, the Spec filter and the Outline sheet @phone": 30.12
       },
       "issue-page-k.e2e.ts": {
-        "on a phone the Plan chart is one card for each step @phone @phone-only": 2.52,
         "the Plan filter draws the tasks as ordered steps @phone": 4.51,
         "the Plan view names a needed task by its words, with no mark of their source @phone": 3.25,
-        "the Plan view's chart is reached in order with the keyboard @phone": 6.45,
         "the Plan view's steps are drawn as every row of the outline @phone": 13.88
       },
       "issue-page-l.e2e.ts": {
@@ -5917,9 +5913,6 @@
       },
       "issue-page-j.e2e.ts": {
         "a late Spec absent line after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit": 8.65
-      },
-      "issue-page-k.e2e.ts": {
-        "a late Plan chart address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit": 8.32
       },
       "issue-page-l.e2e.ts": {
         "a comment from the line at the foot that lands after a live update took away the control the reader moved to leaves the focus on the body and scrolls nothing @webkit": 19.85,
