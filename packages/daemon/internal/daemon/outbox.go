@@ -586,6 +586,20 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			}
 			break
 		}
+		if value.AssigneeDelivery != nil && value.AssigneeDelivery.RootRanOut != "" {
+			// Dispatch found neither the root's assignee nor the project's default assignee to notify, or the 24-hour
+			// receipt expired: the question is still posted on the root as an ordinary comment, which names no person.
+			comment, err := record.NewOutboxRow(row.Issue, record.MessagePost{Body: value.Body, NoticeFallback: true}, r.now().UTC())
+			if err != nil {
+				return err
+			}
+			follow = func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, comment) }
+			told = func() {
+				r.logger().Error("outbox root architect ran-out question reached no person; it is posted on the root as a comment",
+					"row", row.ID, "issue", row.Issue, "claim", value.AssigneeDelivery.RootRanOut, "error", kept)
+			}
+			break
+		}
 		if value.AssigneeDelivery != nil {
 			follow = func(ctx context.Context, tx pgx.Tx) error {
 				_, err := r.records.MarkProcessed(ctx, tx, "merge-read-upgrade-undelivered", row.Issue)
@@ -3437,14 +3451,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
 			return nil
 		}
-		if ended := machine.Claim(); brought != nil && restartCounted && ended.State == supervise.StateFailed &&
+		rootArchitect := claim.IsTreeArchitect(payload.Role, issue.Key, issue.Tree)
+		if ended := machine.Claim(); brought != nil && (restartCounted || rootArchitect) && ended.State == supervise.StateFailed &&
 			ended.Generation != current.Generation && supervise.BudgetRanOut(ended.Failure) {
-			// The start was the workflow's start of a root architect after a failure no failure budget counts
-			// (supervise.RestartCounts), and its launch failed the claim with a failure budget spent: such starts spent
-			// the launch budget. Running the row again would retry the claim on a new budget and start the count over,
-			// so a failure that stays would start the architect again forever; the failure goes to the workflow as
-			// every other failure of the claim does. Every other start whose launch failed returns the error, and the
-			// outbox runs it again.
+			// The start's launch failed the claim with a failure budget spent, and the start was the workflow's start of
+			// a root architect after a failure no failure budget counts (supervise.RestartCounts), or any other start of
+			// a root architect (the claims whose end the workflow asks a person about, workflow's claimFailed). Running
+			// the row again would retry the claim on a new budget and start the count over: the failure that stays would
+			// start the architect again once the oldest of its failed launches is an hour old, and a root architect's
+			// next end would ask the person a second question about a claim that the first said Legion does not start
+			// again. The failure goes to the workflow as every other failure of the claim does. Every other start whose
+			// launch failed returns the error, and the outbox runs it again.
 			r.log.Info("outbox start's launch failed its claim with a failure budget spent; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "claim", token, "failure", ended.Failure, "error", brought)
 			return nil
