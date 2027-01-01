@@ -95,7 +95,8 @@ func sessionConsumerCalls() []string {
 func ciCopyWaitCalls() []string {
 	stream := topology.CICopiesStream
 	return []string{
-		jsAPI + "CONSUMER.CREATE." + stream + ".*." + cievidence.CopiesSubjects,
+		jsAPI + "CONSUMER.CREATE." + stream + ".>", // PLANTED FAULT (tester r2): a create wider than the filtered one
+
 		jsAPI + "CONSUMER.INFO." + stream + ".*",
 		jsAPI + "CONSUMER.MSG.NEXT." + stream + ".*",
 		jsAPI + "CONSUMER.DELETE." + stream + ".*",
