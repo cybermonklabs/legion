@@ -17,10 +17,7 @@ export const ADDRESS_FALLBACK_WORDS = freeze({
     heading: "No row for this block",
     line: { after: "'s outline.", before: "That link names no row of " },
   },
-  children: {
-    heading: "No child issues",
-    line: { after: ", which has none.", before: "That link names the child issues of " },
-  },
+  children: { heading: "No child issues" },
   items: {
     ask: {
       missing: {

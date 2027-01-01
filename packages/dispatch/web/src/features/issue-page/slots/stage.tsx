@@ -24,6 +24,7 @@ import { KeptView } from "../../shell/KeptPanel";
 import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { blurForKeptSlot } from "../focused-node";
+import { ChildrenSection } from "../IssueChildrenSection";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import type { Preset } from "../page-words";
@@ -92,6 +93,7 @@ export function StageSlot({
   const conversationShown = conversationOn && !mounting;
   return (
     <DocumentStages>
+      <ChildrenSection issue={props.issue} preset={preset} route={props.route} />
       {mounting ? <ViewLoadingLine preset={preset} /> : null}
       {conversationKept && Conversation !== undefined ? (
         <KeptConversation shown={conversationShown}>

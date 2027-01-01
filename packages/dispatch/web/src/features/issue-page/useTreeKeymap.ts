@@ -19,7 +19,6 @@ export interface TreeKeyboard {
   readonly container: RefObject<HTMLElement | null>;
   readonly editing: boolean;
   readonly holdsEscape: boolean;
-  readonly onChildren?: () => void;
   readonly onCycle: () => void;
   readonly onEdit: (row: string, node: TreeNode) => void;
   readonly onEditEnd: () => void;
@@ -497,17 +496,6 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         tree.onCycle();
       },
       when: reading,
-    },
-    {
-      effect: "moves the reader",
-      id: "tree-children",
-      keys: "t h",
-      label: "Move to the issue's children",
-      run: () => {
-        tree.onReport("");
-        tree.onChildren?.();
-      },
-      when: () => tree.onChildren !== undefined,
     },
     {
       effect: "moves the reader",

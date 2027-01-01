@@ -447,18 +447,11 @@ test("a block a spec address names is found in the spec, not in another document
   }
 });
 
-test("the children's address names the first row of their group, and the documents' address opens the node menu", () => {
+test("the children's address opens Conversation and names no row of the outline, and the documents' address opens the node menu", () => {
   const children = issueAddress({ key: "CORE-1", kind: "children" }, "", "", "spec");
-  expect(children.target).toEqual({ id: "CORE-1", kind: "children" });
+  expect(children.target).toBeUndefined();
   expect(children.preset).toBe("conversation");
   expect(children.nodeMenu).toBe(false);
-  const withChildren = node("CORE-1", "issue", {
-    children: [askNode, node("CORE-2", "child_issue"), node("CORE-3", "child_issue")],
-  });
-  expect(pathToTarget(withChildren, children.target)?.map((found) => found.id)).toEqual([
-    "CORE-1",
-    "CORE-2",
-  ]);
 
   const documents = issueAddress({ key: "CORE-1", kind: "artifacts" }, "", "", "spec");
   expect(documents.nodeMenu).toBe(true);

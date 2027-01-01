@@ -1,6 +1,6 @@
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { useDelayedFocus } from "../../components/reader-acts";
+import { type DelayedFocus, useDelayedFocus } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
@@ -11,10 +11,14 @@ import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
 import { FAILED_READ_RETRY } from "./tree-focus";
 
 const PARTS = {
+  children: '[data-testid="issue-children"]',
   tree: `[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`,
 } as const;
 
-const TAKES_FOCUS: Readonly<Record<keyof typeof PARTS, string | undefined>> = {
+type Part = keyof typeof PARTS;
+
+const TAKES_FOCUS: Readonly<Record<Part, string | undefined>> = {
+  children: "a[data-child-link], [data-children-done-toggle], [data-children-none]",
   tree: '[data-node-row][tabindex="0"]',
 };
 
@@ -30,11 +34,7 @@ function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
   return shown;
 }
 
-function reachPart(
-  part: keyof typeof PARTS,
-  landing: AbortController,
-  left = DRAWING_FRAMES
-): void {
+function reachPart(part: Part, landing: AbortController, left = DRAWING_FRAMES): void {
   if (landing.signal.aborted) return;
   const found = document.querySelector<HTMLElement>(PARTS[part]);
   if (found === null || found.closest("[hidden]") !== null) {
@@ -65,11 +65,22 @@ function toggled(key: string, view: Preset, active: Preset): string {
   return presetPath(key, view === active ? "conversation" : view);
 }
 
+export function landOnPart(watch: DelayedFocus, part: Part): void {
+  const landing = watch(
+    (into) =>
+      into instanceof Element &&
+      (into.matches("main") ||
+        into.closest(PARTS[part]) !== null ||
+        into.matches(FAILED_READ_RETRY))
+  );
+  requestAnimationFrame(() => reachPart(part, landing));
+}
+
 export const CHORDS: readonly {
   keys: KeyBinding["keys"];
   label: string;
   path: (key: string, active: Preset) => string;
-  part?: keyof typeof PARTS;
+  part?: Part;
   tab: IssueTab | "threads";
 }[] = [
   {
@@ -138,19 +149,8 @@ export function useIssueKeymap(issueKey: string): void {
       keys,
       label,
       run: () => {
-        const landing =
-          part === undefined
-            ? undefined
-            : watch(
-                (into) =>
-                  into instanceof Element &&
-                  (into.matches("main") ||
-                    into.closest(PARTS[part]) !== null ||
-                    into.matches(FAILED_READ_RETRY))
-              );
+        if (part !== undefined) landOnPart(watch, part);
         navigate(path(issueKey, active));
-        if (part !== undefined && landing !== undefined)
-          requestAnimationFrame(() => reachPart(part, landing));
       },
     }))
   );

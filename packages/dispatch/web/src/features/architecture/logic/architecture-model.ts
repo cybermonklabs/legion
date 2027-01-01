@@ -7,7 +7,7 @@ import type {
   IssueComponentsInput,
 } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { isIssueStatus, issueStatuses } from "../../project/board-model";
+import { statusRank } from "../../project/board-model";
 
 export const STALE_AFTER_MS = 70 * 60_000;
 
@@ -106,10 +106,6 @@ export function distrustedSources(
       .filter((source) => source.last_error !== null || sourceState(source, now) === "stale")
       .map((source) => source.repo)
   );
-}
-
-function statusRank(status: string): number {
-  return isIssueStatus(status) ? issueStatuses.indexOf(status) : issueStatuses.length;
 }
 
 export function splitWork(issues: readonly ArchitectureTreeIssue[]): {

@@ -10,14 +10,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { useNavigate } from "react-router-dom";
-
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
-import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -145,7 +142,6 @@ export function IssueTree({
   const zoomed = useMediaQuery(ZOOMED_TREE_QUERY) && rootRow;
   const setFocusedNode = useSetFocusedNode();
   const writer = useOutlineWriter();
-  const navigate = useNavigate();
   const takeRequest = useTakeOutlineRequest();
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const body = useRef<HTMLDivElement | null>(null);
@@ -499,22 +495,10 @@ export function IssueTree({
     if (request.id !== undefined) goToNode(request.id);
   }, [addressKey, goToNode, request, takeRequest]);
 
-  const firstChild = useMemo(
-    () => pathToTarget(root, { id: root.id, kind: "children" })?.at(-1)?.id,
-    [root]
-  );
   useTreeKeymap({
     container: body,
     editing: editing !== undefined,
     holdsEscape,
-    ...(firstChild === undefined
-      ? {}
-      : {
-          onChildren: () => {
-            reach(firstChild);
-            navigate(buildIssuePath({ key: root.id, kind: "children" }));
-          },
-        }),
     onCycle: () => {
       setCycle((held) => (held + 1) % CYCLE_STATES);
       setFoldedInEverything(NO_FOLDS);

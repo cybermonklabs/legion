@@ -2,23 +2,17 @@ import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
+import type { Artifact, IssueDetails } from "../../api/types";
 import { HeaderLabelChip } from "../../components/list/labels";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelect } from "../../components/list/status-select";
 import { approvalPillClassName } from "../../components/Pill";
-import {
-  pageSegmentBg,
-  pageSegmentProgressBg,
-  pageWaitingBg,
-  pageWaitingChip,
-} from "../../theme/classes";
+import { pageWaitingBg, pageWaitingChip } from "../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  pageSegmentDoneBg,
 } from "../../theme/shell-classes";
 import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
 import { ApprovalChip } from "../doc/ApprovalChip";
@@ -28,6 +22,7 @@ import { AssigneeControl } from "../issue/AssigneeControl";
 import { gatedStepEntries } from "../issue/gated-steps";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
+import { ChildrenProgress } from "./children-progress";
 import { PAGE_WORDS } from "./NoTooltips";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, pageChrome } from "./page-structure";
@@ -168,93 +163,6 @@ function WaitingCount({ count, issueKey }: { count: number; issueKey: string }):
         </TextButton>
       </span>
     </PaletteScope>
-  );
-}
-
-const MOST_SEGMENTS = 12;
-
-function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] }): ReactNode {
-  if (childIssues.length === 0) return null;
-  const done = childIssues.filter((child) => child.status === "done").length;
-  const subtree = childIssues.reduce(
-    (sum, child) => ({
-      done: sum.done + child.subtree_done,
-      total: sum.total + child.subtree_total,
-    }),
-    { done: 0, total: 0 }
-  );
-  const moving = childIssues.filter(
-    (child) =>
-      child.status === "in_progress" ||
-      child.status === "testing" ||
-      child.status === "needs_review"
-  ).length;
-  const childrenName = [
-    done,
-    CONTROL_LABELS.count_of,
-    childIssues.length,
-    CONTROL_LABELS.children.toLowerCase(),
-    CONTROL_LABELS.count_done,
-  ].join(" ");
-  const subtreeName = [
-    subtree.done,
-    CONTROL_LABELS.count_of,
-    subtree.total,
-    CONTROL_LABELS.count_of,
-    CONTROL_LABELS.whole_tree.toLowerCase(),
-    CONTROL_LABELS.count_done,
-  ].join(" ");
-  return (
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 min-[761px]:contents any-pointer-coarse:-my-1">
-      {}
-      <span
-        aria-label={childrenName}
-        className={`inline-flex shrink-0 items-center gap-2 font-medium ${pageInkText}`}
-        data-testid="issue-progress-children"
-        role="img"
-        {...pageChrome}
-      >
-        <span>
-          {CONTROL_LABELS.children} <span {...authorText}>{done}</span> {CONTROL_LABELS.count_of}{" "}
-          <span {...authorText}>{childIssues.length}</span>
-        </span>
-        <span aria-hidden="true" className="inline-flex w-12 shrink-0 gap-px min-[761px]:w-16">
-          {childIssues.length > MOST_SEGMENTS ? (
-            <span
-              className={`relative block h-2 flex-1 overflow-hidden rounded-full ${pageSegmentBg}`}
-            >
-              <span
-                className={`absolute inset-y-0 left-0 block ${pageSegmentDoneBg}`}
-                style={{ width: `${(100 * done) / childIssues.length}%` }}
-              />
-            </span>
-          ) : (
-            childIssues.map((child, index) => (
-              <span
-                className={`block h-2 flex-1 rounded-full ${
-                  index < done
-                    ? pageSegmentDoneBg
-                    : index < done + moving
-                      ? pageSegmentProgressBg
-                      : pageSegmentBg
-                }`}
-                key={child.key}
-              />
-            ))
-          )}
-        </span>
-      </span>
-      <span
-        aria-label={subtreeName}
-        className={`shrink-0 text-xs ${pageMutedText}`}
-        data-testid="issue-progress-subtree"
-        role="img"
-        {...pageChrome}
-      >
-        {CONTROL_LABELS.whole_tree} <span {...authorText}>{subtree.done}</span>{" "}
-        {CONTROL_LABELS.count_of} <span {...authorText}>{subtree.total}</span>
-      </span>
-    </span>
   );
 }
 
