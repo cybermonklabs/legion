@@ -46,6 +46,7 @@ type leftIssue struct {
 	finishedUncounted bool
 	leftUncounted     bool
 	readmitted        leftReadmission
+	testerNoCommit    bool
 }
 
 var stepPhases = map[string]phase.Phase{"implementer": phase.Implementing, "tester": phase.Testing, "reviewer": phase.Reviewing}
@@ -227,20 +228,23 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 
 	started, raised := time.Now().Add(-3*time.Hour).Truncate(time.Microsecond), time.Now().Add(-time.Hour).Truncate(time.Microsecond)
 	for i, role := range left.steps[:left.place-1] {
-		verdict := ""
+		verdict, commit := "", head
 		if role == "tester" {
 			verdict = "pass"
+			if left.testerNoCommit {
+				commit = ""
+			}
 		}
-		task := r.releaseBeforeTask(i + 1)
+		task, at := r.releaseBeforeTask(i+1), started.Add(time.Duration(i)*time.Minute)
 		exec(fmt.Sprintf("the %s's row of %s", role, key), `insert into phases (issue, role, claim, handoff_commit, rounds, pass, verdict,
 			summary, last_handoff, completed_at, entry, entry_task, entry_raised_at, entry_from, entry_given_task, entry_given_entry,
 			entry_given_generation, step_task, step_place)
 			values ($1, $2, $3, $4, 0, 0, $5, 'done before the release', $6, now() - interval '2 hours', 1, $9, $10, $11, $9, 1, 1, $7, $8)`,
-			key, role, string(r.token(claim.Role(role))), head, verdict, role+"-record-"+key, left.task, i+1, task, started, r.enteredFrom(i+1))
+			key, role, string(r.token(claim.Role(role))), commit, verdict, role+"-record-"+key, left.task, i+1, task, at, r.enteredFrom(i+1))
 		if left.finishedUncounted {
 			continue
 		}
-		r.seedRun(i+1, "ended", started)
+		r.seedRun(i+1, "ended", at)
 	}
 	working := left.role()
 	task := r.releaseBeforeTask(left.place)

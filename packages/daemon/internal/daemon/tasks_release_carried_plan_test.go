@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +60,60 @@ func TestAnImportGivesThePassToTheRunAnOrphanCarriedFromItsEarlierGeneration(t *
 	}
 	if launch := review.Launches[len(review.Launches)-1]; launch.Placement == nil || launch.Placement.Revision != head {
 		t.Fatalf("the review of %s starts at %+v, want %s, the head of the pass it attests", r.key, launch.Placement, head)
+	}
+}
+
+// The release before re-admitted the issue at generation 2 as an orphan that carries its run, at its
+// review, after a tester that handed off no commit: at 227f7d0e a handoff must name a commit only
+// from an implementer or a merger (api/handoff.go:240-242), so a tester's phase row can name none,
+// and an implementer's always names one. The import gives the tester's run of generation 1 its pass
+// with no commit and runs no tester again. The review attests the implementer's pass and starts at
+// the implementer's head, and no attempt names another commit.
+func TestAnImportGivesACarriedTesterThatHandedOffNoCommitItsPassAndTheReviewTheImplementersHead(t *testing.T) {
+	t.Parallel()
+	left := leftIssue{source: record.PlanSourceOwner, task: "a", steps: []string{"implementer", "tester", "reviewer"}, place: 3,
+		readmitted: carriedRun, testerNoCommit: true}
+	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
+	head := r.legacyHandoff(claim.RoleImplementer)
+	r.boot()
+	imported := r.importedWorkflow()
+	ran := func(place int) string {
+		return workflow.StepID(r.key, 1, record.StepPlace{Task: left.task, Kind: record.PlaceStep, Place: place}, 1)
+	}
+	implemented, tested := ran(1), ran(2)
+	if pass := findImportAttempt(imported.Attempts, implemented); pass == nil || pass.Report == nil || pass.Decision != "pass" ||
+		pass.Report.Facts.Commit != head {
+		t.Fatalf("the implementer's run %s of generation 1 is the attempt %+v in the import of %s, want the pass at %s: the attempts are %s",
+			implemented, pass, r.key, head, describeAttempts(attemptsAt(imported, 1)))
+	}
+	at := attemptsAt(imported, 2)
+	if len(at) != 1 || at[0].ID != tested || at[0].Report == nil || at[0].Decision != "pass" || at[0].Report.Facts.Verdict != "pass" ||
+		at[0].Report.Facts.Commit != "" {
+		t.Fatalf("the import of %s holds the attempts %s at the tester's step, want only the tester's run %s of generation 1, "+
+			"passed with no commit, as it handed off", r.key, describeAttempts(at), tested)
+	}
+	review := currentAttemptAt(imported, 3)
+	if review == nil || len(review.Launches) == 0 || !slices.ContainsFunc(review.Inputs, func(in dispatch.WorkflowInput) bool {
+		return in.Attempt == implemented && in.Attests
+	}) || slices.ContainsFunc(review.Inputs, func(in dispatch.WorkflowInput) bool {
+		return in.Attests && in.Attempt != implemented || in.Attempt != implemented && in.Attempt != tested
+	}) {
+		t.Fatalf("the review of %s is %+v, want it to attest the implementer's pass %s and nothing else", r.key, review, implemented)
+	}
+	if launch := review.Launches[len(review.Launches)-1]; launch.Placement == nil || launch.Placement.Revision != head {
+		t.Fatalf("the review of %s starts at %+v, want %s, the implementer's head: the tester handed off no commit", r.key, launch.Placement, head)
+	}
+	for _, attempt := range imported.Attempts {
+		if attempt.Report != nil && attempt.Report.Facts.Commit != "" && attempt.Report.Facts.Commit != head {
+			t.Fatalf("the attempt %s of %s reports commit %s, want %s or none: the task has no other commit", attempt.ID, r.key,
+				attempt.Report.Facts.Commit, head)
+		}
+		for _, launch := range attempt.Launches {
+			if launch.Placement != nil && launch.Placement.Revision != "" && launch.Placement.Revision != head {
+				t.Fatalf("a launch of the attempt %s of %s starts at %s, want %s or none: the task has no other commit", attempt.ID, r.key,
+					launch.Placement.Revision, head)
+			}
+		}
 	}
 }
 
