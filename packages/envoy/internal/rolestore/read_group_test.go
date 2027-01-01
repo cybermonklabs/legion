@@ -270,6 +270,32 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 		})
 	}
 
+	t.Run("with two records under one number, one over the other in one store", func(t *testing.T) {
+		for name, had := range map[string]bool{"a process that starts then": false, "a process that had read the lower one": true} {
+			for over, covers := range map[string]bool{"": false, ", with a spoiled value over both": true} {
+				t.Run(name+over, func(t *testing.T) {
+					s := newReaderScene(t, r, onListener(8))
+					if had {
+						s.finds("at first", onListener(8))
+					}
+					for _, key := range bothGroups {
+						for _, bucket := range bothBuckets {
+							s.writes(bucket, key, onService(8))
+							if covers {
+								s.spoil(s.T, "KV_"+bucket, key, "an error")
+							}
+						}
+					}
+					if had {
+						s.stops("then", roles.StopContradicted, 8)
+					} else {
+						s.finds("then", onService(8))
+					}
+				})
+			}
+		}
+	})
+
 	t.Run("while a store is made again", func(t *testing.T) {
 		s := newReaderScene(t, r, onService(1))
 		s.finds("at first", onService(1))
@@ -444,6 +470,31 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 				}
 			})
 		}
+	}
+
+	for beside, c := range map[string]struct {
+		copied roles.Group
+		stop   roles.GroupStop
+	}{"the lower one": {onListener(8), roles.StopContradicted}, "the upper one": {onService(8), ""}} {
+		t.Run("with two records under one number in the first store, which falls silent then, and "+beside+" in the copy", func(t *testing.T) {
+			const key = bus.RoleGroupRest
+			s := newReaderScene(t, r, onListener(8))
+			s.writes(firstBucket, key, onService(8))
+			s.writes(copyBucket, key, c.copied)
+			s.spoil(t, groupsStream, key, "an error")
+			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.MSG.GET."+groupsStream)
+			relay.PassThenDrop(3, 1000)
+			s.connectsAs(r.reader, relay.URL())
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 4*time.Second)
+			defer cancel()
+			want := roles.GroupSide("")
+			if c.stop == "" {
+				want = roles.GroupService
+			}
+			if got, err := s.reader.ReadGroup(ctx, key); err != nil || got.Side != want || got.Stop != c.stop || got.Remembered != 8 {
+				t.Errorf("the reader finds %+v (%v), want the side %q, the stop %q, and that number 8 was read", got, err, want, c.stop)
+			}
+		})
 	}
 
 	for over, c := range map[string]struct {

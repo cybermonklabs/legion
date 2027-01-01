@@ -294,6 +294,7 @@ The service reads both, and `roles.JoinGroup` says what counts:
 - A process that has read both of two different records under one number, at once or one after the other, serves nobody in the group until it reads a higher number, also while one of the buckets is silent or gone.
   A process that starts while one of the buckets is silent cannot know of another record there, and follows the one that it reads.
   Write the record again with `change-group --side`.
+  In one bucket the upper of two such records has replaced the lower one: a process that starts then follows it.
 
 - Nobody serves the group while one bucket has a record of a later version than this release knows, whatever its number.
   A process does not remember such a record: once that bucket is silent, it follows a good older record in the other one.

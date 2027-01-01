@@ -750,12 +750,13 @@ func recordIsCovered(t *testing.T, r *rig) {
 		other := bothBuckets[1-i]
 		for name, c := range map[string]struct {
 			own, others, want string
-			over              string
+			under, over       string
 			side              roleservice.Side
 			missing, silent   bool
 			lost              bool
 		}{
 			"and both stores have that record":          {own: text(t, key, onService(8)), others: text(t, key, onService(8)), lost: true, side: roleservice.SideService},
+			"and over another one under its number":     {under: text(t, key, onListener(8)), own: text(t, key, onService(8)), others: text(t, key, onService(8)), side: roleservice.SideService},
 			"and the other store has an earlier one":    {own: text(t, key, onService(8)), others: text(t, key, onListener(7)), side: roleservice.SideService},
 			"and the other store has a later one":       {own: text(t, key, onListener(7)), others: text(t, key, onService(8)), want: text(t, key, onService(8)), side: roleservice.SideService},
 			"and the other store is missing":            {own: text(t, key, onService(8)), missing: true, side: roleservice.SideService},
@@ -768,6 +769,9 @@ func recordIsCovered(t *testing.T, r *rig) {
 				s := newGroupScene(t, r)
 				s.writesBoth(onService(6))
 				s.put(t, other, key, []byte(c.others))
+				if c.under != "" {
+					s.put(t, bucket, key, []byte(c.under))
+				}
 				s.put(t, bucket, key, []byte(c.own))
 				if c.over != "" {
 					s.put(t, bucket, key, []byte(c.over))
