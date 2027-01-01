@@ -1788,6 +1788,9 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 		case !unanswered(err):
 			return result, err
 		}
+		if unanswered(err) {
+			continue
+		}
 		awaitReconnect(ctx, limit.clock, nil, err)
 		again, readErr := read()
 		switch {
