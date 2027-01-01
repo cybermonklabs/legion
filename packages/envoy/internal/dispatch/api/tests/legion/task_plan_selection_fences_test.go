@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -395,7 +396,7 @@ func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
 		rig.Call(t, http.MethodPut, "/plans/"+taskID, rig.Daemon, map[string]any{
 			"source": "default", "generation": 2, "tasks": []map[string]any{{"id": "work", "role": "implementer"}},
 		}), http.StatusOK)
-	snapshot := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected plan and custody",
+	snapshot := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected plan and custody",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if snapshot.Plan == nil || snapshot.Plan.ID != taskID || snapshot.PlanCustody != nil && snapshot.PlanCustody.Attempt != "" {
 		t.Fatalf("fixture must hold the structured plan before custody: plan=%+v custody=%+v", snapshot.Plan, snapshot.PlanCustody)
@@ -417,7 +418,7 @@ func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
 				http.StatusBadRequest, "PLAN_INPUT")
 		})
 	}
-	after := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan after legacy requests",
+	after := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan after legacy requests",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if after.Plan == nil || after.Plan.ID != taskID || after.Revision != snapshot.Revision {
 		t.Fatalf("legacy requests replaced selected work: %+v", after)
@@ -427,7 +428,7 @@ func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
 func TestDaemonPlanRelayRequiresTheCurrentArchitectSession(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	testserver.ActivateTaskTeam(t, rig)
-	before := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read current plan custody",
+	before := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read current plan custody",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if before.Plan != nil || before.PlanCustody == nil || before.PlanCustody.Attempt == "" {
 		t.Fatalf("fixture must hold a plan attempt with nothing selected: %+v", before)
@@ -444,7 +445,7 @@ func TestDaemonPlanRelayRequiresTheCurrentArchitectSession(t *testing.T) {
 	apitest.WantStatus(t, "the daemon cannot relay a replaced architect's plan",
 		rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
 			apitest.WithFields(body, map[string]any{"architect_session": oldSession})), http.StatusForbidden)
-	refused := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read after both refused relays",
+	refused := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read after both refused relays",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if refused.Plan != nil || len(refused.Tasks) != 0 {
 		t.Fatalf("refused relays selected work: %+v", refused)
@@ -452,7 +453,7 @@ func TestDaemonPlanRelayRequiresTheCurrentArchitectSession(t *testing.T) {
 	id := uuid.NewString()
 	apitest.WantStatus(t, "relay the current architect's plan for the same attempt", rig.Call(t, http.MethodPut, "/plans/"+id,
 		rig.Daemon, apitest.WithFields(body, map[string]any{"architect_session": newSession})), http.StatusOK)
-	after := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected plan and its original custody",
+	after := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected plan and its original custody",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if after.Plan == nil || after.Plan.ID != id || after.PlanCustody == nil || after.PlanCustody.Attempt != before.PlanCustody.Attempt {
 		t.Fatalf("the accepted relay did not keep the plan attempt: %+v", after)
@@ -478,7 +479,7 @@ func TestANestedIssueAndItsParentEachChangeOnlyTheirOwnPlan(t *testing.T) {
 			map[string]any{"labels_add": []string{"legion"}, "status": "in_progress"}), http.StatusOK)
 		apitest.WantStatus(t, "publish the architect of "+rig.Issue.Key, rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
 			map[string]any{"holders": []map[string]any{{"role": "architect", "session": session}}}), http.StatusOK)
-		state := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan task of "+rig.Issue.Key,
+		state := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan task of "+rig.Issue.Key,
 			rig.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
 		if state.PlanCustody == nil || !state.PlanCustody.Ready {
 			t.Fatalf("the plan task of %s is missing or unready: %+v", rig.Issue.Key, state.PlanCustody)
@@ -502,7 +503,7 @@ func TestANestedIssueAndItsParentEachChangeOnlyTheirOwnPlan(t *testing.T) {
 	apitest.WantStatus(t, "the child's architect selects its plan", relay(child, childAttempt, childArchitect, 1, f1, f2), http.StatusOK)
 	selected := func(rig testserver.TaskWorkflowRig) string {
 		t.Helper()
-		state := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan of "+rig.Issue.Key,
+		state := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan of "+rig.Issue.Key,
 			rig.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
 		if state.Plan == nil {
 			t.Fatalf("%s has no selected plan", rig.Issue.Key)

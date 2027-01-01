@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -66,7 +67,7 @@ func (s *Server) authorizeTaskLaunch(ctx context.Context, target core.RunReportT
 	if err != nil {
 		return text, err
 	}
-	ctx = core.TaskDependencyContext(ctx, writer.CallerProject)
+	ctx = legionkit.TaskDependencyContext(ctx, writer.CallerProject)
 	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		if err := core.TaskSourceScope(ctx, tx, writer, target.Issue); err != nil {
 			return err
@@ -92,7 +93,7 @@ func authorizeCurrentTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workfl
 	attempt := workflow.Attempt(target.Run)
 	slot, _ := workflow.MatchTask(task)
 	if attempt == nil || slot == nil || attempt.TaskKey != slot.Key {
-		return false, core.ErrReportMissing
+		return false, legionkit.ErrReportMissing
 	}
 	latest := attempt.LatestLaunch()
 	retainedOutside := workflow.RetainsOutsideLaunch(attempt, number)
@@ -102,17 +103,17 @@ func authorizeCurrentTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workfl
 		return false, core.ErrReportStale
 	}
 	ready := slot.LaunchReady || workflow.RetainedOutsideLaunchReady(attempt, number)
-	if err := core.AuthorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, ready, headers); err != nil {
+	if err := legionkit.AuthorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, ready, headers); err != nil {
 		return false, err
 	}
-	if err := core.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
+	if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
 		return false, err
 	}
 	teamIssue := attempt.TeamIssue
 	if teamIssue == "" {
 		teamIssue = target.Issue
 	}
-	return ready, core.RequireUnstoppedTaskLaunch(ctx, tx, target, number, teamIssue)
+	return ready, legionkit.RequireUnstoppedTaskLaunch(ctx, tx, target, number, teamIssue)
 }
 
 type taskLaunchHead struct {
@@ -137,7 +138,7 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 	if err != nil {
 		return err
 	}
-	ctx := core.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
@@ -172,10 +173,10 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if taskLaunchOpeningPull(workflow, attempt) != nil {
 			return nil
 		}
-		if err := core.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
+		if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
 			return err
 		}
-		if err := core.RequireTaskLaunchSourceApproval(ctx, tx, workflow, slot, attempt); err != nil {
+		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, tx, workflow, slot, attempt); err != nil {
 			return err
 		}
 		requested, err := taskLaunchCapabilityRepository(workflow, attempt, input.Repository)
@@ -325,21 +326,21 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 }
 
 func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
-	ctx := core.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 	if err != nil {
 		return nil, err
 	}
 	a := workflow.Attempt(write.Run)
 	if a == nil {
-		return nil, core.ErrReportMissing
+		return nil, legionkit.ErrReportMissing
 	}
 	team, err := core.RunReportUUID("team_run", input.TeamRun)
 	if err != nil {
 		return nil, err
 	}
 	if !write.writer.ProvesProjectDaemon(a.TeamProject) {
-		return nil, core.ErrReportDaemon
+		return nil, legionkit.ErrReportDaemon
 	}
 	if a.TeamRun != team || !a.Current {
 		return nil, core.ErrReportStale
@@ -348,20 +349,20 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if slot == nil || input.ReadinessRevision != slot.ReadinessRevision {
 		return nil, core.ErrReportStale
 	}
-	if err := core.RequireCurrentTaskLaunchTeam(ctx, write.tx, workflow, a); err != nil {
+	if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, write.tx, workflow, a); err != nil {
 		return nil, err
 	}
 	teamIssue := a.TeamIssue
 	if teamIssue == "" {
 		teamIssue = write.Issue
 	}
-	if err := core.RequireUnstoppedTaskLaunch(ctx, write.tx, write.RunReportTarget, number, teamIssue); err != nil {
+	if err := legionkit.RequireUnstoppedTaskLaunch(ctx, write.tx, write.RunReportTarget, number, teamIssue); err != nil {
 		return nil, err
 	}
 	plan := workflow.Plan
 	changedPlan := plan != nil && (plan.ID != a.PlanID || plan.Document != nil && plan.Document.Version != a.PlanVersion)
-	if !core.HasBoundTaskSession(a, number) || changedPlan {
-		if err := core.RequireTaskLaunchSourceApproval(ctx, write.tx, workflow, slot, a); err != nil {
+	if !legionkit.HasBoundTaskSession(a, number) || changedPlan {
+		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, write.tx, workflow, slot, a); err != nil {
 			return nil, err
 		}
 	}
@@ -427,19 +428,19 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
 	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, write.reviewComparison, write.reviewComparisonSupported)
 	if err != nil {
-		return nil, core.TaskWriteError(err)
+		return nil, legionkit.TaskWriteError(err)
 	}
 	if err := workflow.RecordJoinedLaunchBasis(ctx, write.tx, a, number, choice.join); err != nil {
 		return nil, err
 	}
 	if workflowstore.PlanTask(a.Definition).Testing() && placement.PullRequest == 0 &&
-		placement.Repository != "" && placement.Revision != "" && launch.Session != "" && !core.HasBoundTaskSession(a, number) {
+		placement.Repository != "" && placement.Revision != "" && launch.Session != "" && !legionkit.HasBoundTaskSession(a, number) {
 		if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
 			return nil, err
 		}
 	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
-		return nil, core.TaskWriteError(err)
+		return nil, legionkit.TaskWriteError(err)
 	}
 	if comparison := confirmation.ReviewComparison; comparison != nil && comparison.PreviousReceipt != "" {
 		receipt, err := workflowstore.ReadRunReport(ctx, write.tx, workflow.Issue, a.Previous, comparison.PreviousReceipt)
@@ -852,7 +853,7 @@ type taskReportWrite struct {
 }
 
 func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {
-	ctx := core.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 	if err != nil {
 		return nil, err
@@ -872,7 +873,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 		if teamIssue == "" {
 			teamIssue = write.Issue
 		}
-		switch err := core.RequireUnstoppedTaskLaunch(ctx, write.tx, core.RunReportTarget{Issue: write.Issue, Run: write.Run}, launch.Number, teamIssue); {
+		switch err := legionkit.RequireUnstoppedTaskLaunch(ctx, write.tx, core.RunReportTarget{Issue: write.Issue, Run: write.Run}, launch.Number, teamIssue); {
 		case errors.Is(err, core.ErrReportStale):
 			historical = true
 		case err != nil:
@@ -888,7 +889,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 		}
 		if retainedOutside {
 			target := core.RunReportTarget{Issue: write.Issue, Run: write.Run}
-			if err := core.RequireUnstoppedTaskLaunch(ctx, write.tx, target, launch.Number, a.TeamIssue); err != nil {
+			if err := legionkit.RequireUnstoppedTaskLaunch(ctx, write.tx, target, launch.Number, a.TeamIssue); err != nil {
 				return nil, err
 			}
 		}
@@ -915,7 +916,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
 		return nil, err
 	}
-	result, err := core.TaskReportDecision(workflow, a, launch.Placement, facts, historical, true)
+	result, err := legionkit.TaskReportDecision(workflow, a, launch.Placement, facts, historical, true)
 	if err != nil {
 		return nil, err
 	}
@@ -952,7 +953,7 @@ func requireTaskReportTeam(ctx context.Context, tx pgx.Tx, workflow *workflowsto
 			return core.RequireActiveTaskIssue(ctx, tx, workflow.Issue)
 		}
 	}
-	return core.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt)
+	return legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt)
 }
 
 // historicalTaskReport keeps a late report as authored evidence. A historical report records no
@@ -994,7 +995,7 @@ func (s *Server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *w
 		reason = fmt.Sprintf("the applicable check states at revision `%s` were inconclusive", head)
 	}
 	body := fmt.Sprintf("Dispatch kept tester report `%s` for task `%s` as history because %s. Dispatch will leave this report undecided.", receipt.ID, attempt.Task, reason)
-	events, err := core.AppendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue, []core.TaskNoticeMessage{{Session: architect, Body: body}})
+	events, err := legionkit.AppendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue, []legionkit.TaskNoticeMessage{{Session: architect, Body: body}})
 	write.events = append(write.events, events...)
 	return err
 }

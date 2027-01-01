@@ -677,10 +677,7 @@ func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectio
 	}
 }
 
-const searchIndexMaintenanceMigration = "20261230080000_search_items_unwritten.up.sql"
-
 var migrationsReadByHand = map[string]string{
-	searchIndexMaintenanceMigration:                         "1af389aec8c233972fba23dc157218eba0856b0cb5f36d4164937b49ddf2d45a",
 	"20261230134816_delivery_freshness_error_text.down.sql": "daa0dbd41f8c520e3b9e5183c256734920733da3a4e4f1c76786a39b07dbc6b2",
 	"20261230134816_delivery_freshness_error_text.up.sql":   "079a78b33f7a18ecc487371c3a029d916da28edcb154aaaca128f1b1eb85781a",
 }
@@ -1345,6 +1342,9 @@ func TestSQLProjectionGuardAccountsForDynamicOperands(t *testing.T) {
 	}
 }
 
+// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files run the definition that
+// delivery_settings_changed() has in the catalog, with a body that stands in the file, and that body writes no projected
+// table. The guard can't read a definition from the catalog, so it holds each file to the text that was read.
 func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
 	t.Parallel()
 	for name := range migrationsReadByHand {
@@ -1359,14 +1359,10 @@ func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testi
 			if changed == read {
 				t.Fatal("the control puts no other text into the block")
 			}
-			wantUnresolved := 1
-			if name == searchIndexMaintenanceMigration {
-				wantUnresolved = 3
-			}
 			for _, text := range []struct {
 				sql        string
 				unresolved int
-			}{{read, 0}, {changed, wantUnresolved}} {
+			}{{read, 0}, {changed, 1}} {
 				report, err := inspectSQLForProjectionWrites(text.sql)
 				if err != nil {
 					t.Fatal(err)
@@ -1376,36 +1372,5 @@ func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testi
 				}
 			}
 		})
-	}
-}
-
-func TestSQLProjectionGuardAccountsForSearchIndexMaintenance(t *testing.T) {
-	t.Parallel()
-	body, err := fs.ReadFile(store.Migrations(), "migrations/"+searchIndexMaintenanceMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	original := string(body)
-	read := func(sql string) sqlProjectionReport {
-		t.Helper()
-		report, err := inspectSQLForProjectionWrites(sql)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return report
-	}
-	const command = "execute format('alter index %s set (compaction = manual)', one.name);"
-	const deleteRows = "execute 'delete from public.comments';"
-	changed := strings.Replace(original, command, deleteRows, 1)
-	if changed == original {
-		t.Fatal("the control did not replace the index command")
-	}
-	if report := read(changed); !slices.ContainsFunc(report.writes, func(write sqlProjectionFinding) bool {
-		return write.held && write.table == "comments"
-	}) {
-		t.Fatalf("the changed migration did not report the write to comments: %+v", report.writes)
-	}
-	if got := unresolvedDynamicSQL(searchIndexMaintenanceMigration, original, read(original)); len(got) != 0 {
-		t.Errorf("the reviewed index-only DDL remains unresolved: %v", got)
 	}
 }

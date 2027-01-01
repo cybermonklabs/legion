@@ -381,13 +381,21 @@ An answered root in the admission line reads `waiting`.
 For a root with an unanswered request, see `waitingOn`.
 Issues outside the workflow carry no `why`.
 
-An issue gets the label in one of three ways:
+An issue gets the label in one of these ways:
 
 - **A person hands it over**, from the issue header in the Dispatch dashboard.
+
 - **A person asks the controller to**, in a message or the answer to one of its asks, and the
   controller sets the label for them.
+
 - **A Legion agent reports a clear defect**, one whose fix needs no choice of
   yours, and the controller files it with the label.
+
+- **An architect starts a child of its tree**: when it moves the child to `todo`, it adds the
+  label too.
+
+- **A finished root hands over an unfinished child**: the daemon moves the child to `todo` as a
+  tree of its own and adds the label.
 
 A free slot stays free until an issue gets the label one of these ways: the controller never takes
 one on its own.

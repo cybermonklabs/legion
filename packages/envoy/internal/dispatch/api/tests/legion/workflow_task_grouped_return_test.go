@@ -17,7 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -271,7 +274,7 @@ func TestTheRunningCIFixReceivesBothManualFindingsWithoutAnotherReturn(t *testin
 		}
 	}))
 	t.Cleanup(listener.Close)
-	publisher := api.NewAgentPublishRecorder()
+	publisher := conversations.NewAgentPublishRecorder()
 	(*api.ServerDepsForTest(f.Served)).Envoy = dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
 	(*api.ServerDepsForTest(f.Served)).AgentPublisher = publisher
 
@@ -293,7 +296,7 @@ func TestTheRunningCIFixReceivesBothManualFindingsWithoutAnotherReturn(t *testin
 		})
 		intents, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `state = 'pending' and event_id in (
 			select id from events where issue_key = $1 and type = $2 and payload->>'receipt' = $3)`, f.Issue.Key, report.Event, receipt.ID)
-		if err != nil || len(intents) != 1 || !strings.HasPrefix(intents[0].DedupeID, core.TaskFixFindingIntentPrefix) {
+		if err != nil || len(intents) != 1 || !strings.HasPrefix(intents[0].DedupeID, legionkit.TaskFixFindingIntentPrefix) {
 			t.Fatalf("the finding %s queued %+v (%v), want one finding for the running repair", receipt.ID, intents, err)
 		}
 		findings = append(findings, finding{receipt, intents[0]})
@@ -312,7 +315,7 @@ func TestTheRunningCIFixReceivesBothManualFindingsWithoutAnotherReturn(t *testin
 			!strings.Contains(received[i].Message, sent.receipt.Summary) {
 			t.Errorf("the repair agent %s did not receive finding %s once with its report: %+v", fixer.Token, sent.receipt.ID, received)
 		}
-		delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, sent.intent.PostID, 1)
+		delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, sent.intent.PostID, 1)
 		if err != nil || delivery.State != model.DeliveryStateSent || delivery.Error != nil {
 			t.Errorf("finding %s was not sent to the running repair: %+v (%v)", sent.receipt.ID, delivery, err)
 		}
