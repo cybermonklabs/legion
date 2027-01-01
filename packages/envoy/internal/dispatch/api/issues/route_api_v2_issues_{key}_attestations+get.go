@@ -13,8 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: core.OnlyV2ForAPI,
-		Sight: routing.SightPath,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightPath, FullMembersOnly: true,
+		Read: core.ReadNoHistory,
 		Description: "Read the issue's named and unnamed attestations, ordered by generation, " +
 			"attested task, attesting task, place, lowercase repository and pull request number, unnamed first. " +
 			"An unnamed record has null repo and pull_request. writer is the agent that wrote the record, or " +

@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/workflow/prepared-pull-check", Caller: routing.Caller{Kind: routing.CallerReportDaemon}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath, Scope: routing.ScopeNoWrite, ProjectOf: routing.ProjectPathIssue, NoRequestKey: true,
+		Sight: routing.SightPath, FullMembersOnly: true, Scope: routing.ScopeNoWrite, ProjectOf: routing.ProjectPathIssue, NoRequestKey: true,
 		Description: "Check whether the unique current same-repository open pull on the legacy task's branch contains every supplied saved input. " +
 			"Only the issue's own proved daemon may call this read. The daemon supplies the complete saved input map and checks the saved attempt before using the answer. " +
 			"If supplied, number and head must match the observed pull. Only reason prepared includes the pull and permits a prepared start.",
