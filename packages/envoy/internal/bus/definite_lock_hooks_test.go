@@ -489,8 +489,9 @@ func serveAfter(t *testing.T, url, subject string, gate <-chan struct{}) {
 
 // TestADefiniteAskGivesTheAnswerThatCameInWhileTheAnswerToItsFlushIsWithheld asks on a connection of
 // DefiniteOn's own whose reads lose every answer to a PING after the connection's handshake, so that
-// the ask's flush is never answered, while the answer to the ask comes in: in one case a reply, in the
-// other the no-responders answer. DefiniteOn must give that answer well before the end of its context.
+// the ask's flush is never answered, and hold each message back until the first such answer is lost, so
+// that the answer to the ask comes in after it: in one case a reply, in the other the no-responders
+// answer. DefiniteOn must give that answer well before the end of its context.
 // It catches an ask that reads its answer only once its flush returns, which here is at the end of the
 // context, where DefiniteOn can end before the ask gives the answer that it holds.
 func TestADefiniteAskGivesTheAnswerThatCameInWhileTheAnswerToItsFlushIsWithheld(t *testing.T) {
@@ -546,12 +547,14 @@ func (d *pongLossDialer) DialContext(ctx context.Context, network, address strin
 
 type pongLossConn struct {
 	net.Conn
-	dialer  *pongLossDialer
-	buf     []byte
-	line    []byte
-	ready   []byte
-	pongs   int
-	readErr error
+	dialer   *pongLossDialer
+	buf      []byte
+	line     []byte
+	ready    []byte
+	held     []byte
+	greeted  bool
+	withheld bool
+	readErr  error
 }
 
 func (c *pongLossConn) Read(p []byte) (int, error) {
@@ -562,25 +565,33 @@ func (c *pongLossConn) Read(p []byte) (int, error) {
 		n, err := c.Conn.Read(c.buf)
 		for _, b := range c.buf[:n] {
 			c.line = append(c.line, b)
-			if b != '\n' {
-				continue
+			if b == '\n' {
+				c.take(c.line)
+				c.line = c.line[:0]
 			}
-			if bytes.Equal(c.line, []byte("PONG\r\n")) {
-				c.pongs++
-				if c.pongs > 1 {
-					c.line = c.line[:0]
-					c.dialer.lostOnce.Do(func() { close(c.dialer.lost) })
-					continue
-				}
-			}
-			c.ready = append(c.ready, c.line...)
-			c.line = c.line[:0]
 		}
 		c.readErr = err
 	}
 	n := copy(p, c.ready)
 	c.ready = c.ready[n:]
 	return n, nil
+}
+
+func (c *pongLossConn) take(line []byte) {
+	pong := bytes.Equal(line, []byte("PONG\r\n"))
+	switch {
+	case pong && c.greeted:
+		c.dialer.lostOnce.Do(func() { close(c.dialer.lost) })
+		c.ready = append(c.ready, c.held...)
+		c.held, c.withheld = nil, true
+	case pong:
+		c.greeted = true
+		c.ready = append(c.ready, line...)
+	case c.greeted && !c.withheld && (len(c.held) > 0 || bytes.HasPrefix(line, []byte("MSG ")) || bytes.HasPrefix(line, []byte("HMSG "))):
+		c.held = append(c.held, line...)
+	default:
+		c.ready = append(c.ready, line...)
+	}
 }
 
 type replyCutDialer struct {
