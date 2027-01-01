@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -387,11 +388,72 @@ func profileRetainedRoleCatalog(t *testing.T, database *Store) {
 	if !found || !closed || !strings.HasPrefix(strings.TrimSpace(query), "with served as materialized (") {
 		t.Fatal("the database's role reconciler does not have the expected catalog query")
 	}
-	var plan string
-	if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) `+query).Scan(&plan); err != nil {
-		t.Fatalf("explain the role reconciler's catalog query: %v", err)
+	const policyCheck = `false = any(array[public.dispatch_rule_is_false(p.polqual), public.dispatch_rule_is_false(p.polwithcheck)])`
+	const known = `with known_false as materialized (
+		select regexp_replace(proargdefaults::text, ':location -?\d+', '') as expression
+		from pg_proc where oid = 'public.dispatch_rule_is_false(pg_node_tree, boolean)'::regprocedure
+	), served as materialized (`
+	const comparePolicy = `('(' || regexp_replace(p.polqual::text, ':location -?\d+', '') || ')' <> (select expression from known_false)
+		or '(' || regexp_replace(p.polwithcheck::text, ':location -?\d+', '') || ')' <> (select expression from known_false))`
+	const granted = `select id from held where kind = 'table' and grantee = 'dispatch_app'::regrole`
+	const grantedTables = `), granted_tables as materialized (select distinct id from held where kind = 'table' and grantee = 'dispatch_app'::regrole), differs as (`
+
+	replace := func(statement, from, to string) string {
+		t.Helper()
+		if strings.Count(statement, from) != 1 {
+			t.Fatalf("find one exact role catalog clause %q", from)
+		}
+		return strings.Replace(statement, from, to, 1)
 	}
-	t.Logf("retained-document-role-catalog-explain %q", plan)
+	policy := func(statement string) string {
+		return replace(replace(statement, "with served as materialized (", known), policyCheck, comparePolicy)
+	}
+	acl := func(statement string) string {
+		return replace(replace(statement, granted, "select id from granted_tables"), "), differs as (", grantedTables)
+	}
+	read := func(statement string) []string {
+		t.Helper()
+		var changes []string
+		if err := tx.QueryRow(ctx, `select coalesce(array_agg(q.value order by q.value), '{}'::text[]) from (`+statement+`) q(value)`).Scan(&changes); err != nil {
+			t.Fatalf("read the role reconciler's candidate changes: %v", err)
+		}
+		return changes
+	}
+	served := func(statement string) []string {
+		t.Helper()
+		cte, _, ok := strings.Cut(statement, "), closed as materialized (")
+		if !ok {
+			t.Fatal("find the end of the served-policy catalog query")
+		}
+		return read(cte + ") select id::text from served")
+	}
+	variants := []struct{ name, statement string }{
+		{"original", query}, {"policy", policy(query)}, {"acl", acl(query)}, {"combined", acl(policy(query))},
+	}
+	policyIDs := served(query)
+	if len(policyIDs) == 0 || !slices.Equal(policyIDs, served(variants[1].statement)) {
+		t.Fatal("the policy rewrite changed or did not exercise the served relation IDs")
+	}
+	want := read(query)
+	for _, variant := range variants[1:] {
+		if got := read(variant.statement); !slices.Equal(got, want) {
+			t.Fatalf("role catalog %s produced %q, want %q", variant.name, got, want)
+		}
+	}
+	t.Logf("retained-document-role-plan-equal served=%d changes=%d", len(policyIDs), len(want))
+	for round := range 3 {
+		for i := range variants {
+			if round == 1 {
+				i = len(variants) - 1 - i
+			}
+			variant := variants[i]
+			var plan string
+			if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) `+variant.statement).Scan(&plan); err != nil {
+				t.Fatalf("explain the %s role catalog query: %v", variant.name, err)
+			}
+			t.Logf("retained-document-role-plan name=%s round=%d plan=%q", variant.name, round+1, plan)
+		}
+	}
 }
 
 // TestTheKeyFillFinishesEveryDocumentRevision: a revision outlives its document. So an old row can name a document that is
