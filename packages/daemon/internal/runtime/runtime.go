@@ -43,6 +43,11 @@ type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
 }
 
+type TaskProcessAbsenceVerifier interface {
+	TaskProcessFinder
+	TaskProcessMissProvesAbsence() bool
+}
+
 type MissingCheckout interface {
 	error
 	CheckoutMismatchRevision() string

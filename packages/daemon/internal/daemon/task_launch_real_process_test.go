@@ -112,6 +112,10 @@ func (p *realTaskPanes) runtime(t *testing.T) *tmux.Runtime {
 	return rt
 }
 
+func (p *realTaskPanes) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
+	return runtime.SpawnSpec{Prompt: runtime.PromptParts{RolePromptPaths: []string{p.rolePrompt}}}, nil
+}
+
 func (p *realTaskPanes) tmux(args ...string) (string, error) {
 	cmd := exec.Command(p.tmuxPath, append([]string{"-L", p.socket}, args...)...)
 	cmd.Env = p.environ
@@ -209,13 +213,6 @@ func TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDid
 	panes := newRealTaskPanes(t, r.project)
 	started := r.intendTaskLaunch(ctx, t, st, "LEGION-209", "209db86a-35ed-4f17-a283-25dc38cccd76")
 	unstarted := r.intendTaskLaunch(ctx, t, st, "LEGION-210", "210db86a-35ed-4f17-a283-25dc38cccd76")
-	unknown := r.intendTaskLaunch(ctx, t, st, "LEGION-211", "211db86a-35ed-4f17-a283-25dc38cccd76")
-	receipt, err := st.Pool().Exec(ctx, `insert into processed_events (source, event_id)
-		select 'task-start-refusal', binding_id::text || ':' || process_generation::text from task_agent_launches
-		where claim_token = $1 and process_generation = $2`, unstarted.Token, unstarted.Generation)
-	if err != nil || receipt.RowsAffected() != 1 {
-		t.Fatalf("record the one confirmed refusal before restarting: %v (%v)", receipt, err)
-	}
 
 	original, err := panes.runtime(t).Spawn(ctx, runtime.SpawnSpec{Claim: started.Token, Project: r.project, Tree: started.Issue,
 		Issue: started.Issue, Role: started.Role, Generation: started.Generation, BootToken: "boot-" + started.Issue,
@@ -229,18 +226,18 @@ func TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDid
 	})
 
 	restarted := panes.runtime(t)
-	r.sup.deps.Runtime = restarted
-	unfinished, err := r.sup.restore(ctx, []supervise.Claim{started, unstarted, unknown})
-	if err != nil || len(unfinished) != 3 {
-		t.Fatalf("restore the three interrupted launches: %v, %v", unfinished, err)
+	r.sup.deps.Runtime, r.sup.deps.Specs = restarted, panes
+	unfinished, err := r.sup.restore(ctx, []supervise.Claim{started, unstarted})
+	if err != nil || len(unfinished) != 2 {
+		t.Fatalf("restore the two interrupted launches: %v, %v", unfinished, err)
 	}
 	s := &supervision{log: quietLogger(), supervisor: r.sup, runtime: restarted}
-	held := s.launchUnfinished(ctx, waitingLaunches(unfinished))
-	if _, found := held[unknown.Token]; len(held) != 1 || !found {
-		t.Fatalf("the boot held %v, want only the start with no refusal receipt (%s)", held, unknown.Token)
+	if held := s.launchUnfinished(ctx, waitingLaunches(unfinished)); len(held) != 0 {
+		t.Fatalf("the exact tmux search left starts held: %v", held)
 	}
 
-	for _, c := range []supervise.Claim{started, unstarted, unknown} {
+	var pending store.SavedTaskLaunch
+	for _, c := range []supervise.Claim{started, unstarted} {
 		read, found, err := st.ReadClaim(ctx, c.Token)
 		if err != nil || !found {
 			t.Fatalf("read the claim of %s: found %v, %v", c.Issue, found, err)
@@ -263,6 +260,7 @@ func TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDid
 					read.Locator, read.Generation, launch.ProcessLocator, launch.ProcessGeneration, c.Issue, original.Incarnation, c.Generation)
 			}
 		case unstarted.Token:
+			pending = launch
 			if read.Locator != nil || launch.ProcessLocator != nil || launch.ProcessGeneration != 0 || read.State != supervise.StateQueued {
 				t.Errorf("the boot left %s, whose start call never ran, in the state %s with the claim's process %+v and the launch's %+v at generation %d, want it queued with no process and its launch unbound",
 					c.Issue, read.State, read.Locator, launch.ProcessLocator, launch.ProcessGeneration)
@@ -270,15 +268,33 @@ func TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDid
 			if _, err := os.Stat(panes.taken(c.Issue)); err == nil {
 				t.Errorf("an agent took the work of %s, whose start call never ran", c.Issue)
 			}
-		case unknown.Token:
-			if read.Locator != nil || launch.ProcessLocator != nil || launch.ProcessGeneration != c.Generation ||
-				read.Generation != c.Generation || read.State != supervise.StateLaunching {
-				t.Errorf("the boot left the uncertain start as claim %+v and launch %+v, want the original generation held with no process", read, launch)
-			}
 		}
 	}
 	pid, _, _ := strings.Cut(original.Incarnation, ":")
 	if live := panes.panes(t); len(live) != 1 || live[0] != pid+" 0" {
 		t.Errorf("the tmux server holds the panes %q (pid, dead) once the boot settled both launches, want only the live pane %s the start call opened", live, pid)
+	}
+	m, ok := r.sup.Machine(unstarted.Token)
+	if !ok {
+		t.Fatal("the supervisor lost the interrupted claim")
+	}
+	bind := func(ctx context.Context, generation uint64, _ string) error {
+		return st.BindTaskProcess(ctx, pending, generation)
+	}
+	for range 2 {
+		if err := m.StartTaskProcess(ctx, pending.BindingID, false, bind); err != nil {
+			t.Fatalf("start the interrupted task: %v", err)
+		}
+	}
+	retried, err := st.ReadTaskLaunch(ctx, pending.TaskLaunch, pending.TeamRun)
+	if err != nil || retried.BindingID != pending.BindingID || retried.ProcessGeneration != unstarted.Generation+1 || retried.ProcessLocator == nil {
+		t.Fatalf("the retry recorded launch %+v, error %v, want the original binding in one successor generation", retried, err)
+	}
+	testwait.Until(t, "the retried pane to take its work", func() (string, bool) {
+		why := panes.workTaken(unstarted.Issue, retried.ProcessLocator)
+		return why, why == ""
+	})
+	if live := panes.panes(t); len(live) != 2 {
+		t.Fatalf("the two retries left the panes %q, want the adopted pane and one new pane", live)
 	}
 }

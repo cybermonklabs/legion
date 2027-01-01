@@ -505,8 +505,7 @@ func (s *Store) TaskProcessLaunches(ctx context.Context, token claim.Token, gene
 	return taskLaunchList(ctx, s.pool, `where l.claim_token = $1 and l.process_generation = $2 and $2 > 0`, token, generation)
 }
 
-// SettleUnlocatedTaskLaunches clears only generations for which the start was refused before a process could run.
-func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Token, generation uint64) error {
+func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Token, generation uint64, provedAbsent bool) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var issue string
 		err := tx.QueryRow(ctx, `select issue from claims
@@ -520,9 +519,9 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 		if _, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0
 			where l.claim_token = $1 and l.process_generation = $2 and $2 > 0 and l.issue = $3
 			  and l.process_locator is null and l.ended_at is null
-			  and exists (select 1 from processed_events e where e.source = 'task-start-refusal'
-			    and e.event_id = l.binding_id::text || ':' || l.process_generation::text)`,
-			token, generation, issue); err != nil {
+			  and ($4 or exists (select 1 from processed_events e where e.source = 'task-start-refusal'
+			    and e.event_id = l.binding_id::text || ':' || l.process_generation::text))`,
+			token, generation, issue, provedAbsent); err != nil {
 			return err
 		}
 		var bound string

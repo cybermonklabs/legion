@@ -187,6 +187,8 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		return true, fmt.Errorf("the runtime cannot locate an unfinished task process of %s", c.Token)
 	}
 	loc, found, readErr := finder.FindTaskProcess(ctx, c.Token, c.Generation)
+	verifier, verifiesAbsence := finder.(runtime.TaskProcessAbsenceVerifier)
+	provedAbsent := readErr == nil && !found && verifiesAbsence && verifier.TaskProcessMissProvesAbsence()
 	for _, launch := range launches {
 		if launch.ProcessGeneration != c.Generation || !isOutsideTaskLaunch(launch) || launch.ProcessLocator == nil {
 			continue
@@ -245,7 +247,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		return true, m.AdoptTaskProcess(ctx, c.Generation, loc)
 	}
 	settle := func(ctx context.Context) error {
-		return st.SettleUnlocatedTaskLaunches(ctx, c.Token, c.Generation)
+		return st.SettleUnlocatedTaskLaunches(ctx, c.Token, c.Generation, provedAbsent)
 	}
 	if !c.UnfinishedLaunch() {
 		if err := m.WriteOwedTaskStartRefusal(ctx, c.Generation); err != nil {
