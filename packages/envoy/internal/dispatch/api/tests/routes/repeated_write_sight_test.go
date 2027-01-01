@@ -784,10 +784,11 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool sends a keyed write through every layer of a server on
-// storetest.Request, so each statement of the keyed layer on request_keys runs there as dispatch_app would: the claim and
-// the in-flight read, the settle, the held key's read on a repeat, a takeover, the delete of an expired key, the lookup
-// of a refused command-bar run, the read of an invocation's steps and a release.
+// TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool sends keyed writes through a server on storetest.Request,
+// whose role has no right on request_keys, so a keyed-layer statement that these writes reach outside the owner rule
+// fails with 42501. They reach the claim and the in-flight read, the settle, the held key's read on a repeat, a
+// takeover, the delete of an expired key, the lookup of a refused command-bar run, the read of an invocation's steps and
+// a release.
 func TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool(t *testing.T) {
 	t.Parallel()
 	_, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
@@ -852,9 +853,9 @@ func TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool(t *testing.T) {
 	}
 }
 
-// TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool runs, with no handler, the statements that a keyed write's
-// own transaction sends on request_keys, in one transaction of a request pool: the hold of the key until its recovery
-// point is bound, the bind of that point, and the commit mark.
+// TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool runs, with no handler, the hold of a key until its
+// recovery point is bound, the bind of that point and the commit mark, in one transaction of a request pool whose role
+// has no right on request_keys, so a statement of the three outside the owner rule fails with 42501.
 func TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
