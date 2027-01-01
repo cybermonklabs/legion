@@ -99,9 +99,7 @@ export type PressProps = Omit<
   readonly type?: "button" | "submit";
 };
 
-type InlinePresentation =
-  | { readonly presentation: "show-more"; readonly surface?: never }
-  | { readonly presentation: "retry"; readonly surface: "app" | "page" };
+type InlinePresentation = { readonly presentation: "show-more" | "retry" };
 
 export type SquareLook =
   | { readonly variant?: StandardButtonVariant | "secondary-small"; readonly fill?: never }
@@ -112,7 +110,6 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly square: true;
         readonly size?: never;
         readonly presentation?: never;
-        readonly surface?: never;
         readonly wrap?: never;
         readonly corner?: never;
         readonly type?: "button" | "submit";
@@ -121,7 +118,6 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly square: false;
         readonly fill?: never;
         readonly presentation?: never;
-        readonly surface?: never;
         readonly wrap?: boolean | "over-a-note";
         readonly corner?: never;
         readonly type?: "button" | "submit";
@@ -135,7 +131,6 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly fill?: never;
         readonly size?: never;
         readonly presentation?: never;
-        readonly surface?: never;
         readonly wrap?: never;
         readonly corner?: TextCorner;
         readonly type?: "button" | "submit";
@@ -151,16 +146,11 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
       } & InlinePresentation)
   );
 
-const INLINE_RETRY = {
-  app: "font-medium underline aria-disabled:opacity-50 text-link hover:text-link-hover",
-  page: "font-medium underline aria-disabled:opacity-50 text-page-ink hover:text-page-ink hover:underline",
-} as const;
-
 function pressButtonLook(all: PressButtonProps): string {
   if (all.variant === "inline") {
     return all.presentation === "show-more"
       ? "text-xs font-medium underline text-page-muted aria-disabled:opacity-50"
-      : INLINE_RETRY[all.surface];
+      : "font-medium underline aria-disabled:opacity-50 text-page-ink hover:text-page-ink hover:underline";
   }
   const look = pressLook(
     all.variant ?? "secondary",
@@ -178,7 +168,6 @@ export function PressButton(all: PressButtonProps) {
     variant,
     size,
     presentation,
-    surface,
     fill,
     wrap,
     corner,
