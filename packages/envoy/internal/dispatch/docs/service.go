@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math"
 	"os"
-	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -586,7 +585,7 @@ func New(deps Deps) *Service {
 	if deps.Store != nil {
 		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
 	}
-	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
+	readBudget := readBudgetFor(memorybudget.GoLimit())
 	processID := cmp.Or(deps.ProcessID, uuid.NewString())
 	persist := deps.Persistence
 	if persist == nil {

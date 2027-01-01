@@ -449,21 +449,33 @@ func retyped(t *testing.T, node *pmdoc.Node) *pmdoc.Node {
 
 const batchedRuns = 24
 
+var batchedStarts = []string{"never indexed", "indexed empty", "indexed whole"}
+
 func TestBatchesLeaveTheIndexOfOnePass(t *testing.T) {
 	t.Parallel()
-	database, service := batchService(t)
-	batchesOfATextThatAnotherBlockHeld(t, database, service)
-	inBatches := 0
-	for run := range batchedRuns {
-		if randomBatches(t, database, service, run) {
-			inBatches++
-		}
-		if t.Failed() {
-			return
-		}
-	}
-	if inBatches < batchedRuns/2 {
-		t.Fatalf("%d of %d runs committed more than once, so this test proves little", inBatches, batchedRuns)
+	t.Run("a text that another block held", func(t *testing.T) {
+		t.Parallel()
+		database, service := batchService(t)
+		batchesOfATextThatAnotherBlockHeld(t, database, service)
+	})
+	for first, start := range batchedStarts {
+		t.Run(start, func(t *testing.T) {
+			t.Parallel()
+			database, service := batchService(t)
+			runs, inBatches := 0, 0
+			for run := first; run < batchedRuns; run += len(batchedStarts) {
+				runs++
+				if randomBatches(t, database, service, run) {
+					inBatches++
+				}
+				if t.Failed() {
+					return
+				}
+			}
+			if inBatches < runs/2 {
+				t.Fatalf("%d of %d runs committed more than once, so this test proves little", inBatches, runs)
+			}
+		})
 	}
 }
 
@@ -566,7 +578,7 @@ func randomBatches(t *testing.T, database *store.Store, service *Service, run in
 	t.Helper()
 	ctx := testwait.Context(t)
 	random := rand.New(rand.NewPCG(uint64(run), 7364))
-	start := []string{"never indexed", "indexed empty", "indexed whole"}[run%3]
+	start := batchedStarts[run%len(batchedStarts)]
 	what := fmt.Sprintf("run %d, %s", run, start)
 	slug := fmt.Sprintf("batches-%d", run)
 	service.blockBatchSize = defaultBlockBatchSize

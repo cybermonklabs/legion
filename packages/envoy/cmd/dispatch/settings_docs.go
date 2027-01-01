@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -19,7 +20,7 @@ var _ = declareSettingGroup(settingGroup{
 				"At startup, `dispatch: document rooms' limits` logs `open_documents_limit_bytes`, whether that setting " +
 				"gave it, what a document is charged before and after its load, `max_doc_connections` " +
 				"and `read_budget_bytes`. No Dispatch setting sets the cold-read cache budget directly. " +
-				fmt.Sprintf("The budget is 1/%d of the Go memory limit, with a minimum of %g MiB and a maximum of %g GiB. Without a Go memory limit, the budget is %g MiB.",
+				fmt.Sprintf("The budget is 1/%d of `GOMEMLIMIT`, with a minimum of %g MiB and a maximum of %g GiB. Without that setting, the budget is %g MiB.",
 					docs.ColdReadBudgetDivisor, docs.ColdReadBudgetMin/float64(1<<20), docs.ColdReadBudgetMax/float64(1<<30), docs.ColdReadBudgetDefault/float64(1<<20))},
 		{Name: "DISPATCH_OPEN_DOCUMENTS_LIMIT", Required: "no", Integer: positiveInteger,
 			Default: fmt.Sprintf("1/%d of the process's memory limit, or `%d` (%g GiB) where no memory limit is known",
@@ -31,5 +32,10 @@ var _ = declareSettingGroup(settingGroup{
 				"documents that nothing uses. A page that opens another document then gets 4503 `DOC_BUSY` until there " +
 				"is space. An agent's write, a save and a page that joins an open document are never refused. `/debug/vars` " +
 				"shows `charged_bytes` and `limit_bytes` under `dispatch_rooms`."},
+		{Name: "GOMEMLIMIT", Default: fmt.Sprintf("%d%% of the container's memory limit, or none where no such limit is known", memorybudget.GoLimitPercent), Required: "no",
+			Description: "The memory at which the Go runtime starts to collect harder, in the runtime's own form, such as " +
+				"`18GiB`; `off` sets none. A value here is also the process's memory limit, which the caches and the open " +
+				"documents take their shares of. Without it, they take them of the container's memory limit. At startup, " +
+				"`dispatch: memory limits` logs both as `go_memory_limit_bytes` and `memory_bytes`."},
 	},
 })
