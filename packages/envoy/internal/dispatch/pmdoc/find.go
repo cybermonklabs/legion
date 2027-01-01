@@ -1349,7 +1349,7 @@ func (f MarkFound) blocks(first, last int) MarkFound {
 }
 
 func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
-	places := findMarkPlaces(doc, keys, true)
+	places := findMarkPlaces(doc, keys, true, nil)
 	found := make(map[MarkRef]MarkFound, len(places))
 	for key, at := range places {
 		found[key] = at[0]
@@ -1358,10 +1358,10 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 }
 
 func FindMarkPlaces(doc *Node, keys []MarkRef) map[MarkRef][]MarkFound {
-	return findMarkPlaces(doc, keys, false)
+	return findMarkPlaces(doc, keys, false, nil)
 }
 
-func findMarkPlaces(doc *Node, keys []MarkRef, firstOnly bool) map[MarkRef][]MarkFound {
+func findMarkPlaces(doc *Node, keys []MarkRef, firstOnly bool, also func(node *Node, pos, end int)) map[MarkRef][]MarkFound {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -1375,6 +1375,9 @@ func findMarkPlaces(doc *Node, keys []MarkRef, firstOnly bool) map[MarkRef][]Mar
 	var open []*markSearch
 	run, block := 0, 0
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		if also != nil {
+			also(node, pos, end)
+		}
 		if isTextblock(node.Type) {
 			block++
 		}

@@ -83,7 +83,7 @@ type PlaceFinder struct {
 	marks  map[MarkRef][]MarkFound
 	named  map[string]struct{}
 	spans  map[string][]BlockSpan
-	unread []Range
+	unread []unreadNode
 	tables []Range
 	cells  []Range
 	worded []Range
@@ -100,7 +100,30 @@ func NewPlaceFinder(text *QuoteFinder, rows []PlaceRow) *PlaceFinder {
 			named[row.BlockID] = struct{}{}
 		}
 	}
-	return &PlaceFinder{text: text, marks: FindMarkPlaces(text.doc, refs), named: named}
+	f := &PlaceFinder{text: text, named: named, spans: make(map[string][]BlockSpan, len(named))}
+	f.marks = findMarkPlaces(text.doc, refs, false, f.note)
+	return f
+}
+
+type unreadNode struct {
+	Range
+	typed  *Node
+	worded bool
+}
+
+func (f *PlaceFinder) note(node *Node, pos, end int) {
+	addSpanOf(node, pos, end, f.named, f.spans)
+	at := Range{From: pos, To: end}
+	switch {
+	case node.Type == "table":
+		f.tables = append(f.tables, at)
+	case node.Type == "table_cell" || node.Type == "table_header":
+		f.cells = append(f.cells, at)
+	case IsTypedBlock(node.Type):
+		f.unread = append(f.unread, unreadNode{Range: at, typed: node})
+	case noQuoteShows(node):
+		f.unread = append(f.unread, unreadNode{Range: at})
+	}
 }
 
 // Marked returns the attributes of the first text that carries the mark, or false where none does.
@@ -166,7 +189,7 @@ func (f *PlaceFinder) MarkedOutside(mark MarkRef, ranges []Range) bool {
 }
 
 // NamesSeveral says whether several blocks carry the id that row names.
-func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.blocksNamed(row.BlockID)) > 1 }
+func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.spans[row.BlockID]) > 1 }
 
 // Find returns the own place of row, which is one of the finder's rows, or false where it has none.
 // Where a row has no quote and no block, as at a create, and one text is marked several times, but not in several table cells,
@@ -264,16 +287,19 @@ func withinOne(inner Range, joined []Range) bool {
 }
 
 func (f *PlaceFinder) holdsUnread(place Range) bool {
-	if f.unread == nil {
-		f.unread = []Range{}
-		walk(f.text.doc, func(node *Node, _ []int, pos, end int) bool {
-			if noQuoteShows(node) {
-				f.unread = append(f.unread, Range{From: pos, To: end})
-			}
+	for index := range f.unread {
+		node := &f.unread[index]
+		if !overlap(node.Range, place) {
+			continue
+		}
+		if node.typed != nil {
+			node.worded, node.typed = holdsWords(node.typed), nil
+		}
+		if !node.worded {
 			return true
-		})
+		}
 	}
-	return slices.ContainsFunc(f.unread, func(node Range) bool { return overlap(node, place) })
+	return false
 }
 
 func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart, quoted []quotedPlace) (OwnPlace, bool, error) {
@@ -281,7 +307,7 @@ func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart,
 		place, err := f.together(runs, parts)
 		return place, err == nil, err
 	}
-	blocks := f.blocksNamed(row.BlockID)
+	blocks := f.spans[row.BlockID]
 	marked := slices.DeleteFunc(slices.Clone(blocks), func(block BlockSpan) bool {
 		return !slices.ContainsFunc(parts, func(part markedPart) bool { return overlap(part.Range, block.Content) })
 	})
@@ -328,7 +354,7 @@ func (f *PlaceFinder) inSeveralCells(parts []markedPart) bool {
 		return false
 	}
 	held := false
-	for _, cell := range f.tableCells() {
+	for _, cell := range f.cells {
 		if slices.ContainsFunc(parts, func(part markedPart) bool { return overlap(part.Range, cell) }) {
 			if held {
 				return true
@@ -340,29 +366,8 @@ func (f *PlaceFinder) inSeveralCells(parts []markedPart) bool {
 }
 
 func (f *PlaceFinder) crossesCells(place Range) bool {
-	return slices.ContainsFunc(f.tableCells(), func(cell Range) bool {
+	return slices.ContainsFunc(f.cells, func(cell Range) bool {
 		return overlap(cell, place) && (place.From < cell.From || cell.To < place.To)
-	})
-}
-
-func (f *PlaceFinder) tableCells() []Range {
-	f.readTables()
-	return f.cells
-}
-
-func (f *PlaceFinder) readTables() {
-	if f.cells != nil {
-		return
-	}
-	f.cells = []Range{}
-	walk(f.text.doc, func(node *Node, _ []int, pos, end int) bool {
-		switch node.Type {
-		case "table":
-			f.tables = append(f.tables, Range{From: pos, To: end})
-		case "table_cell", "table_header":
-			f.cells = append(f.cells, Range{From: pos, To: end})
-		}
-		return true
 	})
 }
 
@@ -403,7 +408,7 @@ func (f *PlaceFinder) takesAnotherBlock(row PlaceRow, stretch clearStretch, part
 	if !overlap(blocks[0], pieces[stretch.first].Range) || !overlap(blocks[last], pieces[stretch.last].Range) {
 		return true
 	}
-	if named := f.blocksNamed(row.BlockID); len(named) > 0 && (stretch.From < named[0].Content.From || named[0].Content.To < stretch.To) {
+	if named := f.spans[row.BlockID]; len(named) > 0 && (stretch.From < named[0].Content.From || named[0].Content.To < stretch.To) {
 		return false
 	}
 	return slices.ContainsFunc(blocks[1:last], func(block Range) bool {
@@ -419,7 +424,7 @@ type pieceTexts struct {
 
 func (f *PlaceFinder) textsOf(row PlaceRow, pieces []markedPart) pieceTexts {
 	texts := pieceTexts{times: map[string]int{}}
-	named := f.blocksNamed(row.BlockID)
+	named := f.spans[row.BlockID]
 	for _, piece := range pieces {
 		if len(named) == 0 || overlap(piece.Range, named[0].Content) {
 			texts.times[piece.text]++
@@ -474,7 +479,6 @@ func quotedParts(parts []markedPart, exact bool) quotedPlace {
 func (f *PlaceFinder) quotedPlaces(row PlaceRow, runs []MarkFound, parts []markedPart) ([]quotedPlace, error) {
 	var quoted []quotedPlace
 	taken := make([]bool, len(parts))
-	f.readTables()
 	for _, table := range f.tables {
 		from := sort.Search(len(parts), func(index int) bool { return parts[index].To > table.From })
 		to := sort.Search(len(parts), func(index int) bool { return parts[index].From >= table.To })
@@ -597,16 +601,6 @@ func (f *PlaceFinder) together(runs []MarkFound, parts []markedPart) (OwnPlace, 
 		from = to
 	}
 	return place, nil
-}
-
-func (f *PlaceFinder) blocksNamed(id string) []BlockSpan {
-	if id == "" {
-		return nil
-	}
-	if f.spans == nil {
-		f.spans = BlockIDSpans(f.text.doc, f.named)
-	}
-	return f.spans[id]
 }
 
 // KeepMarksWithin returns doc with each mark that kept names off all text outside its ranges, or false where no such text
