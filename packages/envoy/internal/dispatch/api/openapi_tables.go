@@ -200,14 +200,9 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(legionwire.ProjectControllerWrite{}), "revision"}:        rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
 	{reflect.TypeOf(documentkit.JsonArtifactUpload{}), "primary"}:            uploadPrimaryField,
 	{reflect.TypeOf(documents.JsonAgentArtifactUpload{}), "primary"}:         uploadPrimaryField,
-	{reflect.TypeOf(conversations.CreateBroadcastInput{}), "idempotency_key"}: rawField{Fragment: map[string]any{
-		"type": "string",
-		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
-			"key is the Idempotency-Key header and never a body member",
-	}},
-	{reflect.TypeOf(documents.PremortemConvertInput{}), "prevented_by"}: rawField{GoType: []documents.PremortemEntry{}},
-	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "title"}:        rawField{Fragment: openAPIExpectedValues, Nullable: true},
-	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "description"}:  rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(documents.PremortemConvertInput{}), "prevented_by"}:      rawField{GoType: []documents.PremortemEntry{}},
+	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "title"}:             rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "description"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
 	{reflect.TypeOf(graph.ReferenceRead{}), "body"}: rawField{Fragment: map[string]any{
 		"type":                 "object",
 		"additionalProperties": map[string]any{},

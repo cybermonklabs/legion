@@ -100,13 +100,13 @@ var dispatchNoProjectA = must(native.DispatchAgentSubject(contracts.NoProject, "
 
 type rightsJudge struct{}
 
-func (rightsJudge) Judge(j Judgement) (Answer, Shown, error) {
+func (rightsJudge) Judge(j Judgement) visible.Verdict {
 	for _, project := range contracts.SubjectProjects(j.Subject) {
 		if !slices.Contains(j.Rights.Projects(), project) {
-			return Withheld, Shown{}, nil
+			return visible.Verdict{Answer: Withheld}
 		}
 	}
-	return Whole, Shown{}, nil
+	return visible.Verdict{Answer: Whole}
 }
 
 func judgedByRights(s *State) { s.visible = rightsJudge{} }
@@ -181,12 +181,15 @@ func TestRecipientCutPrecedesTheSizeDecision(t *testing.T) {
 
 type quoteJudge struct{}
 
-func (quoteJudge) Judge(j Judgement) (Answer, Shown, error) {
+func (quoteJudge) Judge(j Judgement) visible.Verdict {
 	text, err := copyrules.Cut(frameprojects.Read(j.Data), frameprojects.Reader{Session: j.Session, Sees: func(project string) bool { return slices.Contains(j.Rights.Projects(), project) }})
-	if err != nil || text == nil {
-		return Whole, Shown{}, err
+	switch {
+	case err != nil:
+		return visible.Verdict{Answer: Withheld, Err: err}
+	case text == nil:
+		return visible.Verdict{Answer: Whole}
 	}
-	return Cut, Shown{Text: text}, nil
+	return visible.Verdict{Answer: Cut, Data: text}
 }
 
 func TestACopyIsStoredWithoutTheTextItQuotesOfAnotherProject(t *testing.T) {

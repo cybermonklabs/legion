@@ -26,8 +26,8 @@ func TestNoOriginsReadsOnlyDispatchReferences(t *testing.T) {
 }
 
 func TestNewOriginsSkipsWhatNamesNoOrigin(t *testing.T) {
-	if hosts := NewOrigins("", "not a url").Hosts(); len(hosts) != 0 {
-		t.Fatalf("NewOrigins of an empty value and one with no scheme or host names the hosts %q, want none", hosts)
+	if key := NewOrigins("", "not a url").Key(); key != "" {
+		t.Fatalf("NewOrigins of an empty value and one with no scheme or host names the origins %q, want none", key)
 	}
 	origins := NewOrigins("https://a.example.test", "", "not a url", "https://b.example.test")
 	if got := Refs(ExtractAt("https://b.example.test/issues/ABC-1", origins)); len(got) != 1 || got[0].Kind != "issue" {
