@@ -269,7 +269,7 @@ export const IssueCloseInputsChangedEventPayloadSchema = /* @__PURE__ */ lazySch
     z
       .strictObject({
         key: z.string(),
-        inputs: z.array(z.enum(["branch_answer", "ci_evidence", "default_repository", "gated_steps"])),
+        inputs: z.array(z.enum(["branch_answer", "ci_evidence", "commit_hold", "default_repository", "gated_steps"])),
         request_id: z.string(),
         code: z.enum(["CLOSE_CHECK_FAILED", "CLOSE_CHECK_PENDING", "CLOSE_DELIVERY_MISSING"]),
       })

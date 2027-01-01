@@ -1227,6 +1227,7 @@ const (
 	CloseInputDefaultRepository = "default_repository"
 	CloseInputCIEvidence        = "ci_evidence"
 	CloseInputBranchAnswer      = "branch_answer"
+	CloseInputCommitHold        = "commit_hold"
 )
 
 // IssueCloseInputsChangedEventPayload is the payload of issue.close_inputs_changed: writes changed

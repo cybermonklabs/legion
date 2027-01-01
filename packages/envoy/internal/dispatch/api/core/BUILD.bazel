@@ -94,6 +94,7 @@ go_library(
         "close_checks.go",
         "close_requests.go",
         "close_view.go",
+        "close_view_testhooks.go",
         "comment_actions.go",
         "comment_create.go",
         "comment_delivery.go",

@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -432,12 +435,22 @@ func pairFailure(err error) bool {
 	return errors.Is(err, githubapp.ErrCompareNotFound)
 }
 
+// storeCommitHolds stores whether commit holds merge in repoFull, once. A first answer owes a
+// close-inputs mark to each refused close that reads the commit or the merge (store.OweCloseInputs).
 func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) bool {
-	if err := execDiscoveryWrite(ctx, pool, `
-		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
-		values (lower($1), $2, $3, $4, $5)
-		on conflict (repo, commit_sha, merge_sha) do nothing
-	`, repoFull, commit, merge, holds, now); err != nil {
+	if err := duty.WriteFenced(store.AsideFromRequest(ctx), pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		written, err := tx.Exec(ctx, `
+			insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
+			values (lower($1), $2, $3, $4, $5)
+			on conflict (repo, commit_sha, merge_sha) do nothing
+		`, repoFull, commit, merge, holds, now)
+		if err != nil || written.RowsAffected() == 0 {
+			return err
+		}
+		repo := strings.ToLower(repoFull)
+		return store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputCommitHold,
+			Repos: []string{repo, repo}, Commits: []string{commit, merge}})
+	}); err != nil {
 		slog.Warn("dispatch: record whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge, "holds", holds}, apirefusal.LogFields(err)...)...)
 		return false
 	}

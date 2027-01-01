@@ -27,6 +27,7 @@ import { unsubscribeEventLine } from "./unsubscribe-words";
 const CLOSE_INPUT_WORDS: Readonly<Record<string, string>> = {
   branch_answer: "a branch answer",
   ci_evidence: "CI evidence",
+  commit_hold: "whether a commit holds a merge",
   default_repository: "the project's default repository",
   gated_steps: "the project's gated steps",
 };

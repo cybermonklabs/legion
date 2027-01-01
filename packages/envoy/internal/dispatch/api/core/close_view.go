@@ -323,41 +323,14 @@ func (s *Server) captureCloseView(ctx context.Context, q Queryer, key string, re
 		args = append(args, value)
 		return "$" + strconv.Itoa(len(args))
 	}
-	verified := param(read.Verified)
-	heads := [2]string{param(headRepos), param(headShas)}
-	repos := param(mapRepos)
-	pulls := [4]string{param(pullRepos), param(pullNumbers), param(pullBranches), param(pullRowRepos)}
-	marks := fallbackMarksJSON(param(artifacts), param(blocks), param(askRepos), param(askShas), param(askVersions))
-	current := delivery.CurrentDeploysSQL(param(deployRepos))
-	requested := `(select coalesce(jsonb_agg(jsonb_build_array(lower(stored.repo), stored.number, stored.head_sha, stored.state)), '[]'::jsonb)
-		from unnest(` + param(requestedRepos) + `::text[], ` + param(requestedNumbers) + `::integer[]) wanted (repo, number)
-		join public.pull_request_heads stored on lower(stored.repo) = wanted.repo and stored.number = wanted.number)`
-	rows, err := q.Query(ctx, `select facts.*, inputs.*, lane.project_keys, lane.serving, ci.formers, ci.records, ci.maps, ci.map_repos, ci.marks,
-			deployed.answers, `+requested+`
-		from (`+facts+`) facts (proposed, repo, too_deep, heads, predicates, branches, merges, linked, landings, merged, holds, containment)
-		cross join (select `+current+` as answers) deployed
-		cross join (`+closeInputsSQL(verified)+`) inputs
-		cross join (select array(select key from projects) as project_keys, (select serving from ci_lane_serving) as serving) lane
-		cross join lateral (`+closeFormersSQL(pulls[0], pulls[1], pulls[2], pulls[3])+`) formers (value)
-		cross join lateral (
-			select coalesce(array_agg(pair.repo order by pair.repo, pair.sha), '{}') as repos,
-				coalesce(array_agg(pair.sha order by pair.repo, pair.sha), '{}') as shas
-			from (
-				select lower(head->>'Repo') as repo, head->>'HeadSHA' as sha from jsonb_array_elements(facts.heads) head
-				union
-				select lower(former->>0), former->>2 from jsonb_array_elements(formers.value->'formers') former
-				union
-				select lower(extra.repo), extra.sha from unnest(`+heads[0]+`::text[], `+heads[1]+`::text[]) extra (repo, sha)
-			) pair
-		) ci_heads
-		cross join lateral (
-			select coalesce(array_agg(distinct mapped.repo), '{}') as repos
-			from (select unnest(ci_heads.repos) union select lower(unnest(`+repos+`::text[]))) mapped (repo)
-		) ci_repos
-		cross join lateral (
-			select formers.value, `+cievents.HeadRecordsSQL("ci_heads.repos", "ci_heads.shas")+`,
-				`+cichecks.HeadsSQL("ci_repos.repos")+`, ci_repos.repos, `+marks+`
-		) ci (formers, records, maps, map_repos, marks)`, args...)
+	p := closeViewParams{verified: param(read.Verified)}
+	p.heads = [2]string{param(headRepos), param(headShas)}
+	p.repos = param(mapRepos)
+	p.pulls = [4]string{param(pullRepos), param(pullNumbers), param(pullBranches), param(pullRowRepos)}
+	p.marks = [5]string{param(artifacts), param(blocks), param(askRepos), param(askShas), param(askVersions)}
+	p.deployRepos = param(deployRepos)
+	p.requested = [2]string{param(requestedRepos), param(requestedNumbers)}
+	rows, err := q.Query(ctx, closeViewStatement(facts, p), args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the stored facts of %s's checks: %w", key, err)
 	}
@@ -428,6 +401,54 @@ func (s *Server) captureCloseView(ctx context.Context, q Queryer, key string, re
 		return nil, err
 	}
 	return view, nil
+}
+
+// closeViewParams names the parameter of each value that the statement of captureCloseView reads.
+type closeViewParams struct {
+	verified    string
+	heads       [2]string
+	repos       string
+	pulls       [4]string
+	marks       [5]string
+	deployRepos string
+	requested   [2]string
+}
+
+// closeViewStatement is the text of the one statement that captureCloseView runs: every stored fact
+// a close decision reads. facts is a statement of delivery.CloseFactsStatement. The guard of the
+// close check's inputs reads the tables it names (CloseViewStatementsForTest).
+func closeViewStatement(facts string, p closeViewParams) string {
+	marks := fallbackMarksJSON(p.marks[0], p.marks[1], p.marks[2], p.marks[3], p.marks[4])
+	current := delivery.CurrentDeploysSQL(p.deployRepos)
+	requested := `(select coalesce(jsonb_agg(jsonb_build_array(lower(stored.repo), stored.number, stored.head_sha, stored.state)), '[]'::jsonb)
+		from unnest(` + p.requested[0] + `::text[], ` + p.requested[1] + `::integer[]) wanted (repo, number)
+		join public.pull_request_heads stored on lower(stored.repo) = wanted.repo and stored.number = wanted.number)`
+	return `select facts.*, inputs.*, lane.project_keys, lane.serving, ci.formers, ci.records, ci.maps, ci.map_repos, ci.marks,
+			deployed.answers, ` + requested + `
+		from (` + facts + `) facts (proposed, repo, too_deep, heads, predicates, branches, merges, linked, landings, merged, holds, containment)
+		cross join (select ` + current + ` as answers) deployed
+		cross join (` + closeInputsSQL(p.verified) + `) inputs
+		cross join (select array(select key from projects) as project_keys, (select serving from ci_lane_serving) as serving) lane
+		cross join lateral (` + closeFormersSQL(p.pulls[0], p.pulls[1], p.pulls[2], p.pulls[3]) + `) formers (value)
+		cross join lateral (
+			select coalesce(array_agg(pair.repo order by pair.repo, pair.sha), '{}') as repos,
+				coalesce(array_agg(pair.sha order by pair.repo, pair.sha), '{}') as shas
+			from (
+				select lower(head->>'Repo') as repo, head->>'HeadSHA' as sha from jsonb_array_elements(facts.heads) head
+				union
+				select lower(former->>0), former->>2 from jsonb_array_elements(formers.value->'formers') former
+				union
+				select lower(extra.repo), extra.sha from unnest(` + p.heads[0] + `::text[], ` + p.heads[1] + `::text[]) extra (repo, sha)
+			) pair
+		) ci_heads
+		cross join lateral (
+			select coalesce(array_agg(distinct mapped.repo), '{}') as repos
+			from (select unnest(ci_heads.repos) union select lower(unnest(` + p.repos + `::text[]))) mapped (repo)
+		) ci_repos
+		cross join lateral (
+			select formers.value, ` + cievents.HeadRecordsSQL("ci_heads.repos", "ci_heads.shas") + `,
+				` + cichecks.HeadsSQL("ci_repos.repos") + `, ci_repos.repos, ` + marks + `
+		) ci (formers, records, maps, map_repos, marks)`
 }
 
 func (s *Server) readContainingMerges(ctx context.Context, q Queryer, read *CloseCheckRead, keys closeKeySet, view *closeView) error {
