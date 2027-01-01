@@ -548,3 +548,31 @@ func TestAnAnswerTakenBackIsNoLongerKeptForTheTreesNextStart(t *testing.T) {
 		})
 	}
 }
+
+func TestALateTakeBackLeavesTheNewerAnswerWithAnEarlierTransactionTime(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+	const ref = "dispatch://LEGION-208/ask/ask-q"
+	for _, originalAt := range []time.Time{at, at.Add(2 * time.Second)} {
+		t.Run(originalAt.Format(time.TimeOnly), func(t *testing.T) {
+			pool := migratedPool(t)
+			seedAt(t, pool, parkedAskRoot(), phase.Done)
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			original := intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered",
+				Actor: askPerson, Mark: record.EventMark{Seq: 4, At: originalAt}}
+			takenBack := intake.DispatchAskOpened{Key: original.Key, Ask: original.Ask, Kind: original.Kind,
+				Mark: record.EventMark{Seq: 5, At: at.Add(3 * time.Second)}}
+			replacement := original
+			replacement.Mark = record.EventMark{Seq: 6, At: at.Add(time.Second)}
+
+			apply("original", original)
+			apply("replacement", replacement)
+			apply("late-take-back", takenBack)
+
+			got := keptDecision(t, pool, ref)
+			if got == nil || got.Seq != replacement.Mark.Seq || !got.At.Equal(replacement.Mark.At) {
+				t.Fatalf("kept answer after the late take-back = %+v, want the replacement at sequence %d (%v)", got, replacement.Mark.Seq, replacement.Mark.At)
+			}
+		})
+	}
+}
