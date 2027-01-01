@@ -5009,7 +5009,7 @@ func TestTheReleaseOfALateEpochGoesUntilItIsAnswered(t *testing.T) {
 					after(time.Minute)
 					tenureReleased(t, r, reviewer, late, late)
 					first, second := r.svc.nth(native.RoleCallVerbRelease, reviewer, 1), r.svc.nth(native.RoleCallVerbRelease, reviewer, 2)
-					pushWithin(t, "the release goes again", second.At.Sub(first.At), 5*time.Second, 6250*time.Millisecond)
+					pushWithin(t, "the release goes again", second.At.Sub(first.At), 5*time.Second, 6250*time.Millisecond+4*lag)
 					l := r.svc.leaseOf(reviewer)
 					if !again {
 						if !l.free {

@@ -173,7 +173,7 @@ func (s *Server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline 
 	if left <= 0 {
 		return fmt.Errorf("bound a Define's statements: %w", context.DeadlineExceeded)
 	}
-	_, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", store.AtLeastMilliseconds(left)))
+	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(left))
 	return err
 }
 

@@ -38,7 +38,9 @@ function keyed(answer: Response, request: Request): Response {
 }
 
 function placedUnder(body: Record<string, unknown> | undefined): unknown {
-  return body?.under ?? (typeof body?.responds_to === "string" ? "dispatch://DSP-1" : undefined);
+  return (
+    body?.["under"] ?? (typeof body?.["responds_to"] === "string" ? "dispatch://DSP-1" : undefined)
+  );
 }
 
 function commentAnswer(under: unknown): Record<string, unknown> {
@@ -66,8 +68,8 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
         {
           id: "message-2",
           issue_key: "DSP-1",
-          body: body?.body,
-          in_reply_to: body?.in_reply_to,
+          body: body?.["body"],
+          in_reply_to: body?.["in_reply_to"],
           advice: ADVICE,
         },
         { status: 201 }
@@ -81,7 +83,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
         {
           id: "ask-a",
           issue_key: "DSP-1",
-          question: body?.question,
+          question: body?.["question"],
           urgency: "med",
           advice: ADVICE,
           ...(typeof placedUnder(body) === "string" && !olderServer
@@ -186,7 +188,7 @@ describe("dispatch comment --under", () => {
     ]);
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith("Posted comment comment-1");
-    expect(posted().map((request) => [request.path, request.body?.under])).toEqual([
+    expect(posted().map((request) => [request.path, request.body?.["under"]])).toEqual([
       ["/api/v1/issues/DSP-1/comments", under],
     ]);
   });
@@ -339,7 +341,7 @@ describe("dispatch comment --under", () => {
     ]);
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith(`Posted comment comment-1 under ${under}`);
-    expect(posted().map((request) => [request.path, request.body?.under])).toEqual([
+    expect(posted().map((request) => [request.path, request.body?.["under"]])).toEqual([
       ["/api/v1/issues/DSP-1/comments", under],
     ]);
   });

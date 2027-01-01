@@ -381,7 +381,7 @@ type bm25CountsFillBatchResult struct {
 
 // ErrBM25CountsFillGone is the BM25 counts fill's sentinel: the fill's progress row gone, or a
 // table or function a statement uses missing, on the three statements that pass through
-// ProgressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
+// ProgressRowGone, and the fill then stops for good (api's ProgressRowGone). They are the read of
 // done (BM25CountsFillDone), the reopen (ReopenStaleBM25CountsFill), which calls
 // search_items_bm25_fingerprint and search_items_bm25_config and reads search_items_bm25_terms,
 // and the read of the batch's cursor in search_items_bm25_terms_fill (fillBM25CountsBatch), all from

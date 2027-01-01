@@ -256,8 +256,23 @@ func TestACopyIsHiddenFromWhoDoesNotSeeAProjectThatProtectsIt(t *testing.T) {
 	t.Parallel()
 	for project, want := range map[string]string{"OWN": "copy", "PRIV": "hidden"} {
 		entry := message(t, ownName, "agent")
-		entry.Body.ProtectedProjects = []string{project}
+		entry.Body.ProtectedProjects.Projects = []string{project}
 		require.Equal(t, want, Judge(viewer("OWN"), entry).Disposition, project)
+	}
+}
+
+func TestACopyIsHiddenFromALoginThatItDoesNotAskFor(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		asked []string
+		want  string
+	}{{[]string{"OWN"}, "copy"}, {[]string{"OTHER", "OWN"}, "copy"}, {[]string{"OTHER"}, "hidden"}, {nil, "hidden"}} {
+		for _, entry := range []Entry{message(t, ownName, "agent"), tooLarge(t, ownName, "")} {
+			entry.Body.ProtectedProjects.Login = native.NewLoginEntry(row.asked, 0)
+			for name, v := range map[string]Viewer{"limited": viewer("OWN"), "full": ofFullMember(viewer("OWN")), "full, no private project": withList(ofFullMember(viewer("OWN")), whole())} {
+				require.Equal(t, row.want, Judge(v, entry).Disposition, "%s %s asks for %v", name, entry.Header.Kind, row.asked)
+			}
+		}
 	}
 }
 
@@ -265,7 +280,7 @@ func TestACopyThatWasTooLargeIsOfTheProjectBesideIt(t *testing.T) {
 	t.Parallel()
 	protected := func(project string, projects ...string) Entry {
 		entry := tooLarge(t, ownName, project)
-		entry.Body.ProtectedProjects = projects
+		entry.Body.ProtectedProjects.Projects = projects
 		return entry
 	}
 	for _, row := range []struct {

@@ -1005,6 +1005,7 @@ It ends the other tries of its read all the same, so the page of an older one co
 The host gets these gaps also before the first page, and the receipt for the saved ones names nothing beside them, under the mailbox and the log of that page.
 The place of a handled copy still waits for the first page, or the service could not see that it passes a copy which was hidden until then.
 An ordinary page shows itself which gaps are left, so from then on they go with the other receipts.
+Where such a page has come before the full one, only a gap that no receipt has named yet goes alone, and its repeat goes with the others: a gap that is saved meanwhile would else wait for the pause of that repeat.
 Once another mailbox is the present one they wait for its first page, and then go with its receipts.
 An own loss on a flagged page has `followsSlept` unless this connection's sign-in is stored and no recovery is open: until then the topics of the host's record may have collected no mail.
 After a recovery one read is owed until its page has come, also where nothing is unread: that page alone can show that no gap is left, and a quiet session gets no other occasion for it.
@@ -1095,10 +1096,13 @@ A stored answer to a try that itself added the topic does end it, whatever the l
 The lists that follow one another because of the answers alone make one row (`list-row.ts`), whatever each answer was, and also where the host saves in between.
 In one row each of these steps goes at once one time: the sign-in for another log, the whole list after `no_list`, that list again after a second `no_list`, the repeat after the first `changed`, the change again after the whole list that its `no_list` asked for, and the `saved` word.
 Every further list of the row goes after 5, 10, 20 and every 30 seconds, and the one that follows on the answer to a list which has waited so goes at once if it is another step.
+A list counts as one that has waited only where the row's pause has held it, and not where a slow save has.
 The repeat after `changed` stays free behind the sign-in that the same answer asked for (`owesRepeat`).
+A question has nothing to repeat, so a `changed` to it makes no later list free.
 The row ends when an answer leaves no list due and nothing to save, also where a list was too long for its one change.
 New rights begin a row of their own.
 A sign-in that a heartbeat, a live copy or a read has begun goes without the row's pause (`ownStart`).
+Where the row's newest answer is `no_list`, the whole list of such a sign-in is the row's whole list too, so the change goes again at once after it.
 A list that only restates the rights waits in no row, since it has pauses of its own, and neither does the question for a list that a heartbeat has named (`isQuestion`).
 A list with a change that has not gone out yet belongs to no row and ends none, and a part of a list that was too long counts as such a change.
 Where the pause holds a part back that only names removals in `saved`, the next part with a change goes without it (`startPart`).
@@ -1612,6 +1616,7 @@ A frame or a reply that cannot go out now is dropped and its call says so, since
 Each pair of things that can be open at once is open in one of those starts.
 From each new state all faults but one are healed, without a new connection where one stands, and then all mail has to come and the place has to reach the end.
 Its judge (`test/native/session-judge/`) sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library.
+It counts the row of the lists by the answers and the calls alone: from the third answer of a row on, the next list may wait for the row's pause, and at most a quarter longer.
 By itself the test plays single events, and `bun_test_native_session_events` does so in shares with each change.
 `LEGION_TEST_SESSION_DEPTH=2` plays every order of two.
 The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session`, `bun_test_native_session_long` and `bun_test_native_session_search`.
