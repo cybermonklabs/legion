@@ -20,9 +20,9 @@ type StagingReads interface {
 	EventRuns(context.Context, string, string, string) ([]StagingRun, error)
 	EventRun(context.Context, string, string, string, int64) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
-	// ChecksAt reads, at the commit sha of repo, the newest check run of each of names from each
-	// App and the newest status of each of names: the checks that judge a GitHub-tested staging
-	// (spec R21).
+	// ChecksAt reads, at the commit sha of repo, every check run of each of names from each App,
+	// of each attempt, and the newest status of each of names: the checks that judge a
+	// GitHub-tested staging (spec R21), once the bot keeps a push's own (readPushChecks).
 	ChecksAt(ctx context.Context, repo, sha string, names []string) ([]StagingCheck, []mergewindow.CommitStatus, error)
 	// ActionsSuiteBranches is the head branch of each GitHub Actions run at the commit sha of repo,
 	// by the run's check suite: a later push of a staging judges only the check runs of its own ref

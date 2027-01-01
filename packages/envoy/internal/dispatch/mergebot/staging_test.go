@@ -116,8 +116,8 @@ func checksOfJobs(run int64, sha string, jobs []mergebot.RunJob) ([]mergebot.Sta
 	return checks, []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}
 }
 
-// ChecksAt answers, as GitHub's reader does (mergebotgithub.Reads.ChecksAt), the newest check run
-// of each name from each App at sha, the largest id, and the statuses there, of names alone.
+// ChecksAt answers, as GitHub's reader does (mergebotgithub.Reads.ChecksAt), every check run of
+// each name from each App at sha, and the statuses there, of names alone.
 func (g *stagingReads) ChecksAt(ctx context.Context, _ string, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
 	g.mu.Lock()
 	g.checksAsked = append(g.checksAsked, slices.Clone(names))
@@ -126,12 +126,7 @@ func (g *stagingReads) ChecksAt(ctx context.Context, _ string, sha string, names
 	if !set {
 		checks, statuses = g.jobsAsChecks(ctx, sha)
 	}
-	all := slices.Clone(checks)
-	checks = slices.DeleteFunc(checks, func(check mergebot.StagingCheck) bool {
-		return !slices.Contains(names, check.Name) || slices.ContainsFunc(all, func(other mergebot.StagingCheck) bool {
-			return other.Name == check.Name && other.App == check.App && other.ID > check.ID
-		})
-	})
+	checks = slices.DeleteFunc(checks, func(check mergebot.StagingCheck) bool { return !slices.Contains(names, check.Name) })
 	statuses = slices.DeleteFunc(statuses, func(status mergewindow.CommitStatus) bool { return !slices.Contains(names, status.Context) })
 	for i := range checks {
 		if checks[i].App == actionsApp && checks[i].Suite == 0 {

@@ -620,8 +620,18 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 		return b.cancelStaging(ctx, s, push, works, named, PushOutsideCancel)
 	}
+	// knownOutside is whether a listed check failed in another check suite than the push's run, where
+	// GitHub gives both: it is no job of that run whatever the run's jobs say, so the group fails on
+	// it (spec R3), read from its own run and attempt, also where the bot cannot read the push run's
+	// jobs.
+	knownOutside := state == RunRed && pushRun.Suite > 0 && slices.ContainsFunc(checks.Failed, func(check StagingCheck) bool {
+		return check.Suite > 0 && check.Suite != pushRun.Suite
+	})
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {
+		if knownOutside {
+			return judge(nil, nil)
+		}
 		switch {
 		case noResult:
 			return lost(nil)
@@ -826,7 +836,16 @@ func (b *Bot) judgeStagingChecksRun(ctx context.Context, s Staging, push Staging
 		}
 		cause, err = stagingCauseOfRuns(ctx, b.StagingGitHub, s.Repo, evidence, ids, members, cache)
 		if err != nil {
-			return false, err
+			if !checks.Foreign || !waitEnded {
+				return false, err
+			}
+			// A failed status, or a failed check run of another App, fails the group whatever the
+			// Actions runs' failed-test files say: once both waits end, the bot judges it with no
+			// file, as where it cannot list those runs.
+			causeRun = evidenceRun
+			if cause, err = stagingCauseOfRuns(ctx, b.StagingGitHub, s.Repo, nil, ids, members, cache); err != nil {
+				return false, err
+			}
 		}
 		timedOut := ""
 		if storedTimeout {

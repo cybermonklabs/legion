@@ -3,7 +3,6 @@ package mergebotgithub
 import (
 	"cmp"
 	"context"
-	"maps"
 	"slices"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -70,11 +69,13 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 	return out, nil
 }
 
-// ChecksAt reads, at the commit sha of repo, the newest run of each of names from each App: the
-// largest id of GitHub's listing of every attempt of that name (CheckRunsAt, filter=all), with when
-// it started and its check suite. Each name is its own listing, so the runs of other names, however
-// many, cost no page. The statuses are those of names in the commit's combined status, which holds
-// the newest status of each context, each with when GitHub last set it.
+// ChecksAt reads, at the commit sha of repo, every run of each of names from each App: GitHub's
+// listing of every attempt of that name (CheckRunsAt, filter=all), with when each started and its
+// check suite, in order of name, App and id. The bot keeps a push's own runs before it takes the
+// newest of each name (readPushChecks), so a newer run of an earlier push does not hide the push's
+// own. Each name is its own listing, so the runs of other names, however many, cost no page. The
+// statuses are those of names in the commit's combined status, which holds the newest status of
+// each context, each with when GitHub last set it.
 func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -84,28 +85,22 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 	if err != nil {
 		return nil, nil, err
 	}
-	type key struct {
-		name string
-		app  int64
-	}
-	newest := map[key]mergebot.StagingCheck{}
+	var runs []mergebot.StagingCheck
 	for _, check := range names {
 		listed, err := r.client.CheckRunsAt(ctx, token, owner, name, sha, check)
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, run := range listed {
-			k := key{run.Name, run.AppID}
-			if earlier, found := newest[k]; found && earlier.ID > run.ID {
+			if slices.ContainsFunc(runs, func(kept mergebot.StagingCheck) bool { return kept.ID == run.ID }) {
 				continue
 			}
-			newest[k] = mergebot.StagingCheck{ID: run.ID, Name: k.name, App: k.app, Status: run.Status, Conclusion: run.Conclusion,
-				StartedAt: run.StartedAt, CompletedAt: run.CompletedAt, Suite: run.CheckSuiteID}
+			runs = append(runs, mergebot.StagingCheck{ID: run.ID, Name: run.Name, App: run.AppID, Status: run.Status, Conclusion: run.Conclusion,
+				StartedAt: run.StartedAt, CompletedAt: run.CompletedAt, Suite: run.CheckSuiteID})
 		}
 	}
-	runs := slices.Collect(maps.Values(newest))
 	slices.SortFunc(runs, func(a, b mergebot.StagingCheck) int {
-		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.App, b.App))
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.App, b.App), cmp.Compare(a.ID, b.ID))
 	})
 	combined, err := r.client.CommitStatuses(ctx, token, owner, name, sha, stagingStatusPages, nil)
 	if err != nil {

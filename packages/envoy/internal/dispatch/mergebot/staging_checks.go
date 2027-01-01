@@ -373,11 +373,16 @@ type stagingCheckReads interface {
 }
 
 // readPushChecks reads the check runs and statuses of list at the staging commit, of push alone
-// where an earlier push of the staging tested the same commit (pushChecks).
+// where an earlier push of the staging tested the same commit (pushChecks), and then keeps the
+// newest check run of each name from each App (newestChecks): a newer run of an earlier push, such
+// as a rerun of its Actions run, does not hide the push's own.
 func readPushChecks(ctx context.Context, reads stagingCheckReads, s Staging, push StagingPush, list []string) ([]StagingCheck, []mergewindow.CommitStatus, error) {
 	runs, statuses, err := reads.ChecksAt(ctx, s.Repo, s.SHA, list)
-	if err != nil || len(s.Pushes) < 2 {
-		return runs, statuses, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(s.Pushes) < 2 {
+		return newestChecks(runs), statuses, nil
 	}
 	var branches map[int64]string
 	if slices.ContainsFunc(runs, func(run StagingCheck) bool { return run.App == githubActionsApp }) {
@@ -386,7 +391,16 @@ func readPushChecks(ctx context.Context, reads stagingCheckReads, s Staging, pus
 		}
 	}
 	runs, statuses = pushChecks(push, runs, statuses, branches)
-	return runs, statuses, nil
+	return newestChecks(runs), statuses, nil
+}
+
+// newestChecks keeps, of runs, the newest check run of each name from each App: the largest id.
+func newestChecks(runs []StagingCheck) []StagingCheck {
+	return slices.DeleteFunc(slices.Clone(runs), func(run StagingCheck) bool {
+		return slices.ContainsFunc(runs, func(other StagingCheck) bool {
+			return other.Name == run.Name && other.App == run.App && other.ID > run.ID
+		})
+	})
 }
 
 // pushChecks keeps, of the check runs and statuses at a staging commit that an earlier push tested

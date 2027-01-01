@@ -436,18 +436,22 @@ A run that ended short of success while no listed check runs, with a listed chec
 recovered the same way. A cancelled job no list names does not cut the wait for a listed
 check that still runs. A failed status, a failed check run of another App, or a failed check of
 another workflow's run is no job of the push's run, so no such job, and no end of that run,
-explains it. A failed check whose own Actions run ended `cancelled`, `stale` or `startup_failure`
+explains it; a failed check in another check suite than the push's run fails the group even where
+the bot cannot read that run's jobs. A failed check whose own Actions run ended `cancelled`, `stale` or `startup_failure`
 is no result, unless another listed check failed with a result: a failed status or a failed check
 run of another App also keeps the group from landing or running again on evidence from Actions
 alone. A later push of the staging tests the same commit again, whose checks still hold the earlier
 push's: it counts a GitHub Actions check run only in a check suite of a run on its own branch, and
 a check run of another App or a status only where it did not start, end or get set before the push
-was intended. The landing's read of the checks keeps the same checks. A listed check that is
+was intended. Of those, it takes the newest run of each name from each App, so a newer rerun of the
+earlier push's run does not hide the push's own. The landing's read of the checks keeps the same
+checks. A listed check that is
 missing or still runs, a pending status included, waits for twice `DISPATCH_MERGE_BOT_CHECK_WAIT`
 from the run's completion as GitHub gives it, or from 10 minutes after the send where the bot
 cannot see the push's run, and while the run still runs, up to **6 hours** after the send. A job that timed out does not fail a listed check
 that still runs. After the same waits, checks, jobs or failure evidence that the bot still cannot
-read, and a list it cannot derive, also give no result. Then the bot tests the same commit again,
+read, and a list it cannot derive, also give no result, except that a failed status or a failed
+check run of another App still fails the group when the failed-test files cannot be read. Then the bot tests the same commit again,
 at most twice. A run that ended at a job's time limit once the listed checks ended keeps that end
 as its result: where its verdict still cannot be read, the group stalls after 30 minutes from the
 completion. For each failed check, the bot reads the failed-test file of the Actions run and
