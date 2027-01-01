@@ -280,6 +280,9 @@ func copyEditions(ctx context.Context, tx pgx.Tx, texts []editedText, counts map
 		if err != nil {
 			return err
 		}
+		if built == nil {
+			continue
+		}
 		if err := writeOpenComment(ctx, tx, item, built, nil, counts); err != nil {
 			return err
 		}

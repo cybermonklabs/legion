@@ -93,6 +93,9 @@ func buildCommentEditions(ctx context.Context, tx pgx.Tx, id string, awake func(
 	if err != nil {
 		return nil, fmt.Errorf("read the comment %s for text_editions: %w", id, err)
 	}
+	if version, err := commentVersion(ctx, tx, id); err != nil || version != built.version {
+		return nil, err
+	}
 	built.comment = comment
 	if built.behind = comment.revision == 0 || comment.bodySum != comment.wordings[len(comment.wordings)-1].sum; built.behind {
 		return built, nil
@@ -102,7 +105,7 @@ func buildCommentEditions(ctx context.Context, tx pgx.Tx, id string, awake func(
 		return nil, fmt.Errorf("match the wordings of the comment %s: %w", id, err)
 	}
 	built.times = comment.times(match.rows)
-	if len(comment.stood) == 0 && comment.hearNoFirstText(match.rows, built.times) {
+	if comment.moved && len(comment.stood) == 0 && comment.hearNoFirstText(match.rows, built.times) {
 		if match, err = comment.match(awake); err != nil {
 			return nil, fmt.Errorf("match the wordings of the comment %s: %w", id, err)
 		}
@@ -430,10 +433,16 @@ func (c *storedComment) firstTextEvent(part *storedEditionPart, rows []textEditi
 		return nil
 	}
 	index := slices.IndexFunc(rows, func(row textEditionRow) bool { return row.number == part.revisions[0] })
+	if index < 0 {
+		return nil
+	}
 	return times[index].event
 }
 
 func (c *storedComment) inexact(rows []textEditionRow, times []editionTime) int {
+	if slices.ContainsFunc(rows, func(row textEditionRow) bool { return row.number == 0 && row.wordsIn != wordsInNext }) {
+		return 1
+	}
 	if !c.moved || c.deletedAt != nil {
 		return 0
 	}

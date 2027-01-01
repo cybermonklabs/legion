@@ -6,4 +6,5 @@
 -- The last statement deletes the version row.
 set local lock_timeout = '500ms';
 drop trigger if exists text_editions_follow on public.post_body_history;
+drop trigger if exists text_editions_changed on public.post_body_history;
 delete from schema_migrations where version = 20270101090004;

@@ -29,7 +29,7 @@ type partText struct {
 
 func newPartText(text string) *partText {
 	lf := lineFeeds(text)
-	return &partText{lf: lf, hash: itemblocks.BodySHA256(lf), ink: inkOf(lf)}
+	return &partText{lf: lf, hash: itemblocks.Hash(text), ink: inkOf(lf)}
 }
 
 type editionPart struct {

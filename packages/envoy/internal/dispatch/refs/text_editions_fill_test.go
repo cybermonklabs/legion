@@ -70,6 +70,12 @@ func TestTextEditionsFill(t *testing.T) {
 		expect("more wordings than editions", "comment", id,
 			`1 - next "A" until bob`, at(`2 e1 here b1:1/1="A" until bob`, first), `3 - here "B" until bob`, at(`4 e2 item b1:1/2="C"`, third))
 
+		first = created("A")
+		second = edit("A\n\nB")
+		w.exec(`update comment_blocks set made_at = made_at - interval '1 millisecond' where comment_id = $1 and block_id = 'b2'`, id)
+		expect("a part that was made just before the event of its words", "comment", id,
+			at(`1 e1 here b1:1/1="A" until bob`, first), at(`2 e2 item b1:1/1="A" b2:2/2="B"`, second))
+
 		first = created("x\r\ny\r\n\r\nz")
 		second = edit("x\ny\n\nz")
 		third = edit("x\ny\n\nw")
@@ -127,7 +133,7 @@ func TestTextEditionsFill(t *testing.T) {
 		}
 	}
 	maps.DeleteFunc(counts, func(_ string, count int) bool { return count == 0 })
-	if want := map[string]int{countLost: 1}; !maps.Equal(counts, want) {
+	if want := map[string]int{countLost: 1, countInexact: 1}; !maps.Equal(counts, want) {
 		t.Errorf("the fill counted %v, want %v", counts, want)
 	}
 	before := w.read(`select t::text from (select e.*, e.ctid from text_editions e) t order by 1`)
@@ -289,6 +295,53 @@ func TestTextEditionsOfACommentThatChangesDuringItsBuild(t *testing.T) {
 	}
 }
 
+type txWithAPause struct {
+	pgx.Tx
+	after int
+	then  func()
+}
+
+func (p *txWithAPause) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	then := p.then
+	if then == nil {
+		return p.Tx.SendBatch(ctx, batch)
+	}
+	p.then = nil
+	queries := batch.QueuedQueries
+	if err := p.Tx.SendBatch(ctx, &pgx.Batch{QueuedQueries: queries[:p.after]}).Close(); err != nil {
+		panic(err)
+	}
+	then()
+	return p.Tx.SendBatch(ctx, &pgx.Batch{QueuedQueries: queries[p.after:]})
+}
+
+// TestTextEditionsOfACommentThatChangesWhileItIsRead has an edit after each statement that reads a
+// comment for its build. Each statement sees what stands when it begins, so the build would mix two
+// editions.
+func TestTextEditionsOfACommentThatChangesWhileItIsRead(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	for after := 1; after < 6; after++ {
+		var id string
+		w.before(func() {
+			w.save(func(s *editionsSave) { id = s.post("A"); s.index(id) })
+			w.save(func(s *editionsSave) { s.reword(id, "B"); s.index(id) })
+		})
+		item := store.OpenTableCopyItem{Kind: "comment", ID: id, Why: store.TableCopyToBuild, Detail: "revision"}
+		w.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', $1, $2, $3, $4)`, item.Kind, item.ID, item.Why, item.Detail)
+		if err := w.step(func(tx pgx.Tx) error {
+			return (&TextEditions{}).Again(t.Context(), &txWithAPause{Tx: tx, after: after, then: func() {
+				w.save(func(s *editionsSave) { s.reword(id, "B\n\nnew"); s.index(id) })
+			}}, item)
+		}); err != nil {
+			t.Errorf("an edit after statement %d: %v", after, err)
+		}
+		w.expect(fmt.Sprintf("an edit after statement %d", after), "comment", id, "to_build revision")
+	}
+	w.again()
+	w.requireEqual("after the next try")
+}
+
 // TestTextEditionsBuildIsNeverSilentForLong builds a comment for longer than the server lets a session
 // be silent within a transaction.
 func TestTextEditionsBuildIsNeverSilentForLong(t *testing.T) {
@@ -358,7 +411,9 @@ func TestTextEditionsOfATextThatDiffers(t *testing.T) {
 		}
 	}
 
-	w.exec(`update table_copy_open set why = 'to_build', detail = ''`)
+	for _, id := range ids {
+		w.exec(`update table_copy_open set why = 'to_build', detail = '' where id = $1`, id)
+	}
 	w.again()
 	w.requireEqual("after a person had both built again")
 }

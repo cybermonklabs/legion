@@ -251,4 +251,10 @@ func TestTextEditionsCountsAMovedCommentThatIsNotExact(t *testing.T) {
 	if counts := build(); counts[countInexact] != 1 {
 		t.Errorf("a part whose edit has a cut event counts %v, want one comment that is not exact", counts)
 	}
+	w.exec(`delete from comment_block_texts t where comment_id = $1 and block_id = 'b1'
+		and revision < (select max(revision) from comment_block_texts l where l.comment_id = t.comment_id and l.block_id = t.block_id)`, id)
+	w.exec(`update comment_block_texts set revision = 9 where comment_id = $1 and block_id = 'b1'`, id)
+	if counts := build(); counts[countInexact] != 1 {
+		t.Errorf("a part whose first text is newer than the comment counts %v, want one comment that is not exact", counts)
+	}
 }

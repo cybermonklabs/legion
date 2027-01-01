@@ -247,11 +247,14 @@ It fills under the lock that a save of the same text takes, so a save waits for 
 
 To read where it stands:
 
-- `select copied_at, compared_at, counts from table_copies where copy = 'text_editions'`: when the fill ended, when the last comparison ended that found both places equal, and what that one counted.
-  `compared_at` is empty while the last comparison found a difference or left a text out.
+- `select copied_at, compared_at, counts from table_copies where copy = 'text_editions'`: when the fill ended, when the last comparison ended if it found both places equal, and what the last comparison counted, equal or not.
+  `compared_at` is also set where that comparison left texts out as `behind`, and it stays empty where it left out any other.
 
 - `select place -> 'fill' -> 'counts' from table_copies where copy = 'text_editions'`: what the fill could not find in the old tables.
-  `gave_up` counts wordings whose parts it could not place within its limit of steps, and `inexact` comments made from a message of which the old tables do not say which wording was the first edition.
+  `gave_up` counts wordings whose parts it could not place within its limit of steps.
+  `inexact` counts comments made from a message of which the old tables do not say which wording was the first edition, and comments with a wording that no index has read, so that the number of an edition can stand at the wording beside it.
+  The counts leave out each comment that the job built later from `table_copy_open`.
+  For those too, the job logs `dispatch: the old tables do not say every edition of a comment` with the id of each comment that has one of the two.
 
 - `select why, detail, count(*) from table_copy_open where copy = 'text_editions' group by why, detail`: the texts that the table does not have right yet.
   `failed` is a text whose trigger met an error, with its code in `detail`, and `to_build` one that the triggers left to the job.
@@ -273,7 +276,7 @@ The counts of the comparison name what is no difference and still worth a look:
 
 - `earlier_event`: editions of a question whose words only an event from before the edition has.
 
-- `parts_without_places`: parts with a text that does not stand in the words of its edition.
+- `parts_without_places`: the parts of each edition that has a part whose text does not stand in the words of that edition.
 
 - `times_unknown`: earlier editions of whose time the old tables have nothing left.
 

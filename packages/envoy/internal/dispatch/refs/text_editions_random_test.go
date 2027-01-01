@@ -5,7 +5,10 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,7 +39,7 @@ func newRandomEditions(t *testing.T, seed uint64) *randomEditions {
 }
 
 func (r *randomEditions) body() string {
-	parts := []string{"A", "A", "B 🙂 b", "x\r\ny", "x\ny", "- one\n- two", "- one\n- three", "# Head", "# Head\nunder", "  A", "A b c d e f g", "A b c d e f h", "> said", "`code`", "[a]: https://example.test"}
+	parts := []string{"A", "A", "B 🙂 b", "x\r\ny", "x\ny", "- one\n- two", "- one\n- three", "# Head", "# Head\nunder", "  A", "A b c d e f g", "A b c d e f h", "> said", "`code`", "<details>", "end \t", "[a]: https://example.test"}
 	body := strings.Repeat("\n", r.random.IntN(2))
 	for range 1 + r.random.IntN(5) {
 		body += parts[r.random.IntN(len(parts))] + []string{"\n\n", "\n\n", "\n \n", "\r\n\r\n", "\n"}[r.random.IntN(5)]
@@ -171,6 +174,56 @@ func TestTextEditionsFollowRandomSaves(t *testing.T) {
 	r.requireEqual("after a fill of the same texts")
 }
 
+func (r *randomEditions) moveDocument(ctx context.Context, begin func(tx pgx.Tx) error) (<-chan error, *atomic.Int64) {
+	ended, moves := make(chan error, 1), &atomic.Int64{}
+	go func() {
+		for {
+			if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
+				if err := begin(tx); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `update artifacts set project_key = case project_key when 'EDN' then 'EDP' else 'EDN' end where id = $1`, r.document)
+				return err
+			}); err != nil {
+				if ctx.Err() != nil {
+					err = nil
+				}
+				ended <- err
+				return
+			}
+			moves.Add(1)
+		}
+	}()
+	return ended, moves
+}
+
+// TestTextEditionsFollowSavesBesideChangesOfTheirKeys moves a document to another project while its
+// comments and questions are saved. Both take the lock of the document.
+func TestTextEditionsFollowSavesBesideChangesOfTheirKeys(t *testing.T) {
+	t.Parallel()
+	r := newRandomEditions(t, 3)
+	r.owners = r.owners[1:]
+	r.saves(40)
+	ctx, stop := context.WithCancel(t.Context())
+	moved, moves := r.moveDocument(ctx, func(tx pgx.Tx) error {
+		_, err := store.HoldOwner(ctx, tx, store.ArtifactOwner(r.document))
+		return err
+	})
+	for saved := 0; len(moved) == 0 && (saved < 100 || moves.Load() < 20); saved += 10 {
+		r.saves(10)
+	}
+	stop()
+	if err := testwait.Receive(t, "the changes of keys", moved); err != nil {
+		t.Errorf("change the keys beside saves of the same document: %v", err)
+	}
+	r.indexOwed()
+	r.again()
+	r.requireEqual("after saves beside changes of their keys")
+	if strays := r.read(`select distinct e.project_key || ', not ' || a.project_key from text_editions e, artifacts a where a.id = $1 and e.project_key <> a.project_key`, r.document); len(strays) > 0 {
+		t.Errorf("rows of text_editions have the project %q of their document", strays)
+	}
+}
+
 // TestTextEditionsFillBesideSaves fills the table with the texts from before its triggers while saves and
 // changes of keys go on.
 func TestTextEditionsFillBesideSaves(t *testing.T) {
@@ -181,18 +234,7 @@ func TestTextEditionsFillBesideSaves(t *testing.T) {
 		t.Fatalf("before the fill text_editions holds %s rows", copied)
 	}
 	ctx, stop := context.WithCancel(t.Context())
-	moved := make(chan error, 1)
-	go func() {
-		for {
-			if _, err := r.database.Pool.Exec(ctx, `update artifacts set project_key = case project_key when 'EDN' then 'EDP' else 'EDN' end where id = $1`, r.document); err != nil {
-				if ctx.Err() != nil {
-					err = nil
-				}
-				moved <- err
-				return
-			}
-		}
-	}()
+	moved, _ := r.moveDocument(ctx, func(pgx.Tx) error { return nil })
 	filled := make(chan error, 1)
 	go func() {
 		for range 3 {

@@ -94,7 +94,8 @@ func newComparedWorld(t testing.TB) *comparedWorld {
 
 	w.post("twins", "A\n\nA")
 	w.post("unplaced", "A\n\nB")
-	w.exec(`update text_editions set part_from[2] = null, part_to[2] = null where comment_id = $1`, w.ids["unplaced"])
+	w.exec(`update comment_block_texts set text = 'B that was cut' where comment_id = $1 and block_id = 'b2'`, w.ids["unplaced"])
+	w.exec(`update text_editions set part_from = '{null,null}', part_to = '{null,null}' where comment_id = $1`, w.ids["unplaced"])
 	w.post("blank", " \n")
 
 	answered := w.ask("answered", "Which?", "a — long", "b")
@@ -174,7 +175,7 @@ func (w *comparedWorld) want(what string, got, want []string) {
 
 var comparedWorldCounts = map[string]int64{
 	"questions": 3, "comments": 9, "editions": 32, "lost": 1, "here": 1, "earlier_event": 1,
-	"parts_without_places": 1, "moved_comments": 1, "times_unknown": 6,
+	"parts_without_places": 2, "moved_comments": 1, "times_unknown": 6,
 }
 
 // TestTextEditionsCompareRightRows has a text of each kind whose rows are right.
@@ -284,10 +285,10 @@ func TestTextEditionsCompareOneWrongThing(t *testing.T) {
 		{"a part that is not in the edition", "edited", "part_ids", []string{
 			edition(`part_ids = part_ids || 'b3'::text, part_types = part_types || 'paragraph'::text, part_made = part_made || 1, part_changed = part_changed || 1,
 				part_from = part_from || null::integer, part_to = part_to || null::integer`, 2)}},
-		{"a part stands twice", "edited", "part_ids", []string{
+		{"a part stands twice", "edited", "part_ids, part_from", []string{
 			edition(`part_ids = part_ids || 'b1'::text, part_types = part_types || 'paragraph'::text, part_made = part_made || 1, part_changed = part_changed || 1,
 				part_from = part_from || null::integer, part_to = part_to || null::integer`, 1)}},
-		{"another order of the present parts", "reread", "part_ids", []string{
+		{"another order of the present parts", "reread", "part_from, part_ids", []string{
 			edition(`part_ids = '{b2,b1}', part_types = '{paragraph,text}', part_from = '{null,null}', part_to = '{null,null}'`, 2)}},
 		{"another type of a present part", "reread", "part_types", []string{edition(`part_types = '{paragraph,paragraph}'`, 2)}},
 		{"another type of an earlier part of a question", "answered", "part_types", []string{edition(`part_types = '{option,question,option}'`, 2)}},
@@ -302,11 +303,16 @@ func TestTextEditionsCompareOneWrongThing(t *testing.T) {
 		{"a part ends a character late", "edited", "part_from", []string{edition(`part_to[1] = part_to[1] + 1`, 3)}},
 		{"a part has no end", "edited", "part_from", []string{edition(`part_to[2] = null`, 1)}},
 		{"a part ends behind the text", "edited", "part_from", []string{edition(`part_to[3] = part_to[3] + 1`, 1)}},
+		{"a part without its place", "edited", "part_from", []string{edition(`part_from[2] = null, part_to[2] = null`, 1)}},
+		{"no part with its place", "edited", "part_from", []string{edition(`part_from = '{null,null,null}', part_to = '{null,null,null}'`, 1)}},
+		{"one part with a place beside one that does not stand in the words", "unplaced", "part_from", []string{edition(`part_from[1] = 0, part_to[1] = 1`, 1)}},
 		{"two parts have one place", "twins", "part_from", []string{edition(`part_from = '{0,0}', part_to = '{1,1}'`, 1)}},
 		{"the places do not ascend", "twins", "part_from", []string{edition(`part_from = '{3,0}', part_to = '{4,1}'`, 1)}},
 		{"words between two parts", "twins", "part_from", append(present(`'A more' || substr(body, 2)`), edition(`part_from[2] = part_from[2] + 5, part_to[2] = part_to[2] + 5`, 1))},
 		{"words behind the last part", "twins", "part_from", present(`body || ' more'`)},
 		{"white space behind the last part", "twins", "", present(`body || E' \r\n\t'`)},
+		{"no part in words of other white space", "blank", "", present(`E'\v\u00a0\n\u3000'`)},
+		{"words of a question that are lost", "answered", "words_in", []string{edition(`words_in = 'lost', words_event = null, text_sha256 = null`, 1)}},
 		{"places in words that are lost", "lost", "part_from", []string{edition(`part_from = '{0,3}', part_to = '{1,4}'`, 1)}},
 
 		{"other words of a part in the old table", "reread", "part_from", []string{`update comment_block_texts set text = 'X' where comment_id = $1 and block_id = 'b2'`}},
@@ -587,12 +593,19 @@ func TestTextEditionsCompareWordsSavedAgain(t *testing.T) {
 	at := func(name, time string) {
 		w.exec(`update text_editions e set at = `+time+` where $1 in (e.comment_id, e.ask_id) and words_in = 'item'`, w.ids[name])
 	}
-	at("spaces", `(select min(edited_at) + interval '1 second' from post_body_history h where h.comment_id = e.comment_id)`)
+	edited := `(select (v.payload ->> 'edited_at')::timestamptz from events v where v.type = 'comment.edited' and v.payload ->> 'id' = e.comment_id::text order by v.id limit 1)`
+	at("spaces", edited+` + interval '1 second'`)
 	compare("the time of the second save", 3)
-	at("spaces", `(select min(edited_at) + interval '1 microsecond' from post_body_history h where h.comment_id = e.comment_id)`)
+	w.exec(`update events set payload = payload || '{"body": "", "body_truncated": true}' where payload ->> 'id' = $1`, w.ids["spaces"])
+	compare("the time of a save whose event has not all its words", 3)
+	w.exec(`update events set payload = payload - 'body_truncated' where payload ->> 'id' = $1`, w.ids["spaces"])
+	compare("the time of a save of other words", 2, "comment spaces at")
+	at("spaces", edited+` + interval '1 microsecond'`)
 	at("order", `(select edited_at + interval '1 microsecond' from asks a where a.id = e.ask_id)`)
 	at("read anew", `(select created_at + interval '1 microsecond' from comments c where c.id = e.comment_id)`)
 	compare("times that no save had", 0, "ask order at", "comment read anew at", "comment spaces at")
+	at("order", `(select edited_at - interval '300 milliseconds' from asks a where a.id = e.ask_id)`)
+	compare("a question's time between two saves", 0, "ask order at", "comment read anew at", "comment spaces at")
 	at("order", `(select b.at from text_editions b where b.ask_id = e.ask_id and b.number = 1)`)
 	compare("a question's time that is that of the edition before", 0, "ask order at", "comment read anew at", "comment spaces at")
 

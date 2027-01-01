@@ -27,9 +27,14 @@
 -- marks the text 'failed' with the code of the error. It lets through the errors of a server that is
 -- short of something or ends a statement, and those that end a transaction for good.
 --
+-- A save writes one row for each part, and each one calls the trigger at the commit, while the save holds
+-- the lock of its issue. So a transaction remembers in dispatch.text_editions_followed which texts it has
+-- followed, whatever came of it, and forgets them at each later write that calls the trigger.
+--
 -- text_editions_comment_parts finds the places of the parts from the last one to the first: each ends
 -- where the one behind it begins, less the white space between them. It reads the body in pieces, since
--- PostgreSQL counts the characters of a text from its start each time. A question has no such places.
+-- PostgreSQL counts the characters of a text from its start each time. Only a part that ends in white
+-- space is read from the body itself. A question has no such places.
 -- text_editions_follow_ask finds the words of each earlier edition in the events of the question: the
 -- first one behind that of the edition before with the same parts and the same person, and with another
 -- order or another person than that edition had.
@@ -117,6 +122,7 @@ declare
   feeds_only boolean := position(E'\r' in body) = 0;
   tail text := '';
   tail_from integer := length(body);
+  bare integer;
   step integer;
   stood integer;
 begin
@@ -137,21 +143,22 @@ begin
       return;
     end if;
     words := case when feeds_only then replace(part.text, E'\r\n', E'\n') else part.text end;
+    bare := length(rtrim(words, E' \t\r\n'));
     loop
       tail := rtrim(tail, E' \t\r\n');
-      exit when length(tail) >= length(words) or tail_from = 0;
+      exit when length(tail) >= bare or tail_from = 0;
       step := least(tail_from, greatest(8192, length(words)));
       tail_from := tail_from - step;
       tail := substr(body, tail_from + 1, step) || tail;
     end loop;
-    if length(tail) < length(words)
-      or public.text_edition_sum(replace(right(tail, length(words)), E'\r\n', E'\n')) <> part.text_sha256 then
+    if length(tail) < bare or public.text_edition_sum(replace(case when bare = length(words) then right(tail, bare)
+      else substr(body, tail_from + length(tail) - bare + 1, length(words)) end, E'\r\n', E'\n')) <> part.text_sha256 then
       refused := 'text_sha256';
       return;
     end if;
-    places_to := (tail_from + length(tail)) || places_to;
-    tail := left(tail, length(tail) - length(words));
+    tail := left(tail, length(tail) - bare);
     places_from := (tail_from + length(tail)) || places_from;
+    places_to := (tail_from + length(tail) + length(words)) || places_to;
     ids := part.block_id || ids;
     types := part.type || types;
     changed := part.changed_revision || changed;
@@ -460,11 +467,34 @@ begin
 end;
 $$;
 
+create function public.text_editions_changed() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+as $$
+begin
+  perform pg_catalog.set_config('dispatch.text_editions_followed', '', true);
+  return null;
+end;
+$$;
+
+create function public.text_editions_follow_once(of_kind text, of_id uuid) returns void
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+as $$
+declare
+  followed text := coalesce(current_setting('dispatch.text_editions_followed', true), '');
+  of_text text := of_kind || ' ' || of_id || ',';
+begin
+  if position(of_text in followed) = 0 then
+    perform public.text_editions_follow(of_kind, of_id);
+    perform set_config('dispatch.text_editions_followed', case when length(followed) > 3600 then '' else followed end || of_text, true);
+  end if;
+end;
+$$;
+
 create function public.text_editions_follow_comment_row() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
-  perform public.text_editions_follow('comment', case when tg_op = 'DELETE' then old.comment_id else new.comment_id end);
+  perform public.text_editions_follow_once('comment', case when tg_op = 'DELETE' then old.comment_id else new.comment_id end);
   return null;
 end;
 $$;
@@ -473,7 +503,7 @@ create function public.text_editions_follow_ask_row() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
-  perform public.text_editions_follow('ask', case when tg_op = 'DELETE' then old.ask_id else new.ask_id end);
+  perform public.text_editions_follow_once('ask', case when tg_op = 'DELETE' then old.ask_id else new.ask_id end);
   return null;
 end;
 $$;
@@ -481,7 +511,8 @@ $$;
 revoke execute on function public.text_edition_sum(text),
   public.text_editions_comment_parts(uuid, text, integer, public.text_editions), public.text_editions_follow_comment(uuid),
   public.text_editions_ask_event(jsonb), public.text_editions_ask_parts(uuid, integer, text[]), public.text_editions_follow_ask(uuid),
-  public.text_editions_follow(text, uuid), public.text_editions_follow_comment_row(), public.text_editions_follow_ask_row() from public;
+  public.text_editions_follow(text, uuid), public.text_editions_changed(), public.text_editions_follow_once(text, uuid),
+  public.text_editions_follow_comment_row(), public.text_editions_follow_ask_row() from public;
 
 do $$
 begin

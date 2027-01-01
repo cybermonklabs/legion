@@ -11,6 +11,8 @@ delete from public.table_copy_open where copy = 'text_editions';
 delete from public.table_copies where copy = 'text_editions';
 drop function if exists public.text_editions_follow_ask_row();
 drop function if exists public.text_editions_follow_comment_row();
+drop function if exists public.text_editions_follow_once(text, uuid);
+drop function if exists public.text_editions_changed();
 drop function if exists public.text_editions_follow(text, uuid);
 drop function if exists public.text_editions_follow_ask(uuid);
 drop function if exists public.text_editions_ask_parts(uuid, integer, text[]);

@@ -220,10 +220,12 @@ func readComparedTexts(ctx context.Context, tx pgx.Tx, kind ItemKind, ids []stri
 func comparedTextsStatement(tables itemTables) string {
 	item := `i.question, i.options, i.answer, i.created_at, i.edited_at`
 	event := `v.payload -> 'question' as question, v.payload -> 'options' as options, v.payload -> 'answer' as answer`
+	edits := `'ask.opened', 'ask.edited'`
 	history := `null`
 	if tables.kind == ItemComment {
 		item = `i.body, i.created_at, i.edited_at, i.deleted_at, exists (select from messages m where m.id = i.id) as moved`
-		event = `v.payload -> 'body' as body`
+		event = `v.payload -> 'body' as body, v.payload -> 'body_truncated' as body_truncated`
+		edits = `'comment.created', 'comment.edited'`
 		history = `(select json_agg(json_build_object('id', h.id, 'edited_by', h.edited_by, 'edited_at', h.edited_at,
 			'sum', encode(sha256(convert_to(h.body, 'UTF8')), 'hex')) order by h.edited_at, h.id) from post_body_history h where h.comment_id = t.id)`
 	}
@@ -248,7 +250,10 @@ func comparedTextsStatement(tables itemTables) string {
 			'correction_id', r.correction_id, 'replaced_by', r.replaced_by, 'replaced_at', r.replaced_at,
 			'part_ids', r.part_ids, 'part_types', r.part_types, 'part_made', r.part_made, 'part_changed', r.part_changed,
 			'part_from', r.part_from, 'part_to', r.part_to,
-			'event', (select to_json(w) from (select ` + event + ` from events v where v.id = r.words_event) w)), r.words
+			'event', (select to_json(w) from (select ` + event + ` from events v where v.id = r.words_event) w),
+			'saves', case when r.words_in = 'item' and r.at <> (select i.edited_at from ` + tables.items + ` i where i.id = t.id) then (
+				select json_agg(w) from (select ` + event + ` from events v
+					where v.type in (` + edits + `) and v.payload ->> 'id' = t.id::text and (v.payload ->> 'edited_at')::timestamptz = r.at order by v.id) w) end), r.words
 		from text_editions r where r.` + tables.item + ` = t.id
 	) piece
 	order by t.step, piece.place desc nulls first`
@@ -286,6 +291,7 @@ type comparedItem struct {
 	EditedAt  *time.Time `json:"edited_at"`
 	DeletedAt *time.Time `json:"deleted_at"`
 	Moved     bool
+	Truncated bool `json:"body_truncated"`
 }
 
 type comparedBlock struct {
@@ -333,6 +339,7 @@ type comparedRow struct {
 	PartFrom     []*int          `json:"part_from"`
 	PartTo       []*int          `json:"part_to"`
 	Event        *comparedItem
+	Saves        []comparedItem
 
 	says *comparedWords
 }
@@ -397,7 +404,7 @@ func (t *comparedText) add(row comparedRow) {
 	}
 	row.says = t.wordsOfRow(&row, later)
 	if row.says == nil {
-		t.check(row.WordsIn == comparedWordsLost, t.wordsColumn(&row))
+		t.check(row.WordsIn == comparedWordsLost && t.kind == ItemComment, t.wordsColumn(&row))
 	} else {
 		t.check(row.TextSHA256 == row.says.sum, "text_sha256")
 	}
@@ -573,7 +580,7 @@ func (t *comparedText) checkTime(place int) {
 	}
 	if len(times) == 0 && present {
 		saved := *cmp.Or(t.Item.DeletedAt, t.Item.EditedAt, &t.Item.CreatedAt)
-		if row.At != nil && !row.At.Equal(saved) && t.savedEarlier(*row.At) {
+		if row.At != nil && !row.At.Equal(saved) && t.savedEarlier(row) {
 			t.counts["times_of_an_earlier_save"]++
 			return
 		}
@@ -587,24 +594,16 @@ func (t *comparedText) checkTime(place int) {
 	}
 }
 
-func (t *comparedText) savedEarlier(at time.Time) bool {
-	earlier := len(t.rows) - 2
-	if t.kind == ItemAsk {
-		return t.Item.EditedAt != nil && at.Before(*t.Item.EditedAt) && at.After(t.Item.CreatedAt) &&
-			(earlier < 0 || t.rows[earlier].At == nil || at.After(*t.rows[earlier].At))
-	}
+func (t *comparedText) savedEarlier(row *comparedRow) bool {
 	if t.Item.DeletedAt != nil {
 		return false
 	}
-	for ; earlier >= 0 && t.rows[earlier].says != nil; earlier-- {
-		if replaced := t.rows[earlier].ReplacedAt; replaced != nil && replaced.Equal(at) {
-			return true
-		}
-		if t.rows[earlier].says.sum != t.present.sum {
-			return false
-		}
+	if slices.ContainsFunc(row.Saves, func(save comparedItem) bool { return save.Truncated || t.wordsOf(save).sum == t.present.sum }) {
+		return true
 	}
-	return earlier < 0 && at.Equal(t.Item.CreatedAt)
+	return t.kind == ItemComment && row.At.Equal(t.Item.CreatedAt) && !slices.ContainsFunc(t.rows, func(earlier comparedRow) bool {
+		return earlier.says == nil || earlier.says.sum != t.present.sum
+	})
 }
 
 func (t *comparedText) newestText(block string, edition int) *comparedBlockText {
@@ -620,6 +619,8 @@ func (t *comparedText) newestText(block string, edition int) *comparedBlockText 
 func (t *comparedText) checkParts(row *comparedRow, present bool) {
 	words, edition, end := row.says, *row.Number, 0
 	stands := map[string]bool{}
+	var stored []string
+	unplaced := 0
 	var characters []rune
 	if words != nil {
 		characters = words.characters
@@ -651,6 +652,19 @@ func (t *comparedText) checkParts(row *comparedRow, present bool) {
 			t.check(words.parts[index].Type == row.PartTypes[index], "part_types")
 		case t.kind == ItemComment && (words != nil || row.WordsIn == comparedWordsLost):
 			end = t.checkPlace(row, index, end, characters, recorded)
+			if recorded != nil {
+				stored = append(stored, *recorded)
+				if row.PartFrom[index] == nil {
+					unplaced++
+				}
+			}
+		}
+	}
+	if words != nil && unplaced > 0 {
+		if unplaced == len(stored) && !holdsEach(string(characters), stored) {
+			t.counts["parts_without_places"] += int64(unplaced)
+		} else {
+			t.check(false, "part_from")
 		}
 	}
 	if t.kind == ItemComment && words != nil && !slices.Contains(row.PartFrom, nil) {
@@ -676,9 +690,6 @@ func (t *comparedText) checkPlace(row *comparedRow, index, end int, characters [
 	from, to := row.PartFrom[index], row.PartTo[index]
 	switch {
 	case from == nil && to == nil:
-		if recorded != nil && row.WordsIn != comparedWordsLost {
-			t.counts["parts_without_places"]++
-		}
 	case from == nil || to == nil || recorded == nil || *from < end || *to < *from || *to > len(characters):
 		t.check(false, "part_from")
 	default:
@@ -689,8 +700,13 @@ func (t *comparedText) checkPlace(row *comparedRow, index, end int, characters [
 	return end
 }
 
+func holdsEach(words string, texts []string) bool {
+	words = strings.ReplaceAll(words, "\r\n", "\n")
+	return !slices.ContainsFunc(texts, func(text string) bool { return !strings.Contains(words, strings.ReplaceAll(text, "\r\n", "\n")) })
+}
+
 func isBlank(characters []rune) bool {
-	return strings.Trim(string(characters), " \t\r\n") == ""
+	return strings.TrimSpace(string(characters)) == ""
 }
 
 func samePartText(one, other string) bool {

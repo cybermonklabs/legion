@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +42,10 @@ func TestTextEditionsFollowAComment(t *testing.T) {
 	w.save(func(s *editionsSave) { s.index(id) })
 	w.expect("the index of the edit", "comment", id,
 		at(`1 e1 here b1:1/1="A" b2:1/1="B 🙂 b" until bob @#`, first), at(`2 e2 item b1:1/1="A" b2:1/2="C" @#`, first+2))
+
+	first = created("Sum  \r\n\r\n<details>\r\n\r\nA 🙂 \r\nb \t\r\n\r\n</details>\t")
+	w.expect("parts that end in white space", "comment", id,
+		at(`1 e1 item b1:1/1:text="Sum  " b2:1/1:text="<details>" b3:1/1:text="A 🙂 \r\nb \t" b4:1/1:text="</details>\t" @#`, first))
 
 	first = created("A\n\nB")
 	edit("A\n\nB")
@@ -223,4 +228,80 @@ func TestAChangeOfKeysAloneWritesNoEdition(t *testing.T) {
 	if keys := w.read(`select project_key from text_editions`); !slices.Equal(keys, []string{"EDP", "EDP"}) {
 		t.Errorf("after the document moved to EDP the rows have the projects %q", keys)
 	}
+}
+
+func manyParts(first string, parts int) string {
+	var body strings.Builder
+	body.WriteString(first + "\n\n")
+	for part := range parts {
+		fmt.Fprintf(&body, "Part %d\n\n", part)
+	}
+	return body.String()
+}
+
+// TestACommitFollowsEachTextOfTextEditionsOnce counts how often a commit reads a whole text again, for each
+// outcome. A save writes a row for each part, so one call for each row would hold the lock of its issue for
+// minutes.
+func TestACommitFollowsEachTextOfTextEditionsOnce(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	w.exec(`create sequence follows`)
+	w.exec(`alter function text_editions_follow(text, uuid) rename to text_editions_follow_counted`)
+	w.exec(`create function text_editions_follow(of_kind text, of_id uuid) returns text language plpgsql as $$
+		begin perform nextval('follows'); return text_editions_follow_counted(of_kind, of_id); end $$`)
+	follows := func(what string, want int, mark string, write func(s *editionsSave) string) {
+		t.Helper()
+		w.exec(`select setval('follows', 1, false)`)
+		var id string
+		w.save(func(s *editionsSave) { id = write(s) })
+		if got := w.read(`select (nextval('follows') - 1)::text`)[0]; got != strconv.Itoa(want) {
+			t.Errorf("%s: the commit followed %s times, want %d", what, got, want)
+		}
+		if got := w.marks(id); got != mark {
+			t.Errorf("%s: the marks are %q, want %q", what, got, mark)
+		}
+	}
+	post := func(body string) func(s *editionsSave) string {
+		return func(s *editionsSave) string {
+			id := s.post(body)
+			s.index(id)
+			return id
+		}
+	}
+	follows("a comment that the commit makes right", 1, "", post(manyParts("A", 30)))
+
+	var unknown, refused string
+	w.before(func() { w.save(func(s *editionsSave) { unknown = post("A")(s) }) })
+	follows("a comment that is left to the job", 1, "to_build revision", func(s *editionsSave) string {
+		s.reword(unknown, manyParts("A", 30))
+		s.index(unknown)
+		return unknown
+	})
+	w.save(func(s *editionsSave) { refused = post(manyParts("A", 30))(s) })
+	w.exec(`alter table text_editions add constraint refused check (cardinality(part_ids) < 40)`)
+	follows("a comment that the table refuses", 1, "failed 23514 refused", func(s *editionsSave) string {
+		s.reword(refused, manyParts("B", 60))
+		s.index(refused)
+		return refused
+	})
+	follows("a comment whose last words no index has read", 1, "", func(s *editionsSave) string {
+		id := post(manyParts("A", 5))(s)
+		s.reword(id, "B")
+		return id
+	})
+	follows("two comments of one commit", 2, "", func(s *editionsSave) string {
+		post(manyParts("A", 5))(s)
+		return post(manyParts("B", 5))(s)
+	})
+	follows("a question with two writes in one commit", 1, "", func(s *editionsSave) string {
+		ask := s.open("Q", "a", "b")
+		s.rewordAsk(ask, "Q2", "a")
+		return ask.ID
+	})
+	follows("a comment that each statement follows at once", 2, "", func(s *editionsSave) string {
+		id := post("A")(s)
+		s.exec(`set constraints all immediate`)
+		s.exec(`insert into post_body_history (comment_id, body, edited_by, edited_at) select id, body, '{"kind":"user","id":"bob"}', $2 from comments where id = $1`, id, s.at)
+		return id
+	})
 }

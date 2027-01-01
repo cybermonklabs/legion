@@ -370,11 +370,7 @@ func TestACommentWhoseIndexIsBehindKeepsTheGateClosed(t *testing.T) {
 	w := newEditionsWorld(t)
 	run := func(what, want string) {
 		t.Helper()
-		more, err := true, error(nil)
-		for job := w.job(&TextEditions{}); more && err == nil; {
-			more, err = job.Step(t.Context())
-		}
-		if err != nil {
+		if err := w.run(&TextEditions{}); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
 		if gate := w.read(`select case when copied_at is not null and compared_at is not null and not exists (select from table_copy_open) then 'open' else 'closed' end from table_copies where copy = $1`, TextEditionsCopy)[0]; gate != want {
@@ -505,13 +501,7 @@ func TestAStepOfTextEditionsWaitsForOneOwnerAtATime(t *testing.T) {
 			w.owner = second.owner
 			w.beside(func(s *editionsSave) { s.hold(second.owner) }, func() {
 				w.beside(func(s *editionsSave) { s.hold(first.owner) }, func() {
-					go func() {
-						more, err := true, error(nil)
-						for job := w.job(copied); more && err == nil; {
-							more, err = job.Step(t.Context())
-						}
-						ended <- err
-					}()
+					go func() { ended <- w.run(copied) }()
 					testwait.Receive(t, "the first try of the step", copied.tried)
 					if test.then != nil {
 						test.then(w, copied, second)

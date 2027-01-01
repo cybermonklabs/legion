@@ -284,6 +284,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"text_editions_follow_ask_row":                         {},
 	"text_editions_follow_comment":                         {},
 	"text_editions_follow_comment_row":                     {},
+	"text_editions_follow_once":                            {},
 	"user_agent_thread_dismissed_clear":                    {},
 	"user_threads_ask":                                     {},
 	"user_threads_comment":                                 {},
