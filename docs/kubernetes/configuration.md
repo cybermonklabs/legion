@@ -713,7 +713,7 @@ Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon r
 Once it runs with the new calls, and the broker runs an Envoy release that lists each consumer of that daemon release, switch the broker entry to `-` and restart the daemon to replace its existing grants.
 Then read the consumers of `ENVOY_NOTIFICATIONS` (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`), and look at each that has a delivery subject:
 the wide grant may create such a consumer under any name, and it goes on delivering after the entry is narrowed.
-Keep `listener-<machine id>`, which each listener has, and `delivery-events`, `legion-state-events` and `delivery-jobs`, which are Dispatch's: an older Dispatch needs `delivery-jobs` during a roll and after a rollback.
+Keep `listener-<machine id>`, which each listener has, and `delivery-events`, `delivery-pull-requests`, `legion-state-events` and `delivery-jobs`, which are Dispatch's: an older Dispatch needs `delivery-jobs` during a roll and after a rollback.
 Where you do not know who owns another one, ask first, and delete it only once you know that no service uses it.
 The broker lets no login delete a consumer that has one of the daemon's own names (`packages/envoy/natsgrant/protected.go`), so such a one stays until a login from outside the broker that may delete it does so.
 The one exception is `legion-go-<KEY>-dispatch-server`, which the project's own daemon may delete once its entry is `-`.

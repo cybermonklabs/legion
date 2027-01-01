@@ -935,7 +935,7 @@ func TestStreamsCensusKeepsAnEarlierListenersDurable(t *testing.T) {
 		return info
 	}
 	whole := leave("whole", natsgo.NewInbox(), bus.StreamSubjects())
-	fewer := leave("fewer", natsgo.NewInbox(), slices.DeleteFunc(bus.StreamSubjects(), func(subject string) bool { return bus.StreamFilterLaneOf(subject) != "" }))
+	fewer := leave("fewer", natsgo.NewInbox(), slices.DeleteFunc(bus.StreamSubjects(), func(subject string) bool { return !slices.Contains(bus.StreamCarriedSubjects(), subject) }))
 	other := leave("other", natsgo.NewInbox(), []string{"notifications.agent.>", "notifications.dispatch.issue.PRIV.>"})
 	plant := leave("plant", "_INBOX.plant", bus.StreamSubjects())
 	in := c.input()
