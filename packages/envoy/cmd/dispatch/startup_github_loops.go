@@ -92,7 +92,8 @@ func (startup *startupState) startGitHubLoops() func() {
 	}
 	var mergeReadsStopped <-chan struct{}
 	if runner.allows(jobMergeStateReads) {
-		mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, startup.gitHubConditional)
+		mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, startup.gitHubConditional,
+			githubapp.WithAppHolds(startup.appHolds))
 		if err != nil {
 			slog.Error("dispatch: open the merge-state reader", "error", err)
 			startup.exitBoot()
@@ -112,7 +113,8 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Info("dispatch: webhook redelivery hold not carried and gate not kept: they need the GitHub App private key")
 	default:
 		carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
-		authority := redeliveryAuthority{hook: boot.RedeliveryHook, appID: primaryApp, limits: carry.limits, attempts: githubreads.NewAttempts(database.Pool)}
+		authority := redeliveryAuthority{hook: boot.RedeliveryHook, appID: primaryApp, limits: carry.limits, attempts: githubreads.NewAttempts(database.Pool),
+			calls: newRedeliveryCallCounter(gitHubCalls, appCfg)}
 		stop, err := serveRedelivery(ctx, natsClient, authority.handle)
 		if err != nil {
 			slog.Error("dispatch: start webhook redelivery hold and attempt service", "error", err)
@@ -169,7 +171,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			startup.exitBoot()
 		}
 		writeOptions := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls),
-			githubapp.WithConditionalReads(startup.gitHubConditional)}
+			githubapp.WithConditionalReads(startup.gitHubConditional), githubapp.WithAppHolds(startup.appHolds)}
 		writer, err := openMergeBotWriter(ctx, clock.Real(), boot, appCfg, mergeWindow, broker, slog.Default(), writeOptions...)
 		if err != nil {
 			slog.Error("dispatch: open the merge bot's writer", "error", err)

@@ -88,7 +88,8 @@ const backfillDeployment = `{
             {"name": "ENVOY_TOKEN", "valueFrom": {"secretKeyRef": {"key": "ENVOY_API_TOKEN", "name": "example-dispatch-listener"}}},
             {"name": "DISPATCH_APP_CLIENT_ID", "value": "example-app-client-id"},
             {"name": "DISPATCH_APP_ID", "value": "123456"},
-            {"name": "DISPATCH_APP_PEM_B64", "valueFrom": {"secretKeyRef": {"key": "private-key.b64", "name": "example-app-key"}}}
+            {"name": "DISPATCH_APP_PEM_B64", "valueFrom": {"secretKeyRef": {"key": "private-key.b64", "name": "example-app-key"}}},
+            {"name": "DISPATCH_REDELIVERY_HOOK", "value": "app-42"}
           ],
           "volumeMounts": [
             {"mountPath": "/var/run/secrets/envoy", "name": "nats-token", "readOnly": true},
@@ -115,6 +116,7 @@ const backfillDeployment = `{
 var backfillJobSettings = []string{
 	"HOME", "DATABASE_URL", "DISPATCH_SERVER_URL", "NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "NATS_SERVICE_TOKEN_FILE",
 	"ENVOY_MESSAGE_ID_KEY_FILE", "ENVOY_NATS_SOCKS5_PROXY", "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_ID", "DISPATCH_APP_PEM_B64",
+	"DISPATCH_REDELIVERY_HOOK",
 }
 
 func renderBackfillJob(t *testing.T, deployment string, args ...string) map[string]any {

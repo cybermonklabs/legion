@@ -31,7 +31,10 @@ type restOptions struct {
 	scope, accept, etag    string
 	limit                  int64
 	pastHold, raw, oneTrip bool
-	wantStatus             int
+	// durable keeps the read's conditional answer in the ConditionalReads' DurableRead too
+	// (ConditionalReads.KeepDurably).
+	durable    bool
+	wantStatus int
 }
 
 type restCallKey struct{}
@@ -459,6 +462,12 @@ func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) 
 		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
 		return nil, false
 	}
+	if wait <= 0 && scope == AppScope && c.appHolds != nil && c.carriedAppHold(ctx, scope) {
+		if wait, recorded, err = c.limitWait(ctx, scope, read); err != nil {
+			slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read after a pending App hold was recorded; a permitted request still checks the client's known holds", "scope", scope, "error", err)
+			return nil, false
+		}
+	}
 	if wait > 0 {
 		c.rememberHold(scope, rememberedHold{until: c.limitNow().Add(wait), recorded: recorded, inLedger: true}, !pastPrimary)
 		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, true
@@ -466,7 +475,23 @@ func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) 
 	return nil, true
 }
 
+// carriedAppHold reads the client's AppHolds within AppHoldsTimeout and reports whether it carried
+// an App limit into the shared limits. A failed read is logged; a limit it carried before it failed
+// still counts.
+func (c *Client) carriedAppHold(ctx context.Context, scope string) bool {
+	bounded, cancel := clock.Real().WithTimeout(ctx, AppHoldsTimeout)
+	defer cancel()
+	carried, err := c.appHolds(bounded)
+	if err != nil {
+		slog.Warn("dispatch githubapp: a pending App hold was not read in full; the call goes out as the shared GitHub rate limit allows", "scope", scope, "carried", carried, "error", err)
+	}
+	return carried
+}
+
 func (c *Client) countRefused(ctx context.Context, scope, authorization, resource string) {
+	if report, _ := ctx.Value(requestReportKey{}).(func(RequestAnswer)); report != nil {
+		report(RequestAnswer{AppID: c.app.ID, Refused: true, Rate: RateHeaders{Resource: resource, HasResource: resource != ""}})
+	}
 	if scope == c.appScope {
 		ctx = githubrate.WithApp(ctx, c.rateApp)
 	}

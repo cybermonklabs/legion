@@ -210,6 +210,14 @@ func (r Report) expired() KindCounts {
 	return expired
 }
 
+// DispatchService answers a sweep's requests to Dispatch (bus.DispatchRedeliveryRequest): the admit
+// before a GitHub request, the App limits the sweep met, its GitHub reads and its GitHub calls. A
+// *bus.Client asks a Dispatch server over NATS; an operator's command that runs with Dispatch's
+// database and no Dispatch server answers them itself (cmd/dispatch, redeliver-webhooks).
+type DispatchService interface {
+	RequestDispatchRedelivery(ctx context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error)
+}
+
 // Sweeper sweeps one hook's failed deliveries. Holder, when set, names this sweeper in the hook's
 // lease (lease.go), so that among every sweeper of the hook over one bucket, the listener's
 // replicas, two listener Deployments and the old and new pods of a rollout, the one that holds the
@@ -217,20 +225,24 @@ func (r Report) expired() KindCounts {
 // after a redelivery request the sweep leaves the request's answer to the listener, which closes
 // the record as it accepts the redelivered event (Settle), before it reads GitHub's OK attempts for
 // that answer; zero reads them at the next sweep. AwaitNATS waits for a live connection of the
-// client whose bucket Open opens, or returns false when its context ends.
+// client whose bucket Open opens, or returns false when its context ends. Dispatch, when set,
+// answers the sweep's requests to Dispatch (DispatchService).
 type Sweeper struct {
-	GitHub          GitHub
-	Dispatch        *bus.Client
-	Hook            string
-	Gate            bool
-	Holder          string
-	EventWait       time.Duration
-	Open            func(ctx context.Context) (bus.KeyValue, error)
-	AwaitNATS       func(context.Context) bool
-	Logger          *slog.Logger
-	Requests        *metrics.Counter
-	Sweeps          *metrics.Counter
-	ReportHold      func(limitstate.Limit, int)
+	GitHub     GitHub
+	Dispatch   DispatchService
+	Hook       string
+	Gate       bool
+	Holder     string
+	EventWait  time.Duration
+	Open       func(ctx context.Context) (bus.KeyValue, error)
+	AwaitNATS  func(context.Context) bool
+	Logger     *slog.Logger
+	Requests   *metrics.Counter
+	Sweeps     *metrics.Counter
+	ReportHold func(limitstate.Limit, int)
+	// reportedHolds collects the holds reportHold reports during a sweep that reports its calls to
+	// Dispatch (sweepAndReport), for Dispatch's GitHub rate counter.
+	reportedHolds   *sweepCalls
 	Clock           clock.Clock
 	Pace            time.Duration
 	ListingPace     time.Duration
@@ -316,6 +328,13 @@ func (s *Sweeper) sweepAndReport(ctx context.Context, takeIdle bool) (Report, er
 		var attempt *githubreads.Attempt
 		ctx, attempt = githubreads.Begin(ctx, githubreads.WebhookRedelivery)
 		defer githubreads.Finish(caller, attempt, s.recordAttempt, s.Logger)
+		calls := &sweepCalls{}
+		ctx = githubapp.WithRequestReport(ctx, calls.observe)
+		s.reportedHolds = calls
+		defer func() {
+			s.reportedHolds = nil
+			s.reportCalls(caller, calls)
+		}()
 	}
 	report, err := s.sweep(ctx, takeIdle)
 	if err != nil {

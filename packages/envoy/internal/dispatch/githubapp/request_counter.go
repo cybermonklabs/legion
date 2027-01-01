@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type RequestAnswer struct {
@@ -17,6 +18,11 @@ type RequestAnswer struct {
 	Answer               int
 	AppID                int64
 	Rate                 RateHeaders
+	// Took is how long the request took to answer or fail; zero for a refused call.
+	Took time.Duration
+	// Refused is a call the client refused under a held limit and never sent (a request report
+	// alone receives these; see WithRequestReport); Rate.Resource names the limit's resource.
+	Refused bool
 }
 
 type RateHeaders struct {
@@ -53,6 +59,18 @@ func WithRequestObserver(ctx context.Context, observe func(RequestAnswer)) conte
 	return context.WithValue(ctx, requestObserverKey{}, observe)
 }
 
+type requestReportKey struct{}
+
+// WithRequestReport hands report each answer GitHub gives a request sent with ctx, as
+// WithRequestObserver hands its observer, beside that observer: a later WithRequestObserver on a
+// context derived from ctx replaces the observer and keeps report. It also hands report each call
+// the client refuses under a held limit (RequestAnswer.Refused), as the client counts it on its
+// rate counter. The listener's webhook redelivery sweep collects its calls for Dispatch's GitHub
+// rate counter by it while its passes watch the App's budget by their own observers.
+func WithRequestReport(ctx context.Context, report func(RequestAnswer)) context.Context {
+	return context.WithValue(ctx, requestReportKey{}, report)
+}
+
 type requestObserverTransport struct {
 	client *Client
 	base   http.RoundTripper
@@ -61,7 +79,8 @@ type requestObserverTransport struct {
 
 func (t requestObserverTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	observe, _ := req.Context().Value(requestObserverKey{}).(func(RequestAnswer))
-	if observe == nil {
+	report, _ := req.Context().Value(requestReportKey{}).(func(RequestAnswer))
+	if observe == nil && report == nil {
 		return t.base.RoundTrip(req)
 	}
 	route := strings.TrimPrefix(req.URL.EscapedPath(), t.prefix)
@@ -71,13 +90,19 @@ func (t requestObserverTransport) RoundTrip(req *http.Request) (*http.Response, 
 		minted, _ := t.client.mintedToken(token)
 		installation = minted.installation
 	}
+	sent := time.Now()
 	response, err := t.base.RoundTrip(req)
-	answer := RequestAnswer{Method: req.Method, PathTemplate: template, Installation: installation, AppID: t.client.app.ID}
+	answer := RequestAnswer{Method: req.Method, PathTemplate: template, Installation: installation, AppID: t.client.app.ID, Took: time.Since(sent)}
 	if response != nil {
 		answer.Answer = response.StatusCode
 		answer.Rate = rateHeadersOf(response.Header)
 	}
-	observe(answer)
+	if observe != nil {
+		observe(answer)
+	}
+	if report != nil {
+		report(answer)
+	}
 	return response, err
 }
 

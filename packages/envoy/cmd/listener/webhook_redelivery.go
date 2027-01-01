@@ -55,15 +55,16 @@ var webhookRedeliveryHoldBackoffBuild string
 var listenerWebhookRedeliveryHoldBackoff = listenerBuildDuration("webhookRedeliveryHoldBackoffBuild", webhookRedeliveryHoldBackoffBuild, redeliver.HoldBackoff)
 
 type webhookRedelivery struct {
-	clientID  string
-	hook      string
-	apiBase   string
-	github    *githubapp.Client
-	publicKey string
-	keyFile   *appKeyFile
-	requests  *metrics.Counter
-	sweeps    *metrics.Counter
-	holds     *metrics.Counter
+	clientID    string
+	hook        string
+	apiBase     string
+	github      *githubapp.Client
+	publicKey   string
+	keyFile     *appKeyFile
+	conditional *githubapp.ConditionalReads
+	requests    *metrics.Counter
+	sweeps      *metrics.Counter
+	holds       *metrics.Counter
 }
 
 func (r *webhookRedelivery) gitHub() redeliver.GitHub {
@@ -77,6 +78,15 @@ func (r *webhookRedelivery) refreshKey(logger *slog.Logger) {
 	if r.keyFile != nil {
 		r.keyFile.refresh(logger)
 	}
+}
+
+// keepListingDurably keeps the answer to the first page of the delivery listing in the
+// redelivery bucket state opens as well as in the process's conditional reads
+// (redeliver.ListingValidator), so a listener started later sends that page with the kept ETag
+// and GitHub answers an unchanged listing with a 304, as main's Dispatch got while its one process
+// kept the answer: at most one read and one write of the bucket a sweep.
+func (r *webhookRedelivery) keepListingDurably(state func(context.Context) (bus.KeyValue, error)) {
+	r.conditional.KeepDurably(redeliver.ListingValidator(state, r.hook))
 }
 
 func (r *webhookRedelivery) keyAttrs() []slog.Attr {
@@ -151,6 +161,7 @@ func webhookRedeliverySetting(getenv func(string) string) (*webhookRedelivery, e
 	// main's Dispatch kept one for its whole process, so a rotation sends no unconditional GET
 	// where the kept ETag would have had GitHub answer 304.
 	conditional := githubapp.NewConditionalReads()
+	settings.conditional = conditional
 	newClient := func(pem string) (*githubapp.Client, error) {
 		return githubapp.New(&auth.AppConfig{ClientID: settings.clientID, PEM: pem}, settings.apiBase, githubapp.WithConditionalReads(conditional))
 	}
@@ -229,6 +240,7 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 
 func startWebhookRedelivery(ctx context.Context, settings *webhookRedelivery, settler *redeliverySettler, client *bus.Client, replicas int, holder string, logger *logging.Logger) <-chan struct{} {
 	sweeper := newWebhookRedeliverySweeper(settings, client, replicas, logger.Slog())
+	settings.keepListingDurably(redeliveryState(client, replicas))
 	sweeper.Dispatch = client
 	sweeper.Holder = holder
 	logger.Info(webhookRedeliveryEnv+"=on: the listener asks GitHub to redeliver each failed delivery of the App's webhook",

@@ -131,6 +131,7 @@ var subcommands = []subcommand{
 		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "redelivery-handoff", writesLines: true, run: redeliveryHandoff},
+	{name: "redeliver-webhooks", writesLines: true, run: redeliverWebhooks},
 	{name: "merge-window-tail", run: mergeWindowTail},
 	{name: "versions-repack-check", run: versionsRepackCheck},
 	{name: "settings", run: func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {

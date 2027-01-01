@@ -46,7 +46,8 @@ func (state *startupState) startDelivery() {
 		slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
 		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
-		repair, err := ciRepairStep(state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, state.gitHubConditional)
+		repair, err := ciRepairStep(state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, state.gitHubConditional,
+			githubapp.WithAppHolds(state.appHolds))
 		if err != nil {
 			slog.Error("dispatch: open the CI repair step", "error", err)
 			state.exitBoot()
@@ -189,12 +190,12 @@ func stopIntakesOnExit(cancel context.CancelFunc, intakes *intakeJoin) {
 const ciRepairUserAgent = "envoy-dispatch-ci-repair"
 
 func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
-	counted *githubrate.Counter, conditional *githubapp.ConditionalReads) (*cievents.RepairStep, error) {
+	counted *githubrate.Counter, conditional *githubapp.ConditionalReads, extra ...githubapp.Option) (*cievents.RepairStep, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool)),
-		githubapp.WithRateCounter(counted), githubapp.WithConditionalReads(conditional), githubapp.WithUserAgent(ciRepairUserAgent))
+	github, err := githubapp.New(app, apiBase, append([]githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)),
+		githubapp.WithRateCounter(counted), githubapp.WithConditionalReads(conditional), githubapp.WithUserAgent(ciRepairUserAgent)}, extra...)...)
 	if err != nil || github == nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ go_library(
     name = "redeliver",
     srcs = [
         "answers.go",
+        "calls.go",
         "doc.go",
         "hold.go",
         "index.go",
@@ -15,6 +16,7 @@ go_library(
         "state.go",
         "sweep.go",
         "until_complete.go",
+        "validator.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/redeliver",
     visibility = ["//packages/envoy:__subpackages__"],

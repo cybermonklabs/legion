@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -105,6 +106,83 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 		return redeliver.Hold{}, err
 	}
 	return held, nil
+}
+
+// listenerAppHolds carries, before an App call of a Dispatch client, an App limit the listener's
+// webhook redelivery sweep met and still owes Dispatch in its bucket (redeliver.CarryAppHolds)
+// into the GitHub rate limits, as the forward and the carry store it (recordAppHold). Main's
+// Dispatch ran the sweep and wrote such a limit to the rate limits before the sweep's refusal
+// returned, so its other App calls held at once; here the sweep forwards it over NATS, and while
+// that forward fails the limit waits in the bucket, for the carry every holdCarryInterval. Reading
+// the bucket before each App call closes that wait.
+//
+// It keeps the bucket's handle it opened until a read of it fails. A process whose NATS is not
+// connected, or that finds no bucket (no listener of this release ran), reads no limit and holds
+// no call. It answers nothing from memory, so no call goes out past a limit the bucket owes.
+type listenerAppHolds struct {
+	open   func(context.Context) (bus.KeyValue, error)
+	limits *ratelimit.Store
+	hook   string
+
+	mu     sync.Mutex
+	kv     bus.KeyValue
+	opened bool
+}
+
+// newListenerAppHolds answers the App holds of githubapp.WithAppHolds for the listener's sweep of
+// hook, over natsClient and limits; nil where either is nil, which holds nothing.
+func newListenerAppHolds(natsClient *bus.Client, limits *ratelimit.Store, hook string) githubapp.AppHolds {
+	if natsClient == nil || limits == nil {
+		return nil
+	}
+	return (&listenerAppHolds{open: openRedeliveryBucket(natsClient), limits: limits, hook: hook}).carry
+}
+
+func (h *listenerAppHolds) bucket(ctx context.Context) (bus.KeyValue, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.opened {
+		return h.kv, nil
+	}
+	kv, err := h.open(ctx)
+	if err != nil {
+		return bus.KeyValue{}, err
+	}
+	h.kv, h.opened = kv, true
+	return kv, nil
+}
+
+func (h *listenerAppHolds) forget() {
+	h.mu.Lock()
+	h.kv, h.opened = bus.KeyValue{}, false
+	h.mu.Unlock()
+}
+
+func (h *listenerAppHolds) carry(ctx context.Context) (bool, error) {
+	kv, err := h.bucket(ctx)
+	switch {
+	case errors.Is(err, errNATSNotConnected) || bus.BucketMissing(err):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("open the webhook redelivery bucket: %w", err)
+	}
+	carried := false
+	err = redeliver.CarryAppHolds(ctx, kv, h.hook, func(primary bool, until time.Time) error {
+		wait := time.Until(until)
+		if wait <= 0 {
+			return nil
+		}
+		if err := recordAppHold(ctx, h.limits, primary, wait); err != nil {
+			return err
+		}
+		carried = true
+		return nil
+	})
+	if err != nil {
+		h.forget()
+		return carried, fmt.Errorf("carry the App limit the webhook redelivery sweep owes Dispatch: %w", err)
+	}
+	return carried, nil
 }
 
 func redeliveryHook(env settingValues) (string, error) {

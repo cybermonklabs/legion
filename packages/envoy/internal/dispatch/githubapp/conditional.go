@@ -30,6 +30,37 @@ type ConditionalReads struct {
 	notModified                   int64
 	logged                        time.Time
 	loggedNotModified, loggedKept int64
+	durable                       DurableRead
+	durableRevision               uint64
+}
+
+// DurableRead keeps one conditional read's answer outside the process, so that a process started
+// later sends that read with the validator an earlier process kept, where GitHub answers an
+// unchanged resource with a 304, which does not count against the App's rate limit. Load answers
+// the value kept and its revision, a nil value where none is kept; Save keeps value in place of it
+// and answers the revision written. A revision grows with each Save.
+type DurableRead interface {
+	Load(ctx context.Context) (value []byte, revision uint64, err error)
+	Save(ctx context.Context, value []byte) (revision uint64, err error)
+}
+
+// DurableReadTimeout bounds each Load and Save of a DurableRead.
+const DurableReadTimeout = 2 * time.Second
+
+// durableReadBytes bounds the answer a DurableRead keeps; a larger one is kept in memory alone.
+const durableReadBytes = 512 << 10
+
+// KeepDurably keeps the answer of the reads that ask for it (the first page of the App webhook's
+// delivery listing, DeliveryPage) in store as well as in memory: before such a read the client
+// loads store, once per read, and takes the answer kept there where memory holds none for the read
+// or store holds one saved since the client last loaded or saved it; after GitHub answers the read
+// in full with an ETag, the client saves that answer. A 304 saves nothing. A failed Load or Save is
+// logged and leaves the read to memory alone. Each such read therefore costs at most one Load and
+// one Save.
+func (r *ConditionalReads) KeepDurably(store DurableRead) {
+	r.mu.Lock()
+	r.durable, r.durableRevision = store, 0
+	r.mu.Unlock()
 }
 
 func NewConditionalReads() *ConditionalReads {
@@ -66,6 +97,9 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	}
 	reads := c.conditional
 	key := conditionalKey(call.scope, request.Header.Get("Accept"), request.URL.String())
+	if call.durable {
+		reads.adoptDurable(request.Context(), key)
+	}
 	sent := request
 	held, conditional := reads.held(key)
 	if conditional {
@@ -85,7 +119,73 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	case response.StatusCode != http.StatusOK:
 		return response, nil
 	}
-	return reads.keep(key, response), nil
+	kept, value := reads.keep(key, response)
+	if call.durable && value != nil {
+		reads.saveDurable(request.Context(), key, value)
+	}
+	return kept, nil
+}
+
+func (r *ConditionalReads) durableStore() (DurableRead, uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.durable, r.durableRevision
+}
+
+// adoptDurable loads the answer the client's DurableRead keeps and takes it for key where memory
+// holds none for key or the store holds one saved since the client last loaded or saved it. A kept
+// answer of another key (another scope, Accept or URL) is not taken.
+func (r *ConditionalReads) adoptDurable(ctx context.Context, key string) {
+	store, synced := r.durableStore()
+	if store == nil {
+		return
+	}
+	loadCtx, cancel := context.WithTimeout(ctx, DurableReadTimeout)
+	value, revision, err := store.Load(loadCtx)
+	cancel()
+	if err != nil {
+		slog.Warn("github conditional reads: the kept answer of a durable read was not loaded; the read uses the answer this process kept", "error", err)
+		return
+	}
+	keptKey, encoded, ok := cutString(value)
+	if len(value) == 0 || !ok || keptKey != key {
+		return
+	}
+	if _, decoded := decodeAnswer(encoded); !decoded {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, held := r.kept.Get(key); held && revision <= synced {
+		return
+	}
+	if r.durable != store || revision < r.durableRevision {
+		return
+	}
+	owned := slices.Clone(encoded)
+	r.kept.Replace(key, owned, conditionalEntrySize(key, owned))
+	r.durableRevision = revision
+}
+
+// saveDurable saves the answer value, encoded as memory keeps it, for key in the client's
+// DurableRead, unless it is larger than durableReadBytes.
+func (r *ConditionalReads) saveDurable(ctx context.Context, key string, value []byte) {
+	store, _ := r.durableStore()
+	if store == nil || stringSize(key)+len(value) > durableReadBytes {
+		return
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DurableReadTimeout)
+	revision, err := store.Save(saveCtx, append(appendString(nil, key), value...))
+	cancel()
+	if err != nil {
+		slog.Warn("github conditional reads: the answer of a durable read was not kept outside this process; a process started later sends the read unconditional", "error", err)
+		return
+	}
+	r.mu.Lock()
+	if r.durable == store && revision > r.durableRevision {
+		r.durableRevision = revision
+	}
+	r.mu.Unlock()
 }
 
 func conditionalKey(scope, accept, url string) string {
@@ -170,11 +270,13 @@ func etagMatchesHeld(held, incoming string) bool {
 	return incoming == held
 }
 
-func (r *ConditionalReads) keep(key string, response *http.Response) *http.Response {
+// keep keeps response's answer for key where it carries an ETag and fits responseLimit, and answers
+// the response the caller reads and the encoded answer it kept, nil where it kept none.
+func (r *ConditionalReads) keep(key string, response *http.Response) (*http.Response, []byte) {
 	etag := response.Header.Get("ETag")
 	if etag == "" || response.ContentLength > responseLimit {
 		r.drop(key)
-		return response
+		return response, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, responseLimit+1))
 	if err != nil || int64(len(body)) > responseLimit {
@@ -187,22 +289,22 @@ func (r *ConditionalReads) keep(key string, response *http.Response) *http.Respo
 			io.Reader
 			io.Closer
 		}{io.MultiReader(bytes.NewReader(body), rest), response.Body}
-		return response
+		return response, nil
 	}
 	_ = response.Body.Close()
-	kept := r.store(key, keptAnswer{etag: etag, header: response.Header, body: body, uncompressed: response.Uncompressed})
+	kept, value := r.store(key, keptAnswer{etag: etag, header: response.Header, body: body, uncompressed: response.Uncompressed})
 	r.note(false)
 	response.Body = io.NopCloser(bytes.NewReader(kept))
 	response.ContentLength = int64(len(kept))
-	return response
+	return response, value
 }
 
-func (r *ConditionalReads) store(key string, answer keptAnswer) []byte {
-	value := encodeAnswer(answer)
+func (r *ConditionalReads) store(key string, answer keptAnswer) (body, value []byte) {
+	value = encodeAnswer(answer)
 	r.mu.Lock()
 	r.kept.Replace(key, value, conditionalEntrySize(key, value))
 	r.mu.Unlock()
-	return value[len(value)-len(answer.body):]
+	return value[len(value)-len(answer.body):], value
 }
 
 func (r *ConditionalReads) drop(key string) {

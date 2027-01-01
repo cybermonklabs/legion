@@ -29,6 +29,10 @@ type GitHubDepsInput struct {
 	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
 	GitHubRate        *githubrate.Counter
 	GitHubConditional *githubapp.ConditionalReads
+	// AppHolds carries an App limit the listener's webhook redelivery sweep has not yet forwarded
+	// into the shared rate limits before each App call those limits do not hold
+	// (githubapp.WithAppHolds); nil carries none.
+	AppHolds githubapp.AppHolds
 }
 
 func NewGitHubDeps(input GitHubDepsInput, database *store.Store) (core.GithubDeps, error) {
@@ -40,7 +44,7 @@ func NewGitHubDeps(input GitHubDepsInput, database *store.Store) (core.GithubDep
 		githubapp.WithConditionalReads(input.GitHubConditional),
 	}
 	if database != nil {
-		options = append(options, githubapp.WithLimits(ratelimit.New(database.Pool)))
+		options = append(options, githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithAppHolds(input.AppHolds))
 	}
 	var client, resultsGitHub *githubapp.Client
 	var err error

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redeliver"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -690,6 +691,54 @@ func TestWebhookRedeliveryKeepsItsConditionalReadsAcrossAKeyRotation(t *testing.
 	}
 	if _, full, notModified := github.answered(); full != 1 || notModified != 2 {
 		t.Fatalf("after the key rotation GitHub answered %d listings in full and %d with 304, want 1 and 2: the rotation dropped the kept answer, so the listing went out unconditional, a full answer that counts against the App's rate limit where main's kept cache got a 304",
+			full, notModified)
+	}
+}
+
+// A listener started later sends the first page of the delivery listing with the ETag an earlier
+// listener kept in the redelivery bucket (redeliver.ListingValidator), so GitHub answers the
+// unchanged listing with a 304, which does not count against the App's rate limit. Main's Dispatch
+// ran the sweep and kept that answer in its one process, so a sweep after a listener's restart
+// must cost no more than main's sweep. Here two listener processes, each with its own settings and
+// its own conditional reads, share one bucket, as a restarted listener does: the first reads the
+// listing in full, a 200 with an ETag; the second, whose memory holds nothing, must be answered
+// 304. Fails if a new listener starts with no validator, so that its first listing goes out
+// unconditional and GitHub answers it in full, a second 200 that counts.
+func TestANewListenerSendsTheListingValidatorAnEarlierOneKept(t *testing.T) {
+	t.Parallel()
+	github := newConditionalGitHub(t)
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	state, err := redeliver.OpenState(t.Context(), conn, js, 1)
+	if err != nil {
+		t.Fatalf("open the redelivery bucket as the listener's sweep does: %v", err)
+	}
+	env := redeliveryOn(t, map[string]string{webhookRedeliveryAPIBaseEnv: github.server.URL})
+	process := func() redeliver.GitHub {
+		t.Helper()
+		settings, err := webhookRedeliverySetting(redeliveryEnv(env))
+		if err != nil || settings == nil {
+			t.Fatalf("read the sweep's settings: %+v, %v", settings, err)
+		}
+		settings.keepListingDurably(func(context.Context) (bus.KeyValue, error) { return state, nil })
+		return settings.gitHub()
+	}
+	if _, err := process().DeliveryPage(t.Context(), ""); err != nil {
+		t.Fatalf("the first listener's listing: %v", err)
+	}
+	if _, full, notModified := github.answered(); full != 1 || notModified != 0 {
+		t.Fatalf("UNKNOWN: GitHub answered the first listener %d listings in full and %d with 304, want 1 and 0", full, notModified)
+	}
+	if _, err := process().DeliveryPage(t.Context(), ""); err != nil {
+		t.Fatalf("the restarted listener's listing: %v", err)
+	}
+	if _, full, notModified := github.answered(); full != 1 || notModified != 1 {
+		t.Fatalf("after a restart GitHub answered %d listings in full and %d with 304, want 1 and 1: the new listener sent its first listing without the kept ETag, a full answer that counts against the App's rate limit where main's Dispatch got a 304",
 			full, notModified)
 	}
 }

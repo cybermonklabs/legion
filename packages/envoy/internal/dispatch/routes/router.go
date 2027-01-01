@@ -138,6 +138,9 @@ type AppContextOptions struct {
 	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
 	GitHubRate               *githubrate.Counter
 	GitHubConditional        *githubapp.ConditionalReads
+	// AppHolds carries an App limit the listener's webhook redelivery sweep has not yet forwarded
+	// into the shared rate limits before each App call of the GitHub client (githubapp.WithAppHolds).
+	AppHolds                 githubapp.AppHolds
 	Lifetime                 context.Context
 	Files                    files.Store
 	LargeFileStorage         string
@@ -260,7 +263,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DocumentsDepsInput: opts.DocumentsDepsInput,
 		SearchDepsInput:    opts.SearchDepsInput,
 		GoingDepsInput:     opts.GoingDepsInput,
-		GitHubDepsInput:    github.GitHubDepsInput{App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource, GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate, GitHubConditional: opts.GitHubConditional},
+		GitHubDepsInput:    github.GitHubDepsInput{App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource, GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate, GitHubConditional: opts.GitHubConditional, AppHolds: opts.AppHolds},
 		DeliveryDepsInput:  opts.DeliveryDepsInput,
 		IdentityDepsInput:  opts.IdentityDepsInput,
 		AgentsDepsInput:    opts.AgentsDepsInput,

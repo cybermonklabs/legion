@@ -13,12 +13,13 @@ const WouldRedeliver Outcome = "would-redeliver"
 
 // SweepSince lists all attempts in an operator's time window and considers the
 // hook's open records. It keeps manual listing progress under its own key.
-// A dry run may configure the bucket and record an HTTP rate limit.
+// A dry run may configure the bucket and record an App rate limit GitHub answered for Dispatch;
+// it saves no backoff and no strike of the sweep's own (strike).
 func (s *Sweeper) SweepSince(ctx context.Context, since time.Duration, dryRun bool) (Report, error) {
 	if err := s.openState(ctx); err != nil {
 		return Report{}, err
 	}
-	run := s.newRun(ctx)
+	run := s.newRun(withDryRun(ctx, dryRun))
 	run.manual, run.dryRun = true, dryRun
 	head := segment{head: true, bound: run.now.Add(-since)}
 	run.report.Since = head.bound
@@ -86,4 +87,19 @@ func (r *sweepRun) keepManualProgress(head segment) {
 		r.progress.Owed = keepOwed(append([]stretch{head.owedFrom("")}, r.owed...))
 	}
 	r.keepProgress()
+}
+
+type dryRunKey struct{}
+
+// withDryRun marks ctx as a dry run's, whose strikes write no hold (strike).
+func withDryRun(ctx context.Context, dryRun bool) context.Context {
+	if !dryRun {
+		return ctx
+	}
+	return context.WithValue(ctx, dryRunKey{}, true)
+}
+
+func isDryRun(ctx context.Context) bool {
+	dryRun, _ := ctx.Value(dryRunKey{}).(bool)
+	return dryRun
 }

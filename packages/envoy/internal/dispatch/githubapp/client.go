@@ -487,6 +487,30 @@ func WithAppIDScope(id int64) Option {
 	return func(c *Client) { c.appScope = AppIDScope(id) }
 }
 
+// AppHolds carries into the client's shared limits an App limit that another process met and has
+// not yet recorded there, and reports whether it carried one, also where it answers an error after
+// it did. The listener's webhook redelivery sweep keeps such a limit in its bucket until Dispatch
+// acknowledges it; main's Dispatch, which ran the sweep, wrote the limit to the shared limits before
+// the sweep's refusal returned, so each of its other App calls held at once.
+type AppHolds func(ctx context.Context) (carried bool, err error)
+
+// AppHoldsTimeout bounds one read of AppHolds.
+const AppHoldsTimeout = 2 * time.Second
+
+// WithAppHolds makes the client read holds before each call its App's JWT signs under AppScope that
+// the shared limits (WithLimits) do not already hold: one read for each such call, and none for a
+// call those limits hold. When holds carried a limit, the client reads the shared limits again, so
+// the call is held as under a limit recorded there; when the read fails having carried none, the
+// call goes out as the shared limits allow, as after a failed read of those limits. A nil holds
+// changes nothing.
+func WithAppHolds(holds AppHolds) Option {
+	return func(c *Client) {
+		if holds != nil {
+			c.appHolds = holds
+		}
+	}
+}
+
 // WithRateCounter makes the client count its calls to GitHub on counter, for the rate reading
 // (githubrate): every request it sends goes through counter's CountingTransport and, under the
 // REST answer's classifier, its ReceiptTransport (buildREST), which New wraps around the transport
@@ -553,6 +577,7 @@ type Client struct {
 	rest             *github.Client
 	repositoryTokens RepositoryTokenSource
 	limits           Limits
+	appHolds         AppHolds
 	rate             *githubrate.Counter
 	rateApp          string
 	conditional      *ConditionalReads

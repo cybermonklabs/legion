@@ -70,7 +70,9 @@ func (c *Client) DeliveryPage(ctx context.Context, link string) (DeliveryPage, e
 	if err != nil {
 		return DeliveryPage{}, err
 	}
-	body, code, _, response, err := c.readListPage(ctx, jwt, target.String(), restOptions{scope: c.appScope}, nil)
+	// The first page is the one read every sweep starts with, so its answer is the one a listener
+	// started later can revalidate for free (ConditionalReads.KeepDurably).
+	body, code, _, response, err := c.readListPage(ctx, jwt, target.String(), restOptions{scope: c.appScope, durable: link == ""}, nil)
 	if err != nil {
 		return DeliveryPage{}, err
 	}

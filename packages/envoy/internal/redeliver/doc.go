@@ -211,6 +211,13 @@
 //     the sweeper that holds it, and until, when it lapses on that sweeper's clock, which a holder
 //     that stops sets to its own now (releaseLease). Only a sweeper with a Holder reads or writes
 //     it, by compare-and-set over the revision it read from the stream's leader.
+//   - validator (validatorKey): the answer GitHub gave the first page of the delivery listing, with
+//     its ETag and headers, prefixed by the key the client's conditional reads keep it under
+//     (ListingValidator, githubapp.ConditionalReads.KeepDurably), so a listener started later
+//     sends that page with the kept ETag and GitHub answers an unchanged listing with a 304, which
+//     does not count against the App's rate limit. The listener writes it by Put after each full
+//     answer that carries an ETag, at most once a sweep, and reads it once a sweep, before the
+//     first page. Dispatch and the operator's command neither read nor write it.
 //
 // The rules the bytes do not carry:
 //

@@ -1881,7 +1881,7 @@ func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
 
 func TestRunSubcommandRefusesAnUnknownSubcommand(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"cenus", "backfill-embeddings", "redeliver-webhooks"} {
+	for _, name := range []string{"cenus", "backfill-embeddings"} {
 		var stdout, stderr bytes.Buffer
 		code := runSubcommand(context.Background(), []string{name}, envGetter(nil), &stdout, &stderr)
 		if code != 2 {

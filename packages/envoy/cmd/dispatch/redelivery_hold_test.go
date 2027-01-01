@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -262,6 +264,7 @@ type handoff struct {
 	app      *githubapp.Client
 	hook     string
 	natsURL  string
+	pem      string
 }
 
 func newHandoff(t *testing.T, hook string) *handoff {
@@ -293,7 +296,7 @@ func newHandoff(t *testing.T, hook string) *handoff {
 		t.Fatalf("Dispatch's App client: %v", err)
 	}
 	h := &handoff{
-		t: t, pool: database.Pool, limits: limits, state: state, webhook: webhook, clock: fake, app: dispatchApp, hook: hook, natsURL: url,
+		t: t, pool: database.Pool, limits: limits, state: state, webhook: webhook, clock: fake, app: dispatchApp, hook: hook, natsURL: url, pem: pemText,
 		carry: newHoldCarry(connectSettingsBus(t, url), limits, hook),
 		listener: &redeliver.Sweeper{
 			GitHub: listenerApp, Hook: hook, Clock: fake, Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),
@@ -704,5 +707,200 @@ func TestTheCarryContinuesARunOfStrikesWhoseHoldEndedLessThanAnHourAgo(t *testin
 	if hold.Strikes != 4 || hold.Until.Sub(hold.StruckAt) < 8*time.Minute {
 		t.Fatalf("the listener's hold after its limit is %+v, a %s hold of strike %d; want the earlier run's fourth strike, eight minutes",
 			hold, hold.Until.Sub(hold.StruckAt), hold.Strikes)
+	}
+}
+
+// listenerHoldAwaitingForwarding has the listener's sweep meet GitHub's ten-minute secondary App
+// limit while Dispatch's hold service refuses the forward, so the limit waits in the bucket's hold
+// for Dispatch, and the App's ledger in the database holds nothing.
+func (h *handoff) listenerHoldAwaitingForwarding() {
+	h.t.Helper()
+	stop, err := bus.ServeDispatchRedelivery(h.t.Context(), connectSettingsBus(h.t, h.natsURL), func(_ context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
+		if request.Operation == bus.RedeliveryHold {
+			return bus.DispatchRedeliveryAnswer{}, errors.New("Dispatch's hold service is down")
+		}
+		return bus.DispatchRedeliveryAnswer{}, nil
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(stop)
+	h.listener.Dispatch = connectSettingsBus(h.t, h.natsURL)
+	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
+	report, listings, _ := h.sweep()
+	h.webhook.Limit(http.MethodGet, 0, nil)
+	if report.RateLimitedUntil.IsZero() || listings != 1 {
+		h.t.Fatalf("UNKNOWN: the sweep returned %+v after %d GETs, want one limited GET", report, listings)
+	}
+	if _, found, err := h.limits.InForce(h.t.Context(), githubapp.AppScope); err != nil || found {
+		h.t.Fatalf("UNKNOWN: the App's ledger holds a limit (%t, %v) before Dispatch read the bucket: the forward was not refused", found, err)
+	}
+	if owed := h.owedAppLimits(); len(owed) != 1 {
+		h.t.Fatalf("UNKNOWN: the bucket owes Dispatch the App limits %v, want the one GitHub answered", owed)
+	}
+}
+
+// appJWTGitHub answers the App calls of a repository token, the installation lookup, the
+// installation's grant and the mint, and counts every request it gets.
+type appJWTGitHub struct {
+	url      string
+	requests atomic.Int64
+}
+
+func newAppJWTGitHub(t *testing.T) *appJWTGitHub {
+	t.Helper()
+	g := &appJWTGitHub{}
+	installation := `{"id":7,"account":{"login":"acme","type":"Organization"},"repository_selection":"all","suspended_at":null,` +
+		`"permissions":{"actions":"read","checks":"read","contents":"read","metadata":"read","pull_requests":"read","statuses":"read"}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && (r.URL.Path == "/repos/acme/widgets/installation" || r.URL.Path == "/app/installations/7"):
+			_, _ = w.Write([]byte(installation))
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_handoff","expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) +
+				`","permissions":{"actions":"read","checks":"read","contents":"read","metadata":"read","pull_requests":"read","statuses":"read"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	g.url = server.URL
+	return g
+}
+
+func (h *handoff) dispatchClient(base string, holds githubapp.AppHolds) *githubapp.Client {
+	h.t.Helper()
+	client, err := githubapp.New(&auth.AppConfig{ClientID: handoffClientID, PEM: h.pem}, base, githubapp.WithLimits(h.limits), githubapp.WithAppHolds(holds))
+	if err != nil || client == nil {
+		h.t.Fatalf("Dispatch's App client: %v, %v", client, err)
+	}
+	return client
+}
+
+// D1: main's Dispatch ran the sweep and wrote the App limit GitHub answered it to the shared limits
+// before the sweep's refusal returned, so each of Dispatch's other App calls held at once. Here the
+// listener's sweep meets the limit while Dispatch's hold service is down, so the limit waits in the
+// bucket; Dispatch's App calls, an App call of the deliveries listing and the App calls of a
+// repository token, must read it there and send GitHub nothing. Fails at 7fd6caff, whose Dispatch
+// reads only the database before an App call, and with the control that drops the read
+// (controls/d1.patch).
+func TestADispatchAppCallSendsNothingWhileAListenerHoldAwaitsForwarding(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	h.listenerHoldAwaitingForwarding()
+	holds := newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook)
+	listed := h.webhook.Listings()
+	if _, err := h.dispatchClient(h.webhook.URL(), holds).DeliveryPage(ctx, ""); err == nil || h.webhook.Listings() != listed {
+		t.Fatalf("Dispatch's App call answered %v after %d GETs, want the listener's held limit and none", err, h.webhook.Listings()-listed)
+	}
+	github := newAppJWTGitHub(t)
+	if _, err := h.dispatchClient(github.url, holds).RepositoryToken(ctx, "acme", "widgets"); err == nil || github.requests.Load() != 0 {
+		t.Fatalf("Dispatch's repository token answered %v after %d App calls, want the listener's held limit and none", err, github.requests.Load())
+	}
+	held, found, err := h.limits.InForce(ctx, githubapp.AppScope)
+	if err != nil || !found || held.Cause != githubrate.CauseSecondaryLimit || held.Wait <= 9*time.Minute || held.Wait > 10*time.Minute {
+		t.Errorf("the App's ledger holds %+v (present %t, err %v), want the listener's ten-minute secondary limit, recorded as main recorded it", held, found, err)
+	}
+	if owed := h.owedAppLimits(); len(owed) != 0 {
+		t.Errorf("the bucket still owes Dispatch the App limits %v after Dispatch read them", owed)
+	}
+}
+
+// D1's named limit: where Dispatch cannot read the bucket (its NATS is down) while the listener's
+// App limit waits there, Dispatch's App calls go out as on 7fd6caff (fail-open), each once per the
+// period its answer is cached: a second identical call in the period sends GitHub nothing. Here the
+// repository token's App calls go out once, and the second token comes from the client's cache.
+func TestADispatchAppCallGoesOutOncePerCachePeriodWhileTheBucketCannotBeRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	h.listenerHoldAwaitingForwarding()
+	down := &listenerAppHolds{open: func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNATSNotConnected }, limits: h.limits, hook: h.hook}
+	github := newAppJWTGitHub(t)
+	client := h.dispatchClient(github.url, down.carry)
+	first, err := client.RepositoryToken(ctx, "acme", "widgets")
+	sent := github.requests.Load()
+	if err != nil || first == "" || sent == 0 {
+		t.Fatalf("the first repository token answered %q, %v after %d App calls, want a token and its App calls sent", first, err, sent)
+	}
+	second, err := client.RepositoryToken(ctx, "acme", "widgets")
+	if err != nil || second != first || github.requests.Load() != sent {
+		t.Fatalf("the second repository token answered %q, %v after %d more App calls, want the cached token and none", second, err, github.requests.Load()-sent)
+	}
+	if owed := h.owedAppLimits(); len(owed) != 1 {
+		t.Errorf("the bucket owes Dispatch the App limits %v, want the listener's one still owed", owed)
+	}
+}
+
+// Item 4: main's Dispatch counted the calls of the sweep it ran on its GitHub rate counter under the
+// caller kind webhook_redelivery (main's webhookSweeper gave the sweep's App client the counter).
+// The listener's sweep reports its calls over NATS, and Dispatch's webhook redelivery service
+// counts them there. Fails at 7fd6caff, whose sweep reports none, and with the control that drops
+// the report (controls/item4.patch).
+func TestTheListenersSweepCallsCountOnDispatchsGitHubCounter(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	counter := githubrate.NewCounter()
+	counter.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
+	var recorded atomic.Int64
+	counter.SetRecorder(func(call githubrate.Call) {
+		if call.Caller == string(githubreads.WebhookRedelivery) {
+			recorded.Add(1)
+		}
+	})
+	authority := redeliveryAuthority{hook: h.hook, limits: h.limits, attempts: githubreads.NewAttempts(h.pool),
+		calls: newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID})}
+	stop, err := bus.ServeDispatchRedelivery(ctx, connectSettingsBus(t, h.natsURL), authority.handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	h.listener.Dispatch = connectSettingsBus(t, h.natsURL)
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.listener.Run(runCtx, time.Hour)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	for deadline := time.Now().Add(30 * time.Second); recorded.Load() == 0 || counter.AppJWT()[string(githubreads.WebhookRedelivery)] == 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("Dispatch's counter recorded %d calls and App JWT counts %v under webhook_redelivery after the listener's sweep listed %d times, want the sweep's calls",
+				recorded.Load(), counter.AppJWT(), h.webhook.Listings())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if h.webhook.Listings() == 0 {
+		t.Errorf("UNKNOWN: the sweep listed nothing, yet Dispatch counted %d calls", recorded.Load())
+	}
+}
+
+// D5a: main's envoy-dispatch redeliver-webhooks --since ran with the database and NATS while no
+// Dispatch server did. Here no server answers the listener's requests to Dispatch, and the command
+// must still sweep, list and decide the failed delivery. Fails at 7fd6caff, which has no such
+// command, and with the control that sends the sweep's admission to a Dispatch server
+// (controls/d5a.patch).
+func TestRedeliverWebhooksSinceRunsWithNoDispatchServer(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	var stdout, stderr strings.Builder
+	env := envGetter(map[string]string{
+		"DATABASE_URL": h.pool.Config().ConnString(), "NATS_URLS": h.natsURL, "XDG_CONFIG_HOME": t.TempDir(),
+		"DISPATCH_APP_CLIENT_ID": handoffClientID, "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.webhook.URL(),
+	})
+	code := runSubcommand(t.Context(), []string{"redeliver-webhooks", "--since", "1h"}, env, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("redeliver-webhooks --since with no Dispatch server exited %d:\n%s\n%s", code, stdout.String(), stderr.String())
+	}
+	if h.webhook.Listings() == 0 || !strings.Contains(stdout.String(), "guid-held") {
+		t.Fatalf("redeliver-webhooks listed %d times and reported:\n%s\nwant the failed delivery guid-held decided", h.webhook.Listings(), stdout.String())
 	}
 }

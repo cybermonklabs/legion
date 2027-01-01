@@ -21,12 +21,18 @@ const (
 
 const dispatchRedeliveryTimeout = 3 * time.Second
 
+// DispatchRedeliveryRequestBytes bounds the JSON of one DispatchRedeliveryRequest: Dispatch answers
+// a larger one with a refusal and does not decode it.
+const DispatchRedeliveryRequestBytes = 8 << 10
+
 type RedeliveryOperation string
 
 const (
 	RedeliveryAdmit   RedeliveryOperation = "admit"
 	RedeliveryHold    RedeliveryOperation = "hold"
 	RedeliveryAttempt RedeliveryOperation = "attempt"
+	// RedeliveryCalls reports GitHub calls a listener's sweep sent, for Dispatch's GitHub rate counter.
+	RedeliveryCalls RedeliveryOperation = "calls"
 )
 
 // DispatchRedeliveryRequest is a sweep's request to Dispatch. For a hold, Until is when the App's
@@ -35,15 +41,48 @@ const (
 // not agree; a hold with no Wait left holds nothing, and Dispatch refuses a hold with no Until. For an
 // attempt, Failed is whether the sweep's read of GitHub failed, Kind is the githubreads.Kind of that
 // failure and Cause its words, which Dispatch logs and does not store (githubreads.Failure.Public).
+// For calls, Calls are GitHub calls the sweep sent, which Dispatch counts on its GitHub rate counter
+// as main's Dispatch counted the calls of the sweep it ran.
 type DispatchRedeliveryRequest struct {
-	Operation RedeliveryOperation `json:"operation"`
-	Hook      string              `json:"hook"`
-	Until     time.Time           `json:"until,omitempty"`
-	Wait      time.Duration       `json:"wait,omitempty"`
-	Primary   bool                `json:"primary,omitempty"`
-	Failed    bool                `json:"failed,omitempty"`
-	Kind      string              `json:"kind,omitempty"`
-	Cause     string              `json:"cause,omitempty"`
+	Operation RedeliveryOperation  `json:"operation"`
+	Hook      string               `json:"hook"`
+	Until     time.Time            `json:"until,omitempty"`
+	Wait      time.Duration        `json:"wait,omitempty"`
+	Primary   bool                 `json:"primary,omitempty"`
+	Failed    bool                 `json:"failed,omitempty"`
+	Kind      string               `json:"kind,omitempty"`
+	Cause     string               `json:"cause,omitempty"`
+	Calls     []RedeliveryCall     `json:"calls,omitempty"`
+	Holds     []RedeliveryCallHold `json:"holds,omitempty"`
+}
+
+// RedeliveryCall is one request a sweep sent GitHub with the App's JWT: its method, its route
+// (githubapp.RequestAnswer.PathTemplate), GitHub's status, zero where no answer came, and the rate
+// headers GitHub answered with, each left out where GitHub sent none.
+type RedeliveryCall struct {
+	Method    string `json:"method"`
+	Path      string `json:"path"`
+	Status    int    `json:"status,omitempty"`
+	Resource  string `json:"resource,omitempty"`
+	Limit     *int64 `json:"limit,omitempty"`
+	Remaining *int64 `json:"remaining,omitempty"`
+	Used      *int64 `json:"used,omitempty"`
+	Reset     *int64 `json:"reset,omitempty"`
+	// TookMicros is how long GitHub took to answer, in microseconds, for the counter's duration.
+	TookMicros int64 `json:"took_us,omitempty"`
+	// Refused is a call the sweep's client refused under a held limit and never sent; Resource is
+	// the limit's resource, and no other field is set.
+	Refused bool `json:"refused,omitempty"`
+}
+
+// RedeliveryCallHold is a hold of the sweep's own, its backoff or its floor under the App's budget,
+// which Dispatch reports on its GitHub rate counter as a hold on the caller's calls alone, as the
+// App client's ReportCallerHold reported it while main's Dispatch ran the sweep.
+type RedeliveryCallHold struct {
+	StartedAt time.Time `json:"started_at"`
+	Until     time.Time `json:"until"`
+	Cause     string    `json:"cause"`
+	Struck    int       `json:"struck,omitempty"`
 }
 
 // DispatchRedeliveryAnswer is Dispatch's answer to a DispatchRedeliveryRequest. For an admit, Held is
@@ -96,7 +135,7 @@ func ServeDispatchRedelivery(ctx context.Context, client *Client, handle func(co
 			return
 		}
 		var request DispatchRedeliveryRequest
-		if len(msg.Data) > 8<<10 || json.Unmarshal(msg.Data, &request) != nil {
+		if len(msg.Data) > DispatchRedeliveryRequestBytes || json.Unmarshal(msg.Data, &request) != nil {
 			respond(msg, DispatchRedeliveryAnswer{})
 			return
 		}

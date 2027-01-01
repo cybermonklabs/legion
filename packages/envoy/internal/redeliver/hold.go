@@ -282,17 +282,35 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 	now := s.now()
 	strikeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strikeWriteBound)
 	defer cancel()
-	next, err := s.strikeHold(strikeCtx, func(current hold) (hold, bool) {
-		next := current.struck(now, limited.Wait, s.holdBackoff()).paying(guid)
+	owe := func(next hold) hold {
 		if forward && limited.Until.After(next.Dispatch[cause]) {
-			if next.Dispatch == nil {
-				next.Dispatch = make(map[githubrate.Cause]time.Time)
+			owed := maps.Clone(next.Dispatch)
+			if owed == nil {
+				owed = make(map[githubrate.Cause]time.Time)
 			}
-			next.Dispatch[cause] = limited.Until
+			owed[cause] = limited.Until
+			next.Dispatch = owed
 		}
-		return next, true
+		return next
+	}
+	dryRun := isDryRun(ctx)
+	var preview hold
+	next, err := s.strikeHold(strikeCtx, func(current hold) (hold, bool) {
+		if dryRun {
+			// A dry run writes no backoff and no strike, as main's previewed its strike in a
+			// transaction it rolled back (Limits.PreviewStrike); it keeps only the App limit it owes
+			// Dispatch, which main's dry run recorded as any App call's.
+			preview = current.struck(now, limited.Wait, s.holdBackoff())
+			owed := owe(current)
+			return owed, len(owed.Dispatch) != len(current.Dispatch) || !owed.Dispatch[cause].Equal(current.Dispatch[cause])
+		}
+		return owe(current.struck(now, limited.Wait, s.holdBackoff()).paying(guid)), true
 	})
-	if err != nil {
+	if dryRun && err == nil {
+		next.Until, next.Strikes, next.StruckAt = preview.Until, preview.Strikes, preview.StruckAt
+	}
+	switch {
+	case err != nil:
 		next = hold{}.struck(now, limited.Wait, s.holdBackoff())
 		if forward && limited.Until.After(s.unstoredAppHolds[cause]) {
 			if s.unstoredAppHolds == nil {
@@ -302,7 +320,7 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 		}
 		s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes",
 			append(s.hookAttrs(), "until", next.Until.Format(time.RFC3339), "error", bucketErr(err))...)
-	} else {
+	case !dryRun:
 		s.reportHold(next, now, githubrate.CauseOwnBackoff, next.Strikes)
 	}
 	if forward {
@@ -380,11 +398,15 @@ func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, store func
 }
 
 func (s *Sweeper) reportHold(next hold, now time.Time, cause githubrate.Cause, struck int) {
+	limit := limitstate.Limit{
+		Scope: s.key(holdKey), Until: next.Until, Wait: next.Until.Sub(now),
+		Strikes: next.Strikes, StruckAt: next.StruckAt, StartedAt: now, Cause: cause,
+	}
 	if s.ReportHold != nil {
-		s.ReportHold(limitstate.Limit{
-			Scope: s.key(holdKey), Until: next.Until, Wait: next.Until.Sub(now),
-			Strikes: next.Strikes, StruckAt: next.StruckAt, StartedAt: now, Cause: cause,
-		}, struck)
+		s.ReportHold(limit, struck)
+	}
+	if s.reportedHolds != nil {
+		s.reportedHolds.hold(limit, struck)
 	}
 }
 

@@ -2303,3 +2303,21 @@ func TestANextRequestIsDueABackoffAfterItsOwnRequest(t *testing.T) {
 		}
 	}
 }
+
+// D5b: main's dry run previewed the sweep's strike in a transaction it rolled back
+// (Limits.PreviewStrike), so a dry run that GitHub rate-limited saved no backoff. A dry run here
+// must save no backoff and no strike. Fails at 7fd6caff, whose dry run strikes the hold as a real
+// run does, and with the control that restores that strike (controls/d5b.patch).
+func TestADryRunAfterARateRefusalSavesNoBackoff(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.fail("guid-dry", http.StatusServiceUnavailable, time.Minute)
+	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
+	report, err := h.sweeper().SweepSince(t.Context(), time.Hour, true)
+	if err != nil || report.RateLimitedUntil.IsZero() || h.webhook.Listings() != 1 {
+		t.Fatalf("UNKNOWN: the dry run answered %+v, %v after %d listings, want one rate-limited listing", report, err, h.webhook.Listings())
+	}
+	if held, kept := h.holdAt("hold"); kept && (!held.Until.IsZero() || held.Strikes != 0 || !held.StruckAt.IsZero()) {
+		t.Fatalf("the dry run saved the backoff %+v, which main's dry run rolled back", held)
+	}
+}

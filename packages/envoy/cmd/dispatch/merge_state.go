@@ -37,12 +37,12 @@ func (m *mergeStateReads) Run(ctx context.Context) {
 }
 
 func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter,
-	conditional *githubapp.ConditionalReads) (*mergeStateReads, error) {
+	conditional *githubapp.ConditionalReads, extra ...githubapp.Option) (*mergeStateReads, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(counted),
-		githubapp.WithConditionalReads(conditional), githubapp.WithRequestTimeout(mergestate.QueryTimeout))
+	github, err := githubapp.New(app, apiBase, append([]githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(counted),
+		githubapp.WithConditionalReads(conditional), githubapp.WithRequestTimeout(mergestate.QueryTimeout)}, extra...)...)
 	if err != nil || github == nil {
 		return nil, err
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -148,6 +149,7 @@ func (startup *startupState) configureRuntime() {
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	startup.runner.startJob(jobGitHubCallReceipts, func() { gitHubCalls.ReceiptStream().Run(ctx) })
 	gitHubConditional := githubapp.NewConditionalReads()
+	appHolds := newListenerAppHolds(startup.natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
 
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
@@ -183,6 +185,7 @@ func (startup *startupState) configureRuntime() {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
 	built.GitHubConditional = gitHubConditional
+	built.AppHolds = appHolds
 	built.AwaitPrivateListed = startup.awaitPrivateListed
 	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
 		slog.Error("dispatch: build the test models", "error", err)
@@ -242,6 +245,7 @@ func (startup *startupState) configureRuntime() {
 	startup.keepWarm = keepWarm
 	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.gitHubConditional = gitHubConditional
+	startup.appHolds = appHolds
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.shares = shares

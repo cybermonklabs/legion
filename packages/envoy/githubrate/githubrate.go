@@ -70,6 +70,15 @@ func Counted(ctx context.Context) bool {
 
 type appKey struct{}
 
+type durationKey struct{}
+
+// WithDuration makes the counter count a call sent with ctx as taking took, in place of the time
+// it measures: for calls another process sent and measured, which a process replays through its
+// counter to count them (cmd/dispatch counts the listener's webhook redelivery sweep so).
+func WithDuration(ctx context.Context, took time.Duration) context.Context {
+	return context.WithValue(ctx, durationKey{}, took)
+}
+
 func WithApp(ctx context.Context, app string) context.Context {
 	return context.WithValue(ctx, appKey{}, AppKey(app))
 }
@@ -247,6 +256,9 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	took := time.Since(sent)
 	if !span.answered.IsZero() {
 		took = span.answered.Sub(span.sent)
+	}
+	if replayed, ok := request.Context().Value(durationKey{}).(time.Duration); ok {
+		took = replayed
 	}
 	if err != nil {
 		if counted && !span.free && !errors.Is(err, errReceiptStreamClosed) {

@@ -17,6 +17,9 @@ type redeliveryAuthority struct {
 	appID    int64
 	limits   *ratelimit.Store
 	attempts *githubreads.Attempts
+	// calls counts the GitHub calls and holds the listener's sweep reports on Dispatch's GitHub
+	// rate counter (bus.RedeliveryCalls); nil counts none.
+	calls *redeliveryCallCounter
 }
 
 // admitScopes are the limits an admit reads: the sweep's own backoff, and the App's limits under
@@ -51,6 +54,8 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 		return answer, recordAppHold(ctx, a.limits, request.Primary, request.Wait)
 	case bus.RedeliveryAttempt:
 		return answer, a.recordAttempt(ctx, request)
+	case bus.RedeliveryCalls:
+		return answer, a.calls.count(ctx, a.hook, request)
 	default:
 		return answer, errors.New("unknown webhook redelivery operation")
 	}
