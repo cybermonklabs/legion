@@ -352,3 +352,87 @@ func TestAByCommandStartRowWhoseStartFailsForGoodQueuesItsWordsOnce(t *testing.T
 		})
 	}
 }
+
+// A by-command start row's start whose agent never registers is tried again within the worker's launch failure
+// budget, and the worker is exhausted when the budget runs out, as the worker of a start row that carries its task
+// (INFRA-10393). The row asks the task roster for the start, the roster's pass hands it back (it starts nothing for a
+// reported worker), and the worker's machine starts the process (AnswerTaskStart). The agent never registers, so the
+// registration deadline retires the process and charges a launch failure. A by-command worker holds no task of its
+// own, so its relaunch went back through the task gate (launchGated), which asks the roster for nothing for a
+// relaunch nobody asked for: the worker stayed launching with no process and nothing armed, and its start was lost.
+// The control is a start row that carries its task: its worker holds the task, and its machine relaunches it. The
+// test fails while the by-command worker is not tried again. The tester of round 6 found this with a probe, which
+// this test reuses.
+func TestAByCommandStartWhoseAgentNeverRegistersIsTriedAgainUntilItsLaunchFailuresRunOut(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		byCommand bool
+	}{
+		{name: "a by-command start row gives the worker no task", byCommand: true},
+		{name: "control: the start row carries its task"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var byCommand atomic.Bool
+			rig, asks := newRosterAsksRig(t, false, func(deps *supervise.Deps) {
+				deps.TaskByCommand = func(supervise.Claim) bool { return byCommand.Load() }
+			})
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
+			asks.answer(rig, "after the end")
+			rig.rosterPass("a roster pass after the end")
+			byCommand.Store(tc.byCommand)
+			before, asked := rig.starts(), asks.count()
+			row := enqueueStartRow(t, rig, "Check the release notes of LEGION-208.")
+			runStartRow(t, rig, row)
+			asks.answer(rig, "the roster pass that answers the row's ask")
+			if c := rig.claim(); tc.byCommand && asks.count() == asked || rig.starts() != before+1 || c.Locator == nil ||
+				rig.machine.TakesTasksByCommand() != tc.byCommand {
+				t.Fatalf("the premise: after start row %d and the roster passes that answered its %d asks the tester made %d launch attempts, is %s over "+
+					"%+v, and takes its tasks by command: %t; want one start and a process, by command: %t, and for a by-command row an ask of the "+
+					"roster, which hands the start back\n%s",
+					row.ID, asks.count()-asked, rig.starts()-before, c.State, c.Locator, rig.machine.TakesTasksByCommand(), tc.byCommand, asks.log())
+			}
+			limit := rig.sup.deps.Limits.LaunchFailures
+			for step := 1; step <= 3*limit; step++ {
+				fired := passTimersDueWithin(t, rig, time.Hour)
+				ran, errs := asks.answerFailing(rig, fmt.Sprintf("step %d", step))
+				if startRowState(t, rig, row.ID) != "" {
+					runStartRow(t, rig, row)
+				}
+				c := rig.claim()
+				t.Logf("step %d: %d timers fired, %d roster passes (errors %v); %d launch attempts; the tester is %s over %+v, launch failures %d; the row %q",
+					step, fired, ran, errs, rig.starts()-before, c.State, c.Locator, c.Budgets.LaunchFailures, startRowState(t, rig, row.ID))
+			}
+			c := rig.claim()
+			if rig.starts()-before != limit || c.State != supervise.StateExhausted || c.Budgets.LaunchFailures != limit {
+				t.Fatalf("after its agent never registered, the tester made %d launch attempts and is %s over %+v with %d launch failures charged; want "+
+					"%d attempts and the tester exhausted with its %d launch failures spent: the start of the start row was tried again within its "+
+					"budget (by command: %t)\n%s", rig.starts()-before, c.State, c.Locator, c.Budgets.LaunchFailures, limit, limit, tc.byCommand, asks.log())
+			}
+		})
+	}
+}
+
+// passTimersDueWithin passes every timer of the rig's clock that is due within window from now, and returns how many
+// it passed once the tester's machine has made the decisions they started.
+func passTimersDueWithin(t *testing.T, rig *readyWorkerRig, window time.Duration) int {
+	t.Helper()
+	clock := rig.sup.deps.Clock.(*hourClock)
+	now := clock.Now()
+	var dues []time.Time
+	clock.mu.Lock()
+	for _, timer := range clock.timers {
+		if !timer.stopped && timer.due.Before(now.Add(window)) {
+			dues = append(dues, timer.due)
+		}
+	}
+	clock.mu.Unlock()
+	for _, due := range dues {
+		clock.passTheHold(due)
+	}
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
+	return len(dues)
+}
