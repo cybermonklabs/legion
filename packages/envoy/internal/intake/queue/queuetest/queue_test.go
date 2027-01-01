@@ -294,7 +294,7 @@ func TestQueueKeepAndGiveBackChangeVisibility(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			base := time.Now()
 			var offset atomic.Int64
-			fixture := c.start(t, func() time.Time { return base.Add(time.Duration(offset.Load())) }, nil)
+			fixture := visibilityFixture(t, c, func() time.Time { return base.Add(time.Duration(offset.Load())) })
 			writer, reader := fixture.Queue(t, "work")
 			ctx := t.Context()
 			m := delivery.Message{Data: []byte("content")}
@@ -305,18 +305,18 @@ func TestQueueKeepAndGiveBackChangeVisibility(t *testing.T) {
 			leaseSeconds := initialLeaseSeconds(t, fixture, c)
 			lease := time.Duration(leaseSeconds) * time.Second
 			offset.Store(int64(lease / 2))
-			assertNotVisible(t, reader)
+			assertNotVisible(t, c, reader)
 			if err := msg.Keep(ctx); err != nil {
 				t.Fatal(err)
 			}
 			afterExpiry := lease + time.Millisecond
 			offset.Store(int64(afterExpiry))
-			assertNotVisible(t, reader)
+			assertNotVisible(t, c, reader)
 			if err := msg.GiveBack(ctx, 8*time.Second+time.Nanosecond); err != nil {
 				t.Fatal(err)
 			}
 			offset.Store(int64(afterExpiry + 8*time.Second + time.Millisecond))
-			assertNotVisible(t, reader)
+			assertNotVisible(t, c, reader)
 			offset.Store(int64(afterExpiry + 10*time.Second))
 			msg = takeOne(t, reader)
 			if err := msg.GiveBack(ctx, 11*time.Minute); err != nil {
@@ -344,7 +344,7 @@ func TestQueueConfirmAndImmediateGiveBack(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			base := time.Now()
 			var offset atomic.Int64
-			fixture := c.start(t, func() time.Time { return base.Add(time.Duration(offset.Load())) }, nil)
+			fixture := visibilityFixture(t, c, func() time.Time { return base.Add(time.Duration(offset.Load())) })
 			writer, reader := fixture.Queue(t, "work")
 			if err := writer.Put(t.Context(), delivery.Message{Data: []byte("x")}); err != nil {
 				t.Fatal(err)
@@ -359,7 +359,7 @@ func TestQueueConfirmAndImmediateGiveBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			offset.Store(int64(lease + time.Second))
-			assertNotVisible(t, reader)
+			assertNotVisible(t, c, reader)
 		})
 	}
 }
@@ -765,11 +765,25 @@ func assertMessage(t *testing.T, got, want delivery.Message) {
 	}
 }
 
-func assertNotVisible(t *testing.T, reader queue.Queue) {
+func visibilityFixture(t *testing.T, c transportCase, now func() time.Time) *Fixture {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 70*time.Millisecond)
+	if c.name == "SQS" {
+		// Get the server's answer before advancing the lease clock. A poll abandoned
+		// by the client can otherwise take the message after the clock moves.
+		return newSQS(t, now, nil, false)
+	}
+	return c.start(t, now, nil)
+}
+
+func assertNotVisible(t *testing.T, c transportCase, reader queue.Queue) {
+	t.Helper()
+	wait, wantErr := 70*time.Millisecond, error(context.DeadlineExceeded)
+	if c.name == "SQS" {
+		wait, wantErr = 2*time.Second, nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), wait)
 	defer cancel()
-	if got, err := reader.Take(ctx, 1); len(got) != 0 || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Take while invisible = %d messages, %v, want no messages before deadline", len(got), err)
+	if got, err := reader.Take(ctx, 1); len(got) != 0 || !errors.Is(err, wantErr) {
+		t.Fatalf("Take while invisible = %d messages, %v, want no messages and %v", len(got), err, wantErr)
 	}
 }
