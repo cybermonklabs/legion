@@ -161,7 +161,9 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"the reader may not see it, so the row reads as a root; its route reads no_holder where the reader may not see "+
 	"the session that it reaches, which route_status= reads alike; of such a session that holds its claim, last_seen "+
 	"is null, holder_state is gone and takeable_at is now if the claim can be taken now, and else holder_state is "+
-	"unknown; blocked_by and needs list only the blockers the reader may "+
+	"unknown; while Dispatch cannot tell that a session stopped (absence_unknown at GET /api/v2/agents), route_status "+
+	"and holder_state are unknown wherever no live session stands behind them, which route_status= reads alike, and "+
+	"claim=takeable keeps only issues with no claim; blocked_by and needs list only the blockers the reader may "+
 	"see; progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
 	"whatever project the issue it comes from, or any issue between, is in, which priority= reads alike, and "+
 	"priority_from is null where the reader may not see the project of the issue it names; and advances lists no "+
@@ -369,6 +371,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		}
 		claimRoster = &roster
 		blockingClaimHolders = roster.BlockingClaimHolders(time.Now())
+		unclaimed = roster.AbsenceUnknown()
 	}
 	var unreadLogin *string
 	if filters.Unread {

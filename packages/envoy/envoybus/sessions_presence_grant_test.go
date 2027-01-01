@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/testnatscallout"
 )
@@ -106,4 +108,37 @@ func TestACheckOfThePresenceSeesARightThatComesLater(t *testing.T) {
 	require.Equal(t, envoybus.RepliesRefused, state)
 	require.NotEmpty(t, words)
 	require.True(t, client.PresenceWasConfirmed(), "a later refusal cannot erase a confirmed read")
+}
+
+func TestDispatchReadsTheReadServicesRecordAndADamagedOneIsNoMissingRight(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	grant := natsgrant.Dispatch(dispatchIdentity, natslayout.StoreAccountWords())
+	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish: testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny}, Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	}})
+	admin := testnats.Connect(t, hub.AdminURL)
+	bucket := testnats.CreateKeyValueOn(t, admin, &nats.KeyValueConfig{Bucket: native.PresenceBucket})
+	client := connectSessions(t, hub.URL(), seed)
+	missing, err := client.ReadServiceRecord(testwait.Context(t))
+	require.NoError(t, err)
+	require.False(t, missing.AbsenceKnown(time.Now()))
+
+	_, err = presence.WriteServiceRecord(testwait.Context(t), admin, native.ReadServiceKey, presence.ServiceRecord{
+		Since: time.Now().Add(-time.Hour), StoredAt: time.Now(),
+	})
+	require.NoError(t, err)
+	stored, err := client.ReadServiceRecord(testwait.Context(t))
+	require.NoError(t, err)
+	require.True(t, stored.AbsenceKnown(time.Now()), "the record is %+v", stored)
+
+	_, err = client.Present(testwait.Context(t), []string{"ses_absent"})
+	require.NoError(t, err)
+	_, err = bucket.Put(native.ReadServiceKey, []byte("not a record"))
+	require.NoError(t, err)
+	_, err = client.ReadServiceRecord(testwait.Context(t))
+	var unavailable *envoybus.ErrUnavailable
+	require.ErrorAs(t, err, &unavailable)
+	state, words := client.PresenceState()
+	require.Equal(t, envoybus.RepliesConfirmed, state, words)
 }

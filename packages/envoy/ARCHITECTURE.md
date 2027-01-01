@@ -1945,6 +1945,15 @@ The four share one module, which pins their dependency versions, and one image; 
   `Sessions` asks about a registered session that the records leave out, and fails where that question gets no answer, so that a presence write that failed hides no agent.
   An outage reads as an outage that passes (`ErrUnreachable`), so a delivery tries again, and a refusal of the request does not.
 
+- At `DISPATCH_NATIVE_FOLLOWERS=on` Dispatch takes no session for stopped because of an old or missing presence while the read service's record does not say that an absence can be known (`presence.ServiceRecord.AbsenceKnown`).
+  The read service alone writes the presence of a native session, and no listener knows such a session, so the listener's `stopped` and `unknown` do not free a claim there; its `live`, `unresponsive` and `gone` stand.
+  `Direct.judged` reads the record before the presence, since a newer record must not judge an older presence.
+  The read of one session then fails as an outage, so a claim of its issue answers 503.
+  A list does not fail for it: `Sessions` leaves out a registered session whose absence is not known and says so beside the list, and a failed read of the record counts as not known.
+  `ListRouteRoster` stores that word in the roster's `reason` as `absence_unknown`, beside `answered`, so the table `route_roster` needs no column for it and a process without the rule can read the row.
+  While the word stands, `ClaimLiveness` and `Reach` give `unknown` for each holder that is not live, the filters of the issue lists go by the same rule, and `GET /api/v2/agents` and `GET /api/v1/agents/states`, which is also served under `/api/v2`, say `absence_unknown: true` beside their items.
+  A session that is named but not in the list (`GET /api/v2/agents?ids=`, and the holder of a claim in the command bar's list of agents) then reads `unknown` too, and not `gone`.
+
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
@@ -3994,7 +4003,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A request key keeps the sentence as it was first sent, so a repeat judges the holder again (`withoutHiddenHolder`), and the row of a command bar's plan keeps a fixed sentence instead.
 
 - A reader who may not see the session that holds a claim or a route is told nothing of that session's state (`RouteRoster.hidden`, `internal/dispatch/api/core/issue_route_status.go`).
-  The route reads `no_holder`, the claim reads only whether it can be taken now, and the refusal of a claim gives neither the state nor a time of the session.
+  The route reads `no_holder`, or `unknown` while no absence can be known, the claim reads only whether it can be taken now, and the refusal of a claim gives neither the state nor a time of the session.
   While a project is private, a session that Dispatch has no record of counts as one that the reader may not see, also for the person whose pod it runs in.
   A later `takeable_at` would tell when the session was last seen, so such a reader gets none until the claim can be taken.
   The claim keeps the session's id, since an agent can ask that session to release it.

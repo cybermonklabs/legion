@@ -879,7 +879,7 @@
         "\u003c/api/v2/issues/TEST-1/claim\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say whether session planner (planner) is still working\"}\n",
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"Envoy did not say whether session planner (planner) is still working\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
