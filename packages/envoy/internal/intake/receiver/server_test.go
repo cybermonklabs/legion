@@ -7,17 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
@@ -56,6 +59,92 @@ func serveOnReceiverServer(t *testing.T, rig *routeRig, c clock.Clock) string {
 		require.NoError(t, server.Stop(ctx))
 	})
 	return address
+}
+
+type refusalLogGate struct {
+	entered chan<- string
+	release <-chan struct{}
+}
+
+func (g refusalLogGate) Write(p []byte) (int, error) {
+	g.entered <- string(p)
+	<-g.release
+	return len(p), nil
+}
+
+func TestCompleteSignedRefusalWithBlockedDiagnostic(t *testing.T) {
+	_, restore := eventline.InstallForTest(eventline.IntakeReceiver, "refusal-test", io.Discard, eventline.AwaitRolesHeld())
+	t.Cleanup(restore)
+	for proto, name := range []string{"HTTP1", "HTTP2"} {
+		t.Run(name, func(t *testing.T) {
+			entered := make(chan string, 1)
+			unblock := make(chan struct{})
+			release := sync.OnceFunc(func() { close(unblock) })
+			served := newRouteRig(t, func(c *receiver.Config) {
+				c.Logger = slog.New(slog.NewJSONHandler(refusalLogGate{entered, unblock}, nil))
+				c.SlackBound = time.Second
+			})
+			served.store.put = func(ctx context.Context, _ delivery.Message) error {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			address := serveOnReceiverServer(t, served, clock.Real())
+			defer release()
+
+			protocols := new(http.Protocols)
+			protocols.SetHTTP1(proto == 0)
+			protocols.SetUnencryptedHTTP2(proto == 1)
+			transport := &http.Transport{Protocols: protocols}
+			defer transport.CloseIdleConnections()
+			client := &http.Client{Transport: transport}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			request := intaketest.SlackRequest(t, "http://"+address+"/webhook/slack",
+				[]byte(`{"type":"event_callback","event_id":"blocked-refusal-log","event":{"type":"app_mention"}}`), time.Now())
+			type reply struct {
+				status, proto int
+				body          string
+				err           error
+			}
+			answered := make(chan reply, 1)
+			go func() {
+				response, err := client.Do(request.WithContext(ctx))
+				if err != nil {
+					answered <- reply{err: err}
+					return
+				}
+				defer response.Body.Close()
+				body, err := io.ReadAll(response.Body)
+				answered <- reply{response.StatusCode, response.ProtoMajor, string(body), err}
+			}()
+
+			select {
+			case line := <-entered:
+				require.Contains(t, line, `"msg":"intake refused"`)
+				require.Contains(t, line, `"reason":"store_timeout"`)
+			case <-ctx.Done():
+				t.Fatal("the signed refusal did not reach the diagnostic writer")
+			}
+			require.Len(t, served.store.Calls(), 1, "the signed request must reach the queue")
+
+			var got reply
+			waited := false
+			select {
+			case got = <-answered:
+			case <-time.After(time.Second):
+				waited = true
+				release()
+				got = testwait.Receive(t, "the response after releasing the diagnostic writer", answered)
+			}
+			require.NoError(t, got.err)
+			require.Equal(t, proto+1, got.proto)
+			require.Equal(t, http.StatusServiceUnavailable, got.status)
+			require.Equal(t, "intake refused: store_timeout\n", got.body)
+			if waited {
+				t.Error("complete 503 response arrived only after releasing the refusal diagnostic writer")
+			}
+		})
+	}
 }
 
 func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
