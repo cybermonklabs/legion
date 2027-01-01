@@ -161,7 +161,7 @@ type Deps struct {
 	// POST /v1/oauth/exchange/pod-sessions/release, POST /v1/oauth/exchange/pane-sessions and POST
 	// /v1/oauth/exchange/pane-sessions/release are mounted only when it is set, with DeviceLogin
 	// and both TokenHooks, which it then requires (Register panics without them).
-	OAuth *oauth.Provider
+	OAuth        *oauth.Provider
 	AccessLosses hold.LossRecorder
 	// DeviceLogin opens a device login's record from the device authorization request's form and
 	// the user code the provider minted, in the provider's transaction (oauthstore.TxFrom on ctx);
