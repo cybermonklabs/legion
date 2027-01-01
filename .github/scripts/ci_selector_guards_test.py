@@ -19,21 +19,25 @@ import re
 import sys
 from pathlib import Path
 
-rules = json.loads(Path(__file__).with_name('bazel-rules.json').read_text())
+rules = json.loads(Path(__file__).with_name('bazel-rules.fixture').read_text())
 Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
 with Path('queries').open('a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\n')
-pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
-for package in re.findall(r'//([^\s:]*):\*', pool):
+pool = set(re.search(r'set\(([^)]*)\)', sys.argv[-1])[1].split())
+packages = {label.removeprefix('//').removesuffix(':*') for label in pool if label.endswith(':*')}
+for package in sorted(packages):
     print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
-    for kind, name, tags in rules.get(package, []):
-        print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
-                                                   'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
+for package, targets in rules.items():
+    for kind, name, tags in targets:
+        label = f'//{package}:{name}'
+        if package in packages or label in pool:
+            print(json.dumps({'type': 'RULE', 'rule': {'name': label, 'ruleClass': kind,
+                                                       'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
 for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'),
                            ('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test', 'notes',
                             'attr(size,')):
     found = Path(__file__).with_name(name)
-    if label in pool.split() and sizes in sys.argv[-1] and found.is_file() and found.read_text().strip():
+    if label in pool and sizes in sys.argv[-1] and found.is_file() and found.read_text().strip():
         print(found.read_text().strip())
 '''
 
@@ -107,9 +111,10 @@ case "$*" in
         if [ -f biome_tests ]; then
             case "$*" in
                 *'attr(size, "^small$"'*)
+                    pool=${*#*'set('}
                     while IFS= read -r label; do
-                        case "$*" in
-                            *'//scripts:*'*|*" $label "*|*" $label)"*|*"set($label "*|*"set($label)"*)
+                        case " ${pool%%')'*} " in
+                            *' //scripts:* '*|*" $label "*)
                                 printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"sh_test"}}\n' "$label"
                                 ;;
                         esac
@@ -543,11 +548,13 @@ class RequiredTest(RequiredFixture):
                 self.assertEqual(expected, changed(before, after))
                 before = after
 
-    def test_shared_model_config_selects_only_the_fence_model_and_rejects_its_demotion(self):
+    def test_shared_model_config_selects_fence_and_biome_and_rejects_fence_demotion(self):
         fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
         packages = ['tests/models', fence]
         for package in packages:
             self.write(package + '/BUILD.bazel')
+        biome = '//scripts:check_biome_tree_rest'
+        self.write('biome_tests', biome + '\n')
         self.base = self.commit()
         self.write('tests/models/manifest.json')
         head = self.commit()
@@ -555,7 +562,7 @@ class RequiredTest(RequiredFixture):
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages)
         rows += ''.join(f'sh_test rule {label}\n' for label in (target, f'//{fence}:other_test'))
         self.comparison(rows)
-        self.assertEqual([target], self.select(head, rows).stdout.splitlines())
+        self.assertEqual(sorted((target, biome)), self.select(head, rows).stdout.splitlines())
         self.results(f'source file //{fence}:BUILD.bazel\nsh_test rule {target}\n', path='present')
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
@@ -652,17 +659,19 @@ class RequiredTest(RequiredFixture):
         self.assertEqual(set(), selector['related_targets'](order, definitions, set(), False))
         self.assertTrue(selector['changes_envoy_module'](order))
 
-    def test_a_change_of_a_release_list_selects_the_import_checks_alone(self):
+    def test_a_change_of_a_release_list_selects_the_import_and_biome_checks(self):
         order = 'packages/envoy/checks/subject-order'
         for package in ('packages/envoy/checks/dead-code', order, 'docs/site'):
             self.write(package + '/BUILD.bazel')
+        biome = '//scripts:check_biome_tree_rest'
+        self.write('biome_tests', biome + '\n')
         self.base = self.commit()
         self.write('.github/go-release-targets.json')
         head = self.commit()
         check = f'//{order}:subject_order_test'
         rows = f'source file //:BUILD.bazel\nsource file //{order}:BUILD.bazel\nsh_test rule {check}\n'
         self.comparison(rows)
-        self.assertEqual([check], self.select(head, rows).stdout.splitlines())
+        self.assertEqual([check, biome], self.select(head, rows).stdout.splitlines())
 
     def test_a_change_of_dispatchs_document_or_of_the_daemon_selects_the_document_test(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
@@ -696,6 +705,8 @@ class RequiredTest(RequiredFixture):
     def test_a_program_of_scripts_e2e_selects_the_type_check_that_compiles_it(self):
         self.write('.git/info/exclude', '/base\n/query\n/results\n')
         self.write('scripts/e2e/lib/BUILD.bazel')
+        biome = '//scripts:check_biome_tree_rest'
+        self.write('biome_tests', biome + '\n')
         for name in ('program.ts', 'program.sh', 'testdata/program.ts'):
             self.write('scripts/e2e/' + name)
         self.base = self.commit()
@@ -704,11 +715,11 @@ class RequiredTest(RequiredFixture):
         compiled += ''.join(f'sh_test rule //scripts/e2e/lib:{name}\n' for name in ('bun_test', 'typecheck'))
         workspace = self.comparison('')
         for name, text, rows, checks in (
-            ('program.ts', 'changed', compiled, ['//scripts/e2e/lib:typecheck']),
-            ('program.ts', None, compiled, ['//scripts/e2e/lib:typecheck']),
-            ('added.ts', 'new', compiled, ['//scripts/e2e/lib:typecheck']),
+            ('program.ts', 'changed', compiled, ['//scripts/e2e/lib:typecheck', biome]),
+            ('program.ts', None, compiled, ['//scripts/e2e/lib:typecheck', biome]),
+            ('added.ts', 'new', compiled, ['//scripts/e2e/lib:typecheck', biome]),
             ('program.sh', 'changed', own, []),
-            ('testdata/program.ts', 'changed', own, []),
+            ('testdata/program.ts', 'changed', own, [biome]),
         ):
             with self.subTest(name=name, text=text):
                 self.git('checkout', '-q', '--detach', self.base)
@@ -717,7 +728,7 @@ class RequiredTest(RequiredFixture):
                 else:
                     self.write('scripts/e2e/' + name, text)
                 self.results(rows, path=workspace / 'results')
-                self.assertEqual(checks + ['//scripts:bun_test'],
+                self.assertEqual(sorted([*checks, '//scripts:bun_test']),
                                  self.select(self.commit(), rows).stdout.splitlines())
 
     def test_a_change_of_an_api_handler_selects_the_two_tests_that_render_the_documents_from_it(self):
@@ -969,9 +980,9 @@ class StoreCheckTest(RequiredFixture):
                     ['go_test', 'legion-store-check_image_test', []]]}
 
     def selected(self, path, before, after, *, fails=False):
-        self.write('bazel-rules.json', json.dumps(self.rules(before)))
+        self.write('bazel-rules.fixture', json.dumps(self.rules(before)))
         self.base = self.commit()
-        self.write('bazel-rules.json', json.dumps(self.rules(after)))
+        self.write('bazel-rules.fixture', json.dumps(self.rules(after)))
         self.write(path, 'changed')
         head = self.commit()
         self.comparison('')
