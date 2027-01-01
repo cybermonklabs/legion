@@ -436,7 +436,7 @@ _MERGE_BOT_SMALL_RUNTIME = _MERGE_BOT_RUNTIME | dict(
 # keep
 _BOOT_READS_TESTS = {
     "boot_reads_backfill_test": "TestTheServersLoopsReadNoCIBesideTheBackfill",
-    "boot_reads_production_test": "TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached",
+    "boot_reads_production_test": "TestTheServerAtBootRepairsOnlyWhatItsRecordProvesMissing",
 }
 
 # keep
