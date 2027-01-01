@@ -150,7 +150,8 @@ func TestAWorkersEndIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
 			}
 			h.store.fail("PutClaim", nil)
 			h.must(RequestStop{Claim: worker.Token, By: AskedByOperator, Asked: true})
-			requireOverReport(t, reports(), done)
+			// The write that lands makes the owed report, and the stop that lands it reports its own end too.
+			requireOverReports(t, reports(), done)
 		})
 	}
 }
@@ -158,17 +159,30 @@ func TestAWorkersEndIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
 // requireOverReport requires one queued report of a claim the store marked over where over, and none otherwise.
 func requireOverReport(t *testing.T, seen []reported, over bool) {
 	t.Helper()
+	if over && len(seen) != 1 {
+		t.Fatalf("the end on a done issue told the daemon %v, want [queued]", states(seen))
+	}
+	requireOverReports(t, seen, over)
+}
+
+// requireOverReports requires at least one report where over, each of the queued state of a claim the store marked
+// over, and none otherwise.
+func requireOverReports(t *testing.T, seen []reported, over bool) {
+	t.Helper()
 	if !over {
 		if len(seen) != 0 {
 			t.Fatalf("the end on an open issue told the daemon %v, want nothing", states(seen))
 		}
 		return
 	}
-	if !slices.Equal(states(seen), []ClaimState{StateQueued}) {
-		t.Fatalf("the end on a done issue told the daemon %v, want [queued]", states(seen))
+	if len(seen) == 0 {
+		t.Fatal("the end on a done issue told the daemon nothing, want its queued state")
 	}
-	if c := seen[0].claim; !ClaimOver(&c) {
-		t.Fatalf("the reported claim is %s, over %t; want it queued and over", c.State, c.Over)
+	for _, r := range seen {
+		if c := r.claim; r.state != StateQueued || !ClaimOver(&c) {
+			t.Fatalf("the end on a done issue told the daemon %s of a claim %s, over %t; want each report queued and over",
+				r.state, c.State, c.Over)
+		}
 	}
 }
 
