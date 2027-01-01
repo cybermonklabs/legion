@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // ParentPullRequestReadEvery is how long the reconcile leaves a parent's pull request (a row with a
@@ -486,7 +485,9 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 			moved, err = r.moveParentRowInTx(ctx, tx, row, fromStored, payload)
 			return err
 		},
-		Work: func(context.Context, pgx.Tx) error { return nil },
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			return RequestScopedCIWholeReads(ctx, tx, moved.wholeReads)
+		},
 	}); err != nil {
 		return false, fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
@@ -506,6 +507,10 @@ type parentRowMove struct {
 	done     bool
 	survivor string
 	events   []model.Event
+	// wholeReads are the whole CI reads the move asks for the survivor. The step's work asks them
+	// (RequestScopedCIWholeReads): the request waits for the survivor's row lock, and an opening only
+	// tries its locks.
+	wholeReads []ScopedCIWholeRead
 }
 
 func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parentRowCandidate, fromStored bool, payload pullRequestPayload) (parentRowMove, error) {
@@ -513,8 +518,12 @@ func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parent
 	if err := LockRepositoryHeadWrites(ctx, tx, repos); err != nil {
 		return parentRowMove{}, err
 	}
-	if _, err := advisorystore.LockPullRequestLinkReadPairs(repos, []int{row.number, row.number}).Exec(ctx, tx); err != nil {
-		return parentRowMove{}, err
+	// An opening only tries its locks, so the two rows' locks go in main's order, through
+	// lockHeadLinkReadOf.
+	for _, key := range repos {
+		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
+			return parentRowMove{}, err
+		}
 	}
 	var urlRepo *string
 	var sourceVersion, sourceSHA, sourceRef, sourceBase string
@@ -582,6 +591,7 @@ func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parent
 		readVia = ""
 	}
 	var moves []model.Event
+	var wholeReads []ScopedCIWholeRead
 	if !keepStored && (out.refusedID > 0 || out.refusedID != locked.refusedID) {
 		moves, err = writeHeadRepositoryRefusal(ctx, tx, r.events, storedRepo,
 			PullRequestKey{Repo: destination, Number: row.number}, payload.HTMLURL, out.refusedID, keptIssue, droppedIssue)
@@ -652,12 +662,10 @@ func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parent
 				return parentRowMove{}, err
 			}
 			if sourceWholeRead {
-				if err := RequestScopedCIWholeReads(ctx, tx, []ScopedCIWholeRead{{
+				wholeReads = append(wholeReads, ScopedCIWholeRead{
 					CIWholeRead: CIWholeRead{Repo: survivor, Number: row.number, SHA: survivorSHA},
 					RecordRepo:  row.repo,
-				}}); err != nil {
-					return parentRowMove{}, err
-				}
+				})
 			}
 		}
 		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number); err != nil {
@@ -669,7 +677,7 @@ func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parent
 			return parentRowMove{}, err
 		}
 	}
-	return parentRowMove{done: true, survivor: survivor, events: moves}, nil
+	return parentRowMove{done: true, survivor: survivor, events: moves, wholeReads: wholeReads}, nil
 }
 
 // moveCommitReadMark keys the mark of a row whose IDs only a result's commit read gave

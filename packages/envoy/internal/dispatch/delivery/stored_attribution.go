@@ -609,7 +609,23 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		if err := LockRepositoryHeadWrites(ctx, tx, []string{pr.Repo}); err != nil {
 			return err
 		}
-		return lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number)
+		if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
+			return err
+		}
+		if len(brokers) == 0 || brokers[0] == nil {
+			return nil
+		}
+		// A head repository refusal tells the head row's issue (writeHeadRepositoryRefusal), and a
+		// write in its turn takes each owner's lock in its opening, so the opening locks that issue.
+		var issue *string
+		if err := tx.QueryRow(ctx, `select h.issue_key from (select $1::text as repo, $2::int as number) pr
+			`+followedHeadJoin("pr"), pr.Repo, pr.Number).Scan(&issue); err != nil {
+			return fmt.Errorf("read the issue of the head of %s#%d: %w", pr.Repo, pr.Number, err)
+		}
+		if issue == nil {
+			return nil
+		}
+		return store.LockOwners(ctx, tx, store.IssueOwner(*issue))
 	})
 	if err != nil {
 		return false, fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
