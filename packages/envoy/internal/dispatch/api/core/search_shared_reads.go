@@ -31,7 +31,7 @@ const (
 	searchDocumentsAlone = SearchNoKind &^ (1 << searchDocumentKind)
 )
 
-var searchTypedParams = []int{searchTextParam, searchTermParam, searchOwnKeysParam}
+var searchTypedParams = []int{}
 
 var errNoSearchVector = errors.New("no vector came for the search's text")
 
