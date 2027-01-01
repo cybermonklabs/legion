@@ -182,7 +182,7 @@ For documents that number is 250, because the exact score of a long text costs a
 A kind with more matches is scanned, and the scan compares the address of each row with those that were found, in place of testing its words again.
 Where more than 20,000 rows meet the condition (`searchConditionMetShare`), the lookup stops, each kind is scanned with the condition as its test, and the second statement counts up to 1,001.
 The rows of every project count towards those 20,000, but the search sends the same statements on both sides of that number, so they tell a reader nothing of other rows.
-A row that was saved a moment ago is noted in the table `search_items_unwritten` until the job `search index compaction` has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
+A row that was saved a moment ago is noted in the table `search_items_unwritten` until the worker has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 Until then a search looks it up by its key and scores it itself, from its stored words where its text has more than 4,096 bytes, and from its text where it is shorter.
 The place among the hundred best of a kind is that of the kind's own index, so the same formula takes the weights of the words and the mean length from that index there (`searchKeywordListOwnProbes`).
 With `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, the index is chosen by the share of the rows that the projects hold.

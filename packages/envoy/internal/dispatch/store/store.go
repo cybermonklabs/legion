@@ -56,7 +56,6 @@ type storeSettings struct {
 	FileSearch                     FileSearch
 	searchIndexStepTimeout         time.Duration
 	searchIndexStepLockTimeout     time.Duration
-	searchIndexStepIdleTimeout     time.Duration
 	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error

@@ -262,31 +262,35 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 
 // WritingClientBackend is the condition, over pg_stat_activity a, of a client backend that may write a
 // row (ClientBackend). Each read that waits for the open transactions of all clients, or counts them,
-// asks for it. It leaves out two sessions of this server, neither of which writes a row of a table:
+// asks for it. It leaves out three sessions of this server, none of which commits a row of a table:
 //
 //   - A meaning graph build, whose transaction can stay open for hours and outlives the process that
 //     sent it. Once its connection has the name and the key, it sends the build of one index, the drop
 //     of that index's leftover, reads and settings of its own session, and closes (graphPass.launch).
 //   - A step of the search index compaction, open for up to SearchIndexStepTimeout
 //     (CompactSearchIndex).
+//   - The write-out of one search index, with the same limit (WriteOutSearchIndexes). It rolls back the
+//     only row that it writes, the index's in pg_class.
 //
 // So passing over them misses no event below the keyword table's reach, no event that the recipients'
 // catch-up has to update, and no write that search upkeep has to mark. The keyword fill's load signal
 // needs it for another reason: a pause as long as a build would leave every search at a recent past
 // time refused.
 //
-// A build has MaintenanceIndexBuildApplication and holds MeaningGraphBuildsKey, and a step has
-// SearchIndexStepApplicationName and holds the lease of the steps. The name alone proves nothing: the
-// graph pass's coordinator has the build's name, and it writes rows (markRepeatRange).
+// A build has MaintenanceIndexBuildApplication and holds MeaningGraphBuildsKey. A step has
+// SearchIndexStepApplicationName and holds the lease of the steps, and a write-out has
+// SearchIndexWriteOutApplicationName and holds the lease of the write-outs. The name alone proves nothing:
+// the graph pass's coordinator has the build's name, and it writes rows (markRepeatRange).
 var WritingClientBackend = ClientBackend + `
    and not exists (select from pg_catalog.pg_locks k
         where k.pid = a.pid and k.locktype = 'advisory' and k.granted
           and (a.application_name = '` + MaintenanceIndexBuildApplication + `' and k.objsubid = 1
                and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
                and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
-            or a.application_name = '` + SearchIndexStepApplicationName + `' and k.objsubid = 2
-               and k.classid = ` + strconv.Itoa(int(duty.LeaseNamespace)) + `::oid
-               and k.objid = hashtext('` + searchIndexCompactionLease + `')::oid))`
+            or a.application_name = '` + SearchIndexStepApplicationName + `'
+               and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `
+            or a.application_name = '` + SearchIndexWriteOutApplicationName + `'
+               and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexWriteOutLease)) + `))`
 
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and whether one is in a

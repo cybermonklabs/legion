@@ -21,6 +21,12 @@ import (
 
 const SearchIndexCompactionIntervalForTest = searchIndexCompactionInterval
 
+const SearchIndexGiveBackCallsForTest = searchIndexGiveBackCalls
+
+const SearchIndexGiveBackLongLineForTest = searchIndexGiveBackLongLine
+
+const SearchIndexGiveBackSyncLineForTest = searchIndexGiveBackSyncLine
+
 const SearchIndexCompactionPauseForTest = searchIndexCompactionPause
 
 const SearchIndexCompactionPausedLineForTest = searchIndexCompactionPausedLine
@@ -39,11 +45,23 @@ const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 
 const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
 
-var NewSearchIndexCompactionForTest = newSearchIndexCompaction
+func NewSearchIndexCompactionForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
+	return newSearchIndexCompaction(c, compactor, SearchIndexUpkeep{OneList: true})
+}
+
+func NewSearchIndexCompactionInStepsForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
+	return newSearchIndexCompaction(c, compactor, SearchIndexUpkeep{OneList: true, JoinsInSteps: true})
+}
+
+var NewSearchIndexWriteOutForTest = newSearchIndexWriteOut
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
+var RunSearchIndexWriteOutOnForTest = runSearchIndexWriteOutOn
+
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
+
+var SearchIndexWriteOutRunForTest = (*searchIndexWriteOut).run
 
 const (
 	SearchPagesWarmLineForTest        = searchPagesWarmLine

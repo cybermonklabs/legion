@@ -104,6 +104,7 @@ go_test(
         "search_hidden_rows_test.go",
         "search_index_compaction_test.go",
         "search_index_test.go",
+        "search_index_write_out_test.go",
         "search_indexes_test.go",
         "search_items_latency_test.go",
         "search_items_test.go",
