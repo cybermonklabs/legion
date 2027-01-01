@@ -32,7 +32,7 @@ export function ListPaneFrame<Row extends ListRow>({
   ownSend,
   paneClassName,
   paneSelection,
-  phoneItem,
+  phoneItem: { ref: phoneItemBox, steps: phoneSteps },
   phoneItemControlsHost,
   phonePage,
   pressHandlers,
@@ -144,7 +144,7 @@ export function ListPaneFrame<Row extends ListRow>({
                   id={idOf(subject)}
                   row={inboxRowOf(subject)}
                   selectionShown={false}
-                  steps={phoneItem.steps}
+                  steps={phoneSteps}
                   strip={false}
                 >
                   {readingPane}
@@ -157,14 +157,14 @@ export function ListPaneFrame<Row extends ListRow>({
         <>
           <div hidden={readingView}>{listColumn}</div>
           {readingView ? (
-            <div className="inbox-phone-item" ref={phoneItem.ref}>
+            <div className="inbox-phone-item" ref={phoneItemBox}>
               <PhoneReadingView
                 itemControlsHost={phoneItemControlsHost}
                 onBack={paneSelection.close}
                 id={idOf(subject)}
                 row={inboxRowOf(subject)}
                 selectionShown={bulkBarShown}
-                steps={phoneItem.steps}
+                steps={phoneSteps}
                 viewRef={holdPane}
               >
                 {readingPane}
