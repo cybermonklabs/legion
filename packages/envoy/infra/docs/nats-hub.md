@@ -748,7 +748,8 @@ On a hub with a `loginLevel` or an account layout, the entry `envoy-file` change
 The hub closes a connection when its login ends, 10 to 15 minutes after it began.
 A login of the operator or of the broker's own `connection-cut` entry lasts one minute at most where the broker could not read whether its pod or account has ended.
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
-A right ends when a session's mail path changes or gets a new link, and when the operator ends a pod of a service or a Google service account's tokens with `POST /v1/nats/ends`.
+A right ends when a session's mail path changes or gets a new link, when a person loses access to a project, and when a token, a machine login, a person's sign-in or an agent's binding is revoked.
+The operator also ends a pod of a service or a Google service account's tokens with `POST /v1/nats/ends`.
 The broker's guide says how to send that, what stays stored, and what to alert on: "The cut of a connection whose right has ended" in `docs/site/src/content/docs/broker/operate.md`.
 It needs two settings of the broker, and the broker refuses to start with one of them alone:
 
@@ -773,7 +774,7 @@ A sign-in can take twice that time, and the cut waits 5 seconds after it finds a
 The auth service decides a login at the hub by tables of its own: the row of the writer hold with
 its log, records and cutovers, the mail path of each session with its changes and kept refusals, the
 list of projects of each session on `native`, the key of the connections' labels, and the ended pods,
-accounts and paths whose connections are cut.
+accounts, paths, tokens, credentials and bindings whose connections are cut.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they stand in. Unset, they stand
 in the broker's own database, and rows that are there stay.
 
@@ -2604,6 +2605,29 @@ A refusal names each server, each account and the kind of what differs:
     A file with `mappings` there declares no account `$G`, since nats-server makes that account from them.
 - No server reports an export's `response_threshold`, the `leafnodes` block, the users, or what it kept of an earlier file at a reload, such as a limit of `$SYS`.
   For these, only the entry `envoy-file` speaks.
+
+### The comparison on another build of nats-server
+
+**Before you give a hub's servers another build of nats-server,** show that the comparison holds on that build.
+At a commit of this repository, on Linux, give the test the absolute path of the finished program:
+
+```bash
+bazel test //packages/envoy/infra/serversbuild:serversbuild_natslive_test \
+  --test_env=NATS_SERVER_PROGRAM=/path/to/nats-server \
+  --nocache_test_results --test_output=all --test_arg=-test.v
+```
+
+The test starts clusters of three servers of that program, on a file with the accounts of the newest `accountLayout`.
+It compares them with the file in both ways: signed in to the hub, and at the monitoring ports as `envoy-infra accounts-compare` does.
+Each way has to pass servers that run the file, and to name each server that runs other accounts, both where one does and where all three do.
+
+- The log holds the SHA-256 of the program, and the version and the commit that each server reports.
+- Bazel knows the program by its path alone.
+  Without `--nocache_test_results` it can repeat the result of another program that had the same path.
+- Keep the program outside `/tmp`, since Bazel's `linux-sandbox` gives each test an empty `/tmp` of its own.
+- The test fails where `NATS_SERVER_PROGRAM` is empty or not set.
+- CI runs `serversbuild_test` of the same package, which compares the nats-server of `go.mod` in the same way.
+  It fails where the variable is set, so that it cannot pass in place of this one.
 
 ### The comparison in a deploy
 

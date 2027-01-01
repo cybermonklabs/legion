@@ -12,6 +12,7 @@ import (
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,22 +31,13 @@ func authorityTestEnvelope(t *testing.T, delivery, action string) *contracts.Env
 	return &items[0]
 }
 
-func seedAuthorityGeneration(t *testing.T, ctx context.Context, pool *store.Pool) {
+func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Pool) (generation int64, effects, notices int) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `insert into github_repository_generations (repository,repository_id) values ('acme/widgets',3130)`); err != nil {
+	if err := pool.QueryRow(ctx, `select (select count(*) from applied_deliveries where effect = 'github_authority'),
+		(select count(*) from events where type = $1)`, wireevents.GitHubRepositoryInvalidatedEvent).Scan(&effects, &notices); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Pool) (generation, effects, notices int) {
-	t.Helper()
-	if err := pool.QueryRow(ctx, `select generation,
-		(select count(*) from applied_deliveries where effect = 'github_authority'),
-		(select count(*) from events where type = $1)
-		from github_repository_generations where repository = 'acme/widgets'`, wireevents.GitHubRepositoryInvalidatedEvent).Scan(&generation, &effects, &notices); err != nil {
-		t.Fatal(err)
-	}
-	return
+	return githubtest.Generation(t, pool, "acme/widgets"), effects, notices
 }
 
 type invalidatedEvent struct {
@@ -111,7 +103,7 @@ func invalidatedCounted(t *testing.T, registry *metrics.Registry) int64 {
 func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedAuthorityGeneration(t, ctx, pool)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
 	broker, registry := events.NewBroker(), metrics.New()
 	broker.Count(registry)
 	in := &Intake{pool: pool, events: broker, attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
@@ -157,10 +149,8 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	if counted := invalidatedCounted(t, registry); counted != 2 {
 		t.Fatalf("after the late event the broker counted %d committed %s, want 2", counted, wireevents.GitHubRepositoryInvalidatedEvent)
 	}
-	var grants int
-	if err := pool.QueryRow(ctx, `select (select count(*) from github_repository_visibility) +
-		(select count(*) from github_reader_proofs)`).Scan(&grants); err != nil || grants != 0 {
-		t.Fatalf("event created %d grant records: %v", grants, err)
+	if grants := githubtest.CountGrants(t, pool); grants != 0 {
+		t.Fatalf("event created %d grant records", grants)
 	}
 	for index, event := range invalidatedEvents(t, ctx, pool) {
 		requireInvalidatedEvent(t, fmt.Sprintf("browser event %d", index), event, false, "3130")
@@ -174,10 +164,8 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedAuthorityGeneration(t, ctx, pool)
-	if _, err := pool.Exec(ctx, `alter table github_repository_generations rename to github_generations_away`); err != nil {
-		t.Fatal(err)
-	}
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	restoreGenerations := githubtest.HideGenerations(t, pool)
 	logs := captureIntakeLogs(t)
 	capHeadWriteDeliveriesAt(t, 2)
 	redeliverHeadWritesSoon(t)
@@ -227,9 +215,7 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 	if err := pool.QueryRow(ctx, `select count(*) from applied_deliveries where delivery_id = 'retry'`).Scan(&effects); err != nil || effects != 0 {
 		t.Fatalf("rolled-back delivery left %d effects: %v", effects, err)
 	}
-	if _, err := pool.Exec(ctx, `alter table github_generations_away rename to github_repository_generations`); err != nil {
-		t.Fatal(err)
-	}
+	restoreGenerations()
 	awaitAcknowledged(t, client)
 	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
 		t.Fatalf("retried application: generation=%d effects=%d browser events=%d, want 1, 1 and 1", generation, effects, notices)
@@ -239,7 +225,7 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedAuthorityGeneration(t, ctx, pool)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	installation := map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}}
 	var past []any
