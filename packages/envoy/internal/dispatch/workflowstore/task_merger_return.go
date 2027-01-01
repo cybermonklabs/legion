@@ -268,8 +268,8 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 // while a merger held that work (mergerHolds), while the issue was closed, or at the head of a
 // released task's kept result, then starts its one fix (R7a). A write that can release held work
 // calls it: the retirement of a merger's launch, the record of its end, the open of a closed task,
-// a plan write, a merger's report, and the reopen of its issue. It returns the slug of each task
-// whose fix started.
+// a plan write, a merger's report, and the reopen of its issue. It returns the current slug of each
+// task whose fix started, as its slot names it: a plan can have renamed the task since the attempt.
 func (w *TaskWorkflow) SettleHeldCI(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	var ids []string
 	for i := range w.Tasks {
@@ -277,17 +277,16 @@ func (w *TaskWorkflow) SettleHeldCI(ctx context.Context, tx pgx.Tx) ([]string, e
 			ids = append(ids, result.ID)
 		}
 	}
-	var tasks, slots []string
+	var slots []string
 	for _, id := range ids {
 		source, before := w.Attempt(id), len(w.CIFailures)
-		task, key := source.Task, source.TaskKey
+		key := source.TaskKey
 		if err := w.SettleProducerCI(ctx, tx, source); err != nil {
 			return nil, err
 		}
 		if len(w.CIFailures) != before {
-			tasks = unionTaskIDs(tasks, []string{task})
 			slots = unionTaskIDs(slots, []string{w.Slot(key).ID})
 		}
 	}
-	return tasks, TaskReadinessChanged(ctx, tx, w.Plan, slots)
+	return slots, TaskReadinessChanged(ctx, tx, w.Plan, slots)
 }
