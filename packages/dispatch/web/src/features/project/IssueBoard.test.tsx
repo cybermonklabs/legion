@@ -37,8 +37,10 @@ import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { stubWindowScroll } from "../../__tests__/window-scroll";
 import {
   type BoardCellAddress,
+  type BoardFilters,
   type BoardPages,
   boardPageQuery,
   boardProjectKey,
@@ -48,6 +50,7 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { boardMoveMutationKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
+import { backgroundRead, readingAs } from "../../api/read-purpose";
 import type {
   DispatchEvent,
   Issue,
@@ -4078,6 +4081,109 @@ for (const apart of ["columns", "lanes"] as const) {
     }
   });
 }
+
+async function todoColumnOf(rows: BoardFixtureIssue[], filters: BoardFilters = {}) {
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const entry = filters.claim === undefined ? "/projects/CORE" : "/projects/CORE?unclaimed=1";
+  const board = renderBoard({}, undefined, rows, entry, undefined, undefined, queryClient);
+  const laterPages: [offset: string | null, purpose: string | null][] = [];
+  answerRequests(
+    http.get("/api/v2/projects/:key/issues", ({ request }) => {
+      const offset = new URL(request.url).searchParams.get("offset");
+      if (offset !== "0") laterPages.push([offset, request.headers.get("Dispatch-Web-Read")]);
+    })
+  );
+  const drawn = (card: string) =>
+    waitFor(() => {
+      expect(document.querySelector(`[data-board-card="${card}"]`)).not.toBeNull();
+    });
+  await drawn("CORE-50");
+  const scroll = stubWindowScroll();
+  return {
+    drawn,
+    end() {
+      board.cleanup();
+      queryClient.clear();
+      scroll.restore();
+    },
+    laterPages,
+    refresh: () =>
+      act(() =>
+        readingAs(backgroundRead(), () =>
+          queryClient.refetchQueries({
+            queryKey: boardPageQuery("CORE", filters, { status: "todo" }).queryKey,
+          })
+        )
+      ),
+    showEnd() {
+      showColumnEnd(document.querySelector('[data-board-column="todo"]') as HTMLElement);
+      act(() => scroll.moveTo(window.scrollY + 1));
+    },
+  };
+}
+
+const todoCards = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    issue({
+      key: `CORE-${index + 1}`,
+      rank: String(index).padStart(4, "0"),
+      status: "todo",
+      title: `Row ${index + 1}`,
+    })
+  );
+
+test("the page that a background refresh adds under the drawn end of a column is read in the background, and the page of a scroll to the end is the person's", async () => {
+  const cards = todoCards(101);
+  const rows = cards.slice(0, 50);
+  const column = await todoColumnOf(rows);
+  try {
+    column.showEnd();
+    rows.push(...cards.slice(50, 100));
+    await column.refresh();
+    await column.drawn("CORE-100");
+    expect(column.laterPages.splice(0)).toEqual([["50", "background"]]);
+
+    rows.push(...cards.slice(100));
+    await column.refresh();
+    await afterFrameAndTasks();
+    expect(column.laterPages.splice(0)).toEqual([["50", "background"]]);
+    column.showEnd();
+    await column.drawn("CORE-101");
+    expect(column.laterPages).toEqual([["100", "interactive"]]);
+  } finally {
+    column.end();
+  }
+});
+
+test("the page that a background refresh adds to an Unclaimed column whose claims can no longer be checked is read in the background", async () => {
+  const registry = spyOn(api, "listAgents").mockReturnValue(new Promise(() => undefined));
+  const rows = todoCards(60).map(
+    (card, index): BoardFixtureIssue =>
+      index < 50
+        ? card
+        : {
+            ...card,
+            claim: { actor: { id: "holding-session", kind: "session" }, at: eventTime },
+            holder_state: "live",
+          }
+  );
+  const column = await todoColumnOf(rows, { claim: "takeable" });
+  try {
+    column.showEnd();
+    answerRequests(
+      http.get("/api/v2/projects/:key/issues", ({ request }) => {
+        if (new URL(request.url).searchParams.get("claim") !== "takeable") return;
+        return Response.json({ code: "ENVOY_UNAVAILABLE", error: "no roster" }, { status: 503 });
+      })
+    );
+    await column.refresh();
+    await column.drawn("CORE-60");
+    expect(column.laterPages).toEqual([["50", "background"]]);
+  } finally {
+    column.end();
+    registry.mockRestore();
+  }
+});
 
 test("a column off the screen reads no page, though its last card is mounted", async () => {
   const column = pagedTodoColumn();

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -143,7 +143,7 @@ func TestAnHTTPRequestWaitingOnASnippetFetchIsAnsweredAtTheExitDeadlineWhileHTTP
 	type answer struct {
 		at     time.Time
 		status int
-		body   apiMoveGithub.GitHubSnippetAnswerForTest
+		body   github.GitHubSnippetAnswerForTest
 		err    error
 	}
 	answered := make(chan answer, 1)
@@ -154,7 +154,7 @@ func TestAnHTTPRequestWaitingOnASnippetFetchIsAnsweredAtTheExitDeadlineWhileHTTP
 			return
 		}
 		defer func() { _ = response.Body.Close() }()
-		var body apiMoveGithub.GitHubSnippetAnswerForTest
+		var body github.GitHubSnippetAnswerForTest
 		err = json.NewDecoder(response.Body).Decode(&body)
 		answered <- answer{time.Now(), response.StatusCode, body, err}
 	}()
