@@ -304,7 +304,7 @@
 #       which each answer of the sign-in stand-in's token endpoint takes its time. loadgen
 #       stub-chat -h, stub-broker -h, stub-merge-window -h and stub-identity -h give each file's
 #       shape. Each is at most 1 MiB (run-job carries it, beside the mix, into the Job's one
-#       ConfigMap, and refuses those files over 1 MiB together), and one loadgen refuses stops up
+#       Secret, and refuses those files over 1 MiB together), and one loadgen refuses stops up
 #       before anything is taken. With --<name>-no-record WHY the stand-in answers after its stated
 #       fallback, and WHY is the reason the report gives. state.json keeps each answer time
 #       (stub_chat, stub_model_gateway, stub_broker, stub_merge_window, stub_identity), and each
@@ -763,10 +763,11 @@
 #       version of the build that started last done, through the copy's DSN) and the Dispatch pods'
 #       logs (the fill's finished line, else its rows_left and rows_per_second, which it logs). A
 #       copy whose fill finished returns at once. --tree-fill-wait D, a Go duration, bounds the
-#       wait; by default it is the copy's ready time (copy.json's ready_at) + 24 h, the latest
-#       start the campaign gives a run, less --duration, what --warmup adds to its default and a slack of 1 h (the
-#       bound of loadgen background's count at the window's start, the longest step after the wait)
-#       plus --phase-duration with --background-multiple. At the bound the run starts anyway. The wait writes
+#       wait; by default it is the copy's ready time (copy.json's ready_at; for shape --base-build, its
+#       finished_at where it names no ready_at) + 24 h, the latest start the campaign gives a run, less
+#       --duration, what --warmup adds to its default and a slack of 1 h (the bound of
+#       loadgen background's count at the window's start, the longest step after the wait) plus
+#       --phase-duration with --background-multiple. At the bound the run starts anyway. The wait writes
 #       <step>/tree-fill-wait.json ({ended: finished|bound|none, waited_seconds, bound_seconds,
 #       rows_left, version}), which state.json keeps as tree_fill_waits.<NAME> and the report gives.
 #       --goroutine-interval D (at least 5s, the default) is how often loadgen run reads each
@@ -1836,7 +1837,9 @@
 #       starts once the instance accepts a connection), pg-statements without -meaning-graphs,
 #       loadgen judge-input -base-build, and shape.json records base_build true with that
 #       sentence; it refuses --graph-bound and --prewarm-log-pattern, and, as a control, --headroom
-#       and --prewarm, and --after-hour-bound.
+#       and --prewarm, and --after-hour-bound. Its --reuse-copy may name no ready_at where it names
+#       finished_at, from which the wait for the display tree fill then has its default bound; any other
+#       run whose copy.json names no ready_at needs --tree-fill-wait.
 #       --after-hour-bound D (a whole number of s, m or h above 0; the campaign gives it to each run
 #       at the head's build, never --base-build) runs item 2 after the measured step's collection,
 #       judging and the broker's restart: the measured step's pg-statements takes -queue-count-out,
@@ -8178,7 +8181,7 @@ server_log_typed() {
 
 server_log_said() { grep -v '^command terminated with exit code ' "$1" | tail -n 1; }
 
-server_log_stopped() { cat -- "$RUN_DIR"/tmp/*.log-stopped 2>/dev/null | grep -m1 .; }
+server_log_stopped() { [ -n "${RUN_DIR:-}" ] && cat -- "$RUN_DIR"/tmp/*.log-stopped 2>/dev/null | grep -m1 .; }
 
 save_pod_logs() {
   local dir=$1 since=$2 pod role i pids=()
@@ -9324,7 +9327,7 @@ up_run() {
     named_days=$(jq -c --arg f "$flag" --arg d "$day" '. + {($f): $d}' <<<"$named_days")
   done
   local copy_record=${OPT[reuse-copy]:-${OPT[copy-record]:-}}
-  [ -z "$copy_record" ] || [ -n "${OPT[tree-fill-wait]+set}" ] || copy_ready_named "$CMD" "$copy_record"
+  [ -z "$copy_record" ] || [ -n "${OPT[tree-fill-wait]+set}" ] || copy_ready_named "$CMD" "$copy_record" "$REPLAY_BASE_BUILD"
   replay_mix_load_check "$CMD" "$CHECKER_TMP/loadgen" "$copy_record"
   [ "$CMD" != shape ] || shape_later_plans_check "$CHECKER_TMP/loadgen" "${OPT[reuse-copy]}" || exit 1
   if [ "$CMD" = all ] && [ -z "${OPT[manifest]:-}" ]; then
@@ -11613,10 +11616,15 @@ tree_fill_last_line() {
   done < <(replay_dispatch_pods) | sort | tail -n 1
 }
 
+copy_ready_from() {
+  # shellcheck disable=SC2016 # $base and $k are jq's variables
+  jq -r --arg base "$1" 'first(("ready_at", (if $base == "" then empty else "finished_at" end)) as $k | select((.[$k] // "") != "") | "\($k) \(.[$k])")' "${@:2}"
+}
+
 copy_ready_named() {
-  local ready
-  ready=$(jq -r '.ready_at // empty' "$2" 2>/dev/null) && [ -n "$ready" ] && date -u -d "$ready" +%s >/dev/null 2>&1 ||
-    die "$1: the copy's record $2 names no ready_at, the time from which the wait for the display tree fill has its default bound; give --tree-fill-wait D. No server was started"
+  local named
+  named=$(copy_ready_from "${3:-}" "$2" 2>/dev/null) && [ -n "$named" ] && date -u -d "${named#* }" +%s >/dev/null 2>&1 ||
+    die "$1: the copy's record $2 names no ready_at${3:+ and no finished_at}, the time from which the wait for the display tree fill has its default bound; give --tree-fill-wait D. No server was started"
 }
 
 tree_fill_bound() {
@@ -11629,13 +11637,13 @@ tree_fill_bound() {
   fi
   copy=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json") ||
     die "replay-mix $name: reading $COPY_DIR/copy.json in the runner failed, so the wait for the display tree fill has no default bound; give --tree-fill-wait"
-  ready=$(jq -r '.ready_at // empty' <<<"$copy" 2>/dev/null)
-  [ -n "$ready" ] && ready_s=$(date -u -d "$ready" +%s 2>/dev/null) ||
-    die "replay-mix $name: $COPY_DIR/copy.json holds no ready_at time, so the wait for the display tree fill has no default bound (the copy's ready time + 24 h - --duration - the slack); give --tree-fill-wait"
+  ready=$(copy_ready_from "$REPLAY_BASE_BUILD" <<<"$copy" 2>/dev/null)
+  [ -n "$ready" ] && ready_s=$(date -u -d "${ready#* }" +%s 2>/dev/null) ||
+    die "replay-mix $name: $COPY_DIR/copy.json holds no ready_at${REPLAY_BASE_BUILD:+ or finished_at} time, so the wait for the display tree fill has no default bound (the copy's ready time + 24 h - --duration - the slack); give --tree-fill-wait"
   [ -z "${OPT[background-multiple]:-}" ] || slack=$((slack + $(duration_seconds "${OPT[phase-duration]}")))
   TREE_FILL_BOUND=$((ready_s + 86400 - $(duration_seconds "$duration") - slack - t0))
   ((TREE_FILL_BOUND > 0)) || TREE_FILL_BOUND=0
-  note "replay-mix $name: the wait for the display tree fill is bounded at $TREE_FILL_BOUND s: the copy's ready time $ready + 24 h, less the window's $duration and $slack s for the steps after the wait"
+  note "replay-mix $name: the wait for the display tree fill is bounded at $TREE_FILL_BOUND s: the copy's $ready + 24 h, less the window's $duration and $slack s for the steps after the wait"
 }
 
 replay_tree_fill_wait() {
@@ -12490,7 +12498,7 @@ run_job_public_check() {
 }
 
 run_job_file_search_check() {
-  local i record="" ready="" waits=""
+  local i record="" ready="" waits="" base=""
   case $1 in tenfold | shape | failover | prepare) ;; *) return 0 ;; esac
   for ((i = 2; i < $#; i++)); do
     case ${!i} in
@@ -12501,7 +12509,8 @@ run_job_file_search_check() {
   done
   dispatch_env_split "$@"
   file_search_fits "run-job: $1" "$(given_settings)" "$record"
-  [ -z "$ready" ] || [ -n "$waits" ] || copy_ready_named "run-job: $1" "$ready"
+  [[ $1 != shape || " $* " != *" --base-build "* ]] || base=1
+  [ -z "$ready" ] || [ -n "$waits" ] || copy_ready_named "run-job: $1" "$ready" "$base"
 }
 
 cmd_run_job() {
@@ -13035,11 +13044,15 @@ source "$here/shapes.sh"
 source "$here/failover.sh"
 
 scratch_delete_exit() {
-  local rc=$?
+  local rc=$? stopped
   trap - EXIT
   checker_tmp_remove
-  replay_prewarm_stream_stop
-  after_hour_streams_stop
+  replay_prewarm_stream_end
+  after_hour_streams_end
+  if stopped=$(server_log_stopped); then
+    note "$CMD: the log of $stopped"
+    ((rc != 0)) || rc=1
+  fi
   if [ -n "${RUN_TAKEN:-}" ]; then
     if [ "$CMD" = shape ]; then
       note "shape: exiting with status $rc; the files that its steps wrote go to the Job's log before the teardown"

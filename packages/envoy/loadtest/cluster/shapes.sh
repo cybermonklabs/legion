@@ -776,14 +776,19 @@ after_hour_follow() {
   done < <(jq -r '.[] | select(.running) | "\(.pod) \(.started_at)"' <<<"$pods")
 }
 
-after_hour_streams_stop() {
+after_hour_streams_end() {
   local pid
   for pid in ${AFTER_HOUR_STREAM_PIDS[@]+"${AFTER_HOUR_STREAM_PIDS[@]}"}; do
     kill -TERM -- "-$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
   AFTER_HOUR_STREAM_PIDS=()
-  ! pid=$(server_log_stopped) || die "shape: the log of $pid"
+}
+
+after_hour_streams_stop() {
+  local stopped
+  after_hour_streams_end
+  ! stopped=$(server_log_stopped) || die "shape: the log of $stopped"
 }
 
 after_hour_stand_ins() {
@@ -1756,14 +1761,19 @@ replay_prewarm_stream_start() {
   note "replay-mix $name: streaming the Dispatch pods' lines holding '$SHAPE_PREWARM_LOG_PATTERN' into $file in the runner"
 }
 
-replay_prewarm_stream_stop() {
+replay_prewarm_stream_end() {
   local pid
   for pid in ${PREWARM_STREAM_PIDS[@]+"${PREWARM_STREAM_PIDS[@]}"}; do
     kill -TERM -- "-$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
   PREWARM_STREAM_PIDS=()
-  ! pid=$(server_log_stopped) || die "shape: the log of $pid"
+}
+
+replay_prewarm_stream_stop() {
+  local stopped
+  replay_prewarm_stream_end
+  ! stopped=$(server_log_stopped) || die "shape: the log of $stopped"
 }
 
 replay_arm_prewarm() {

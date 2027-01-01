@@ -9171,7 +9171,7 @@ visibility_before_the_run() {
 # A nap is so short here that a slow machine starts a sound follow once more, so the note's counts of
 # dispatch-busy and dispatch-late have a least value and no exact one.
 followed_logs_check() {
-  local dir=$tmp/followed-logs pod tries calls
+  local dir=$tmp/followed-logs pod tries calls ended rc
   mkdir -p "$dir/run/tmp" "$dir/step"
   followed_line() { printf '%sZ time=%sZ level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} n=%s\n' "$1" "${1%??????}" "$2"; }
   followed_pods() {
@@ -9241,6 +9241,22 @@ followed_logs_check() {
     kube_read() { return 1; }
     ! runner_wait replay-mix-halted 600 "$dir/step" >"$dir/halted-wait" 2>&1 || fail "the wait for the load went on after a server's log ended early"
     (replay_logs_stop halted) >"$dir/halted-stop" 2>&1 && fail "the run went on after a server's log ended early: $(cat "$dir/halted-stop")" || :
+    for ended in 0 7; do
+      rc=0
+      (
+        RUN_TAKEN=1 SCRATCH_DELETE=clone-halted SCRATCH_DELETE_WHAT="the clone"
+        run_files_save() { echo "files saved"; }
+        down_run() { echo "run down"; }
+        scratch_sql_run() { echo "tool $*"; }
+        trap scratch_delete_exit EXIT
+        exit "$ended"
+      ) >"$dir/halted-exit" 2>&1 || rc=$?
+      { [ "$rc" = "$((ended == 0 ? 1 : ended))" ] && grep -qF 'shape: the log of dispatch-halted: ' "$dir/halted-exit" && grep -qx 'files saved' "$dir/halted-exit" &&
+        grep -qx 'run down' "$dir/halted-exit" && grep -qx 'tool delete clone-halted' "$dir/halted-exit"; } ||
+        fail "a run that ended with $ended after a server's log ended early exited $rc, and did not say so, hand over its files, go down and delete its clone: $(cat "$dir/halted-exit")"
+    done
+    (unset RUN_DIR; server_log_stopped) >"$dir/no-run" 2>&1 && fail "a server's log ended early where no run was made" || :
+    [ ! -s "$dir/no-run" ] || fail "looking for a server's log that ended early where no run was made said: $(cat "$dir/no-run")"
   ) >"$dir/said" 2>&1 || fail "following the Dispatch pods' logs failed: $(cat "$dir/said")"
   for pod in busy quiet anew last late; do
     gzip -dc -- "$dir/step/final-metrics-dispatch-$pod.log" >"$dir/$pod" || fail "the kept log of dispatch-$pod is no whole gzip stream after the stop"
@@ -10729,6 +10745,13 @@ for inner in tenfold shape failover; do
   run_cluster "${flags[@]}" --tree-fill-wait 1h
   ((RC == 0)) || fail "run-job -- $inner with --tree-fill-wait beside a record that names no ready time exited $RC: $(tail -n 4 "$tmp/out")"
 done
+jq '.finished_at = "2026-12-01T05:00:00Z"' "$record.unready" >"$record.ended"
+flags=("${job[@]:0:${#job[@]}-3}" shape --namespace dispatch-scratch --private-projects none --public-projects "$public_projects" --reuse-copy)
+run_cluster "${flags[@]}" "$record.ended" --base-build
+{ ((RC == 0)) && grep -q '"kind"' "$tmp/out"; } || fail "run-job -- shape --base-build with a record that names its copy's end and no ready time exited $RC: $(tail -n 4 "$tmp/out")"
+identity_refused "run-job -- shape with a record that names its copy's end and no ready time" "run-job: shape: the copy's record $record.ended names no ready_at, the time" "${flags[@]}" "$record.ended"
+identity_refused "run-job -- shape --base-build with a record that names neither time" "run-job: shape: the copy's record $record.unready names no ready_at and no finished_at" \
+  "${flags[@]}" "$record.unready" --base-build
 jq '.source.kind = "seed"' "$record" >"$record.seed"
 run_cluster "${job[@]:0:${#job[@]}-3}" shape --namespace dispatch-scratch --reuse-copy "$record.seed"
 ((RC == 0)) || fail "run-job refused a copy of a seed for want of a list of the public projects: $(cat "$tmp/out")"
@@ -16037,8 +16060,11 @@ run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${base_args[@]
 no_create || fail "a refused shape --base-build created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused shape --base-build ran the tool: $(cat "$fake/scratch-sql-calls")"
 
+printf '%s\n' '{"version":10,"done":false}' >"$fake/tree-fill"
 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${base_args[@]}"
 ((RC == 0)) || fail "shape --base-build exited $RC: $(cat "$tmp/out")"
+{ [ "$(jq -c '[.ended, .bound_seconds]' "$fake/runner/work/steps/shape/tree-fill-wait.json")" = '["bound",0]' ] && grep -qF "the copy's finished_at 2026-12-20T05:00:00Z + 24 h" "$tmp/out"; } ||
+  fail "shape --base-build on a copy.json with no ready_at did not bound its wait for the display tree fill from finished_at: $(cat "$fake/runner/work/steps/shape/tree-fill-wait.json" 2>&1) $(grep -F 'display tree fill' "$tmp/out")"
 [ "$(grep -c '^replay-mix-' "$fake/runner-starts")" = 1 ] && grep -qE '^replay-mix-shape .* -warmup 7200s -warmup-min 1800s -warmup-end-file /work/steps/shape/warmup-done ' "$fake/runner-starts" ||
   fail "shape --base-build did not run the measured replay alone at its warm-up: $(grep '^replay-mix-' "$fake/runner-starts")"
 [ ! -s "$fake/graph-runs" ] || fail "shape --base-build ran loadgen graph-walkable: $(cat "$fake/graph-runs")"
@@ -16056,6 +16082,16 @@ jq -e --arg c "$prep" '.kind == "control" and .wave == 2 and .copy == $c and .du
 in_order "dispatch-env=$(kline 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on')" "serves=$(kline 'scale deployment dispatch --replicas 1')"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] || fail "shape --base-build's tool calls are not the clone and the delete: $(scratch_verbs)"
 [ ! -f "$fake/lock.json" ] || fail "shape --base-build did not run down"
+rm -f -- "$fake/tree-fill"
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-base-timeless FAKE_FAST_SLEEP='70 30 10'
+scratch_env "$inst"
+jq 'del(.finished_at)' "$reuse" >"$reuse.timeless"
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${base_args[@]/#$reuse/$reuse.timeless}"
+{ ((RC != 0)) && grep -qF -- "shape: the copy's record $reuse.timeless names no ready_at and no finished_at" "$tmp/out" && ! grep -qF 'unbound variable' "$tmp/out"; } ||
+  fail "shape --base-build took a copy.json that names neither time, or its exit read a run that was never made: exit $RC: $(cat "$tmp/out")"
+{ [ ! -s "$fake/runner-starts" ] && [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ]; } ||
+  fail "a shape --base-build refused at its launch started a job or left its clone: $(cat "$fake/runner-starts" 2>/dev/null) $(scratch_verbs)"
 pass "shape --base-build, the base's control run: its measured replay runs with no loadgen graph-walkable before or in it, pg-statements without -meaning-graphs and judge-input -base-build; shape.json records base_build true with its sentence; --dispatch-env is still set before Dispatch serves; --graph-bound and --prewarm-log-pattern are refused with it, --headroom and --prewarm with its control run, and --graph-start-bound by every shape"
 }
 

@@ -424,7 +424,7 @@ jq -e --arg h "$head" --arg b "$bf" --arg m "$commit_ok" --arg i "$pod_image" '(
   and (.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].args
     | .[-4:] == ["--ci-backfill-check", "/etc/loadtest-run-job/ci-backfill-check/ci-backfill-check.json", "--log-run", "i0001-7"]
       and index(["one line\n--ci-lane\nserve"]) != null and (map(select(. == "--ci-lane")) | length == 1))' <<<"$job" >/dev/null ||
-  fail "run-job did not carry its check of the backfill commit into the Job's ConfigMap and args, or split a value at its newlines into args: $job"
+  fail "run-job did not carry its check of the backfill commit into the Job's Secret and args, or split a value at its newlines into args: $job"
 set +e
 FAKE_UNPUBLISHED_COMMIT=$bf bash "$cluster" run-job "${production_args[@]}" --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
   tenfold --public-projects "$public_projects" --namespace "$ns" --dispatch-commit "$commit_ok" --ci-lane serve --ci-backfill-commit "$bf" --ci-backfill-image "$cand_image" >"$tmp/out" 2>"$tmp/err"

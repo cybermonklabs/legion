@@ -2914,7 +2914,7 @@ func TestShapesReportMarksARehearsalInShapesJSONAndTheOpeningLineOfSHAPESMD(t *t
 	}
 }
 
-func TestShapesReportMovesTheRunsOfAVoidCopyAndOfACopyThatDiedWithNoStopOrHold(t *testing.T) {
+func TestShapesReportCountsTheRunsOfACopyBuiltLateAndMovesThoseOfACopyThatDiedWithNoStopOrHold(t *testing.T) {
 	builtLate := func(dump string) testRun {
 		r := on(shared("a", 3000, passingLines()), dump, testCopy, "first", 1)
 		build := at(t, dump).Add(25 * time.Hour)
@@ -2931,13 +2931,18 @@ func TestShapesReportMovesTheRunsOfAVoidCopyAndOfACopyThatDiedWithNoStopOrHold(t
 	plan := writePlan(t, root, testDump2, campaignRun{Name: "b", CopyFits: true, CloneFits: true, CloneStart: at(t, testDump2).Add(time.Hour)})
 	sum, _ := runShapesReportIn(t, root, []string{"-plan", plan, "-copy-died", "prepared@" + testDump2, "-prepared", writePrepared(t, root, testDump1, testCopy, 25*time.Hour)},
 		builtLate(testDump1), builtLate(testDump2), on(shared("b", 3500, passingLines()), testDump1, testCopy, "first", 1), forPlace(testDump1), forPlace(testDump2))
-	for _, name := range []string{"a", "b", "c"} {
-		if s := shapeNamed(t, sum, name); s.Held || s.Stopped != "" || s.CountedPasses+s.CountedFails > 1 {
-			t.Fatalf("%s: held=%v stopped=%q counted %d, want no hold, no stop and no run of a void copy counted", name, s.Held, s.Stopped, s.CountedPasses+s.CountedFails)
+	for name, passes := range map[string]int{"a": 2, "b": 1, "c": 0} {
+		if s := shapeNamed(t, sum, name); s.Held || s.Stopped != "" || s.CountedPasses != passes || s.CountedFails != 0 {
+			t.Fatalf("%s: held=%v stopped=%q counted passes %d and fails %d, want no hold, no stop, %d passes and no fail", name, s.Held, s.Stopped, s.CountedPasses, s.CountedFails, passes)
 		}
 	}
-	if owed := owedNextDump(sum); sum.CampaignStopped != nil || !slices.Equal(owed, []string{"a:first", "c:first", "b:"}) {
-		t.Fatalf("campaign_stopped=%v next_dump=%v, want no stop, and a's run of a void copy, c's late run and b's run of a dead copy owed", sum.CampaignStopped, owed)
+	for _, r := range shapeNamed(t, sum, "a").Runs {
+		if r.Void || r.NextDump || !r.Counted {
+			t.Fatalf("a's run %s: void=%v %q next_dump=%v counted=%v, want it counted though its copy's build started 25 h after its dump's snapshot", r.Dir, r.Void, r.VoidReasons, r.NextDump, r.Counted)
+		}
+	}
+	if owed := owedNextDump(sum); sum.CampaignStopped != nil || !slices.Equal(owed, []string{"c:first", "b:"}) {
+		t.Fatalf("campaign_stopped=%v next_dump=%v, want no stop, and c's late run and b's run of a dead copy owed alone", sum.CampaignStopped, owed)
 	}
 }
 

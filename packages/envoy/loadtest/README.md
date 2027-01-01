@@ -346,6 +346,7 @@ On an unrestored database outside the pod, `--recovery-point` and `--build-start
 `start --reuse-copy` restarts a finished copy, and a copy in the pod outlives its run only as a snapshot (`--snapshot`, then `--from-snapshot`).
 A snapshot made without `cluster.sh snapshot` needs the label `dispatch-loadtest/copy` and the copy's *copy.json*, given as `--copy-record FILE`; a run writes the probe projects itself where that record names none.
 A record that names no `ready_at` needs `--tree-fill-wait`, and the launch refuses it without.
+Only the base's control (`shape --base-build`) takes a record with no `ready_at` and no `--tree-fill-wait`: it then counts from the record's `finished_at`, which comes before the copy is ready.
 *copy-steps.json* holds each multiply step's end, which *REPORT.md*'s fill section times, not gated.
 `loadgen copy -scrub-only` ends a copy after its scrub, before a multiple is chosen, so one scrub serves several copies of the database's disk.
 Finish each of them with the same `-copy-id` and its own `-multiple N` (1 or more, once), by a build with the same scrub, before a server runs on it.
