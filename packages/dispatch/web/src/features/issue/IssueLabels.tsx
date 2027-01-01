@@ -194,39 +194,37 @@ export function IssueLabels({
     changeDraft([...draft, label]);
   };
   return (
-    <>
-      <div
-        className={
-          variant === "rail"
-            ? "relative flex min-w-0 flex-wrap items-center gap-1"
-            : "relative mt-2 flex flex-wrap items-center gap-2"
+    <div
+      className={
+        variant === "rail"
+          ? "relative flex min-w-0 flex-wrap items-center gap-1"
+          : "relative mt-2 flex flex-wrap items-center gap-2"
+      }
+      data-testid="issue-labels"
+    >
+      <EditorLabels chip={chip} labels={displayLabels} />
+      <MultiSelect
+        ariaDisabled={saving || (noLabelsToRemove && !open)}
+        disabled={disabled}
+        emptyMessage="No labels yet."
+        error={
+          inputError ??
+          (!removeOnly && projectLabels.isError ? "Could not load project labels." : null)
         }
-        data-testid="issue-labels"
+        label="Labels"
+        onChange={changeDraft}
+        {...(removeOnly ? {} : { onCreate: createLabel })}
+        onOpenChange={setOpenState}
+        onQueryChange={() => setInputError(null)}
+        open={open}
+        options={options}
+        searchLabel={removeOnly ? "Search labels" : "Search or create label"}
+        selected={selected}
+        triggerAriaLabel={triggerName}
+        triggerLook="compact"
       >
-        <EditorLabels chip={chip} labels={displayLabels} />
-        <MultiSelect
-          ariaDisabled={saving || (noLabelsToRemove && !open)}
-          disabled={disabled}
-          emptyMessage="No labels yet."
-          error={
-            inputError ??
-            (!removeOnly && projectLabels.isError ? "Could not load project labels." : null)
-          }
-          label="Labels"
-          onChange={changeDraft}
-          {...(removeOnly ? {} : { onCreate: createLabel })}
-          onOpenChange={setOpenState}
-          onQueryChange={() => setInputError(null)}
-          open={open}
-          options={options}
-          searchLabel={removeOnly ? "Search labels" : "Search or create label"}
-          selected={selected}
-          triggerAriaLabel={triggerName}
-          triggerLook="compact"
-        >
-          {page === null ? triggerText : <span {...page.pageChrome}>{triggerText}</span>}
-        </MultiSelect>
-      </div>
-    </>
+        {page === null ? triggerText : <span {...page.pageChrome}>{triggerText}</span>}
+      </MultiSelect>
+    </div>
   );
 }
