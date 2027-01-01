@@ -62,7 +62,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"started. Shutdown cancels the late wait, a late withdrawal write and the registry lookup for a late " +
 			"reply. The withdrawal write has its own deadline, and Dispatch logs late replies apart from the " +
 			"HTTP result.",
-		Handler:     (&Server{Server: s}).createAgentInterrupt,
+		Recovery:    core.RecoverableWrite[core.InterruptRecovery]{Write: (&Server{Server: s}).createAgentInterrupt, Replay: (&Server{Server: s}).replayAgentInterrupt, KeepsAnswer: true}.On(s),
 		GoingExempt: "the stop belongs to the live view, not the command bar's graph operations",
 		Resource:    "interrupts", Kind: routing.KindCollection,
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: agentInterruptInput{}},

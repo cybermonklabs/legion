@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 )
-
-// removalScript is the migration's by-hand removal script, which case i runs to put the database
-// one migration behind, as a database the build before served is.
-const removalScript = "packages/envoy/internal/dispatch/store/migrations/20261224022140_embeddings_write_counts.down.sql"
 
 // refuseTheUpdateTrigger makes the database refuse, at the end of its CREATE TRIGGER, the creation
 // of the write counts' UPDATE trigger, by an event trigger, so an install attempt fails after it
@@ -41,7 +36,7 @@ const refuseTheUpdateTrigger = `
 const dropTheRefusal = `drop event trigger write_counts_refuse_update; drop function write_counts_refuse_update()`
 
 // servingBehindAHolder bounds the boot of a server while another session holds embeddings: a boot
-// that waits for that lock, as a migration that creates the triggers does, takes the runner's
+// that waits for that lock takes the runner's
 // three minutes and fails.
 const servingBehindAHolder = 2 * time.Minute
 
@@ -74,30 +69,6 @@ func holdEmbeddings(ctx context.Context, c *caseRun) (func() error, error) {
 	}, nil
 }
 
-// removeTheCounts runs the removal script on the case's database, trying again on its lock
-// timeout, at most ten times a second apart: nothing holds embeddings then.
-func removeTheCounts(ctx context.Context, c *caseRun) error {
-	script, err := os.ReadFile(filepath.Join(c.root, removalScript))
-	if err != nil {
-		return err
-	}
-	for try := 1; ; try++ {
-		conn, err := pgx.Connect(ctx, c.dsn)
-		if err != nil {
-			return err
-		}
-		_, err = conn.Exec(ctx, string(script))
-		_ = conn.Close(context.Background())
-		if err == nil {
-			return nil
-		}
-		if try == 10 || !strings.Contains(err.Error(), "lock timeout") {
-			return fmt.Errorf("run the removal script: %w", err)
-		}
-		time.Sleep(time.Second)
-	}
-}
-
 // writerWrite is one write of the writer: its transaction's start, now() as it read it before its
 // insert, and a time on the database's clock read after its commit.
 type writerWrite struct {
@@ -105,8 +76,8 @@ type writerWrite struct {
 	Committed time.Time `json:"committed_by"`
 }
 
-// writer is a session of the build before: it inserts a comment's row of embeddings in a
-// transaction of its own every 100 ms, knowing nothing of the counts, until stopped, and keeps each
+// writer is a session that inserts a comment's row of embeddings in a
+// transaction of its own every 100 ms until stopped, and keeps each
 // write's start and a clock read after its commit.
 type writer struct {
 	mu       sync.Mutex
@@ -236,8 +207,8 @@ func duplicateObject(err error) bool {
 
 // caseI checks the install of the triggers after boot (Verification's case i).
 //
-// On a database one migration behind, a writer of the build before starts and a session of the
-// case holds embeddings; two servers of the build boot behind the holder and serve within
+// On a database without the triggers, as the migrations leave it, a writer starts and a session of
+// the case holds embeddings; two servers of the build boot behind the holder and serve within
 // servingBehindAHolder (i/serves_behind_holder), log refused attempts (i/refused_logged) and
 // install nothing while held (i/none_while_held). Once the holder leaves, a server installs them
 // and logs so (i/installed_line), and pg_trigger reads the three with one coverage start
@@ -263,7 +234,7 @@ func caseI(ctx context.Context, c *caseRun) error {
 	if err := first.stop(); err != nil {
 		return err
 	}
-	if err := removeTheCounts(ctx, c); err != nil {
+	if _, err := c.pool.Exec(ctx, dropTheTriggers); err != nil {
 		return err
 	}
 	w := startWriter(ctx, c)
@@ -335,7 +306,7 @@ func caseI(ctx context.Context, c *caseRun) error {
 	}
 	writes, err := w.finish()
 	if err != nil {
-		return fmt.Errorf("the writer of the build before: %w", err)
+		return fmt.Errorf("the writer: %w", err)
 	}
 	rows, err := countRows(ctx, c.pool)
 	if err != nil {
@@ -363,7 +334,7 @@ func caseI(ctx context.Context, c *caseRun) error {
 		}
 	}
 	if before == 0 || after == 0 {
-		return fmt.Errorf("the writer of the build before committed %d writes before the coverage start and started %d after it; the case needs both", before, after)
+		return fmt.Errorf("the writer committed %d writes before the coverage start and started %d after it; the case needs both", before, after)
 	}
 
 	for _, process := range servers {

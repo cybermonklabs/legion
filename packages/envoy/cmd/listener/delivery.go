@@ -87,6 +87,7 @@ type listenerDeliveryHandlerConfig struct {
 	undecided                  *undecidedMessages
 	wakesWithoutProject        *metrics.Counter
 	known                      *session.KnownSessions
+	recipients                 *nativeRecipients
 	machineID                  string
 	ledger                     dedupe.Ledger
 	ledgerReconnected          func(ctx context.Context) bool
@@ -1065,6 +1066,9 @@ func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	case session.AgentHasRecord:
+		if cfg.edge == nil && !envoyReceipt(item) && read.entry.ServedElsewhere() && decidedOnNewPath(cfg, message, item, sessionID, read.entry, true, dedupe.Attempt{}) {
+			return
+		}
 		if read.entry.ConsumerHoldsStored(message.storedSeq()) {
 			decideConsumerCopy(cfg, message, item, sessionID, &deliveryTimer)
 			return

@@ -3,6 +3,7 @@ package slice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
@@ -35,14 +37,18 @@ type core struct {
 	owner            state.Owner
 	logID, mailboxID string
 	route            *route.State
+	asked            judgements
+	ahead            *unknownName
 	sessions         map[string]*session
 	front            *frontier
 
 	arrived        []route.Message
 	retrying       bool
 	read, applied  uint64
-	room           chan uint64
+	log, mail      *reading
 	limit, roomFor uint64
+	stand          *native.FanoutStop
+	ending         *ending
 
 	rowsOpen int
 	rowQueue []*session
@@ -95,7 +101,6 @@ type core struct {
 	storesChanged  bool
 
 	mailRoom chan struct{}
-	endMail  context.CancelFunc
 	holdEnds bool
 	holdLast uint64
 
@@ -109,11 +114,23 @@ type core struct {
 func newCore(r *Runner) *core {
 	c := &core{
 		step: requestTimeout,
-		r:    r, d: r.d, cfg: r.cfg, sessions: make(map[string]*session), short: make(map[*session]bool), untold: make(map[*session]bool), clock: clockNow, room: make(chan uint64, 1),
+		r:    r, d: r.d, cfg: r.cfg, sessions: make(map[string]*session), short: make(map[*session]bool), untold: make(map[*session]bool), clock: clockNow,
 		quiet: readLane{limit: r.cfg.QuietReads}, reading: readLane{limit: r.cfg.RowWrites}, mailRoom: make(chan struct{}, r.cfg.Window),
 	}
 	c.wakes = newWakes(c, r.d.Wakes)
 	return c
+}
+
+// judgements keeps what route asks about the message that it judges, since route itself goes on to later lists and
+// chains, and a copy that waits can have to be judged once more by those of its own message.
+type judgements struct {
+	route.Visibility
+	of map[string]route.Judgement
+}
+
+func (j judgements) Judge(asked route.Judgement) (route.Answer, route.Shown, error) {
+	j.of[asked.Session] = asked
+	return j.Visibility.Judge(asked)
 }
 
 func (c *core) run(parent context.Context, start Start) error {
@@ -132,8 +149,7 @@ func (c *core) run(parent context.Context, start Start) error {
 	c.load(start)
 	c.wakes.begin(start.Place)
 	c.hold(c.taken)
-	c.workers.Add(1)
-	go c.readLog(c.read+1, c.owner.Process)
+	c.readLogFrom(c.read + 1)
 	ticker := time.NewTicker(c.cfg.PlaceEvery)
 	defer ticker.Stop()
 	for {
@@ -181,7 +197,8 @@ func (c *core) load(start Start) {
 	c.reads, c.compared, c.stoodAt = newReads(from.Seq, start.compared), start.copiesRead, start.stoodAt
 	c.reads.add(readMessage{Known: from})
 	c.reads.add(readMessage{Known: c.placedAt().Known})
-	c.route = route.New(c.d.Lists, c.d.Visible, append(slices.Clone(c.d.Routing), route.TopicsOf(c.owns))...)
+	c.asked = judgements{Visibility: c.d.Visible, of: make(map[string]route.Judgement)}
+	c.route = route.New(c.d.Lists, c.asked, append(slices.Clone(c.d.Routing), route.TopicsOf(c.owns))...)
 	c.route.Owns(c.owns)
 	for name, row := range start.Rows {
 		s := c.session(name)
@@ -292,12 +309,13 @@ func (c *core) pump() {
 	if limit := c.front.p.LogSeq + uint64(c.cfg.Window); limit != c.limit {
 		c.limit = limit
 		select {
-		case <-c.room:
+		case <-c.log.room:
 		default:
 		}
-		c.room <- limit
+		c.log.room <- limit
 	}
 	c.pumpOwner()
+	c.pumpEnding()
 }
 
 func (c *core) makeRoom() {
@@ -314,7 +332,7 @@ func (c *core) makeRoom() {
 	}
 }
 
-func (c *core) readLog(next uint64, process string) {
+func (c *core) readLog(in *reading, next uint64, process string) {
 	defer c.workers.Done()
 	var reader *logread.Reader
 	closeReader := func() {
@@ -327,30 +345,38 @@ func (c *core) readLog(next uint64, process string) {
 	for limit := uint64(0); ; {
 		for next > limit {
 			select {
-			case limit = <-c.room:
-			case <-c.ctx.Done():
+			case limit = <-in.room:
+			case <-in.ctx.Done():
 				return
 			}
 		}
 		var m route.Message
 		var err error
 		if reader == nil {
-			reader, err = logread.OpenDurable(c.ctx, c.d.Log, bus.Stream, topology.FanoutLogReaderName(c.cfg.Slice), next,
+			reader, err = logread.OpenDurable(in.ctx, c.d.Log, bus.Stream, topology.FanoutLogReaderName(c.cfg.Slice), next,
 				logread.WithWindow(min(c.cfg.Window, logread.DefaultWindow)))
 		}
 		if err == nil {
-			m, err = reader.Next(c.ctx)
+			m, err = reader.Next(in.ctx)
 		}
 		var hole *logread.Hole
 		switch {
 		case err == nil:
 			next = m.Seq + 1
 			c.r.holds.logDue(m.Seq)
-			c.r.queue.put(func() { c.arrive(m) })
-		case c.ctx.Err() != nil:
+			c.r.queue.put(func() {
+				if c.log == in {
+					c.arrive(m)
+				}
+			})
+		case in.ctx.Err() != nil:
 			return
 		case errors.As(err, &hole):
-			c.r.queue.put(func() { c.hole(hole) })
+			c.r.queue.put(func() {
+				if c.log == in {
+					c.hole(hole)
+				}
+			})
 			return
 		default:
 			slog.WarnContext(c.ctx, "fanout: a slice's log reader is opened again", "slice", c.cfg.Slice, "next", next, "error", err)
@@ -361,7 +387,7 @@ func (c *core) readLog(next uint64, process string) {
 			}
 			select {
 			case <-time.After(c.cfg.RetryEvery):
-			case <-c.ctx.Done():
+			case <-in.ctx.Done():
 				return
 			}
 		}
@@ -408,7 +434,37 @@ func (c *core) apply() {
 	c.causes()
 }
 
+// unknownName is a name to which a handover at message at leads and of which route knows no entry.
+type unknownName struct {
+	session string
+	at      uint64
+}
+
+// readAhead reads the entries behind the last handover before the next message is routed. One below the slice's
+// start can say that the chain leads nowhere, and then the mail stays with the session that handed over.
+func (c *core) readAhead() error {
+	if c.ahead == nil || c.d.History == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, requestTimeout)
+	defer cancel()
+	entries, err := c.d.History.At(ctx, c.ahead.session, native.FanoutBehind{LogID: c.logID, LogSeq: c.ahead.at})
+	var unread unreadNames
+	switch {
+	case errors.As(err, &unread):
+		slog.ErrorContext(c.ctx, "fanout: a handover leads to a list that cannot be read", "slice", c.cfg.Slice, "session", c.ahead.session, "log_seq", c.ahead.at, "error", err)
+	case err != nil:
+		return fmt.Errorf("slice: the lists to which the handover at message %d leads: %w", c.ahead.at, err)
+	}
+	c.route.Load(entries)
+	c.ahead = nil
+	return nil
+}
+
 func (c *core) message(m route.Message) error {
+	if err := c.readAhead(); err != nil {
+		return err
+	}
 	listed, named := strings.CutPrefix(m.Subject, native.SessionListPrefix)
 	var list StoredList
 	onList := named && c.owns(listed)
@@ -418,14 +474,19 @@ func (c *core) message(m route.Message) error {
 			return err
 		}
 	}
+	clear(c.asked.of)
 	verdict, err := c.route.Apply(m)
 	if err != nil {
 		return err
 	}
 	c.applied = m.Seq
+	if end, ok := c.route.End(listed, m.StoredAt); named && !ok && end != listed {
+		c.ahead = &unknownName{session: end, at: m.Seq}
+	}
 	if verdict.Forged != "" {
 		c.refusedAsForged(m, verdict.Forged)
 	}
+	c.r.count.noBorder.Store(int64(c.route.Counts().NoBorder))
 	work := c.front.add(m.Seq, m.StoredAt, 1)
 	work.m = &m
 	if onList {
@@ -449,9 +510,6 @@ func (c *core) message(m route.Message) error {
 		work.open++
 		c.rowOwed(s, due{work: work})
 	}
-	if named {
-		c.chainChanged(listed, m)
-	}
 	for _, name := range verdict.BeforeList {
 		if s := c.session(name); s.row.SubagentBeforeList == nil {
 			s.row.SubagentBeforeList = &native.FanoutSubagentBeforeList{LogSeq: m.Seq, StoredAt: m.StoredAt}
@@ -463,6 +521,9 @@ func (c *core) message(m route.Message) error {
 		}
 	}
 	for name, copies := range bySession(m, verdict.Copies) {
+		for _, o := range copies {
+			o.rights, o.replaced = c.asked.of[name].Rights, c.asked.of[name].Replaced
+		}
 		c.takeLive(c.session(name), work, copies)
 	}
 	var impossible error
@@ -485,6 +546,73 @@ func (c *core) message(m route.Message) error {
 	}
 	c.front.complete(work)
 	return nil
+}
+
+// takeBack leaves nothing in the writer but what it is writing, so no copy goes out of its queue while the slice
+// stands still, or on the next connections as it was judged on these.
+func (c *core) takeBack() {
+	for _, s := range c.sessions {
+		if s.sent != nil {
+			c.d.Writer.TakeBack(s.name)
+		}
+	}
+}
+
+func (c *core) outdate() {
+	for _, s := range c.sessions {
+		for _, o := range s.open {
+			o.stale = ofMessage(o.copy.Kind)
+		}
+	}
+}
+
+// judgeAgain puts in place of the session's first open copy, which was judged on ended connections, what its
+// message gives now. Mail of the old log is asked of its pass again.
+func (c *core) judgeAgain(s *session, o *openCopy) error {
+	if o.owed != nil {
+		c.fallBehind(s, native.FanoutBehindCopiesInLine)
+		return nil
+	}
+	verdict, err := c.verdictAgain(s, o)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(verdict.Copies) > 0:
+		o.copy, o.stale = verdict.Copies[0], false
+		return nil
+	case len(verdict.Behind) > 0:
+		o.unjudged = true
+		c.fallBehind(s, native.FanoutBehindRightsNotReadable)
+		return nil
+	}
+	if len(verdict.Dropped) > 0 && verdict.Dropped[0].Reason == route.DropUnreadable {
+		if told := c.noCopy(s, o.m); len(told) > 0 {
+			told[0].work = o.work
+			s.open[0] = told[0]
+			return nil
+		}
+	}
+	s.open = s.open[1:]
+	c.complete(s, due{work: o.work})
+	return nil
+}
+
+// verdictAgain is route's answer for the message of o and its session alone, by the list and the chain that first
+// brought the message there. An exact topic stands for the ones of that list, which are not kept.
+func (c *core) verdictAgain(s *session, o *openCopy) (route.Verdict, error) {
+	own := route.ListEntry{
+		Session: s.name, Kind: route.EntryList, Topics: []string{contracts.PublicForm(o.m.Subject)},
+		Rights: o.rights, Change: o.copy.Change, FirstSeq: o.copy.ListSeq, Seq: o.m.Seq,
+	}
+	entries := []route.ListEntry{own}
+	for i, name := range slices.Backward(o.replaced) {
+		entries = append(entries, route.ListEntry{Session: name, Kind: route.EntryHandover, Successor: entries[len(entries)-1].Session, FirstSeq: uint64(i) + 1, Seq: o.m.Seq})
+	}
+	again := route.New(c.d.Lists, c.d.Visible, c.d.Routing...)
+	again.Owns(func(session string) bool { return session == s.name })
+	again.Load(entries)
+	return again.Apply(o.m)
 }
 
 func (c *core) takeLive(s *session, work *logWork, copies []*openCopy) {
