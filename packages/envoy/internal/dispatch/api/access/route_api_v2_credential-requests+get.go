@@ -3,7 +3,6 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -28,12 +27,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"so their list holds their own machine logins alone; while the broker cannot ask Dispatch what kind of " +
 			"member the caller is, it holds none of those other rows either, unless the broker kept the caller as a " +
 			"full member within the hour. Needs the person scope. " +
-			BrokerPageText + ". " + BrokerRelayText + ", so a client tells a Dispatch with no broker from one with " +
+			"limit 1 to 200 (default 50) and after: a page that has a next one names it in next_after, which after takes, and " +
+			"in a Link header with rel=\"next\". A page can hold fewer requests than its limit, or none, and still have a next " +
+			"one. total is null, since the broker reads the page alone: GET /api/v2/credential-requests/waiting-count counts the " +
+			"pending ones. " + BrokerRelayText + ", so a client tells a Dispatch with no broker from one with " +
 			"nothing waiting.",
 		Handler:  (&Server{Server: s}).listCredentialRequestsV2,
 		Resource: "credential-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PendingEntry]{}, Refusals: BrokerRefusalAnswers(brokerPendingCall)},
+		Query:       credentialRequestsV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: credentialRequestsV2{}, Refusals: BrokerRefusalAnswers(brokerPendingCall)},
 		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerPendingCall)...),
 		RefusalForm: core.RefusalProblem,
 	}
