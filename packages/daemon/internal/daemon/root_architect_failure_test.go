@@ -336,10 +336,12 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 		if _, err := records.OpenTreeLifecycle(ctx, tx, project, key, treelifecycle.AuthorityOperator); err != nil || !refreshHeld {
 			return err
 		}
-		// The root's architect owes a held refresh: its notice waits in the outbox until the architect runs again.
+		// The root's architect owes a held refresh: its notice waits in the outbox. The row is due a day from now, so
+		// the outbox does not send it during the test, and the architect owes it throughout.
 		since := time.Now().Add(-time.Minute)
 		row, err := record.NewOutboxRow(key, record.Notice{Kind: record.RefreshHeldNotice, Role: claim.RoleArchitect, HeldSince: &since,
-			Reason: "The architect on " + key + " runs plugin contract 23. Its refresh to contract 24 waits for the current turn to end."}, since)
+			Reason: "The architect on " + key + " runs plugin contract 23. Its refresh to contract 24 waits for the current turn to end."},
+			time.Now().Add(24*time.Hour))
 		if err != nil {
 			return err
 		}
