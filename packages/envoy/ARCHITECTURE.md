@@ -858,6 +858,12 @@ The four share one module, which pins their dependency versions, and one image; 
   `envoy-dispatch graph-copies --delete` brings the older blocks to that state too.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
 
+- A link of the reference graph that has two names (`blockwire.RenamedEdges`) is one link, and `graph_edges` may hold it under either, because builds that state the view either way run on one database.
+  `internal/dispatch/refs` tells such a link by its name and the kinds of its two ends, and gives every caller the older name.
+  `/api/v1` answers that name, and `/api/v2` answers the newer one to a request that names it and not the older one.
+  This translation (`refs/edge_names.go`) goes once the routes of `/api/v1` are gone and `/api/v2` refuses the older names.
+  A `block[]` attribute may share a name with the graph's own links only where the pairs of ends differ (`blockwire.NamesBlockEdges`).
+
 - With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
   It is off by default: an outbox of a build that does not know the mark can hold the publisher hold during a roll, and would send a marked event by its own lookups.
   A role recipient stays a role until delivery resolves its holder.
