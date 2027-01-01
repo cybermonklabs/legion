@@ -132,7 +132,9 @@ function walkRows(event: KeyboardEvent<HTMLElement>): void {
       "input[type='search'], [data-conversation-link]"
     ),
   ];
-  const at = stops.indexOf(document.activeElement);
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLElement)) return;
+  const at = stops.indexOf(focused);
   if (at === -1) return;
   const next = stops[event.key === "ArrowDown" ? Math.min(at + 1, stops.length - 1) : at - 1];
   if (next === undefined) return;
