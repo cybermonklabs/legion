@@ -425,21 +425,24 @@ type PauseTaskStart struct {
 }
 
 // ReplacePauseTaskStarts records all starts the issue's latest task reconcile found held by the
-// open pause. A repeat read of the same start keeps its row and waiting time.
-func (s *Store) ReplacePauseTaskStarts(ctx context.Context, pause int64, issue string, starts []PauseTaskStart, at time.Time) error {
+// open pause. A repeat read of the same start keeps its row and waiting time. The rows of the kept
+// tasks, whose check failed in that reconcile, stay as an earlier read recorded them unless the
+// reconcile found them again; every other row the reconcile did not find is removed.
+func (s *Store) ReplacePauseTaskStarts(ctx context.Context, pause int64, issue string, starts []PauseTaskStart, kept []string, at time.Time) error {
 	tasks := make([]string, len(starts))
 	attempts := make([]string, len(starts))
 	claims := make([]string, len(starts))
 	for i, start := range starts {
 		tasks[i], attempts[i], claims[i] = start.Task, start.Attempt, string(start.Claim)
 	}
+	kept = append(make([]string, 0, len(kept)), kept...)
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		held, err := LockPauseTx(ctx, tx, pause)
 		if err != nil || held.Ended() {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `delete from project_pause_task_starts
-			where pause_id = $1 and issue = $2 and task <> all($3::text[])`, pause, issue, tasks); err != nil {
+			where pause_id = $1 and issue = $2 and task <> all($3::text[]) and task <> all($4::text[])`, pause, issue, tasks, kept); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `insert into project_pause_task_starts as previous (pause_id, issue, task, attempt, claim, since)

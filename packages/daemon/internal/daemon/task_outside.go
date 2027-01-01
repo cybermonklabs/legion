@@ -338,6 +338,7 @@ func (w *workflowRuntime) applyOutsideTasks(ctx context.Context, source dispatch
 			continue
 		}
 		if err := w.applyOutsideTask(ctx, source, slot, attempt, snapshots, starts); err != nil {
+			starts.fail(slot.Key)
 			failures = append(failures, err)
 		}
 	}

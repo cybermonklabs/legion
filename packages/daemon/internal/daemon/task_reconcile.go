@@ -2705,15 +2705,12 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if w.pauses != nil {
 		if held, paused := w.pauses.service.Paused(); paused {
 			starts = &pausedTaskStarts{}
-			defer func() {
-				if result == nil {
-					result = w.bootStore.ReplacePauseTaskStarts(ctx, held, snapshot.Issue, starts.rows, w.clockNow())
-				}
-			}()
+			defer func() { result = starts.record(ctx, w, held, snapshot.Issue, result) }()
 		}
 	}
 	outsideErr := w.applyOutsideTasks(ctx, snapshot, plans, starts)
 	if snapshot.Project != w.dispatchProject {
+		starts.examinedAll()
 		return outsideErr
 	}
 	if err := w.closeDelivered(ctx, snapshot); err != nil {
@@ -2775,9 +2772,15 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			if err = starts.observe(ctx, w, snapshot, slot, attempt); err == nil {
 				err = w.launchSelectedTask(ctx, snapshot, slot)
 			}
+			if err != nil {
+				starts.fail(slot.Key)
+			}
 		case taskgraph.Release:
 			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
 			closed = closed || err == nil && slots[action.Task].ClosedAt == nil
+			if err != nil {
+				starts.fail(slots[action.Task].Key)
+			}
 		case taskgraph.RequestClose:
 			err = w.requestSettledTaskClose(ctx, snapshot)
 		}
@@ -2785,6 +2788,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			failures = append(failures, err)
 		}
 	}
+	starts.examinedAll()
 	failures = append(failures, w.reopenAfterRelease(ctx, snapshot, team, closed))
 	return errors.Join(outsideErr, errors.Join(failures...))
 }

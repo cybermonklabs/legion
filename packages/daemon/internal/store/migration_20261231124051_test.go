@@ -28,22 +28,26 @@ func TestAPauseKeepsItsTaskStartsThroughRepeatedReadsUntilWithdrawalOrResume(t *
 		}
 		return rows
 	}
-	record := func(at time.Time, starts ...PauseTaskStart) {
+	record := func(at time.Time, kept []string, starts ...PauseTaskStart) {
 		t.Helper()
-		if err := st.ReplacePauseTaskStarts(ctx, held.ID, issue, starts, at); err != nil {
+		if err := st.ReplacePauseTaskStarts(ctx, held.ID, issue, starts, kept, at); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	start := PauseTaskStart{Task: "build", Attempt: "build-attempt", Claim: "legion-legion-legion-208-implementer"}
-	record(pausedAt, start, PauseTaskStart{Task: "check", Attempt: "check-attempt"})
+	record(pausedAt, nil, start, PauseTaskStart{Task: "check", Attempt: "check-attempt"})
 	first := read()
 	if len(first) != 2 || first[0].ID <= 0 || first[0].Claim != start.Claim || first[1].ID <= first[0].ID {
 		t.Fatalf("the open pause lists %+v, want two distinct rows starting with the named build claim", first)
 	}
-	record(pausedAt.Add(time.Minute), start)
+	record(pausedAt.Add(time.Minute), []string{"build"})
 	if rows := read(); len(rows) != 1 || rows[0].ID != first[0].ID || !rows[0].Since.Equal(pausedAt) {
-		t.Fatalf("after check withdraws, the pause lists %+v, want only its original build start %+v", rows, first[0])
+		t.Fatalf("after check withdraws while the check of build fails, the pause lists %+v, want only its original build start %+v", rows, first[0])
+	}
+	record(pausedAt.Add(time.Minute), nil, start)
+	if rows := read(); len(rows) != 1 || rows[0].ID != first[0].ID || !rows[0].Since.Equal(pausedAt) {
+		t.Fatalf("after a repeat read of build, the pause lists %+v, want only its original build start %+v", rows, first[0])
 	}
 	if _, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator}, At: pausedAt.Add(2 * time.Minute)}); err != nil {
 		t.Fatal(err)
@@ -51,7 +55,7 @@ func TestAPauseKeepsItsTaskStartsThroughRepeatedReadsUntilWithdrawalOrResume(t *
 	if rows := read(); len(rows) != 0 {
 		t.Fatalf("after resume the ended pause still holds %+v", rows)
 	}
-	record(pausedAt.Add(3*time.Minute), start)
+	record(pausedAt.Add(3*time.Minute), nil, start)
 	if rows := read(); len(rows) != 0 {
 		t.Fatalf("a late reconcile put starts back into the ended pause: %+v", rows)
 	}

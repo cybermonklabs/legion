@@ -3,20 +3,53 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+// pausedTaskStarts collects, during one reconcile of an issue, the starts that the open pause holds.
 type pausedTaskStarts struct {
 	rows []store.PauseTaskStart
+	// failed names the tasks whose check failed in this reconcile.
+	failed []string
+	// examined is set once the reconcile has checked every task of the issue.
+	examined bool
+}
+
+func (p *pausedTaskStarts) fail(task string) {
+	if p != nil {
+		p.failed = append(p.failed, task)
+	}
+}
+
+func (p *pausedTaskStarts) examinedAll() {
+	if p != nil {
+		p.examined = true
+	}
+}
+
+// record writes what the reconcile found and returns its result. After a reconcile without a failure,
+// the rows are the issue's whole list. After a reconcile that checked every task and failed for some,
+// the rows of the failed tasks stay as an earlier read recorded them and every other row follows this
+// read: a task that Dispatch withdrew leaves the pause. A reconcile that stopped before it checked the
+// tasks changes nothing.
+func (p *pausedTaskStarts) record(ctx context.Context, w *workflowRuntime, pause int64, issue string, result error) error {
+	switch {
+	case result == nil:
+		return w.bootStore.ReplacePauseTaskStarts(ctx, pause, issue, p.rows, nil, w.clockNow())
+	case p.examined:
+		return errors.Join(result, w.bootStore.ReplacePauseTaskStarts(ctx, pause, issue, p.rows, p.failed, w.clockNow()))
+	}
+	return result
 }
 
 func (w *workflowRuntime) clearPausedTaskStarts(ctx context.Context, issue string) error {
 	if w.pauses != nil {
 		if id, paused := w.pauses.service.Paused(); paused {
-			return w.bootStore.ReplacePauseTaskStarts(ctx, id, issue, nil, w.clockNow())
+			return w.bootStore.ReplacePauseTaskStarts(ctx, id, issue, nil, nil, w.clockNow())
 		}
 	}
 	return nil
