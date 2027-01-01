@@ -67,11 +67,6 @@ function counted(count: number, one: string, many: string): string {
 }
 
 export function planSizeWords(plan: Pick<WaitingPlan, "changes" | "issues">): string {
-  const changes = `A plan of ${counted(plan.changes, "change", "changes")}`;
+  const changes = counted(plan.changes, "change", "changes");
   return plan.issues > 0 ? `${changes} on ${counted(plan.issues, "issue", "issues")}` : changes;
-}
-
-export function conversationPlaceWords(context: GoingRunContext | null | undefined): string {
-  const place = context?.issue || context?.project || "";
-  return place === "" ? "from your conversation" : `from your conversation on ${place}`;
 }
