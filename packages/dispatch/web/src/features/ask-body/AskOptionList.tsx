@@ -38,9 +38,7 @@ export function AskOptionList({
           ? "grid grid-cols-[1rem_minmax(0,1fr)] gap-x-3 gap-y-2 @min-[30rem]/ask-options:grid-cols-[1rem_fit-content(40%)_minmax(0,1fr)]"
           : quiet
             ? "mt-1"
-            : spaced
-              ? "mt-2 space-y-1"
-              : "space-y-1"
+            : "mt-2 space-y-1"
       }
     >
       {options.map((option) => (

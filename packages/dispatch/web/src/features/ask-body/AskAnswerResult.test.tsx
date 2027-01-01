@@ -335,6 +335,7 @@ test("Change answer comes last in the band, after the note and the time, underli
     expect([...grid.children]).toEqual([part("headline"), part("note"), line]);
     const narrow = line.className.split(" ");
     expect(narrow).toEqual(expect.arrayContaining(["col-start-1", "row-start-3"]));
+    expect(narrow).not.toContain("whitespace-nowrap");
     expect(narrow).toEqual(
       expect.arrayContaining([
         "@min-[30rem]/ask-result:row-start-1",
@@ -344,6 +345,7 @@ test("Change answer comes last in the band, after the note and the time, underli
     expect(grid.className.split(" ")).toEqual(
       expect.arrayContaining(["grid-cols-[minmax(0,1fr)]", "any-pointer-coarse:gap-y-4"])
     );
+    expect(band().className.split(" ")).toContain("items-baseline");
     expect(change.parentElement?.closest("span")?.className.split(" ")).toContain(
       "[&_button]:underline"
     );
@@ -354,16 +356,29 @@ test("Change answer comes last in the band, after the note and the time, underli
   }
 });
 
-test("without Change answer the time stays at the right end of the headline's line", async () => {
+test("without Change answer the time stands at the right end of the headline's line while both fit", async () => {
   const view = draw(approvalAsk("Request changes", [SPEC, CHECKS], "Name the rollback path."));
   try {
     await waitFor(() => expect(words(part("headline"))).toBe("You requested changes"));
     const line = part("when");
     expect(line.className.split(" ")).toEqual(
-      expect.arrayContaining(["col-start-2", "row-start-1", "@min-[30rem]/ask-result:col-start-3"])
+      expect.arrayContaining([
+        "col-start-1",
+        "row-start-4",
+        "whitespace-nowrap",
+        "@min-[16rem]/ask-result:col-start-2",
+        "@min-[16rem]/ask-result:row-start-1",
+        "@min-[30rem]/ask-result:col-start-3",
+      ])
     );
     const grid = part("headline").parentElement as HTMLElement;
-    expect(grid.className.split(" ")).toContain("grid-cols-[minmax(0,1fr)_auto]");
+    expect(grid.className.split(" ")).toEqual(
+      expect.arrayContaining([
+        "grid-cols-[minmax(0,1fr)]",
+        "@min-[16rem]/ask-result:grid-cols-[minmax(0,1fr)_auto]",
+        "@min-[30rem]/ask-result:grid-cols-[fit-content(60%)_minmax(0,1fr)_auto]",
+      ])
+    );
     expect(grid.lastElementChild).toBe(line);
     expect(part("note").className.split(" ")).toContain("row-start-3");
   } finally {

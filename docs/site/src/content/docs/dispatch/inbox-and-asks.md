@@ -401,7 +401,7 @@ A row of an ask you only replied on has neither control.
 On the row you are on, `a` presses **Agree** and `r` presses **Change answer**, and `Tab` reaches both.
 
 The right column of an answered ask holds the ask's card. Its head band names the issue or document the ask belongs to, with **Move to Inbox** while its thread is dismissed, and its **More** (⋯) holds **Open page**, which goes to the ask's own page, and **Copy reference**.
-The card says your answer in one band under the question: who answered and what, such as `You chose Ship` or `You chose 2 of 4`, with the time and **Change answer** at the right, and your note under it. Under the band stand all the options, each with its instruction, and a tick on each one you chose.
+The card says your answer in one band under the question: who answered and what, such as `You chose Ship` or `You chose 2 of 4`, with your note under it. The time and **Change answer** stand at the right of the first line, or on the band's last line when the card is narrow. Under the band stand all the options, each with its instruction, and a tick on each one you chose.
 **Agree** and then **Your answers and replies** come last in the card, above its foot; the second lists every answer and reply you gave on the ask, newest first.
 The card leaves that list out when it would only repeat the result: one current answer, which the card shows, and which no agent gave through a token of yours that holds `approve`.
 While the ask's thread is dismissed, the column shows that thread, as the Inbox shows an ask's thread: the card with its replies, and for a decision block's ask, the document under the card.

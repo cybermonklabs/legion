@@ -91,16 +91,19 @@ export function AskAnswerResult({
   const changing = onChangeAnswer !== undefined;
   const linksRow = links === null ? 0 : 2;
   const noteRow = note === null ? 0 : linksRow === 0 ? 2 : 3;
-  const whenRow = changing ? Math.max(1, linksRow, noteRow) + 1 : 1;
+  const lastRow = Math.max(1, linksRow, noteRow) + 1;
   const wideEnd =
     links === null ? "@min-[30rem]/ask-result:col-start-2" : "@min-[30rem]/ask-result:col-start-3";
+  const whenPlace = changing
+    ? ROW[lastRow]
+    : `${ROW[lastRow]} whitespace-nowrap @min-[16rem]/ask-result:col-start-2 @min-[16rem]/ask-result:row-start-1`;
   return (
     <div
       className="@container/ask-result mt-4"
       data-ask-result={approval ?? "answered"}
       {...firstScreen}
     >
-      <div className={`flex items-start gap-2 rounded-lg border px-3 py-3 ${tone.band}`}>
+      <div className={`flex items-baseline gap-2 rounded-lg border px-3 py-3 ${tone.band}`}>
         <span
           aria-hidden
           className={`flex size-5 shrink-0 items-center justify-center rounded-full ${tone.mark} [&_svg]:size-3 [&_svg]:stroke-2`}
@@ -108,7 +111,7 @@ export function AskAnswerResult({
           <Icon name={approval === "changes_requested" ? "reply" : "check"} />
         </span>
         <div
-          className={`grid min-w-0 grow items-baseline gap-x-3 gap-y-1 ${changing ? "grid-cols-[minmax(0,1fr)] any-pointer-coarse:gap-y-4" : "grid-cols-[minmax(0,1fr)_auto]"} ${links === null ? "@min-[30rem]/ask-result:grid-cols-[minmax(0,1fr)_auto]" : "@min-[30rem]/ask-result:grid-cols-[auto_minmax(0,1fr)_auto]"}`}
+          className={`grid min-w-0 grow items-baseline gap-x-3 gap-y-1 grid-cols-[minmax(0,1fr)] ${changing ? "any-pointer-coarse:gap-y-4" : "@min-[16rem]/ask-result:grid-cols-[minmax(0,1fr)_auto]"} ${links === null ? "@min-[30rem]/ask-result:grid-cols-[minmax(0,1fr)_auto]" : "@min-[30rem]/ask-result:grid-cols-[fit-content(60%)_minmax(0,1fr)_auto]"}`}
         >
           <p
             className={`col-start-1 row-start-1 min-w-0 text-sm font-semibold wrap-break-word ${band.ink}`}
@@ -144,7 +147,7 @@ export function AskAnswerResult({
             </div>
           )}
           <p
-            className={`${changing ? "col-start-1" : "col-start-2"} ${ROW[whenRow]} text-xs whitespace-nowrap ${band.quiet} @min-[30rem]/ask-result:row-start-1 ${wideEnd}`}
+            className={`col-start-1 ${whenPlace} text-xs ${band.quiet} @min-[30rem]/ask-result:row-start-1 ${wideEnd}`}
             data-ask-result-when=""
           >
             <Timestamp at={answer.at} />
