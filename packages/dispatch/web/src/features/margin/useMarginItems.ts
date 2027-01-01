@@ -473,9 +473,7 @@ export function useMarginItems(
     queries:
       issueKey !== undefined && tab === "pinned" && !(comments.isPending && comments.isFetching)
         ? pinnedMarkers
-            .filter(
-              ({ id, kind }) => kind === "comment" && !scopedComments.has(id)
-            )
+            .filter(({ id, kind }) => kind === "comment" && !scopedComments.has(id))
             .map(({ id }) => commentQuery(id))
         : [],
     combine: (reads) => reads.map(({ data }) => data?.comment),

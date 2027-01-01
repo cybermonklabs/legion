@@ -173,7 +173,7 @@ func (w *sightWalk) statuses(writer sightCaller) {
 	w.try(writer, "", status("its status moves", http.MethodPost, key2+"/status-writes", two+"/status-writes", "todo",
 		map[string]any{"expected_sequence": seq(), "write_id": uuid.NewString()}))
 
-	w.try(writer, "", sightWrite{step: "a marked status write", method: http.MethodPost, pattern: key1 + "/status-writes", path: one + "/status-writes",
+	w.try(writer, "", sightWrite{step: "a marked status write", method: http.MethodPost, pattern: key2 + "/status-writes", path: two + "/status-writes",
 		body: map[string]any{"status": "in_progress", "expected_sequence": seq(), "write_id": uuid.NewString()}})
 	w.try(writer, "", sightWrite{step: "a state with its reason", method: http.MethodPut, pattern: key2 + "/state", path: two + "/state",
 		body: map[string]any{"state": "todo", "reason": "Not yet."}})

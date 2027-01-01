@@ -12,7 +12,6 @@ _PENDING = [
     # keep: dead-only-legion
     "internal/dispatch/lanerepair",
     "internal/dispatch/legion",
-    "internal/dispatch/legion/metrics",
     "internal/dispatch/legion/statetoken",
     "internal/dispatch/processes",
     "internal/dispatch/roles",

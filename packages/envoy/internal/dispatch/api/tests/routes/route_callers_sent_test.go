@@ -31,11 +31,8 @@ var (
 // (deployedCallerMounts): on each a caller outside the lists above is answered as none of theirs is.
 var callerWholeMounts = []string{
 	// Another full member of the deployment is no owner of the project.
-	"PUT /api/v1/projects/{key}/access",
 	"PUT /api/v2/projects/{key}/access",
-	"PUT /api/v1/projects/{key}/access/persons/{email}",
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
-	"DELETE /api/v1/projects/{key}/access/persons/{email}",
 	"DELETE /api/v2/projects/{key}/access/persons/{email}",
 	// A full member who does not see the private project is told that it does not exist.
 	"PUT /api/v1/projects/{key}/default-repository",

@@ -552,6 +552,33 @@ function openPinnedTab(
   };
 }
 
+test("a pinned event its reader may no longer see draws no words of it, and the pin beside it keeps its own", async () => {
+  const seen = {
+    actor: ALICE,
+    created_at: "2026-09-09T00:00:00Z",
+    id: 1,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: { changed: ["title"], title: "Ship on Friday" },
+    seq: 1,
+    type: "issue.updated",
+  } as unknown as DispatchEvent;
+  const withheld = {
+    ...seen,
+    id: 2,
+    payload: {},
+    seq: 2,
+    type: "event.withheld",
+  } as unknown as DispatchEvent;
+  const tab = openPinnedTab(["event:1", "event:2"], [seen, withheld]);
+  try {
+    await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining("Issue updated")]));
+    expect(tab.root()?.textContent).not.toContain("withheld");
+  } finally {
+    tab.restore();
+  }
+});
+
 test("a pinned comment's and message's cards whose refetch fails read as edited, then deleted", async () => {
   const tab = openPinnedTab([`comment:${PINNED_COMMENT}`, `message:${PINNED_MESSAGE}`], []);
   try {

@@ -169,12 +169,16 @@ func (r *relayingIntents) release(id string) {
 // runs with no outbox - holds nothing.
 func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model.Fence {
 	relaying := deps.relaying
-	fence := model.Fence{Deadline: deps.holdDeadline, Guard: func(first model.DeliveryIntent) (func(), bool) {
-		if !relaying.take(first) {
-			return nil, false
-		}
-		return func() { relaying.release(first.ID) }, true
-	}}
+	fence := model.Fence{
+		Deadline:       deps.holdDeadline,
+		OnAcknowledged: func(roundTrip time.Duration) { deps.RoundTrips.observe(sendIntent, roundTrip) },
+		Guard: func(first model.DeliveryIntent) (func(), bool) {
+			if !relaying.take(first) {
+				return nil, false
+			}
+			return func() { relaying.release(first.ID) }, true
+		},
+	}
 	if intent.EventCreatedAt != nil {
 		fence.OnDelivered = func(destination string) {
 			switch destination {

@@ -297,7 +297,8 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 //
 // It runs two scenarios of newCutReadsCorpus's fixture: original, whose forty tied windows of each
 // kind stand at the front of each arm's list, and one_ask_crosses_cap, where one ask holds more
-// windows at one vector than the ask arm's list has room for behind its tie group
+// windows at one vector than the ask arm's list has room for behind its tie group, and one nearer
+// window, which each side then shows for that ask, whichever of the tied ones it keeps
 // (cutReadsCrossingFixture). Each adds an ask of no issue on a document of the project searched
 // (cutReadsDocumentAsk), original adds an issue row with no whole-issue event in that project with
 // three asks on it and one in another project with one ask on it (cutReadsEventlessIssue).
@@ -1660,6 +1661,9 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	const block = "b1"
 	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(ask), project,
 		searchkit.SearchWindowCandidatesForTest+3, apitest.AngledVector(0.979, 2), block)
+	apitest.SeedExec(t, database, "the nearest window of the ask that crosses the cap", `
+		update public.embeddings set embedding = $2::vector where kind = 'ask_part' and id = $1`,
+		refs.ItemAsk.WindowOwnerKey(ask)+"#c1", embed.Literal(apitest.AngledVector(0.9795, 2)))
 	var rows, exact int
 	if err := database.Pool.QueryRow(ctx, `select count(*),
 		count(*) filter (where covers = array[$2::text])
@@ -1671,7 +1675,7 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 		t.Fatalf("ask %s has %d windows, %d that cover block %s alone; want %d", ask, rows, exact, block, searchkit.SearchWindowCandidatesForTest+3)
 	}
 	cut := cutNow()
-	t.Logf("one_ask_crosses_cap: ask %s holds %d windows at a cosine of 0.979, against the window limit of %d, covering %q; the cut is %s",
+	t.Logf("one_ask_crosses_cap: ask %s holds %d windows, one at a cosine of 0.9795 and the others at 0.979, against the window limit of %d, covering %q; the cut is %s",
 		ask, searchkit.SearchWindowCandidatesForTest+3, searchkit.SearchWindowCandidatesForTest, block, cut)
 	return cut, ask
 }

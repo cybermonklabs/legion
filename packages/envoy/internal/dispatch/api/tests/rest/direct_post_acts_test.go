@@ -57,7 +57,7 @@ func commentEvents(t *testing.T, database *store.Store, eventType, post string) 
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select id, payload, issue_key, seq, notify, published_at is not null, actor->>'kind', actor->>'id', coalesce(published_destinations, '{}')
-		from events where type = $1 and payload->>'comment_id' = $2 order by id`, eventType, post)
+		from event_delivery where type = $1 and payload->>'comment_id' = $2 order by id`, eventType, post)
 	if err != nil {
 		t.Fatalf("read the %s events of %s: %v", eventType, post, err)
 	}

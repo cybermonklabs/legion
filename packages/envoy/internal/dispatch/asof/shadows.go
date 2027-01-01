@@ -21,12 +21,6 @@ type shadow struct {
 // what it needs of another table at the cut it reads from public.events itself. It is an array,
 // so that Bind marks the tables a statement names in an array of its length, with no allocation.
 var shadows = [...]shadow{
-	// An event exists at the cut when the transaction that wrote it began at or before the cut:
-	// created_at is that transaction's start. The index events_created_at (created_at, id) holds
-	// the events at the cut in its first key. The outbox columns stay as the row holds them
-	// now. No cut read uses refused_destinations. Session answers counts a row of
-	// event_recipients that the write did not write at the event's commit only where the event's
-	// published_at is at or before the cut.
 	{Table: "events", Definition: createdByTheCut("events")},
 	{Table: "issues", Definition: issuesShadow},
 	{Table: "delivery_rank_issue_revisions", Definition: deliveryRankIssueRevisionsShadow},

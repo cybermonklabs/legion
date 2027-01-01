@@ -259,6 +259,8 @@ type Fence struct {
 	OnDelivered func(destination string)
 	Guard       func(intent DeliveryIntent) (release func(), taken bool)
 	Deadline    func() time.Time
+	// OnAcknowledged takes the time from the relay's send to the answer that accepted it.
+	OnAcknowledged func(roundTrip time.Duration)
 }
 
 // ErrFencePassed is what a relay answers whose fence's Deadline passed before its send left. It sent
@@ -285,6 +287,13 @@ func (f Fence) Take(intent DeliveryIntent) (release func(), taken bool) {
 func (f Fence) Delivered(destination string) {
 	if f.OnDelivered != nil {
 		f.OnDelivered(destination)
+	}
+}
+
+// Acknowledged calls f.OnAcknowledged, where it is set.
+func (f Fence) Acknowledged(roundTrip time.Duration) {
+	if f.OnAcknowledged != nil {
+		f.OnAcknowledged(roundTrip)
 	}
 }
 
