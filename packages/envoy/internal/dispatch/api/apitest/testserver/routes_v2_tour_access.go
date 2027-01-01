@@ -89,7 +89,9 @@ func accessTourSteps() []TourStep {
 			Method: http.MethodPut, Pattern: "/projects/{key}/privacy-state/acks/{store}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				key := tour.Project(t)
-				SeedPrivacyPreparation(t, AccessFixture{Database: tour.Database}, key, "preparing", 1)
+				fixture := AccessFixture{Database: tour.Database}
+				SeedPrivacyPreparation(t, fixture, key, "preparing", 1)
+				t.Cleanup(func() { SeedPrivacyPreparation(t, fixture, key, "cancelled", 2) })
 				return TourRequest{
 					Path: map[string]string{"key": key, "store": "archive"},
 					Body: map[string]any{"revision": 1, "held": "held"},

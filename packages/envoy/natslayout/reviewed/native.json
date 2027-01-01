@@ -92,7 +92,8 @@
     "consumer-age",
     "consumer-drill",
     "capture-read",
-    "session-move"
+    "session-move",
+    "session-watch"
   ],
   "services": [
     { "from": "STORE", "to": "CLIENTS", "subject": "$JS.API.INFO", "answers": "read" },

@@ -145,6 +145,27 @@ func TestAStoreWithNoAccountIsJudgedWhereItsStreamIs(t *testing.T) {
 	}, found.Readers)
 }
 
+func TestAStoreThatTheDeployDoesNotMakeCountsOnlyWhereAnAccountHasIt(t *testing.T) {
+	t.Parallel()
+	declared := []natscensus.Store{
+		{Name: "AUDIT", Subjects: []string{"ledger.>"}, OnlyWhereHeld: true},
+		{Account: alpha, Name: "AUDIT", Subjects: []string{"ledger.>"}, OnlyWhereHeld: true},
+	}
+	reader := stream("ORDERS", []string{"orders.>"}, push("reader", "ledger.in"))
+	found, err := natscensus.FindStoredReaders(names, threeServers(t, []*server.AccountDetail{account(alpha, reader), account(beta, reader)}), declared)
+	require.NoError(t, err)
+	require.Equal(t, natscensus.StoredReaders{Servers: answered()}, found)
+
+	hub := []*server.AccountDetail{account(alpha, stream("AUDIT", []string{"audit.*"}), reader), account(beta, reader)}
+	for _, store := range declared {
+		found, err = natscensus.FindStoredReaders(names, threeServers(t, hub), []natscensus.Store{store})
+		require.ErrorIs(t, err, natscensus.ErrStoredReader)
+		require.Equal(t, []natscensus.StoredReader{
+			{Server: "n-1", Account: alpha, Stream: "ORDERS", Name: "reader", DeliverSubject: "ledger.in", Store: "AUDIT", AfterDeploy: true},
+		}, found.Readers)
+	}
+}
+
 func TestAStoreTakesAReadersSubjectAsNATSMatchesSubjects(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -291,5 +312,17 @@ func TestAClusterLargerThanTheDeclaredServersIsRefused(t *testing.T) {
 	found, err := natscensus.FindStoredReaders(names[:2], threeServers(t)[:2], unchanged())
 	require.ErrorIs(t, err, natscensus.ErrPartial)
 	require.ErrorContains(t, err, `"n-1" is in a cluster of 3 JetStream servers, and 2 are declared`)
+	require.Zero(t, found)
+}
+
+// JetStream still counts three servers, and the caller has seen that one of them has gone. The look at the
+// other two is complete, and each of them still has to answer.
+func TestACallerThatKnowsWhichServersRunIsNotRefusedForOneThatHasGone(t *testing.T) {
+	t.Parallel()
+	found, err := natscensus.FindStoredReadersOnRunning(names[:2], threeServers(t)[:2], unchanged())
+	require.NoError(t, err)
+	require.Len(t, found.Servers, 2)
+	found, err = natscensus.FindStoredReadersOnRunning(names[:2], threeServers(t)[:1], unchanged())
+	require.ErrorIs(t, err, natscensus.ErrServerSilent)
 	require.Zero(t, found)
 }

@@ -228,6 +228,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 }
 
 func (m *Mail) put(d *delivery, message Message) {
+	message.Key = d.envelope.DedupeKey
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
