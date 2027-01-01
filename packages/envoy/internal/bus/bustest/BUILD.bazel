@@ -8,6 +8,7 @@ go_library(
         "exact_absence.go",
         "fixture.go",
         "forged_privacy_answer.go",
+        "historical_mail_floor.go",
         "legacy.go",
         "narrow.go",
         "no_batches.go",

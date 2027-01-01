@@ -250,6 +250,11 @@ func TestTheTakeoverPassRecordsClasslessDispatchFormsInCustody(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = custody.Unsubscribe() })
+			floor, err := client.ServeHistoricalMailFloor(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = floor.Unsubscribe() })
 			if err := client.Conn.FlushWithContext(ctx); err != nil {
 				t.Fatal(err)
 			}

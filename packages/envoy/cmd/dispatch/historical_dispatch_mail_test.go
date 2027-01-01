@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -67,6 +68,7 @@ func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig 
 		via = proxy.URL()
 	}
 	client := connectDispatchPublisher(t, url, via)
+	serveHistoricalMailFloor(t, url)
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
 	js, err := jetstream.New(admin)
@@ -99,6 +101,17 @@ func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig 
 	require.NotEmpty(t, stored.HeaderBlock)
 	require.Equal(t, []byte(historicalTestBody), stored.Data)
 	return historicalMailTestRig{client: client, database: database, gate: gate, js: js, stream: stream, consumer: consumer, request: request, stored: stored, proxy: proxy, url: url}
+}
+
+func serveHistoricalMailFloor(t *testing.T, url string) {
+	t.Helper()
+	responder, err := envoybustest.Connect([]string{url})
+	require.NoError(t, err)
+	t.Cleanup(responder.Close)
+	sub, err := responder.ServeHistoricalMailFloor(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	require.NoError(t, responder.Connection().FlushWithContext(t.Context()))
 }
 
 func (rig historicalMailTestRig) relayCustody(t *testing.T, req bus.ControllerHistoricalMailRequest, delivery *jetstream.MsgMetadata) bus.ControllerHistoricalMailRequest {

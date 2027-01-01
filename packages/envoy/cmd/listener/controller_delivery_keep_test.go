@@ -1412,6 +1412,14 @@ func TestAStaleHandoverPendingNoticeIsDeclinedAfterAControllerClaim(t *testing.T
 
 func serveKeptControllerDelivery(t *testing.T, client *bus.Client, gate *dispatchstore.ControllerDeliveryGate, reservations ...func(bus.ControllerDeliveryReserveRequest)) *nats.Subscription {
 	t.Helper()
+	floor, err := client.ServeHistoricalMailFloor(testwait.Context(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = floor.Unsubscribe() })
+	return serveControllerDeliveryAuthority(t, client, gate, reservations...)
+}
+
+func serveControllerDeliveryAuthority(t *testing.T, client *bus.Client, gate *dispatchstore.ControllerDeliveryGate, reservations ...func(bus.ControllerDeliveryReserveRequest)) *nats.Subscription {
+	t.Helper()
 	ctx := testwait.Context(t)
 	sub, err := client.ServeControllerDelivery(ctx, func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
 		switch operation {

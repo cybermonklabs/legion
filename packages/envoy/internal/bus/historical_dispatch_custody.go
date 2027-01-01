@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"reflect"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -234,19 +233,15 @@ func (c *Client) HistoricalMailOperatorQuarantine(ctx context.Context, req Contr
 
 func (c *Client) historicalMailQuarantine(ctx context.Context, req ControllerHistoricalMailRequest, copy HistoricalMailCopy, operator bool) (pending, settled bool) {
 	stream, err := c.readHistoricalMailStreamInfo(ctx, []byte(`{}`))
-	if err != nil || stream.identity() != copy.Stream || req.Sequence < stream.State.First || req.Sequence > stream.State.Last {
+	if err != nil || stream.identity() != copy.Stream || req.StreamID != copy.Stream.ID || req.Sequence < stream.State.First || req.Sequence > stream.State.Last {
 		return false, false
 	}
-	selection, fresh, err := c.historicalMailSelection(ctx, copy.Stream.ID)
+	floor, err := c.RequestHistoricalMailboxFloor(ctx, HistoricalMailFloorRequest{StreamID: req.StreamID, SessionID: req.SessionID, Last: stream.State.Last})
 	if err != nil {
+		c.log().Warn("historical Dispatch mail custody could not read the mailbox floor", "session", req.SessionID, "sequence", req.Sequence, "error", err)
 		return false, false
 	}
-	floor, err := c.readHistoricalMailboxFloor(ctx, req.StreamID, req.SessionID, stream.State.Last, fresh)
-	if err != nil || !floor.Covers(copy.Stored.Subject, copy.Stored.Sequence) {
-		return false, false
-	}
-	if after, afterFresh, err := c.historicalMailSelection(ctx, copy.Stream.ID); err != nil || fresh != afterFresh ||
-		!reflect.DeepEqual(selection, after) {
+	if !floor.Covers(copy.Stored.Subject, copy.Stored.Sequence) {
 		return false, false
 	}
 	if err := c.CheckHistoricalMailStream(ctx, copy.Stream); err != nil {
