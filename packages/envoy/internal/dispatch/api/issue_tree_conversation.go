@@ -156,18 +156,24 @@ func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.Issu
 		return err
 	}
 	refusals := make([]core.RoleAttempt, 0, len(attempts))
+	targets := make([]string, 0, len(attempts))
 	for _, attempt := range attempts {
+		targets = append(targets, attempt.Target)
 		if attempt.SessionID == nil {
 			refusals = append(refusals, core.RoleAttempt{Post: attempt.CommentID, Target: attempt.Target, Attempt: attempt.Attempt})
 		}
 	}
-	refused, err := core.StoredRefusals(ctx, tx, []model.Viewer{viewer}, refusals)
+	sight, err := core.RoleSights(ctx, tx, targets)
+	if err != nil {
+		return err
+	}
+	refused, err := core.StoredRefusals(ctx, tx, []model.Viewer{viewer}, refusals, sight)
 	if err != nil {
 		return err
 	}
 	failed := map[string][]model.CommentDelivery{}
 	for _, attempt := range attempts {
-		reads := access.ReadsDelivery(viewer, attempt.Target, core.Deref(attempt.SessionID))
+		reads := access.ReadsDelivery(viewer, sight(attempt.Target), core.Deref(attempt.SessionID))
 		if reads || refused(core.RoleAttempt{Post: attempt.CommentID, Target: attempt.Target, Attempt: attempt.Attempt}) {
 			failed[attempt.CommentID] = append(failed[attempt.CommentID], attempt)
 		}
