@@ -12507,14 +12507,15 @@ function installEnvoyToolExecute(
             );
             return unsubscribedTopics({ removed, kept: [] }, saves);
           }
-          await nativeOf(vars)?.registry.sync();
+          const asked = topicTurns.askToUnfollow();
+          const native = nativeOf(vars);
+          if (native !== undefined) await native.registry.sync();
           const target = vars.sessionID;
           const inbox = legacyAgentSubject(target);
           const candidates =
             named === undefined
               ? [...new Set([...followed, ...savedWhileOpening(), ...topicTurns.awaited()])]
               : removalTopics(named);
-          const asked = topicTurns.askToUnfollow();
           return await inTopicTurns(
             candidates,
             async () => {
