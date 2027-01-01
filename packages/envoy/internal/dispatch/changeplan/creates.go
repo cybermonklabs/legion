@@ -1,7 +1,6 @@
 package changeplan
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
 func (p *planner) called(reference string) string {
@@ -238,7 +238,7 @@ func (p *planner) dropKnown() error {
 		return "$" + strconv.Itoa(moved[index])
 	}
 	for at, change := range kept {
-		raw, err := rewrittenRefs(change, reference)
+		raw, err := goingplan.RewriteRefs(change.Arguments, change.Needs, func(index int) (string, error) { return reference(index), nil })
 		if err != nil {
 			return err
 		}
@@ -252,43 +252,4 @@ func (p *planner) dropKnown() error {
 	}
 	p.changes = kept
 	return nil
-}
-
-func rewrittenRefs(change agentwire.PlanChange, reference func(int) string) (json.RawMessage, error) {
-	var arguments map[string]any
-	if err := json.Unmarshal(change.Arguments, &arguments); err != nil {
-		return nil, err
-	}
-	if path, isText := arguments["path"].(string); isText {
-		segments := strings.Split(path, "/")
-		for index, segment := range segments {
-			segments[index] = referenced(segment, change.Needs, reference).(string)
-		}
-		arguments["path"] = strings.Join(segments, "/")
-	}
-	if body, isObject := arguments["body"].(map[string]any); isObject {
-		for name, value := range body {
-			body[name] = referenced(value, change.Needs, reference)
-		}
-	}
-	return json.Marshal(arguments)
-}
-
-func referenced(value any, needs []int, reference func(int) string) any {
-	switch typed := value.(type) {
-	case string:
-		digits, prefixed := strings.CutPrefix(typed, "$")
-		index, err := strconv.Atoi(digits)
-		if !prefixed || err != nil || strings.Trim(digits, "0123456789") != "" || !slices.Contains(needs, index) {
-			return typed
-		}
-		return reference(index)
-	case []any:
-		moved := make([]any, len(typed))
-		for at, item := range typed {
-			moved[at] = referenced(item, needs, reference)
-		}
-		return moved
-	}
-	return value
 }

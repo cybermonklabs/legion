@@ -116,7 +116,7 @@ func shifted(change agentwire.PlanChange, by int) (agentwire.PlanChange, error) 
 	if by == 0 {
 		return change, nil
 	}
-	raw, err := rewrittenRefs(change, func(index int) string { return "$" + strconv.Itoa(index+by) })
+	raw, err := goingplan.RewriteRefs(change.Arguments, change.Needs, func(index int) (string, error) { return "$" + strconv.Itoa(index+by), nil })
 	if err != nil {
 		return change, err
 	}
