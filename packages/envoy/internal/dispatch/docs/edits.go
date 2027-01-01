@@ -574,28 +574,6 @@ func escapedMarkerExample(with string, width int) string {
 	return "`" + marker[:cut] + `\` + marker[cut:] + with[width:] + "`"
 }
 
-func invalidSchemaOp(field string, err error) error {
-	if errors.Is(err, pmdoc.ErrSchema) {
-		return &ErrInvalidOp{Field: field, Reason: err.Error()}
-	}
-	return err
-}
-
-func invalidBlockPointerOp(err error) error {
-	if errors.Is(err, pmdoc.ErrBlockPointer) {
-		return &ErrInvalidOp{Field: "attributes", Reason: err.Error(), Err: err}
-	}
-	return err
-}
-
-func invalidTableIndexOp(err error) error {
-	var invalidIndex *pmdoc.TableIndexError
-	if errors.As(err, &invalidIndex) {
-		return &ErrInvalidOp{Field: "index", Reason: err.Error()}
-	}
-	return invalidSchemaOp("block", err)
-}
-
 func tableIndex(tree *pmdoc.Node, blockID, axis string, raw json.RawMessage) (int, error) {
 	supplied := strings.TrimSpace(string(raw))
 	if supplied == "" {
@@ -617,17 +595,6 @@ func tableIndex(tree *pmdoc.Node, blockID, axis string, raw json.RawMessage) (in
 		return 0, invalidTableIndex(tree, blockID, axis, supplied, fmt.Sprintf("index %s must be a non-negative integer", supplied))
 	}
 	return index, nil
-}
-
-func invalidTableIndex(tree *pmdoc.Node, blockID, axis, supplied, problem string) error {
-	return invalidTableIndexOp(pmdoc.TableIndexErrorFor(tree, blockID, axis, supplied, problem))
-}
-
-func invalidMarkdownOp(field string, err error) error {
-	if errors.Is(err, ErrInvalidMarkdown) {
-		return &ErrInvalidOp{Field: field, Reason: err.Error(), Err: err}
-	}
-	return err
 }
 
 func quoteInOneTextblock(tree *batchTree, field, quote string, occurrence *int) (r pmdoc.Range, spelled pmdoc.Spelling, byMarker bool, err error) {
@@ -821,7 +788,7 @@ func resolveEditQuote(tree *batchTree, field, quote string, occurrence *int) (r 
 			return pmdoc.Range{}, pmdoc.Spelling{}, false, describeQuoteError(tree, field, quote, selectErr)
 		}
 	}
-	if r, spelled, err = finder.FindSpelling(quote, occurrence, nil); err == nil {
+	if r, spelled, err = finder.FindSpelling(quote, occurrence); err == nil {
 		return r, spelled, false, nil
 	}
 	return pmdoc.Range{}, pmdoc.Spelling{}, false, describeQuoteError(tree, field, quote, err)
@@ -1433,11 +1400,32 @@ func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found m
 	if len(fragment.Children) > 0 {
 		named = append(named, fragment.Children[0].ID())
 	}
-	next = found.ownBlocks(next, named...)
+	next = ownBlocksNamed(next, named)
 	trimSplitEdges(splitHalves(valid.Node(), next, writtenBlockOrder(next), at, r, fragment), r, removed)
 	next = settleAccepted(valid, next, found, with, kept)
 	carryReplacedBlockIDs(next, at, r, fragment)
 	return next
+}
+
+func ownBlocksNamed(tree *pmdoc.Node, ids []string) *pmdoc.Node {
+	own := *tree
+	own.Children = slices.Clone(tree.Children)
+	for index, block := range tree.Children {
+		if holdsBlockNamed(block, ids) {
+			own.Children[index] = block.Clone()
+		}
+	}
+	return &own
+}
+
+func holdsBlockNamed(block *pmdoc.Node, ids []string) bool {
+	holds := false
+	pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+		id := node.ID()
+		holds = holds || id != "" && slices.Contains(ids, id)
+		return !holds
+	})
+	return holds
 }
 
 func splitHalves(before, next *pmdoc.Node, blocks []*pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) []*pmdoc.Node {
@@ -1593,21 +1581,6 @@ func carryReplacedBlockIDs(next *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range
 	if written := blockWithID(next, fragment.Children[0].ID(), "paragraph"); written != nil {
 		written.SetID(held)
 	}
-}
-
-func withWrittenBlockIDs(before, after *pmdoc.Node) *pmdoc.Node {
-	after = after.Clone()
-	first := 0
-	for first < len(before.Children) && first < len(after.Children) &&
-		before.Children[first].EqualWithBlockIDs(after.Children[first]) {
-		first++
-	}
-	last, behind := len(after.Children)-1, len(before.Children)-1
-	for last >= first && behind >= first && before.Children[behind].EqualWithBlockIDs(after.Children[last]) {
-		last, behind = last-1, behind-1
-	}
-	pmdoc.StampMissingBlockIDs(after, after.Children[first:last+1]...)
-	return after
 }
 
 func blockSpliceRefusal(with, written string, err error) error {

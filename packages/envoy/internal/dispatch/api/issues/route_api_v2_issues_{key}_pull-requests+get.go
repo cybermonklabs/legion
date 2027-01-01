@@ -14,8 +14,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightPath, FullMembersOnly: true,
+		Read: core.ReadNoHistory,
 		Description: "List the pull requests Dispatch credits to this issue, including closed ones, by repository and number. " +
 			"An external link alone does not credit a pull request. limit 1 to 200 (default 50) and offset; " +
 			"{items, total, limit, offset, revision}. Revision is an opaque string for the full ordered list; discard pages whose revisions differ. " +

@@ -82,6 +82,7 @@ import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { LinkClickHost } from "./features/refs/link-open";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import * as markdownEngine from "./features/refs/markdown-engine";
+import { PictureViewerHost } from "./features/refs/PictureViewer";
 import {
   buildProjectPath,
   parseIssuePath,
@@ -92,7 +93,6 @@ import {
   routeProjectOf,
   threadsTabRoute,
 } from "./features/refs/page-routes";
-import { isPlainClick } from "./features/refs/picture-lightbox";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
@@ -147,6 +147,7 @@ import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import { useKeyboardFit } from "./hooks/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
 import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
+import { isPlainClick } from "./lib/plain-click";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { doubtedNote } from "./features/writes/keyed-write";
@@ -1191,6 +1192,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         />
         <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
+        <ErrorBoundary region="the picture" resetKey={location.pathname}>
+          <PictureViewerHost />
+        </ErrorBoundary>
         <SelectedWordsBar />
       </div>
     </ShellProviders>

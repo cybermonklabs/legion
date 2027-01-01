@@ -247,6 +247,11 @@ func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attemp
 		return nil
 	}
 	if recorded != "" {
+		if len(attempt.Definition.Attests) != 0 &&
+			(recorded == "review" && report.IsProducerTask("", roleType, nil) ||
+				roleType == "review" && report.IsProducerTask("", recorded, nil)) {
+			return nil
+		}
 		return ErrTaskStale
 	}
 	_, err := tx.Exec(ctx, `update workflow_task_attempts
