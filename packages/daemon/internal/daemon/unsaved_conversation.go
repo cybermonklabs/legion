@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,8 +21,16 @@ import (
 )
 
 const (
-	unsavedNoticeSource = "conversation-unsaved"
-	unsavedNoticesApart = time.Hour
+	unsavedNoticeSource     = "conversation-unsaved"
+	unsavedBeganSource      = "conversation-unsaved-began"
+	unsavedControllerSource = "conversation-unsaved-controller"
+)
+
+const unsavedNoticesApart = time.Hour
+
+const (
+	unsavedTogether       = 5 * time.Minute
+	unsavedArchitectsHear = 5
 )
 
 type unsavedOfRun struct {
@@ -125,11 +134,21 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 	u.keeping.Lock()
 	defer u.keeping.Unlock()
 	kept := false
+	kind := row.Kind
 	if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
-		held, kept = false, false
+		held, kept, kind = false, false, row.Kind
 		event := string(token) + "/" + since.Format(time.RFC3339Nano)
 		told, err := u.records.Processed(ctx, tx, unsavedNoticeSource, event)
 		if err != nil || told {
+			return err
+		}
+		together, err := u.failingTogether(ctx, tx, event, since)
+		if err != nil {
+			return err
+		}
+		if len(together) > unsavedArchitectsHear {
+			kind = record.OutboxKindControllerNotice
+			held, kept, err = u.keepForController(ctx, tx, issue, event, together, unsaved)
 			return err
 		}
 		if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events
@@ -145,7 +164,80 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 		return false, fmt.Errorf("keep the notice of the unsaved conversation of %s: %w", token, err)
 	}
 	if kept {
-		u.wake(issue, row.Kind)
+		u.wake(issue, kind)
 	}
 	return held, nil
+}
+
+func (u *unsavedConversations) keepForController(ctx context.Context, tx pgx.Tx, issue, event string, together []string, unsaved shimwire.LauncherUnsaved) (held, kept bool, err error) {
+	var told, recent bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = any($2)),
+		exists (select 1 from processed_events where source = $1 and processed_at > now() - $3::interval)`,
+		unsavedControllerSource, together, unsavedNoticesApart).Scan(&told, &recent); err != nil {
+		return false, false, err
+	}
+	if recent && !told {
+		return true, false, nil
+	}
+	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id) select $1::text, unnest($2::text[])
+		union all select $3::text, $4::text on conflict do nothing`, unsavedControllerSource, together, unsavedNoticeSource, event); err != nil || told {
+		return false, false, err
+	}
+	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.ConversationsUnsavedNotice, Reason: fmt.Sprintf(
+		"The conversations of %d agents of this project are not saved outside their pods. Their saves began to fail within %d minutes, so look for one cause, such as the store of the conversations. "+
+			"The agents work on. If a pod ends before a save succeeds, the next agent starts without the turns since then, so end none of these pods now. What the agents pushed is not affected. "+
+			"The daemon tells nobody of more agents that begin to fail in these minutes. The agents, each with the time since when its saves fail: %s. The error of the last save: %s",
+		len(together), int(unsavedTogether.Minutes()), strings.Join(together, ", "), storetext.FarSideError(unsaved.Error))}, u.now().UTC())
+	if err != nil {
+		return false, false, err
+	}
+	return false, true, u.records.Enqueue(ctx, tx, row)
+}
+
+func (u *unsavedConversations) failingTogether(ctx context.Context, tx pgx.Tx, event string, since time.Time) ([]string, error) {
+	since = since.Truncate(time.Microsecond)
+	if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and processed_at < $2`,
+		unsavedBeganSource, since.Add(-24*time.Hour)); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3) on conflict do nothing`,
+		unsavedBeganSource, event, since); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select event_id, processed_at from processed_events
+		where source = $1 and processed_at between $2 and $3 order by processed_at, event_id`,
+		unsavedBeganSource, since.Add(-unsavedTogether), since.Add(unsavedTogether))
+	if err != nil {
+		return nil, err
+	}
+	began, err := pgx.CollectRows(rows, pgx.RowToStructByPos[unsavedBegan])
+	if err != nil {
+		return nil, err
+	}
+	var most []string
+	for i, first := range began {
+		if first.At.After(since) {
+			break
+		}
+		var failures []string
+		agents := map[string]bool{}
+		for _, next := range began[i:] {
+			if next.At.Sub(first.At) > unsavedTogether {
+				break
+			}
+			if agent, _, _ := strings.Cut(next.Failure, "/"); !agents[agent] {
+				agents[agent] = true
+				failures = append(failures, next.Failure)
+			}
+		}
+		if len(failures) > len(most) {
+			most = failures
+		}
+	}
+	return most, nil
+}
+
+type unsavedBegan struct {
+	Failure string
+	At      time.Time
 }
