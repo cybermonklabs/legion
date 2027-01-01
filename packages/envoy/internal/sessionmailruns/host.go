@@ -164,6 +164,17 @@ func (h *hostRecord) settle() {
 	}
 }
 
+// endsWithAFollow says that the newest word on the topic that waits is a follow.
+func (h *hostRecord) endsWithAFollow(topic string) bool {
+	follows := false
+	for _, c := range h.Changes {
+		if c.Topic == topic {
+			follows = !c.Ends
+		}
+	}
+	return follows
+}
+
 func (h *hostRecord) save(news News) {
 	var gone []string
 	h.Changes = slices.DeleteFunc(slices.Clone(h.Changes), func(c Change) bool { return slices.Contains(news.Answered, c.ID) })

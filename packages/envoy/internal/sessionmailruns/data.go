@@ -91,11 +91,13 @@ type Topic struct {
 
 // Script is what happens from outside, in order. New says that the session starts for the first time.
 type Script struct {
-	Name      string  `json:"name"`
-	New       bool    `json:"new"`
-	PageLimit int     `json:"page_limit"`
-	KeptFor   seconds `json:"kept_for"`
-	Steps     []Step  `json:"steps"`
+	Name      string `json:"name"`
+	New       bool   `json:"new"`
+	PageLimit int    `json:"page_limit"`
+	// PageLooksAt is how many copies a page looks at at most, the hidden ones among them. 0 is all.
+	PageLooksAt int     `json:"page_looks_at"`
+	KeptFor     seconds `json:"kept_for"`
+	Steps       []Step  `json:"steps"`
 }
 
 // Step is one act from outside, At seconds after the script began.
@@ -235,7 +237,7 @@ var (
 	}
 	stepNames = []string{
 		"start", "store", "live", "rights", "break", "moment", "restore", "crash", "stop", "end", "follow", "unfollow",
-		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "changes_find_no_list", "list_says_ended", "removals_stay", "mail_waits", "mail_says_more", "mail_names_none", "answers_late", "servers_differ", "moved_in", "place_stays", "list_waits", "ask", "long_wait", "slow", "slow_saves", "note_gap", "host_forgets",
+		"other_program", "host_has", "lose", "find", "lag", "copy_again", "mail_known_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "changes_find_no_list", "list_says_ended", "removals_stay", "mail_waits", "heartbeat_waits", "mail_says_more", "mail_names_none", "answers_late", "servers_differ", "moved_in", "place_stays", "list_waits", "ask", "long_wait", "page_waits", "page_stays", "live_waits", "slow", "slow_saves", "note_gap", "host_forgets",
 	}
 )
 
