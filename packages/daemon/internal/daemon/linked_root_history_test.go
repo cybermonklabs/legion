@@ -709,3 +709,19 @@ func TestAStopFromAboveHoldsARootWhoseOlderTodoIsReadAgain(t *testing.T) {
 		}
 	}
 }
+
+func TestALabelRemovedWhileTheDaemonWasAwayStopsARootClosedOnItsChecks(t *testing.T) {
+	t.Parallel()
+	h := newHistoryRig(t, renameOfAFreeRoot)
+	h.deliver(h.store(provenClose))
+	h.admit()
+	if root := h.issue(); !root.VerifiedClosedRoot() || root.StoppedBy != "" {
+		t.Fatalf("premise: the root is %+v, want it closed on its checks with no stop", root)
+	}
+	removed := h.store(unlabelled)
+	h.deliver(h.store(editRoot))
+	h.admit()
+	if root := h.issue(); root.StoppedBy != xpRoot || root.StopSeq != removed.Revision || root.HandedOver || len(h.failing) > 0 {
+		t.Errorf("after an edit that came behind the removed label the root is %+v and fails %v, want it stopped at %d without its label", root, h.failing, removed.Revision)
+	}
+}

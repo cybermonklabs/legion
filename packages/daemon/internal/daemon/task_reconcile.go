@@ -2111,12 +2111,15 @@ func linkedRootPastLog(root *record.Issue, err error) bool {
 
 // A stop ends the work of a root, and a person's todo ends each stop and reopens each close before it, so neither
 // needs to know what came before.
-func (q *taskIssueQueue) settlesWhatCameBefore(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
+func (q *taskIssueQueue) settlesWhatCameBefore(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead, root record.Issue, after int64) (bool, error) {
 	if hint.Event == 0 || readEvent == nil || !hint.Lifecycle {
 		return hint.Event != 0 && hint.Kind == intake.StopReachedEventType, nil
 	}
 	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
-	return err == nil && (personsTodo(change, fact) || taskLifecycleStops(snapshot, change)), err
+	if err != nil || taskLifecycleStops(snapshot, change) {
+		return err == nil, err
+	}
+	return q.work.todoPassesGap(ctx, q.work.dispatch.EventsPage, root, after, change, fact)
 }
 
 func (q *taskIssueQueue) linkedRootLogUnusable(ctx context.Context, key string, through int64) (bool, error) {
@@ -2133,32 +2136,9 @@ func (q *taskIssueQueue) linkedRootLogUnusable(ctx context.Context, key string, 
 // missedBehindGap reads what an issue missed behind the last event that its log cannot return. It finds nothing where
 // no such part of the log can be used.
 func missedBehindGap(ctx context.Context, read eventPageRead, key string, after, through int64, parentNotice intake.IssueHint) ([]intake.TaskMissedEvent, bool, error) {
-	from := after
-	for after < through {
-		start := after
-		page, err := read(ctx, key, after)
-		if err != nil {
-			if dispatch.Unreachable(err) || ctx.Err() != nil {
-				return nil, false, err
-			}
-			return nil, false, nil
-		}
-		for _, raw := range page.Events {
-			var event dispatch.Event
-			if err := json.Unmarshal(raw, &event); err != nil || event.Seq > through {
-				break
-			}
-			if event.Seq <= after {
-				return nil, false, nil
-			}
-			if event.Seq != after+1 {
-				from = event.Seq - 1
-			}
-			after = event.Seq
-		}
-		if after < through && (!page.More || after == start) {
-			return nil, false, nil
-		}
+	from, found, err := lastGap(ctx, read, key, after, through)
+	if err != nil || !found {
+		return nil, false, err
 	}
 	missed, parentChanged, err := intake.ReadTaskMissedStops(ctx, read, key, from, through, parentNotice)
 	if errors.Is(err, intake.ErrTaskLogUnusable) {
@@ -2167,8 +2147,84 @@ func missedBehindGap(ctx context.Context, read eventPageRead, key string, after,
 	return missed, parentChanged, err
 }
 
+func lastGap(ctx context.Context, read eventPageRead, key string, after, through int64) (int64, bool, error) {
+	from := after
+	for after < through {
+		start := after
+		page, err := read(ctx, key, after)
+		if err != nil {
+			if dispatch.Unreachable(err) || ctx.Err() != nil {
+				return 0, false, err
+			}
+			return 0, false, nil
+		}
+		for _, raw := range page.Events {
+			var event dispatch.Event
+			if err := json.Unmarshal(raw, &event); err != nil || event.Seq > through {
+				break
+			}
+			if event.Seq <= after {
+				return 0, false, nil
+			}
+			if event.Seq != after+1 {
+				from = event.Seq - 1
+			}
+			after = event.Seq
+		}
+		if after < through && (!page.More || after == start) {
+			return 0, false, nil
+		}
+	}
+	return from, true, nil
+}
+
 func personsTodo(change intake.TaskIssueLifecycle, fact intake.DispatchIssue) bool {
 	return change.Resumed && fact.DispatchUser() != ""
+}
+
+func (w *workflowRuntime) todoForPerson(ctx context.Context, change intake.TaskIssueLifecycle, fact intake.DispatchIssue) (bool, error) {
+	if !change.OwnTodo {
+		return personsTodo(change, fact), nil
+	}
+	return store.ReadOnly(ctx, w.pool, "read who asked for the daemon's todo", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return w.personAskedTodo(ctx, tx, fact)
+	})
+}
+
+func (w *workflowRuntime) personAskedTodo(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (bool, error) {
+	askers, err := w.records.OwnWriteAskersBelow(ctx, tx, fact.Key, fact.Seq)
+	if err != nil || len(askers) == 0 {
+		return false, err
+	}
+	newest := askers[len(askers)-1]
+	return newest.Person != "" && newest.Status == "todo", nil
+}
+
+// The daemon's todo reopens no close with proof, so it passes a gap only where neither the record nor the log behind
+// the gap shows such a close.
+func (w *workflowRuntime) todoPassesGap(ctx context.Context, read eventPageRead, root record.Issue, after int64, change intake.TaskIssueLifecycle, fact intake.DispatchIssue) (bool, error) {
+	forPerson, err := w.todoForPerson(ctx, change, fact)
+	if err != nil || !forPerson || !change.OwnTodo {
+		return forPerson, err
+	}
+	if root.Phase == phase.Verifying || root.VerifiedClosedRoot() {
+		return false, nil
+	}
+	from, found, err := lastGap(ctx, read, root.Key, after, fact.Seq)
+	if err != nil || !found {
+		return err == nil, err
+	}
+	missed, _, err := intake.ReadTaskMissedStops(ctx, read, root.Key, from, fact.Seq, intake.IssueHint{})
+	if err != nil {
+		return false, err
+	}
+	for _, event := range missed {
+		if life := event.Lifecycle; life != nil && (life.Change.Reopened || personsTodo(life.Change, life.Issue)) {
+			from = life.Hint.Revision
+		}
+	}
+	closed, err := intake.ReadUnobservedTaskClose(ctx, read, root.Key, from, fact.Seq)
+	return err == nil && closed.Event == 0, err
 }
 
 // missedStopFrom says where recoverMissedTaskStop's read of the issue's log starts.
@@ -2234,7 +2290,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	}
 	missed, parentChanged, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, from, through, scan.parentNotice)
 	if hint := scan.parentNotice; from < hint.Revision && linkedRootPastLog(local, err) {
-		settles, readErr := q.settlesWhatCameBefore(ctx, snapshot, hint, scan.readEvent)
+		settles, readErr := q.settlesWhatCameBefore(ctx, snapshot, hint, scan.readEvent, *local, from)
 		if readErr != nil {
 			return readErr
 		}
@@ -2399,7 +2455,11 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		if intake.TaskReadmissionFact(shown) != nil {
 			current = shown
 		}
-		history, resumed, err := q.recoverTaskRootReopen(ctx, current, personsTodo(change, fact))
+		forPerson, err := q.work.todoForPerson(ctx, change, fact)
+		if err != nil {
+			return false, err
+		}
+		history, resumed, err := q.recoverTaskRootReopen(ctx, current, forPerson)
 		if errors.Is(err, errTaskRootAdmissionMoved) || errors.Is(err, intake.ErrTaskReopenNotAdmitted) {
 			return false, nil
 		}
@@ -2853,12 +2913,7 @@ func (q *taskIssueQueue) personMayHaveAskedTodo(ctx context.Context, fact intake
 		if err != nil || issue == nil || issue.StoppedBy == "" {
 			return false, err
 		}
-		askers, err := q.work.records.OwnWriteAskersBelow(ctx, tx, fact.Key, fact.Seq)
-		if err != nil || len(askers) == 0 {
-			return false, err
-		}
-		newest := askers[len(askers)-1]
-		return newest.Person != "" && newest.Status == "todo", nil
+		return q.work.personAskedTodo(ctx, tx, fact)
 	})
 }
 
