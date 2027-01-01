@@ -365,8 +365,11 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 	head := fmt.Sprintf("The merge queue could not be read again, and its last read found %s queued at this commit, with no queue move recorded since. "+
 		"This check keeps the result it was given at this commit until a read of the queue says whether %s is still queued. "+
 		"Judged without that queue place:", who, who)
-	lines := strings.TrimPrefix(summaryWithin(v.PullRequests, MaxSummaryBytes-len(head)-len("\n\n")), settlementNotice)
-	result, _ := text.HeadBytes(settlementNotice+head+"\n\n"+lines, MaxSummaryBytes)
+	body := v.Summary
+	if len(v.PullRequests) > 0 && body == summary(v.PullRequests) {
+		body = summaryWithin(v.PullRequests, MaxSummaryBytes-len(head)-len("\n\n"))
+	}
+	result, _ := text.HeadBytes(settlementNotice+head+"\n\n"+strings.TrimPrefix(body, settlementNotice), MaxSummaryBytes)
 	return result
 }
 
