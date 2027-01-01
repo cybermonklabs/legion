@@ -17,6 +17,7 @@ import {
   openDisplayMenu,
   openFilterPanel,
   rowControls,
+  sheetGroup,
   shutDisplayMenu,
 } from "./filters";
 import { nextFrames } from "./frames";
@@ -609,7 +610,16 @@ async function gapBoxes(root: Locator, top: number, bottom: number): Promise<str
 }
 
 export async function closeControlPanel(within: Locator | Page): Promise<void> {
+  const page = "mainFrame" in within ? within : within.page();
   const trigger = control(rowControls(within), CONTROL.panelTrigger).first();
+  const shown = await settledState("the row's filter", [
+    ["trigger", trigger],
+    ["sheet", sheetGroup(page, "Filter")],
+  ]);
+  if (shown === "sheet") {
+    await hidePhoneOptions(page);
+    return;
+  }
   await setExpanded("the row's filter trigger", trigger, "shut");
 }
 
@@ -1350,7 +1360,10 @@ async function expectSurfaceNoGrowth(
     }
     if (run === surface.panel) {
       await page.keyboard.press("Escape");
-      const trigger = control(rowControls(surface.root), CONTROL.panelTrigger);
+      const trigger =
+        surface.openOptions === undefined
+          ? control(rowControls(surface.root), CONTROL.panelTrigger)
+          : page.getByRole("button", { exact: true, name: "Inbox options" });
       if (unmoved) {
         await expect(trigger, `${at}: Escape left the filter panel open`).toHaveAttribute(
           "aria-expanded",

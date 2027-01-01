@@ -49,7 +49,7 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
     await expect(drawer).toHaveCount(0);
     await page.goto("/?type=reply");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(7);
-    await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(0);
+    await expect(page.getByRole("button", { exact: true, name: "Filter · 1" })).toBeVisible();
   } finally {
     await alice.close();
   }
