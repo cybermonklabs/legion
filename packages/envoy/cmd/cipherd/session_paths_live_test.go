@@ -110,6 +110,11 @@ func newPathStandAt(t *testing.T, databaseURL string, build cmdtest.Command, key
 
 func (s *pathStand) start(t *testing.T, settings ...[]string) {
 	t.Helper()
+	s.startUntilAnswering(t, s.hub, settings...)
+}
+
+func (s *pathStand) startUntilAnswering(t *testing.T, servers string, settings ...[]string) {
+	t.Helper()
 	for _, broker := range s.brokers {
 		stopBroker(t, broker)
 	}
@@ -118,7 +123,7 @@ func (s *pathStand) start(t *testing.T, settings ...[]string) {
 		s.brokers = append(s.brokers, startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, own)}))
 	}
 	for _, broker := range s.brokers {
-		broker.AwaitRecord(t, "broker: the NATS auth service is answering", map[string]any{"servers": s.hub})
+		broker.AwaitRecord(t, "broker: the NATS auth service is answering", map[string]any{"servers": servers})
 	}
 }
 
@@ -303,6 +308,9 @@ func (p pathSession) keepContext(t *testing.T, token string, answer map[string]a
 	if err := json.Unmarshal(stated, &authority); err != nil {
 		t.Fatalf("the token request of %s is answered an authority that cannot be read: %v", p.name, err)
 	}
+	if !native.ValidNativeSessionID(p.name) {
+		return
+	}
 	contextID, err := authority.ContextID(p.name)
 	if err != nil {
 		t.Fatal(err)
@@ -462,7 +470,12 @@ func (p pathSession) letIn(t *testing.T, signIn func() (*nats.Conn, error)) *nat
 
 func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
 	t.Helper()
-	conn := p.letIn(t, func() (*nats.Conn, error) { return p.signIn(token) })
+	return p.admittedAt(t, p.hub, token, want)
+}
+
+func (p pathSession) admittedAt(t *testing.T, hub, token, want string) *nats.Conn {
+	t.Helper()
+	conn := p.letIn(t, func() (*nats.Conn, error) { return p.signInAt(hub, token) })
 	if got, err := p.pathOf(conn); err != nil || got != want {
 		t.Fatalf("%s has the rights of the path %q (%v), want %q", p.name, got, err, want)
 	}

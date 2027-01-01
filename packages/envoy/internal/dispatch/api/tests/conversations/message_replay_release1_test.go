@@ -85,9 +85,9 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 			target: "/api/" + version + "/issues/" + issue + "/messages", path: map[string]string{"key": issue}, body: issueBody,
 			recovery: recovery}
 	}
-	broadcast := func(version, name, key string, recovery any) row {
-		return row{name: version + " " + name, version: version, key: version + "-" + key, pattern: "/api/" + version + "/broadcasts",
-			target: "/api/" + version + "/broadcasts", body: broadcastBody, recovery: recovery}
+	broadcast := func(name, key string, recovery any) row {
+		return row{name: "v2 " + name, version: "v2", key: "v2-" + key, pattern: "/api/v2/broadcasts",
+			target: "/api/v2/broadcasts", body: broadcastBody, recovery: recovery}
 	}
 	replaying := func(r row, answer resource) row {
 		r.want, r.answer = replays, answer
@@ -188,29 +188,31 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	var controls []row
 	for _, version := range versions {
 		heldAgent, heldIssue := seedHeldMessage(t, database, nil), seedHeldMessage(t, database, &issue)
-		bare, leftOut, messaged := seedRelease1Broadcast(t, database), seedRelease1Broadcast(t, database), seedRelease1Broadcast(t, database)
-		copied := seedBroadcastCopy(t, database, messaged)
 		controls = append(controls,
 			replaying(agent(version, "control: an agent message whose point names a message this build holds", "agent-held",
 				core.MessageRecoveryForTest{MessageID: heldAgent, Delivery: "btw"}), resource{id: heldAgent, body: heldMessageBody}),
 			replaying(onIssue(version, "control: an issue message whose point names a message this build holds", "issue-held",
 				core.MessageRecoveryForTest{MessageID: heldIssue, Delivery: "btw"}), resource{id: heldIssue, body: heldMessageBody}),
-			replaying(broadcast(version, "control: a broadcast with no copy that left no session out", "broadcast-bare",
-				core.BroadcastRecoveryForTest{BroadcastID: bare, Excluded: []core.BroadcastExclusionForTest{}}),
-				resource{id: bare, body: release1BroadcastBody, excluded: []core.BroadcastExclusionForTest{}}),
-			replaying(broadcast(version, "control: a broadcast that left every session out", "broadcast-none",
-				core.BroadcastRecoveryForTest{BroadcastID: leftOut, Excluded: []core.BroadcastExclusionForTest{
-					{SessionID: "s1", Reason: "does not advertise btw"}, {SessionID: "s2", Reason: "does not advertise btw"},
-				}}),
-				resource{id: leftOut, body: release1BroadcastBody, excluded: []core.BroadcastExclusionForTest{
-					{SessionID: "s1", Title: "", Reason: "does not advertise btw"}, {SessionID: "s2", Title: "", Reason: "does not advertise btw"},
-				}}),
-			replaying(broadcast(version, "control: a broadcast whose copy is a message", "broadcast-messaged",
-				core.BroadcastRecoveryForTest{BroadcastID: messaged, Excluded: []core.BroadcastExclusionForTest{{SessionID: "s2", Reason: "does not advertise btw"}}}),
-				resource{id: messaged, body: release1BroadcastBody, copies: []string{copied},
-					excluded: []core.BroadcastExclusionForTest{{SessionID: "s2", Title: "", Reason: "does not advertise btw"}}}),
 		)
 	}
+	bare, leftOut, messaged := seedRelease1Broadcast(t, database), seedRelease1Broadcast(t, database), seedRelease1Broadcast(t, database)
+	copied := seedBroadcastCopy(t, database, messaged)
+	controls = append(controls,
+		replaying(broadcast("control: a broadcast with no copy that left no session out", "broadcast-bare",
+			core.BroadcastRecoveryForTest{BroadcastID: bare, Excluded: []core.BroadcastExclusionForTest{}}),
+			resource{id: bare, body: release1BroadcastBody, excluded: []core.BroadcastExclusionForTest{}}),
+		replaying(broadcast("control: a broadcast that left every session out", "broadcast-none",
+			core.BroadcastRecoveryForTest{BroadcastID: leftOut, Excluded: []core.BroadcastExclusionForTest{
+				{SessionID: "s1", Reason: "does not advertise btw"}, {SessionID: "s2", Reason: "does not advertise btw"},
+			}}),
+			resource{id: leftOut, body: release1BroadcastBody, excluded: []core.BroadcastExclusionForTest{
+				{SessionID: "s1", Title: "", Reason: "does not advertise btw"}, {SessionID: "s2", Title: "", Reason: "does not advertise btw"},
+			}}),
+		replaying(broadcast("control: a broadcast whose copy is a message", "broadcast-messaged",
+			core.BroadcastRecoveryForTest{BroadcastID: messaged, Excluded: []core.BroadcastExclusionForTest{{SessionID: "s2", Reason: "does not advertise btw"}}}),
+			resource{id: messaged, body: release1BroadcastBody, copies: []string{copied},
+				excluded: []core.BroadcastExclusionForTest{{SessionID: "s2", Title: "", Reason: "does not advertise btw"}}}),
+	)
 	neither := agent("v1", "control: an agent message whose point names neither a message nor a comment", "agent-neither",
 		map[string]any{"delivery": "btw"})
 	neither.want = asBefore
@@ -222,8 +224,6 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	var rows []row
 	for _, version := range versions {
 		movedAgent, movedIssue := apitest.SeedRelease1Comment(t, database, nil, nil), apitest.SeedRelease1Comment(t, database, &issue, nil)
-		copied := seedRelease1Broadcast(t, database)
-		apitest.SeedRelease1Comment(t, database, nil, &copied)
 		rows = append(rows,
 			agent(version, "an agent message whose point names a comment and no message", "agent-comment",
 				map[string]any{"comment_id": apitest.SeedRelease1Comment(t, database, nil, nil), "delivery": "btw", "live_view": true}),
@@ -237,10 +237,14 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 				map[string]any{"message_id": movedIssue, "comment_id": movedIssue, "delivery": "btw"}),
 			onIssue(version, "an issue message whose point names only a message no row holds", "issue-gone",
 				core.MessageRecoveryForTest{MessageID: uuid.NewString(), Delivery: "btw"}),
-			broadcast(version, "a broadcast whose copy is a comment", "broadcast-comments",
-				core.BroadcastRecoveryForTest{BroadcastID: copied, Excluded: []core.BroadcastExclusionForTest{}}),
 		)
 	}
+	commented := seedRelease1Broadcast(t, database)
+	apitest.SeedRelease1Comment(t, database, nil, &commented)
+	rows = append(rows,
+		broadcast("a broadcast whose copy is a comment", "broadcast-comments",
+			core.BroadcastRecoveryForTest{BroadcastID: commented, Excluded: []core.BroadcastExclusionForTest{}}),
+	)
 	reused := agent("v1", "the key of an agent message whose point names a comment, under another body", "agent-comment", nil)
 	reused.body, reused.want = map[string]any{"body": "Another status?", "delivery": "btw"}, reusedKey
 	send("after the later build's rows", append(append(rows, reused), controls...))

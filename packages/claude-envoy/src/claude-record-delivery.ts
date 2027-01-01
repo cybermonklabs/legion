@@ -107,8 +107,9 @@ import type {
 } from "./envoy-channel-server"
 import { passedOver } from "./held-elsewhere"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
-import { ModRequestGoneError } from "./mod-link"
+import { ModRequestUnansweredError } from "./mod-link"
 import { type MessageEnd, SHOW_TIMEOUT_MS } from "./mod-session"
+import { createOpenCards } from "./open-cards"
 import type { SessionIdentity } from "./session-identity"
 import { StartupDeferral } from "./startup-deferral"
 import { mayHoldTaken, openTake, type TakenLines } from "./taken-lines"
@@ -123,7 +124,6 @@ const RECORDS_CLOSE_MS = 50
 const LATE_ANSWER_MS = 6 * 60_000
 const ANSWER_SAVE_MS = 5_000
 const SAVE_AT_STOP_MS = 1_000
-const OPEN_CARDS_MAX = 8
 const CARRIED_MAX = 256
 const OWED_RETRY_FIRST_MS = 1_000
 const OWED_RETRY_MAX_MS = 30_000
@@ -1000,18 +1000,7 @@ export function createClaudeRecordDelivery(
   const stops = new Set<Promise<void>>()
   let preparing: Promise<unknown> = Promise.resolve()
   let admitting: Promise<unknown> = Promise.resolve()
-  const openCards = new Set<() => Promise<void>>()
-
-  const saveOldestCards = (): void => {
-    for (const save of [...openCards].slice(0, -OPEN_CARDS_MAX)) {
-      openCards.delete(save)
-      void save().catch((error: unknown) => {
-        input.stderr(
-          `envoy-channel: could not save an open card, whose frame stays unanswered — ${messageFor(error)}\n`,
-        )
-      })
-    }
-  }
+  const openCards = createOpenCards(input.stderr)
 
   const list = (rendered: RenderInboundResult, identity: HandledIdentity, now: number): void => {
     const { envelope } = rendered
@@ -1186,8 +1175,9 @@ export function createClaudeRecordDelivery(
 
       const mayRun = async (first: string | undefined): Promise<boolean> =>
         entry !== undefined &&
-        first !== undefined &&
-        !(await entry.withdrawnInputs.promise).includes(first)
+        (first === undefined
+          ? runtime.mayBeRepeat(identity)
+          : !(await entry.withdrawnInputs.promise).includes(first))
 
       const tell = (
         delivery: DispatchDelivery,
@@ -1354,7 +1344,9 @@ export function createClaudeRecordDelivery(
         if (entry === undefined || candidate === undefined) return outcome
         if (
           !isBridged &&
-          (givenBefore !== undefined || (await runtime.find(identity)) !== undefined)
+          (givenBefore !== undefined ||
+            runtime.mayBeRepeat(identity) ||
+            (await runtime.find(identity)) !== undefined)
         ) {
           tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
           return outcome
@@ -1369,22 +1361,17 @@ export function createClaudeRecordDelivery(
         )
       }
 
-      const requestCarries = async (settlement: Promise<MessageEnd>): Promise<void> => {
-        const save = async (): Promise<void> => {
-          await runtime.owe(identity, { kind: "card", subject, raw })
-          isAnswered = true
-          saved.resolve(true)
-        }
-        if (owed === undefined) openCards.add(save)
-        saveOldestCards()
-        try {
+      const saveCard = async (): Promise<void> => {
+        await runtime.owe(identity, { kind: "card", subject, raw })
+        isAnswered = true
+        saved.resolve(true)
+      }
+      const requestCarries = (settlement: Promise<MessageEnd>): Promise<void> =>
+        openCards.whileOpen(isAnswered ? undefined : saveCard, async () => {
           if ((await runtime.carriedEnd(identity, settlement, check)) !== "taken") {
             throw new Error("Claude Code gave this card back before a request carried it")
           }
-        } finally {
-          openCards.delete(save)
-        }
-      }
+        })
 
       const giveCard = async (admit: () => void): Promise<ConfirmedOutcome> => {
         const whole =
@@ -1458,7 +1445,7 @@ export function createClaudeRecordDelivery(
         try {
           return await giveCard(admit)
         } catch (error) {
-          if (error instanceof ModRequestGoneError) runtime.mayHaveShown(identity)
+          if (error instanceof ModRequestUnansweredError) runtime.mayHaveShown(identity)
           throw error
         }
       }
@@ -1632,7 +1619,10 @@ export function createClaudeRecordDelivery(
         if (waits) {
           admitted.resolve()
           runtime.endWaitOfLost(identity)
-          await Promise.all([onNative, ...earlier.map((other) => other.settled)])
+          await openCards.whileOpen(
+            onNative === undefined || target !== undefined || isAnswered ? undefined : saveCard,
+            () => Promise.all([onNative, ...earlier.map((other) => other.settled)]),
+          )
         }
         let prepared = joined ? undefined : await (ahead ?? prepare())
         for (;;) {

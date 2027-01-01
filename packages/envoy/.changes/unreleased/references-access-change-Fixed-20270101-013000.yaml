@@ -1,5 +1,5 @@
 kind: Fixed
-body: When a project's access or an access group changes, "Referenced by" on an issue drops the references and the number it shows and reads both again. An open list comes back as far as you had opened it, with the keyboard focus on the same row, and a closed one names its new number without a press. The issues that an issue blocks, the references of one row, the two lists of references in the Artifacts tab, and the marks of what changed in a spec since you read it are read again too.
+body: When a project's access or an access group changes, "Referenced by" on an issue drops the references and the number it shows and reads both again. An open list comes back as far as you had opened it, with the page where you had it and the keyboard focus on the same row, or on the list where that row is gone, and a closed one names its new number without a press. "Referenced by" of a document does the same. The issues that an issue blocks, the references of one row, the two lists of references in the Artifacts tab, and the marks of what changed in a spec since you read it are read again too.
 time: 2027-01-01T01:30:00Z
 custom:
   Issue: INFRA-7284
