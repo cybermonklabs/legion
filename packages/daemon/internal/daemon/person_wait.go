@@ -147,7 +147,7 @@ func (w *workflowRuntime) reconcilePersonWaits(ctx context.Context, snapshot dis
 // wait that ended under the stop.
 func (w *workflowRuntime) readIssueAgain(issue string) {
 	if w.taskIssues != nil {
-		w.taskIssues.wakeLifecycleIssue(context.Background(), issue)
+		_ = issue
 	}
 }
 
