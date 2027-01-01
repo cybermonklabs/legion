@@ -159,7 +159,7 @@ func decideUndecidedCopy(
 			missed = append(missed, read)
 		}
 	}
-	failed := failedMentionOf(sessionID, missed)
+	failed := failedMentionOf(sessionID, nil)
 	switch {
 	case pending:
 		return false, "", errIntentCopyWaits
