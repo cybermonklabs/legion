@@ -165,3 +165,15 @@ func TestAnUnfinishedCallOfALoadedConversationDoesNotRun(t *testing.T) {
 		t.Errorf("the calls are %q, want the first one incomplete without a time, and the second one %q", got, want)
 	}
 }
+
+func TestAnOutputBesideAnExitCodeIsKept(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]string{
+		`{"exit_code":0}`:                      "",
+		`{"exit_code":0,"stdout":"kept text"}`: "{\n  \"exit_code\": 0,\n  \"stdout\": \"kept text\"\n}",
+	} {
+		if _, words := readToolOutput(update{RawOutput: json.RawMessage(raw)}, true); words != want {
+			t.Errorf("the output %s is shown as %q, want %q", raw, words, want)
+		}
+	}
+}

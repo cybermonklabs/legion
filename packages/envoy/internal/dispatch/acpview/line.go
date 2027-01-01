@@ -224,10 +224,17 @@ func readToolOutput(u update, ended bool) (output toolOutput, words string) {
 		}
 		return output, words
 	}
-	if len(output.Content) == 0 && bytes.HasPrefix(u.RawOutput, []byte("{")) && u.exitCode() == nil {
+	if len(output.Content) == 0 && bytes.HasPrefix(u.RawOutput, []byte("{")) && !exitCodeAlone(u.RawOutput) {
 		return output, indented(u.RawOutput)
 	}
 	return output, ""
+}
+
+func exitCodeAlone(raw json.RawMessage) bool {
+	var members map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &members)
+	_, code := members["exit_code"]
+	return code && len(members) == 1
 }
 
 func indented(raw json.RawMessage) string {
