@@ -327,8 +327,8 @@ async function movedSinceFirst(page: Page, ids: readonly string[]): Promise<stri
   }, ids);
 }
 
-// SLOW(>=2s): one issue with an answered question, four posts and three proposals, and six page loads at three widths.
-test("each decision of a statement stands beside it in Spec and as a quiet line under it in Conversation, one press opens it, and nothing moves after the first paint @webkit", async ({
+// SLOW(>=2s): one issue with an answered question, four posts and four proposals, and eight page loads at four widths.
+test("each decision of a statement stands beside it in Spec, with its link at the statement's own end, and as a quiet line under it in Conversation that a press or f and Enter opens, and nothing moves after the first paint @webkit", async ({
   page,
 }) => {
   await createProject({ key: "VWDB", name: "What decided each statement" });
@@ -348,11 +348,19 @@ test("each decision of a statement stands beside it in Spec and as a quiet line 
   );
   await personPost(key, "Go on.", `dispatch://${key}/comment/${agent.id}`);
   const underAnswer = await propose(key, asked, "Each write goes to the log first.");
+  const reasons = [asked, `dispatch://${key}/comment/${failed}`];
   const informed = await operate(key, {
-    informed_by: [asked, `dispatch://${key}/comment/${failed}`],
+    informed_by: reasons,
     kind: "requirement",
     op: "create",
     text: "The log keeps every write, a failed one too, for a week.",
+    under: `dispatch://${key}/comment/${week}`,
+  });
+  const alsoInformed = await operate(key, {
+    informed_by: reasons,
+    kind: "requirement",
+    op: "create",
+    text: "A failed write names what made it fail.",
     under: `dispatch://${key}/comment/${week}`,
   });
   const underAgent = await propose(
@@ -361,14 +369,14 @@ test("each decision of a statement stands beside it in Spec and as a quiet line 
     "The log is read before the store."
   );
   const answer = `ask/${id}/answer`;
-  const statements = [underAnswer, informed, underAgent];
+  const statements = [underAnswer, informed, alsoInformed, underAgent];
   await keepFirstPlaces(page);
 
-  for (const width of [1440, 800, 390]) {
+  for (const width of [1440, 1280, 800, 390]) {
     await page.setViewportSize({ height: 900, width });
     await page.goto(`/issues/${key}/spec?conversation=tree`);
     const spec = page.locator('[data-tree-view="spec"]');
-    await expect(spec.locator("[data-view-requirement]")).toHaveCount(3);
+    await expect(spec.locator("[data-view-requirement]")).toHaveCount(4);
     const sources = () =>
       spec
         .locator("[data-view-source]")
@@ -400,6 +408,33 @@ test("each decision of a statement stands beside it in Spec and as a quiet line 
       place?.wide ? place.beside : place?.below,
       `${JSON.stringify(place)} at ${width} px`
     ).toBe(true);
+    const late = await page.evaluate(
+      ([first, second, further]) => {
+        const one = document.querySelector(`[data-view-requirement="${first}"]`);
+        const two = document.querySelector(`[data-view-requirement="${second}"]`);
+        if (one === null || two === null) return ["a statement is not drawn"];
+        return further.flatMap((id) => {
+          const link = [
+            ...document.querySelectorAll(`[data-tree-view="spec"] a[data-view-open="${id}"]`),
+          ].find(
+            (each) => (one.compareDocumentPosition(each) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+          );
+          if (link === undefined) return [`${id}: no link after the first statement`];
+          const before =
+            (link.compareDocumentPosition(two) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+          const top = link.getBoundingClientRect().top;
+          return before && top < two.getBoundingClientRect().top
+            ? []
+            : [
+                `${id}: ${Math.round(top - one.getBoundingClientRect().bottom)} px below the first statement, after the second`,
+              ];
+        });
+      },
+      [informed, alsoInformed, [answer, `comment/${failed}`]] as const
+    );
+    expect(late, `the further decisions of the first statement of a block at ${width} px`).toEqual(
+      []
+    );
     await page.waitForLoadState("networkidle");
     expect(await movedSinceFirst(page, statements), `Spec at ${width} px`).toEqual([]);
 
@@ -416,6 +451,17 @@ test("each decision of a statement stands beside it in Spec and as a quiet line 
     await expect(page.locator(`[data-tree-decided-by="${underAgent}"]`)).toHaveCount(0);
     await page.waitForLoadState("networkidle");
     expect(await movedSinceFirst(page, statements), `Conversation at ${width} px`).toEqual([]);
+    await page.locator(`[data-tree-row="${alsoInformed}"]`).focus();
+    const focusedLine = () =>
+      page.evaluate(() => document.activeElement?.getAttribute("data-tree-decided") ?? null);
+    await page.keyboard.press("f");
+    await expect.poll(focusedLine, `f on the statement at ${width} px`).toBe(answer);
+    await page.keyboard.press("f");
+    await expect.poll(focusedLine, `a second f at ${width} px`).toBe(`comment/${failed}`);
+    await page.keyboard.press("Enter");
+    const reached = page.locator(`[data-tree-row="comment/${failed}"]`);
+    await expect(reached).toHaveAttribute("aria-selected", "true");
+    await expect(reached).toBeFocused();
     await lines.first().click();
     await expect(page.locator(`[data-tree-row="${answer}"]`)).toHaveAttribute(
       "aria-selected",
