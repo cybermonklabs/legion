@@ -94,13 +94,15 @@ func (e rehearsalEntry) callBy() (time.Time, bool) {
 			by = e.Layers[n-1].LandedAt.Add(time.Second)
 		}
 		return by, true
+	case e.RefusedKind != "" && e.FailureAt != nil:
+		return *e.FailureAt, true
 	}
 	return time.Time{}, false
 }
 
 func (v *rehearsalView) answeredAfterWindow(e rehearsalEntry) (time.Time, bool) {
 	by, ok := e.callBy()
-	return by, ok && by.After(v.until)
+	return by, !ok || by.After(v.until)
 }
 
 type rehearsalLayer struct {
@@ -754,16 +756,19 @@ func (v *rehearsalView) departedAt(st rehearsalStaging, l rehearsalLeft) (from, 
 	}
 	if l.Comment != "" {
 		c, _, found, err := v.departureComment(l)
-		if err == nil && found && c.Author.Kind == mergeBotKind && c.Author.ID == mergeBotID && c.DeletedAt == nil &&
-			strings.HasPrefix(c.Body, v.departureHeader(l, st)) && (by.IsZero() || c.CreatedAt.Before(by)) {
+		_, headed := v.departureText(c.Body, l, st)
+		if err == nil && found && headed && c.Author.Kind == mergeBotKind && c.Author.ID == mergeBotID && c.DeletedAt == nil &&
+			(by.IsZero() || c.CreatedAt.Before(by)) {
 			by = c.CreatedAt
 		}
 	}
 	return from, by
 }
 
-func (v *rehearsalView) departureHeader(l rehearsalLeft, st rehearsalStaging) string {
-	return fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\n", l.Number, l.Head, st.ID, v.repo)
+func (v *rehearsalView) departureText(body string, l rehearsalLeft, st rehearsalStaging) (string, bool) {
+	rest, headed := strings.CutPrefix(body, fmt.Sprintf("#%d at %.12s left merge bot staging %s on ", l.Number, l.Head, st.ID))
+	repo, rest, named := strings.Cut(rest, ".\n")
+	return rest, headed && named && strings.EqualFold(repo, v.repo)
 }
 
 func departedText(from, by time.Time) string {
@@ -876,10 +881,10 @@ func (v *rehearsalView) lines() ([]rehearsalLine, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", rehearsalLogKey, err)
 		}
-		if !v.inWindow(line.at) {
+		if !rehearsalLogKept(line) || !v.inWindow(line.at) {
 			continue
 		}
-		if repo, named := line.fields["repo"]; named && repo != v.repo {
+		if repo, named := line.fields["repo"]; named && !strings.EqualFold(repo, v.repo) {
 			continue
 		}
 		out = append(out, line)
@@ -985,7 +990,7 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 			continue
 		}
 		opened := !a.OpenTime.Before(line.at) && !a.OpenTime.After(until)
-		late := a.OpenTime.After(until) && !a.OpenTime.After(line.at.Add(pageLate))
+		late := a.OpenTime.After(until)
 		switch {
 		case (opened || late) && len(missing) > 0:
 			unsure = append(unsure, fmt.Sprintf("alert %s of policy %s opened at %s for %s and names no %s, so whether the line's pod %s opened it is unknown",
@@ -1026,10 +1031,10 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 		return rehearsalPage{}, fmt.Errorf("the alerts of Cloud Monitoring were read at %s, before %s, when an alert for the line at %s could still open, so whether one opened is unknown",
 			utcText(*alerts.ReadAt), utcText(line.at.Add(pageLate)), utcText(line.at))
 	case len(names) == 0:
-		return rehearsalPage{none: fmt.Sprintf("no alert policy's log condition is the production filter of %q from the bot's container, and Cloud Monitoring opened no alert from the line's pod %s for it from %s to %s", line.message, pod, utcText(line.at), utcText(line.at.Add(pageLate)))}, nil
+		return rehearsalPage{none: fmt.Sprintf("no alert policy's log condition is the production filter of %q from the bot's container, and Cloud Monitoring opened no alert from the line's pod %s for it from %s to the read at %s", line.message, pod, utcText(line.at), utcText(*alerts.ReadAt))}, nil
 	}
-	return rehearsalPage{none: fmt.Sprintf("Cloud Monitoring opened no alert of %s from the line's pod %s for it from %s to %s, and none was open at the line",
-		strings.Join(names, ", "), pod, utcText(line.at), utcText(line.at.Add(pageLate)))}, nil
+	return rehearsalPage{none: fmt.Sprintf("Cloud Monitoring opened no alert of %s from the line's pod %s for it from %s to the read at %s, and none was open at the line",
+		strings.Join(names, ", "), pod, utcText(line.at), utcText(*alerts.ReadAt))}, nil
 }
 
 func productionFilter(line rehearsalLine) string {

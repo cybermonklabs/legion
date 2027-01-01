@@ -31,21 +31,24 @@ audit log and takes no `--repo`.
 `rehearsal` also reads the bot's log from Cloud Logging, and its pages: the alert policies and the alerts from Cloud Monitoring,
 and Cloud Monitoring's log of failed notification deliveries (`notification_channel_events`, which logs no delivery that succeeds),
 with the token that `--google-token-command` prints (default `gcloud auth print-access-token`).
-The record of the alerts holds the time the check asked for them (`read_at`): an alert can open up to 5 minutes after its line, an alert that opens 5 to 10 minutes after it reads UNKNOWN, and a later one is not the line's page.
-The check reads the alerts in three lists: those that opened from 12 minutes before `--since` to 10 minutes after `--until`, those that opened before and are still open, and those that opened before and closed after that start.
+The record of the alerts holds the time the check asked for them (`read_at`): an alert can open up to 5 minutes after its line, and an alert that opens later, up to the read, reads UNKNOWN, as the check text gives a page no time limit.
+The check reads the alerts in three lists: those that opened from 12 minutes before `--since` to the time of the read, those that opened before and are still open, and those that opened before and closed after that start.
 An alert of the policy that was open at the line reads UNKNOWN, as Cloud Monitoring can notify again for an open alert and the check reads no notification.
 An alert that names the repository from a policy whose condition does not match the line now also reads UNKNOWN, as the policy can have changed since the line.
-The check finds a line has no page only where `read_at` is 10 minutes or more after the line.
-From the bot's log it reads each process's start, its `dispatch: merge window on` and `dispatch: shutting down` lines, the merge window's pass lines, the two lines that page, and each member's departure line.
-Each worker process with the merge window on tries the merge-window lease at least every 5 minutes (at once after a longer pass, and 2 seconds after a try that found the lease held), and logs each pass it runs or skips (`dispatch duty: leased pass ran` or `leased pass skipped`, with `lease=merge-window`), so a process that ran when a landing began logs a line after it, unless it stopped.
+The check finds a line has no page only where no alert opened for it from the line to `read_at`, and `read_at` is 10 minutes or more after the line.
+From the bot's log it reads each process's start, its `dispatch: merge window on` and `dispatch: shutting down` lines, the lines of each try at the merge window's lease, the two lines that page, and each member's departure line.
+Each worker process with the merge window on tries the merge-window lease at least every 5 minutes (at once after a longer pass, and 2 seconds after a try that did not run a pass), and logs each try with `lease=merge-window`: a pass it runs or skips (`dispatch duty: leased pass ran` or `leased pass skipped`), or an ERROR line where the try fails (`dispatch duty: take the lease`, `read the loop's last pass` or `advance the lease's generation`), so a process that ran when a landing began logs a line after it, unless it stopped.
+A replay reads only the lines of the bot's log that the live read returns.
 The API pods share the bot's container: a process whose lines carry a pod label `app` (`k8s-pod/app` in Cloud Logging) other than the worker pods' `app` (`--log-app`) is not one of the bot's, and a process whose lines carry no `app` counts as the bot's.
 A journal row that two days give differently, or a staging that two of its lists give differently (two start days, two end days, or its start day and its end day), is left out, and the steps read UNKNOWN for it.
 A staging's receipts and merge calls are judged where the journal of each day from its start to its end was read and no journal row of the staging is left out: an unread journal day or a disputed row of another staging does not hide them.
 A staging that started before the window's first day reads UNKNOWN, as the check reads the journal from that day only, and Dispatch lists a row only on the days it is open.
 A merge call posted in the window and answered after it reads UNKNOWN: the call came between the two, so whether it came in the window is unknown.
+A refused call whose row names no refusal time was answered by its failure post; a row that names neither reads UNKNOWN.
 A departure comment must give the bot's words for the reason its staging records: the words of another reason FAIL, and words the bot writes for no reason read UNKNOWN.
-A receipt found_done, where the bot found the merge done and made no call, does not show that the bot merged the member: `land` and `restart` read it UNKNOWN.
+A receipt found_done, where the bot found the merge done and made no call, does not show that the bot merged the member: `land`, `restart`, and the members that merged in `planted` and `silent` read it UNKNOWN.
 GitHub gives merge times in whole seconds: a merge in the second where the window starts or ends, or in the second of the restart, reads UNKNOWN.
+The repository is read without case, as GitHub and Dispatch read it.
 From Dispatch it reads the stagings by the day each started, from the day before the window, and by the day each ended (`by=ended`).
 From GitHub it reads each staging's chain of commits and their trees for the planted file, and each pull request's issue events (base branch changes) and comments.
 `--log-project`, `--log-cluster`, `--log-namespace` and `--log-container` name the bot's log, and `--log-app` the `app` label of its worker pods: a live run needs each of them, and none has a default.

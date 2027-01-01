@@ -118,6 +118,11 @@ func (v *rehearsalView) receiptOf(journal []rehearsalEntry, staging string, m re
 	return rehearsalEntry{}, rehearsalLayer{}, false, unknown
 }
 
+func foundDoneUnknown(e rehearsalEntry, staging string, n int) error {
+	return fmt.Errorf("#%d's only receipt from staging %s is journal row %d, which found the merge done at %s: the journal holds no call that made it, so whether the bot merged #%d is unknown",
+		n, staging, e.ID, utcText(e.IntendedAt), n)
+}
+
 type journalMerge struct {
 	row   rehearsalEntry
 	layer rehearsalLayer
@@ -298,8 +303,7 @@ func (v *rehearsalView) land(s rehearsalStep) {
 			case err != nil:
 				receiptErr = cmp.Or(receiptErr, err)
 			case ok && e.Action == "found_done":
-				receiptErr = cmp.Or(receiptErr, fmt.Errorf("#%d's only receipt from staging %s is journal row %d, which found the merge done at %s: the journal holds no call that made it, so whether the bot merged #%d is unknown",
-					m.Number, st.ID, e.ID, utcText(e.IntendedAt), m.Number))
+				receiptErr = cmp.Or(receiptErr, foundDoneUnknown(e, st.ID, m.Number))
 			case ok:
 				layers = append(layers, layer)
 			}
@@ -814,8 +818,7 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 		s.fail("#%d left staging %s at %s, which is not its staged head %s", n, from.ID, l.Head, p.member.Head)
 		return
 	}
-	header := v.departureHeader(l, from)
-	told := v.issueTold(l, from, header)
+	told := v.issueTold(l, from)
 	if told.err == nil && told.count > 1 {
 		s.fail("#%d left with its reason in %d comments on Dispatch's issue %s, not one", n, told.count, told.issue)
 		return
@@ -826,8 +829,9 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 		return
 	}
 	if i := slices.IndexFunc(comments, func(c rehearsalGitHubComment) bool {
-		reason, _, _ := strings.Cut(strings.TrimPrefix(c.Body, header+"Reason: "), "\n")
-		return v.mayBeInWindowSecond(c.CreatedAt) && strings.HasPrefix(c.Body, header+"Reason: ") && strings.TrimSpace(reason) != ""
+		rest, headed := v.departureText(c.Body, l, from)
+		reason, _, _ := strings.Cut(strings.TrimPrefix(rest, "Reason: "), "\n")
+		return v.mayBeInWindowSecond(c.CreatedAt) && headed && strings.HasPrefix(rest, "Reason: ") && strings.TrimSpace(reason) != ""
 	}); i >= 0 {
 		s.unread(fmt.Errorf("#%d's departure from staging %s is told in comment %d on its pull request, by %s; no merge bot code writes a comment on a pull request, so whether it is the bot's is unknown",
 			n, from.ID, comments[i].ID, comments[i].User.Login))
@@ -853,7 +857,7 @@ type departureTold struct {
 	words   error
 }
 
-func (v *rehearsalView) issueTold(l rehearsalLeft, from rehearsalStaging, header string) departureTold {
+func (v *rehearsalView) issueTold(l rehearsalLeft, from rehearsalStaging) departureTold {
 	n := l.Number
 	if !l.Told || l.Comment == "" {
 		return departureTold{failure: fmt.Sprintf("#%d left with no reason: no comment on its Dispatch issue tells its departure from staging %s (%s), and the bot writes none on its pull request", n, from.ID, l.Reason)}
@@ -868,11 +872,12 @@ func (v *rehearsalView) issueTold(l rehearsalLeft, from rehearsalStaging, header
 	}
 	told := 0
 	for _, other := range comments {
-		if other.Author.Kind == mergeBotKind && other.Author.ID == mergeBotID && other.DeletedAt == nil && v.inWindow(other.CreatedAt) && strings.HasPrefix(other.Body, header) {
+		if _, headed := v.departureText(other.Body, l, from); headed && other.Author.Kind == mergeBotKind && other.Author.ID == mergeBotID && other.DeletedAt == nil && v.inWindow(other.CreatedAt) {
 			told++
 		}
 	}
-	reason, _, _ := strings.Cut(strings.TrimPrefix(c.Body, header+"Reason: "), "\n")
+	rest, headed := v.departureText(c.Body, l, from)
+	reason, _, _ := strings.Cut(strings.TrimPrefix(rest, "Reason: "), "\n")
 	var failure string
 	var unknown error
 	words := strings.TrimSuffix(reason, ".")
@@ -885,7 +890,7 @@ func (v *rehearsalView) issueTold(l rehearsalLeft, from rehearsalStaging, header
 		failure = fmt.Sprintf("#%d's departure names comment %s, which was deleted at %s", n, l.Comment, utcText(*c.DeletedAt))
 	case !v.inWindow(c.CreatedAt):
 		failure = fmt.Sprintf("#%d's departure comment %s was written at %s, outside the window", n, l.Comment, utcText(c.CreatedAt))
-	case !strings.HasPrefix(c.Body, header+"Reason: "):
+	case !headed || !strings.HasPrefix(rest, "Reason: "):
 		failure = fmt.Sprintf("#%d's departure comment %s does not tell its departure from staging %s at %.12s with a reason", n, l.Comment, from.ID, l.Head)
 	case strings.TrimSpace(reason) == "":
 		failure = fmt.Sprintf("#%d left with no reason: in its departure comment %s, the Reason line holds no words", n, l.Comment)
@@ -971,7 +976,7 @@ func (v *rehearsalView) othersRanAgain(s rehearsalStep, p plantedMember, staging
 		merged := false
 		var unknown error
 		for _, st := range again {
-			_, layer, ok, err := v.receiptOf(journal, st.ID, o)
+			e, layer, ok, err := v.receiptOf(journal, st.ID, o)
 			if err != nil {
 				unknown = cmp.Or(unknown, err)
 				continue
@@ -980,7 +985,7 @@ func (v *rehearsalView) othersRanAgain(s rehearsalStep, p plantedMember, staging
 				continue
 			}
 			merged = true
-			v.mergedAfterPass(s, o, st, layer)
+			v.mergedAfterPass(s, o, st, e, layer)
 			break
 		}
 		switch {
@@ -993,7 +998,7 @@ func (v *rehearsalView) othersRanAgain(s rehearsalStep, p plantedMember, staging
 	}
 }
 
-func (v *rehearsalView) mergedAfterPass(s rehearsalStep, o rehearsalMember, st rehearsalStaging, layer rehearsalLayer) {
+func (v *rehearsalView) mergedAfterPass(s rehearsalStep, o rehearsalMember, st rehearsalStaging, e rehearsalEntry, layer rehearsalLayer) {
 	mergedAt, ok, why, err := v.merged(o.Number, layer.Commit)
 	switch {
 	case err != nil:
@@ -1030,6 +1035,8 @@ func (v *rehearsalView) mergedAfterPass(s rehearsalStep, o rehearsalMember, st r
 	case !mergedAt.After(attempt.UpdatedAt):
 		s.unread(fmt.Errorf("#%d merged at %s, after the jobs of run %d attempt %d ended at %s and before GitHub last updated the run at %s, so whether GitHub showed it as passed at the merge is unknown",
 			o.Number, utcText(mergedAt), attempt.ID, attempt.RunAttempt, utcText(passed), utcText(attempt.UpdatedAt)))
+	case e.Action == "found_done":
+		s.unread(foundDoneUnknown(e, st.ID, o.Number))
 	default:
 		s.note("#%d ran again in staging %s and merged at %s, after its run passed at %s", o.Number, st.ID, utcText(mergedAt), utcText(passed))
 	}
@@ -1412,6 +1419,10 @@ func rehearsalCall(e rehearsalEntry) bool {
 
 func (v *rehearsalView) unsureCall(number int, e rehearsalEntry) error {
 	if by, late := v.answeredAfterWindow(e); late && rehearsalCall(e) {
+		if by.IsZero() {
+			return fmt.Errorf("#%d's journal row %d after the 405 posted its status at %s, in the window, and GitHub refused its call (%s) at no recorded time: the row names no refusal time and no failure post, so whether the call came in the window is unknown, so the count of calls in the window is unknown",
+				number, e.ID, utcText(e.sent()), e.RefusedKind)
+		}
 		return fmt.Errorf("#%d's journal row %d after the 405 posted its status at %s, in the window, and its call was answered by %s, after the window ends at %s: whether the call came in the window is unknown, so the count of calls in the window is unknown",
 			number, e.ID, utcText(e.sent()), utcText(by), utcText(v.until))
 	}
@@ -1517,7 +1528,7 @@ func (v *rehearsalView) silentMember(s rehearsalStep, st rehearsalStaging, l reh
 	}
 	since, waited, warnErr := warnWait(*leave)
 	v.othersUnanswered(s, st, n, lines, *leave, since, warnErr)
-	p, err := v.page(*leave, []string{"repo_json", "repo_text"}, v.repo)
+	p, err := v.page(*leave, []string{"repo_json", "repo_text"}, cmp.Or(leave.fields["repo"], v.repo))
 	switch {
 	case err != nil:
 		s.unread(err)
@@ -1675,7 +1686,7 @@ func (v *rehearsalView) othersMerged(s rehearsalStep, st rehearsalStaging, l reh
 	from, by := v.departedAt(st, l)
 	stagings, _ := v.stagings()
 	for _, o := range others {
-		_, layer, ok, err := v.receiptOf(journal, st.ID, o)
+		e, layer, ok, err := v.receiptOf(journal, st.ID, o)
 		if err != nil {
 			s.unread(err)
 			continue
@@ -1692,6 +1703,9 @@ func (v *rehearsalView) othersMerged(s rehearsalStep, st rehearsalStaging, l reh
 			case leave != nil && !mergedAt.Add(time.Second).After(leave.at):
 				s.fail("#%d merged at %s, before #%d left: before the WARN line at %s, which the bot logs before the member leaves, so the landing did not wait on #%d for it", o.Number, utcText(mergedAt), n, utcText(leave.at), n)
 			case !by.IsZero() && mergedAt.After(by):
+				if e.Action == "found_done" {
+					s.unread(foundDoneUnknown(e, st.ID, o.Number))
+				}
 			default:
 				s.unread(fmt.Errorf("#%d merged at %s, and #%d left staging %s %s, so whether #%d merged after #%d left is unknown", o.Number, utcText(mergedAt), n, st.ID, departedText(from, by), o.Number, n))
 			}
@@ -2086,8 +2100,15 @@ func (v *rehearsalView) mergedOnce(s rehearsalStep, st rehearsalStaging, journal
 			}
 			switch {
 			case refused && late:
-				s.unread(fmt.Errorf("#%d's journal row %d posted its status at %s, in the window, and GitHub refused its call (%s) at %s, after the window ends at %s, so whether the call came in the window is unknown",
-					m.Number, e.ID, utcText(posted), e.RefusedKind, utcText(by), utcText(v.until)))
+				answer := fmt.Sprintf("at %s, after the window ends at %s", utcText(by), utcText(v.until))
+				switch {
+				case by.IsZero():
+					answer = "at no recorded time: the row names no refusal time and no failure post"
+				case e.RefusedAt == nil:
+					answer = fmt.Sprintf("before its failure post at %s, after the window ends at %s", utcText(by), utcText(v.until))
+				}
+				s.unread(fmt.Errorf("#%d's journal row %d posted its status at %s, in the window, and GitHub refused its call (%s) %s, so whether the call came in the window is unknown",
+					m.Number, e.ID, utcText(posted), e.RefusedKind, answer))
 			case refused && known && after:
 				s.fail("#%d had a merge call after it merged at %s: journal row %d posted its status at %s, before its call, which GitHub refused (%s)", m.Number, utcText(landed), e.ID, utcText(posted), e.RefusedKind)
 			case refused && refusedFirst:

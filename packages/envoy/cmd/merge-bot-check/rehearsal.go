@@ -37,8 +37,9 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               in one comment of the bot's on its Dispatch issue, in the bot's words for the reason its
               staging records (the words of another reason FAIL, and words the bot writes for no reason
               read UNKNOWN), and the others ran again at their heads
-              and merged after their run at its staging commit passed; a comment in the window on the pull
-              request that tells the departure with a reason reads UNKNOWN, as no merge bot code writes one
+              and merged after their run at its staging commit passed, where a found_done row reads
+              UNKNOWN; a comment in the window on the pull request that tells the departure with a reason
+              reads UNKNOWN, as no merge bot code writes one
   second-run  the failed job ran once more at the same staging commit and its rerun ended before the split,
               and no later attempt of the run started before the split; GitHub gives whole seconds, so a
               time in the second of the split reads UNKNOWN; where Dispatch lists no half of the group,
@@ -46,20 +47,23 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               others are unread; the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
   merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged, and
               the bot made no third call; a call is in the window where its status post is, and a call
-              posted in the window and answered after it reads UNKNOWN; where a journal day of the
-              staging is unread, only a third call is judged
+              posted in the window and answered after it reads UNKNOWN; a refused call whose row names no
+              refusal time was answered by its failure post, and one that names neither reads UNKNOWN;
+              where a journal day of the staging is unread, only a third call is judged
   silent      the member whose read GitHub left unanswered left after 10 minutes with the layers above it,
               with a WARN line for which Cloud Monitoring opened an alert of the production policy from
-              the line's pod in 5 minutes, and the others merged from the same staging after it left; an
-              alert 5 to 10 minutes after the line, one that does not name the bot's container, the line's
-              pod, the repository and the resource type, and an alert of the policy that was open at the
-              line (Cloud Monitoring can notify again for it) read UNKNOWN; so does an alert that names the
-              repository from a policy whose condition does not match the line now (it can have changed)
+              the line's pod in 5 minutes, and the others merged from the same staging after it left, where
+              a found_done row reads UNKNOWN; an alert later than 5 minutes after the line, up to the
+              read, one that does not name the bot's container, the line's pod, the repository and the
+              resource type, and an alert of the policy that was open at the line (Cloud Monitoring can
+              notify again for it) read UNKNOWN; so does an alert that names the repository from a policy
+              whose condition does not match the line now (it can have changed)
   restart     the bot restarted during a landing: each process that ran the merge window when the
               landing began stopped, and a process that started after it logged the merge window on for
               the repository by the journal's first merge intent of a member that remained; a process
               whose lines carry a pod label app other than --log-app (an API pod's) is not the bot's, and
-              one whose lines carry no app is; a process that ran when the landing began and logged after
+              one whose lines carry no app is; each try of a worker at the merge window's lease logs a
+              line, a failed try too; a process that ran when the landing began and logged after
               the staging ended, with no line that it stopped, shows no restart; an intent written before
               one of those processes could last write the journal (its last line, and 30 seconds after its
               shutdown line, as a merge unit it began before then runs on), or a process whose start the
@@ -80,7 +84,8 @@ its start day and its end day), is left out, and the steps read UNKNOWN for it. 
 and calls are judged where the journal of each day from its start to its end was read and no journal
 row of the staging is left out; a staging that started before the window's first day reads UNKNOWN,
 as the check does not read the journal of that day. GitHub gives merge times in whole seconds: a
-merge in the second where the window starts or ends reads UNKNOWN.
+merge in the second where the window starts or ends reads UNKNOWN. The repository is read without
+case, as GitHub and Dispatch read it.
 Four facts read UNKNOWN in a good rehearsal, as the check text does not name their source:
 t-second-run's record of the runs; GitHub's unknown answer before the 405, and how long GitHub left
 the silent member unanswered while it answered the others (the fault proxy's log); and whether a
@@ -356,7 +361,7 @@ func readRehearsalKey(ctx context.Context, c *apiClient, g *googleClient, r *reh
 		return g.alertPolicies(ctx)
 	case rehearsalAlertsKey:
 		asked := time.Now().UTC()
-		answer, err := g.alerts(ctx, r.Since.Add(-(landingWaitLimit + landingWaitSlack)), r.Until.Add(pageLate))
+		answer, err := g.alerts(ctx, r.Since.Add(-(landingWaitLimit + landingWaitSlack)), asked)
 		return alertsReadAt(answer, err, asked)
 	case rehearsalDeliveriesKey:
 		return g.logEntries(ctx, rehearsalDeliveriesFilter(r.Log.Project, r.Since.Add(-(landingWaitLimit+landingWaitSlack)), r.Until.Add(deliveryLogWait)))
@@ -525,18 +530,29 @@ const (
 	rehearsalPassSkipped = "dispatch duty: leased pass skipped"
 )
 
+var rehearsalLogMessages = []string{rehearsalStarting, rehearsalWindowOn, rehearsalShuttingDown, rehearsalStandstill, rehearsalUntested, rehearsalLeaves}
+
 var rehearsalPassLines = []string{
 	"dispatch duty: leased pass ran",
 	rehearsalPassSkipped,
 	"dispatch duty: leased pass cut short by shutdown; its period is left unserved",
 	"dispatch duty: leased pass ended by a later holder of its lease; its period is left unserved",
+	"dispatch duty: take the lease",
+	"dispatch duty: read the loop's last pass",
+	"dispatch duty: advance the lease's generation",
+	"dispatch duty: free the lease",
+	"dispatch duty: close the detached lease session",
+}
+
+func rehearsalLogKept(l rehearsalLine) bool {
+	return slices.Contains(rehearsalLogMessages, l.message) || (slices.Contains(rehearsalPassLines, l.message) && l.fields["lease"] == rehearsalWindowLease)
 }
 
 const deliveryLogWait = time.Hour
 
 func rehearsalLogFilter(source rehearsalLogSource, since, until time.Time) string {
 	var messages []string
-	for _, message := range []string{rehearsalStarting, rehearsalWindowOn, rehearsalShuttingDown, rehearsalStandstill, rehearsalUntested, rehearsalLeaves} {
+	for _, message := range rehearsalLogMessages {
 		messages = append(messages, fmt.Sprintf("jsonPayload.message=%q", message), fmt.Sprintf("textPayload:%q", `msg="`+message+`"`))
 	}
 	for _, message := range rehearsalPassLines {
