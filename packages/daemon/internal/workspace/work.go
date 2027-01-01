@@ -343,7 +343,51 @@ func readWork(r jjRead, revset func([]string) (string, error), mergedHeads []str
 	if err != nil {
 		return "", false, "", nil, err
 	}
+	work = OutputLines(out)
+	held, err := originHeldRefs(r, listed, work)
+	if err != nil {
+		return "", false, "", nil, err
+	}
+	if len(held) == 0 {
+		return head, changed, listed, work, nil
+	}
+	listed = "(" + listed + ") ~ ::(" + commitIDs(held) + ")"
+	if out, err = r.withRevset("log", listed, `commit_id ++ "\n"`); err != nil {
+		return "", false, "", nil, err
+	}
 	return head, changed, listed, OutputLines(out), nil
+}
+
+// originHeldRefs returns the commits of the work that a local tag or bookmark points at and that a
+// branch or tag of origin points at too: origin holds each of them and its history. jj records no
+// origin for a tag or branch that plain Git fetched, so the read asks origin for its refs and
+// compares object ids. Where origin does not answer, it returns none, and the clone's refs decide.
+func originHeldRefs(r jjRead, listed string, work []string) ([]string, error) {
+	if len(work) == 0 {
+		return nil, nil
+	}
+	answered, err := r.withRevset("log", "(tags() | bookmarks()) & ("+listed+")", `commit_id ++ "\n"`)
+	if err != nil {
+		return nil, fmt.Errorf("read the commits of the work that local tags and bookmarks point at: %w", err)
+	}
+	pointed := OutputLines(answered)
+	if len(pointed) == 0 {
+		return nil, nil
+	}
+	located, err := layoutWorkspace(r.dir)
+	if err != nil {
+		return nil, nil
+	}
+	refs, err := readGit(r.run, located.Clone)("ls-remote", "--heads", "--tags", "origin")
+	if err != nil {
+		return nil, nil
+	}
+	objects := make(map[string]bool)
+	for _, line := range OutputLines(refs) {
+		object, _, _ := strings.Cut(line, "\t")
+		objects[object] = true
+	}
+	return slices.DeleteFunc(pointed, func(id string) bool { return !objects[id] }), nil
 }
 
 func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, error), jj, dir, issue string, guard func(dir string) error, global ...string) error {
