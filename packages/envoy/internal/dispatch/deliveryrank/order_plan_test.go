@@ -28,6 +28,14 @@ func TestTheOrderReadsEachOfItsIssuesOnce(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
+	var primary, project int64
+	if err := db.Pool.QueryRow(t.Context(), `
+		select pg_relation_size('issues_pkey'), pg_relation_size('issues_project_and_key')`).Scan(&primary, &project); err != nil {
+		t.Fatal(err)
+	}
+	if primary <= project {
+		t.Fatalf("the primary key has %d bytes and the index of project and key %d, want the primary key larger, so that the planner prefers the other one", primary, project)
+	}
 	tx := &explaintest.RecordedTx{Tx: snapshot(t, db)}
 	order, err := ReadProjectOrder(t.Context(), tx, "PA")
 	if err != nil || order.Unread != nil || len(order.Keys) != ordered {
@@ -50,6 +58,9 @@ func TestTheOrderReadsEachOfItsIssuesOnce(t *testing.T) {
 				if node.CTE == "subjects" {
 					subjects += node.Rows * node.Loops
 				}
+			}
+			if whole := explaintest.ScansWithoutIndexCondOf(t, plan, "issues"); len(whole) != 0 {
+				t.Errorf("the read goes through every issue: %v", whole)
 			}
 			if byKey == 0 {
 				t.Error("no scan finds an issue by its key")
