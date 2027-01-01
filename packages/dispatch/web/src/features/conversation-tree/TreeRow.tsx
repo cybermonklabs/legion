@@ -106,6 +106,7 @@ export interface TreeRowProps {
   readonly parentNode: string | null;
   readonly answering: boolean;
   readonly asked: boolean;
+  readonly own: boolean;
   readonly menuOpen: boolean;
   readonly menuItems: readonly BulletItem[];
 }
@@ -254,6 +255,11 @@ function Who({ actor }: { readonly actor: Actor }): ReactNode {
   );
 }
 
+function narrowKind(row: Row): string | null {
+  const decided = row.kind === "question" && row.node.answer !== undefined;
+  return decided ? TREE_WORDS.decided : marginWord(row.kind);
+}
+
 function NarrowKind({
   row,
   fits = false,
@@ -262,7 +268,7 @@ function NarrowKind({
   readonly fits?: boolean;
 }): ReactNode {
   const decided = row.kind === "question" && row.node.answer !== undefined;
-  const word = decided ? TREE_WORDS.decided : marginWord(row.kind);
+  const word = narrowKind(row);
   if (word === null) return null;
   return (
     <span
@@ -287,65 +293,71 @@ function useAskedBack(issueKey: string, askId: string | undefined): boolean {
   return asked.data === true;
 }
 
+type UnderWords = "none" | "narrow" | "line";
+
+function underWords(row: Row, own: boolean, note: string | undefined): UnderWords {
+  const named = !own && row.by !== undefined;
+  if (named || row.state === "deleted" || note !== undefined || isOpenQuestion(row)) return "line";
+  return narrowKind(row) === null ? "none" : "narrow";
+}
+
 function ByLine({
   issueKey,
+  own,
   row,
   note,
 }: {
   readonly issueKey: string;
+  readonly own: boolean;
   readonly row: Row;
   readonly note: string | undefined;
 }): ReactNode {
   const line = useRef<HTMLSpanElement | null>(null);
   const open = isOpenQuestion(row);
   const askedBack = useAskedBack(issueKey, open ? row.node.id : undefined);
-  useFitSteps(line, `${row.state}|${note ?? ""}|${askedBack}`);
+  const under = underWords(row, own, note);
+  const by = own ? undefined : row.by;
+  useFitSteps(line, `${row.state}|${note ?? ""}|${askedBack}|${under}`);
   return (
-    <span
-      className="group/fit col-span-full flex min-w-0 py-1 text-xs text-page-muted"
-      data-tree-field="by"
-      ref={line}
-    >
-      <span className="min-w-0 whitespace-nowrap">
-        {row.state === "deleted" ? (
-          <RemovedLine row={row} />
-        ) : (
-          <>
-            {row.by === undefined ? null : (
-              <span className="group-data-[fit-who]/fit:sr-only">
-                <Who actor={row.by} />
-              </span>
-            )}
-            {row.at === null ? null : (
-              <span className="group-data-[fit-when]/fit:sr-only">
-                {row.by === undefined ? null : " · "}
-                <Timestamp at={row.at} />
-              </span>
-            )}
-          </>
-        )}
-        {open ? (
-          <span
-            className={askedBack ? undefined : "text-page-waiting-text"}
-            data-tree-open-state={askedBack ? "asked-back" : "unanswered"}
-          >
-            {row.by === undefined && row.at === null ? null : (
-              <span className="group-data-[fit-who]/fit:hidden"> · </span>
-            )}
-            {askedBack ? TREE_WORDS.askedBack : TREE_WORDS.unanswered}
-          </span>
-        ) : null}
-      </span>
-      {note === undefined ? null : (
-        <span className="flex min-w-0 flex-1 pl-2">
-          <RefusalNote place="alone" words={note} />
-        </span>
-      )}
+    <>
       <span className="sr-only" data-tree-note={row.id} role="status">
         {note}
       </span>
-      <NarrowKind fits={row.state === "deleted"} row={row} />
-    </span>
+      {under === "none" ? null : (
+        <span
+          className={`group/fit col-span-full flex min-w-0 py-1 text-xs text-page-muted ${under === "narrow" ? "@min-[600px]/tree:hidden" : ""}`}
+          data-tree-field="by"
+          ref={line}
+        >
+          <span className="min-w-0 whitespace-nowrap">
+            {row.state === "deleted" ? (
+              <RemovedLine row={row} />
+            ) : by === undefined ? null : (
+              <span className="group-data-[fit-who]/fit:sr-only">
+                <Who actor={by} />
+              </span>
+            )}
+            {open ? (
+              <span
+                className={askedBack ? undefined : "text-page-waiting-text"}
+                data-tree-open-state={askedBack ? "asked-back" : "unanswered"}
+              >
+                {by === undefined ? null : (
+                  <span className="group-data-[fit-who]/fit:hidden"> · </span>
+                )}
+                {askedBack ? TREE_WORDS.askedBack : TREE_WORDS.unanswered}
+              </span>
+            ) : null}
+          </span>
+          {note === undefined ? null : (
+            <span className={`flex min-w-0 flex-1 ${by === undefined && !open ? "" : "pl-2"}`}>
+              <RefusalNote place="alone" words={note} />
+            </span>
+          )}
+          <NarrowKind fits={row.state === "deleted"} row={row} />
+        </span>
+      )}
+    </>
   );
 }
 
@@ -740,6 +752,25 @@ function menuHead(row: Row): string {
   return state === "" ? kind : `${kind} · ${state}`;
 }
 
+function WrittenBy({ row }: { readonly row: Row }): ReactNode {
+  return (
+    <>
+      {row.by === undefined ? null : (
+        <>
+          {" · "}
+          <Who actor={row.by} />
+        </>
+      )}
+      {row.at === null ? null : (
+        <>
+          {" · "}
+          <Timestamp at={row.at} />
+        </>
+      )}
+    </>
+  );
+}
+
 function useAnswersTap(element: RefObject<HTMLElement | null>): void {
   useEffect(() => {
     const target = element.current;
@@ -775,6 +806,7 @@ function TreeRowView({
   parentNode,
   answering,
   asked,
+  own,
 }: TreeRowProps): ReactNode {
   const isNear = useCardNear(near, row.id, selected || editing);
   const words = useRef<HTMLDivElement>(null);
@@ -782,9 +814,13 @@ function TreeRowView({
   const hasChildren = row.children.length > 0;
   const colour = bulletColour(row);
   const hollow = isProposalKind(row.kind) && row.state === "proposed";
-  const personLine = (row.kind === "answer" || row.kind === "post") && row.person;
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
+  const holdsFields =
+    isProposalKind(row.kind) ||
+    closed !== undefined ||
+    (row.kind === "post" && row.node.failed_deliveries !== undefined) ||
+    underWords(row, own, note) !== "none";
   const mayAnswer = !decided && !isRemoved(row.state) && mayWrite && !asked;
   const quote =
     mayWrite && kindsUnder(row).length > 0
@@ -847,6 +883,7 @@ function TreeRowView({
         </button>
         {menuOpen ? (
           <TreeBulletMenu
+            by={<WrittenBy row={row} />}
             head={menuHead(row)}
             items={menuItems}
             onAct={(act) => hands.menuAct(row.id, act)}
@@ -857,7 +894,7 @@ function TreeRowView({
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css); a row's words are drawn at that size there too, so nothing moves when a line saves itself and the row takes its place
-        className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-2.5" : ""}`}
+        className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6`}
         data-tree-words=""
         ref={words}
       >
@@ -914,7 +951,7 @@ function TreeRowView({
         )}
       </span>
       <div
-        className={`@container/fields col-start-1 -col-end-1 row-start-2 mt-1 min-w-0 @min-[300px]/tab:col-start-3 ${personLine ? "pl-3" : ""}`}
+        className={`@container/fields col-start-1 -col-end-1 row-start-2 min-w-0 @min-[300px]/tab:col-start-3 ${holdsFields ? "mt-1" : ""}`}
         data-tree-fields=""
       >
         <div className="grid grid-cols-[max-content_minmax(0,1fr)] items-start gap-x-2 xl:grid-cols-[76px_minmax(0,1fr)]">
@@ -929,7 +966,7 @@ function TreeRowView({
               unsaved={unsaved}
             />
           ) : (
-            <ByLine issueKey={issueKey} note={note} row={row} />
+            <ByLine issueKey={issueKey} note={note} own={own} row={row} />
           )}
           {row.kind !== "post" || row.node.failed_deliveries === undefined ? null : (
             <TreeMentionFailures

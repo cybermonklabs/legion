@@ -1,5 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useLayoutEffect, useState } from "react";
 
+import { whoAmIQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { type AssembledTree, assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
@@ -40,6 +42,7 @@ const DrawnView = memo(function DrawnView({
   onOpen,
   onRetry,
   plan,
+  reader,
   refreshFailed,
   retrying,
   titles,
@@ -54,6 +57,7 @@ const DrawnView = memo(function DrawnView({
         maySettle={maySettle}
         onOpen={onOpen}
         plan={plan}
+        reader={reader}
         tree={tree}
         view={view}
       >
@@ -88,6 +92,7 @@ export default function TreeViewTab({
   const nodes = visible ? read.nodes : held;
   const tree = assembledOnce(nodes);
   const titles = useTreeTitles(issueKey, nodes);
+  const reader = useQuery(whoAmIQuery()).data?.login;
   const drawn = read.first !== undefined;
   useLayoutEffect(() => {
     if (drawn) onDrawn?.();
@@ -111,6 +116,7 @@ export default function TreeViewTab({
       onOpen={onOpen}
       onRetry={read.retry}
       plan={plan}
+      reader={reader}
       refreshFailed={read.refreshFailed}
       retrying={read.refreshFailed && read.retrying}
       titles={titles}

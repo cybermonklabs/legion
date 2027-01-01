@@ -21,6 +21,7 @@ export function Tabs<Id extends string>({
   idPrefix,
   onBeforeTabChange,
   onSelect,
+  oneLine = false,
   tabs,
 }: {
   activeTab: Id;
@@ -30,6 +31,7 @@ export function Tabs<Id extends string>({
   idPrefix: string;
   onBeforeTabChange?: (current: Id) => void;
   onSelect: (tab: Id) => void;
+  oneLine?: boolean;
   tabs: readonly TabDefinition<Id>[];
 }): ReactNode {
   const pointerCapturedScroll = useRef(false);
@@ -39,7 +41,7 @@ export function Tabs<Id extends string>({
       className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-end gap-1 border-b border-border [overflow-anchor:none] md:any-pointer-coarse:gap-y-4`}
       value={activeTab}
     >
-      <TabList aria-label={ariaLabel} lineBelow={false}>
+      <TabList aria-label={ariaLabel} lineBelow={false} oneLine={oneLine}>
         {tabs.map((tab) => (
           <Tab
             aria-controls={`${idPrefix}-${tab.id}-panel`}

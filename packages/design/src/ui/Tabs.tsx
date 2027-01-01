@@ -2,10 +2,12 @@ import {
   type ComponentPropsWithRef,
   createContext,
   type KeyboardEvent,
+  type RefObject,
   useCallback,
   useContext,
   useId,
   useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
@@ -128,21 +130,45 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
   tabs.at(next)?.focus();
 }
 
-export type TabListProps = ComponentPropsWithRef<"div"> & { readonly lineBelow?: boolean };
+export type TabListProps = ComponentPropsWithRef<"div"> & {
+  readonly lineBelow?: boolean;
+  readonly oneLine?: boolean;
+};
+
+const ONE_LINE =
+  "flex-nowrap overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] any-pointer-coarse:py-1";
+
+function useSelectedInSight(list: RefObject<HTMLDivElement | null>, oneLine: boolean): void {
+  const { selected } = useTabs();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the selected tab is the trigger; its button is read from the list
+  useLayoutEffect(() => {
+    const box = list.current;
+    const tab = box?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (!oneLine || box == null || tab == null) return;
+    const room = box.getBoundingClientRect();
+    const at = tab.getBoundingClientRect();
+    if (at.left < room.left) box.scrollLeft += at.left - room.left;
+    else if (at.right > room.right) box.scrollLeft += at.right - room.right;
+  }, [list, oneLine, selected]);
+}
 
 export function TabList({
   className,
   lineBelow = true,
   onBlur,
   onKeyDown,
+  oneLine = false,
   ...props
 }: TabListProps) {
   const { setStop } = useTabs();
+  const list = useRef<HTMLDivElement>(null);
+  useSelectedInSight(list, oneLine);
   return (
     <div
+      ref={list}
       {...props}
       {...usePaletteMark()}
-      className={`flex min-w-0 flex-wrap items-center gap-0 ${lineBelow ? "border-b border-border" : ""} md:gap-1 md:any-pointer-coarse:gap-x-2 md:any-pointer-coarse:gap-y-4 ${className ?? ""}`}
+      className={`flex min-w-0 items-center gap-0 ${oneLine ? ONE_LINE : "flex-wrap"} ${lineBelow ? "border-b border-border" : ""} md:gap-1 md:any-pointer-coarse:gap-x-2 md:any-pointer-coarse:gap-y-4 ${className ?? ""}`}
       onBlur={(event) => {
         onBlur?.(event);
         if (!event.currentTarget.contains(event.relatedTarget)) setStop(undefined);
