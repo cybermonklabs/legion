@@ -427,7 +427,7 @@ func TestAFollowWithoutItsRowIsAnEdgeAndABacklink(t *testing.T) {
 	database := storetest.Open(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	stated := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
-	nodes, facts, _ := graphstore.AskFacts(ask, "CORE", nil, alice, stated, graphstore.NoEvent, graphstore.AskPlaces{})
+	nodes, facts := graphstore.AskFacts(ask, "CORE", nil, alice, stated, graphstore.NoEvent, graphstore.AskPlaces{})
 	nodes = append(nodes, graphstore.SessionNode(session, alice, stated, graphstore.NoEvent))
 	follow := graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.TupleFollowedBy,
 		ToKind: graphstore.KindSession, ToID: session, At: stated, Who: alice, Asserted: true}
