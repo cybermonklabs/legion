@@ -25,6 +25,8 @@ const projectionAnswerWait = 10 * time.Second
 
 var projectionRole = contracts.ControllerRoleToken("projection")
 
+var projectionProject = bus.ControllerProjectionWitnessRequest{Project: "PROJECTION"}
+
 type projectionRig struct {
 	ctx      context.Context
 	database *store.Store
@@ -161,7 +163,7 @@ func TestAnOldWriterHolderChangeAfterInstallIsRepairedByTheOperator(t *testing.T
 	before := rig.state(t, newHolder)
 	require.False(t, before.Controller, "a holder written past the gate stays outside the installed projection until the operator installs it again")
 
-	answer := rig.operate(t, installProjection(worker), struct{}{})
+	answer := rig.operate(t, installProjection(worker), projectionProject)
 	require.Empty(t, answer.Error)
 	var receipt bus.ControllerProjectionInstallReceipt
 	require.NoError(t, json.Unmarshal(answer.Value, &receipt))
@@ -185,7 +187,7 @@ func TestInstallProjectionRefusesAfterRelease(t *testing.T) {
 	digest := rig.membershipDigest(t)
 
 	rig.writeHolder(t, newHolder)
-	answer := rig.operate(t, installProjection(worker), struct{}{})
+	answer := rig.operate(t, installProjection(worker), projectionProject)
 	require.Equal(t, store.ErrControllerProjectionReleased.Error(), answer.Error)
 	require.False(t, rig.state(t, newHolder).Controller)
 	require.True(t, rig.state(t, oldHolder).Controller)
@@ -205,7 +207,7 @@ func TestInstallProjectionRefusesOnAHeldWorkerOnceAnotherWorkerIsReleased(t *tes
 	digest := rig.membershipDigest(t)
 
 	rig.writeHolder(t, newHolder)
-	answer := rig.operate(t, installProjection(second), struct{}{})
+	answer := rig.operate(t, installProjection(second), projectionProject)
 	require.Equal(t, store.ErrControllerProjectionReleased.Error(), answer.Error)
 	requireOutboxHeld(t, held)
 	require.False(t, rig.state(t, newHolder).Controller)
@@ -220,7 +222,7 @@ func TestInstallProjectionRefusesAnUnheldWorker(t *testing.T) {
 	require.Nil(t, startup.outboxRelease)
 
 	rig.writeHolder(t, newHolder)
-	answer := rig.operate(t, installProjection(worker), struct{}{})
+	answer := rig.operate(t, installProjection(worker), projectionProject)
 	require.Equal(t, fmt.Sprintf("%s is off", workerOutboxHoldSetting), answer.Error)
 	require.False(t, rig.state(t, newHolder).Controller)
 	require.True(t, rig.state(t, oldHolder).Controller)
@@ -272,13 +274,14 @@ func TestVerifyProjectionReportsAMismatch(t *testing.T) {
 	rig.startWorker(t, worker, true)
 	verify := func() bus.ControllerProjectionVerification {
 		t.Helper()
-		answer := rig.operate(t, bus.ControllerProjectionVerifyOperationPrefix+worker, struct{}{})
+		answer := rig.operate(t, bus.ControllerProjectionVerifyOperationPrefix+worker, projectionProject)
 		require.Empty(t, answer.Error)
 		var verification bus.ControllerProjectionVerification
 		require.NoError(t, json.Unmarshal(answer.Value, &verification))
 		require.Equal(t, worker, verification.WorkerID)
+		require.Equal(t, projectionProject.Project, verification.Project)
 		require.NotNil(t, verification.Witness, "a census with a holder names a release witness")
-		verification.WorkerID, verification.Witness = "", nil
+		verification.WorkerID, verification.Project, verification.Witness = "", "", nil
 		return verification
 	}
 	installed := store.ControllerMembershipDigest(map[string]string{projectionRole: oldHolder})
@@ -290,7 +293,7 @@ func TestVerifyProjectionReportsAMismatch(t *testing.T) {
 	require.NotEqual(t, mismatch.CensusDigest, mismatch.MembershipDigest)
 	require.Equal(t, bus.ControllerProjectionVerification{CensusDigest: census, MembershipDigest: installed}, mismatch)
 
-	answer := rig.operate(t, installProjection(worker), struct{}{})
+	answer := rig.operate(t, installProjection(worker), projectionProject)
 	require.Empty(t, answer.Error)
 	require.Equal(t, bus.ControllerProjectionVerification{CensusDigest: census, MembershipDigest: census}, verify())
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -25,17 +27,20 @@ var cutoverWitness = bus.WorkerOutboxReleaseRequest{
 	SessionID: "ses_cutover_holder", Expected: listenerwire.ControllerDeliveryState{Epoch: 3, Controller: true},
 }
 
+const cutoverProject = "ACME"
+
 const cutoverRefusal = "controller delivery projection cannot be replaced: a worker outbox release is recorded"
 
 type fakeHeldWorker struct {
-	id        string
-	silent    string
-	refuse    string
-	stale     string
-	census    string
-	pending   int
-	witness   *bus.WorkerOutboxReleaseRequest
-	noWitness bool
+	id           string
+	silent       string
+	refuse       string
+	stale        string
+	census       string
+	pending      int
+	witness      *bus.WorkerOutboxReleaseRequest
+	noWitness    bool
+	otherProject bool
 }
 
 type cutoverRig struct {
@@ -92,16 +97,28 @@ func (r *cutoverRig) serve(t *testing.T, w fakeHeldWorker) {
 		}
 		return w.id
 	}
+	project := func(data []byte) string {
+		var request bus.ControllerProjectionWitnessRequest
+		if err := json.Unmarshal(data, &request); err != nil {
+			return ""
+		}
+		if w.otherProject {
+			return request.Project + "OTHER"
+		}
+		return request.Project
+	}
 	answers := map[string]func(operation string, data []byte) any{
 		bus.ControllerProjectionHeldWorkersOperation: func(string, []byte) any {
 			return bus.ControllerProjectionHeldWorker{WorkerID: w.id}
 		},
-		bus.ControllerProjectionInstallOperationPrefix + w.id: func(operation string, _ []byte) any {
-			return bus.ControllerProjectionInstallReceipt{WorkerID: named(operation), ChangedSessions: []string{}, MembershipDigest: "digest"}
+		bus.ControllerProjectionInstallOperationPrefix + w.id: func(operation string, data []byte) any {
+			return bus.ControllerProjectionInstallReceipt{
+				WorkerID: named(operation), Project: project(data), ChangedSessions: []string{}, MembershipDigest: "digest", Witness: witness,
+			}
 		},
-		bus.ControllerProjectionVerifyOperationPrefix + w.id: func(operation string, _ []byte) any {
+		bus.ControllerProjectionVerifyOperationPrefix + w.id: func(operation string, data []byte) any {
 			return bus.ControllerProjectionVerification{
-				WorkerID: named(operation), CensusDigest: census, MembershipDigest: "digest", PendingClaimChanges: w.pending, Witness: witness,
+				WorkerID: named(operation), Project: project(data), CensusDigest: census, MembershipDigest: "digest", PendingClaimChanges: w.pending, Witness: witness,
 			}
 		},
 		bus.WorkerOutboxReleaseOperationPrefix + w.id: func(operation string, data []byte) any {
@@ -150,7 +167,20 @@ func runCutoverWith(t *testing.T, settings map[string]string, args ...string) (i
 }
 
 func cutoverArgs(step string, expect int) []string {
-	return []string{step, "--expect-workers", strconv.Itoa(expect), "--find-window", "1s", "--wait", "2s"}
+	return cutoverProjectArgs(step, expect, "--controller-project", cutoverProject)
+}
+
+func cutoverProjectArgs(step string, expect int, project ...string) []string {
+	return append([]string{step, "--expect-workers", strconv.Itoa(expect), "--find-window", "1s", "--wait", "2s"}, project...)
+}
+
+func cutoverLine(output, prefix string) string {
+	for line := range strings.Lines(output) {
+		if strings.HasPrefix(line, prefix) {
+			return line
+		}
+	}
+	return ""
 }
 
 func TestTheCutoverOperatorExitsZeroOnTwoCurrentMatchingSuccesses(t *testing.T) {
@@ -176,13 +206,14 @@ func TestTheCutoverOperatorExitCodes(t *testing.T) {
 		second.id = "held-b"
 		return []fakeHeldWorker{{id: "held-a"}, second}
 	}
-	for _, row := range []struct {
+	type exitRow struct {
 		name    string
 		workers []fakeHeldWorker
 		args    []string
 		want    int
 		says    string
-	}{
+	}
+	rows := []exitRow{
 		{"no held worker answers", nil, cutoverArgs("verify", 2), cutoverUnreached, "no held worker answered"},
 		{"one of two find answers is suppressed", two(fakeHeldWorker{silent: bus.ControllerProjectionHeldWorkersOperation}), cutoverArgs("install", 2), cutoverUnreached, "1 held workers answered"},
 		{"an extra held worker answers", append(two(fakeHeldWorker{}), fakeHeldWorker{id: "held-c"}), cutoverArgs("install", 2), cutoverUnreached, "3 held workers answered"},
@@ -195,10 +226,21 @@ func TestTheCutoverOperatorExitCodes(t *testing.T) {
 		{"the census digest differs from the membership digest", two(fakeHeldWorker{census: "census"}), cutoverArgs("verify", 2), cutoverRefused, "verify on held-b failed: census digest census, membership digest digest"},
 		{"a claim change is pending", two(fakeHeldWorker{pending: 1}), cutoverArgs("verify", 2), cutoverRefused, "1 pending claim changes"},
 		{"the held workers report two states of the holder", two(fakeHeldWorker{witness: &other}), cutoverArgs("release", 2), cutoverRefused, "do not report one state"},
-		{"no controller role has a holder", []fakeHeldWorker{{id: "held-a", noWitness: true}, {id: "held-b", noWitness: true}}, cutoverArgs("release", 2), cutoverRefused, "do not report one state"},
+		{"the named controller role has no holder", []fakeHeldWorker{{id: "held-a", noWitness: true}, {id: "held-b", noWitness: true}}, cutoverArgs("release", 2), cutoverRefused, "legion-acme-controller has no holder"},
+		{"a worker answers for another project", two(fakeHeldWorker{otherProject: true}), cutoverArgs("install", 2), cutoverUnreached, "install on held-b: the answer does not name that process and its request"},
 		{"N is 0", two(fakeHeldWorker{}), cutoverArgs("install", 0), cutoverUnreached, "usage: envoy-dispatch cutover-operator"},
-		{"N is missing", two(fakeHeldWorker{}), []string{"install", "--find-window", "1s"}, cutoverUnreached, "usage: envoy-dispatch cutover-operator"},
-	} {
+		{"N is missing", two(fakeHeldWorker{}), []string{"install", "--find-window", "1s", "--controller-project", cutoverProject}, cutoverUnreached, "usage: envoy-dispatch cutover-operator"},
+	}
+	for _, step := range cutoverSteps {
+		rows = append(rows, exitRow{step + " without --controller-project", two(fakeHeldWorker{}), cutoverProjectArgs(step, 2), cutoverUnreached, "requires --controller-project"})
+		for _, project := range []string{"", "infra", "INFRA.X", "_", "ACMECORPORATE"} {
+			rows = append(rows, exitRow{
+				fmt.Sprintf("%s with --controller-project %q", step, project), two(fakeHeldWorker{}),
+				cutoverProjectArgs(step, 2, "--controller-project="+project), cutoverUnreached, "is not a Dispatch project key",
+			})
+		}
+	}
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := startCutoverRig(t, row.workers...)
@@ -209,33 +251,75 @@ func TestTheCutoverOperatorExitCodes(t *testing.T) {
 	}
 }
 
+func TestEveryCutoverReceiptNamesTheProjectTheWitnessAndTheEpoch(t *testing.T) {
+	t.Parallel()
+	rig := startCutoverRig(t, fakeHeldWorker{id: "held-a"}, fakeHeldWorker{id: "held-b"})
+	named := fmt.Sprintf("controller project %s, witness session %s, epoch %d", cutoverProject, cutoverWitness.SessionID, cutoverWitness.Expected.Epoch)
+	for step, receipt := range map[string]string{"install": "installed through ", "verify": "verified through ", "release": "released "} {
+		code, output := runCutover(t, rig.url, cutoverArgs(step, 2)...)
+		require.Zero(t, code, "%s:\n%s", step, output)
+		for _, worker := range []string{"held-a", "held-b"} {
+			require.Contains(t, cutoverLine(output, receipt+worker), named, "the %s receipt of %s:\n%s", step, worker, output)
+		}
+	}
+}
+
+func cutoverProjectionArgs(step, project string) []string {
+	return []string{step, "--expect-workers", "2", "--find-window", "2s", "--wait", "10s", "--controller-project", project}
+}
+
 func TestTheCutoverOperatorInstallsVerifiesAndReleasesEveryHeldWorker(t *testing.T) {
 	t.Parallel()
-	const oldHolder, newHolder = "ses_cutover_old", "ses_cutover_new"
+	const oldHolder, newHolder, otherHolder = "ses_cutover_old", "ses_cutover_new", "ses_cutover_alpha"
 	rig := startProjectionRig(t, oldHolder)
+	alpha := contracts.ControllerRoleToken("alpha")
+	require.Less(t, alpha, projectionRole, "another project's controller role sorts before the named one")
+	_, err := rig.claims.Put(alpha, []byte(`{"holder_session_id":"`+otherHolder+`"}`))
+	require.NoError(t, err)
 	first := rig.startWorker(t, "cutover-first", true)
 	second := rig.startWorker(t, "cutover-second", true)
 	rig.startWorker(t, "cutover-unheld", false)
 	rig.writeHolder(t, newHolder)
-	args := func(step string) []string {
-		return []string{step, "--expect-workers", "2", "--find-window", "2s", "--wait", "10s"}
+	for _, operation := range []string{installProjection("cutover-first"), bus.ControllerProjectionVerifyOperationPrefix + "cutover-first"} {
+		answer := rig.operate(t, operation, bus.ControllerProjectionWitnessRequest{Project: "projection"})
+		require.Contains(t, answer.Error, "is not a Dispatch project key", "%s with a lower-case project", operation)
 	}
+	args := func(step string) []string { return cutoverProjectionArgs(step, projectionProject.Project) }
 	code, output := runCutover(t, rig.url, args("verify")...)
 	require.Equal(t, cutoverRefused, code, "a holder written past the gate fails verify until the install:\n%s", output)
 	for _, step := range cutoverSteps {
-		code, output := runCutover(t, rig.url, args(step)...)
+		code, output = runCutover(t, rig.url, args(step)...)
 		require.Zero(t, code, "%s:\n%s", step, output)
 	}
-	require.True(t, rig.state(t, newHolder).Controller)
+	state := rig.state(t, newHolder)
+	require.True(t, state.Controller)
+	named := fmt.Sprintf("controller project PROJECTION, witness session %s, epoch %d", newHolder, state.Epoch)
+	for _, worker := range []string{"cutover-first", "cutover-second"} {
+		require.Contains(t, cutoverLine(output, "released "+worker), named, "the release receipt names the state that the state read returns:\n%s", output)
+	}
 	requireOutboxReleased(t, first)
 	requireOutboxReleased(t, second)
 	recorded, worker, session := readRecordedOutboxRelease(t, rig)
 	require.True(t, recorded)
 	require.Contains(t, []string{"cutover-first", "cutover-second"}, worker)
-	require.Equal(t, newHolder, session, "the witness is the holder of the first controller role")
+	require.Equal(t, newHolder, session, "the witness is the holder of the named project's controller role, not of the role that sorts first")
 	code, output = runCutover(t, rig.url, args("install")...)
 	require.Equal(t, cutoverRefused, code, output)
 	require.Contains(t, output, store.ErrControllerProjectionReleased.Error())
+}
+
+func TestTheCutoverOperatorReleasesNothingWhenTheNamedControllerRoleHasNoHolder(t *testing.T) {
+	t.Parallel()
+	rig := startProjectionRig(t, "ses_cutover_projection")
+	first := rig.startWorker(t, "cutover-noholder-first", true)
+	second := rig.startWorker(t, "cutover-noholder-second", true)
+	code, output := runCutover(t, rig.url, cutoverProjectionArgs("release", "NOHOLDER")...)
+	require.Equal(t, cutoverRefused, code, output)
+	require.Contains(t, output, "legion-noholder-controller has no holder")
+	requireOutboxHeld(t, first)
+	requireOutboxHeld(t, second)
+	recorded, _, _ := readRecordedOutboxRelease(t, rig)
+	require.False(t, recorded)
 }
 
 func TestTheCutoverOperatorNeedsNoRightBeyondTheCutoverOperatorGrant(t *testing.T) {
