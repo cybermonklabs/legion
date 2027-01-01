@@ -126,6 +126,27 @@ func (s *server) routes() []core.ApiRoute {
 }
 
 func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
+	operations := composedOperations(s.Deps.Routes)
+	served := make(map[string]int, len(operations))
+	for index, operation := range operations {
+		operations[index] = s.withKeyedHooks(operation)
+		served[operation.Method+" "+operation.Pattern] = index
+	}
+	table := slices.DeleteFunc(s.tableRoutes(), func(row core.ApiRoute) bool {
+		index, moved := served[row.Method+" "+row.Pattern]
+		if moved {
+			operations[index].Replaces = row.Ref
+		}
+		return moved
+	})
+	routes := append(table, operations...)
+	if faults := stampRoutes(routes); len(faults) > 0 {
+		panic(strings.Join(faults, "; "))
+	}
+	return routes, s.mountBrokerReplays(routes)
+}
+
+func (s *server) tableRoutes() []core.ApiRoute {
 	declared := s.servedDeclarations(s.Registries().SortedDeclarations())
 	rows := s.registeredRows()
 	routes := make([]core.ApiRoute, 0, len(declared)+2*len(rows))
@@ -135,14 +156,20 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 			routes = append(routes, route)
 		}
 	}
-	computations := map[string]bool{}
 	for _, row := range rows {
-		if row.Row.Kind == routing.KindComputation {
-			computations[row.Row.Method+" "+row.Row.Pattern] = true
-		}
 		for _, route := range mountRow(row.Row) {
 			route.Ref = row.Ref
 			routes = append(routes, route)
+		}
+	}
+	return routes
+}
+
+func stampRoutes(routes []core.ApiRoute) []string {
+	computations := map[string]bool{}
+	for _, route := range routes {
+		if route.Columns && route.Version == core.ApiV2 && route.Kind == routing.KindComputation {
+			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] = true
 		}
 	}
 	for index, route := range routes {
@@ -159,12 +186,12 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 		}
 	}
 	if faults := core.ApprovePolicyFaults(routes); len(faults) > 0 {
-		panic("api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; ")}
 	}
 	if faults := core.DelegationPolicyFaults(routes); len(faults) > 0 {
-		panic("api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; ")}
 	}
-	return routes, s.mountBrokerReplays(routes)
+	return nil
 }
 
 func (s *server) registeredRows() []core.RegisteredRow {

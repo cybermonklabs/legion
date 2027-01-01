@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -564,7 +565,7 @@ func (walk *ownerlessWalk) holdScopedState(t *testing.T) {
 }
 
 func (walk *ownerlessWalk) requireDocumented(t *testing.T) {
-	_, v2Document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	_, v2Document := testserver.ReadOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	for _, step := range walk.steps {
 		if step.route.Version != core.ApiV2ForTest {
 			continue

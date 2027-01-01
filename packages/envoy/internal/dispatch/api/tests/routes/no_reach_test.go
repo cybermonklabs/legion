@@ -35,9 +35,9 @@ const (
 // tuple store is a second way to hold what Dispatch already held, so the risk it carries is
 // reach: a new read that answers more than the read it stands beside, or an old read that
 // quietly answers something else.
-func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []core.ApiRouteForTest) {
+func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, inventory routeInventory) {
 	t.Run("the person read admits a person and nobody else", personReadReach)
-	t.Run("a declared shape is not an authorization", func(t *testing.T) { probeEachRouteAcrossProjects(t, served) })
+	t.Run("a declared shape is not an authorization", func(t *testing.T) { probeEachRouteAcrossProjects(t, inventory) })
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
 }
 
@@ -113,15 +113,15 @@ func personReadReach(t *testing.T) {
 	}
 }
 
-func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
-	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+func probeEachRouteAcrossProjects(t *testing.T, inventory routeInventory) {
+	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: inventory.register})
 	handler := broker.Handler
 
 	owned := seedTwoProjects(t, broker)
 	reasoning := reasoningCrossProject(owned)
 	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true}
 	var probed []string
-	for _, route := range table {
+	for _, route := range inventory.routes {
 		name := route.Method + " " + route.Pattern
 		if request, ours := reasoning[name]; ours {
 			delete(reasoning, name)
