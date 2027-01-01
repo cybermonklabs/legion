@@ -93,7 +93,7 @@ func (s *Server) CommentPageV2(ctx context.Context, who, scopeFor model.Actor, o
 		left join (
 			select `+inboxsql.CommentThreadColumns+`
 			from comments c
-			where c.id = any(array(select id from comments where `+listed+` order by created_at, id limit $1 offset $2))
+			where c.id = any(array(select id from comments where `+listed+` order by id limit $1 offset $2))
 		) page on true
 		order by page.created_at, page.id`, args...)
 	if err != nil {
