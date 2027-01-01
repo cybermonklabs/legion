@@ -352,8 +352,6 @@ for (const [width, height, touch] of [
       await press(question.getByRole("radio", { name: /^On leave/ }));
       const words = question.getByText("When does a row save?");
       if (touch) {
-        // A phone selects words with a long press, which Playwright cannot make: the range is set
-        // as a long press leaves it, and the menu is then opened with a tap.
         await selectWords(words, DEFINED);
       } else {
         await dragOver(page, words, DEFINED);
@@ -361,7 +359,6 @@ for (const [width, height, touch] of [
       await expect
         .poll(() => page.evaluate(() => window.getSelection()?.toString() ?? ""))
         .toBe(DEFINED);
-      const selected = await selectionBox(page);
       await press(question.locator("[data-ask-menu-button]"));
       const item = page.locator('[data-ask-menu] [data-ask-menu-item="define"]');
       await expect(
@@ -375,6 +372,7 @@ for (const [width, height, touch] of [
         { ask_id: id, words: [DEFINED] },
       ]);
       const shown = await popover.boundingBox();
+      const selected = await selectionBox(page);
       if (selected === null || shown === null) throw new Error("no selection or no popover box");
       const below = shown.y - selected.bottom;
       const above = selected.top - (shown.y + shown.height);
