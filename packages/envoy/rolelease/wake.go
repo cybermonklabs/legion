@@ -57,7 +57,7 @@ func (f Facts) HasNewGap() bool { return f.Now.Sub(f.Lease.Gap(f.RestoredAt, f.N
 func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 	held := f.Held()
 	i := slices.IndexFunc(mail, func(u Unread) bool {
-		return u.Placed && (held.Holder == nil || holderSees(u.Mentions, *held.Holder, public) != No)
+		return u.Placed && u.Login.Fulfillable() && (held.Holder == nil || holderSees(u.Mentions, *held.Holder, public) != No)
 	})
 	running := held.Holds && (held.State == native.HolderLive || held.State == "")
 	switch {

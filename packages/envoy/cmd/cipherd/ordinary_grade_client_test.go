@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // An admission's GitHub reads, and the mint of their token, take the forwards' own transport when
@@ -24,7 +25,7 @@ func TestOrdinaryGradeClientTakesTheForwardsTransport(t *testing.T) {
 	if production.Transport != nil || production.CheckRedirect != nil {
 		t.Error("the client given was changed")
 	}
-	supplied := ordinaryGradeRoundTrip(func(*http.Request) (*http.Response, error) { return nil, http.ErrNotSupported })
+	supplied := roundtrip.Func(func(*http.Request) (*http.Response, error) { return nil, http.ErrNotSupported })
 	if got := ordinaryGradeClient(&http.Client{Transport: supplied}).Transport; got == nil || got == api.OrdinaryGradeTransport() {
 		t.Errorf("transport of a client with a test's = %T; want the test's", got)
 	}

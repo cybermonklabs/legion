@@ -372,6 +372,7 @@ go_test(
         "//packages/envoy/procchildren",
         "//packages/envoy/rolecaller",
         "//packages/envoy/roleholder",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
         "//packages/envoy/testcheckout",

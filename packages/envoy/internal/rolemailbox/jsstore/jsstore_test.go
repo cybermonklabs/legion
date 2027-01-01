@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -319,6 +320,52 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	group.Wait()
 	if got, err := store.Read(t.Context(), subject); err != nil || string(got.Body) != "x" {
 		t.Errorf("the copy after an end that never arrived: %+v, %v", got, err)
+	}
+}
+
+func TestTheAnswerAboutAnotherStreamOrCopyIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	other := (ofAB + 1) % topology.RoleMailStreams
+	anotherBox := native.RoleMailboxPrefix + roleIn(t, ofAB)
+	subject, another := mailboxAB+".1", anotherBox+".1"
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	for n := range topology.RoleMailStreams {
+		testnats.CreateStreamOn(t, direct, streamConfig(n, 1))
+	}
+	for _, of := range []string{subject, another} {
+		if err := jsstore.New(direct).Put(testwait.Context(t), of, nil, []byte(of)); err != nil {
+			t.Fatalf("put %s: %v", of, err)
+		}
+	}
+	info := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+ofAB.Name())
+	info.Misdirect(0, math.MaxInt, "$JS.API.STREAM.INFO."+other.Name())
+	ofAnother := func(request []byte) ([]byte, error) {
+		return bytes.Replace(request, []byte(placed(mailboxAB)), []byte(placed(anotherBox)), 1), nil
+	}
+	get := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+ofAB.Name(), ofAnother)
+	list := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+ofAB.Name(), ofAnother)
+	identity, err := jsstore.New(connect(t, info.URL())).Identity(testwait.Context(t), mailboxAB)
+	if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) {
+		t.Errorf("the identity of %s, answered with %s, is %q, %v", ofAB.Name(), other.Name(), identity, err)
+	}
+	got, err := jsstore.New(connect(t, get.URL())).Read(testwait.Context(t), subject)
+	if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) {
+		t.Errorf("the read of %s, answered with %s, is %+v, %v", subject, another, got, err)
+	}
+	listed, err := jsstore.New(connect(t, list.URL())).Subjects(testwait.Context(t), mailboxAB)
+	if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) {
+		t.Errorf("the copies of %s, answered with those of %s, are %q, %v", mailboxAB, anotherBox, listed, err)
+	}
+	literal := placed(mailboxAB) + ".>"
+	if _, err := jetStream(t, direct).Publish(literal, nil); err != nil {
+		t.Fatalf("publish on %s: %v", literal, err)
+	}
+	if listed, err := jsstore.New(direct).Subjects(testwait.Context(t), mailboxAB); err != nil || !slices.Equal(listed, []string{subject}) {
+		t.Errorf("the copies of %s, with a message on %s, are %q, %v", mailboxAB, literal, listed, err)
+	}
+	if part := jsstore.New(direct).Parts(testwait.Context(t))[ofAB]; part.Err != nil || !slices.Equal(part.Strays, []string{literal}) {
+		t.Errorf("the strays of %s, with a message on %s, are %q, %v", ofAB.Name(), literal, part.Strays, part.Err)
 	}
 }
 
