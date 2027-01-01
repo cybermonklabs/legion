@@ -19,7 +19,7 @@ import { LockHeldError } from "./token-errors";
 
 export const DEVICE_LOGIN_STALE_LOCK_MS = 15_000;
 
-export const LOCK_HEARTBEAT_MS = 5_000;
+export const LOCK_HEARTBEAT_MS = 4_000;
 
 export const DEVICE_LOGIN_MOST_BYTES = 64 * 1024;
 
