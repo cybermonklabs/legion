@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bazel_patterns import path_of
-from ratchet_moves import consume_move
+from ratchet_moves import consume_move, split_suites
 
 EXCEPTIONS = Path("bazel/test-case-exceptions.tsv")
 HEADER = "public_target\trunner\tcase_id\tcap_seconds\tfrom"
@@ -243,14 +243,17 @@ def route(graph, public):
     return chain
 
 
-def case_owners(graph):
+def case_owners(graph, earlier=None):
+    """{part: the label of its rows} of each split test: its first part, or the test_suite of its parts."""
     capped = {
         label for label in graph.tests() if "go-case-cap" in graph.values(label, "tags")
     }
+    suites = split_suites(graph, earlier)
     return {
         label: match[1]
         for label in capped
-        if (match := re.fullmatch(r"(.+)_shard_[0-9]+", label)) and match[1] in capped
+        if (match := re.fullmatch(r"(.+)_shard_[0-9]+", label))
+        and (match[1] in capped or label in suites.get(match[1], ()))
     }
 
 
@@ -348,11 +351,11 @@ def declared_fragment(graph, label, chain, runner, prefix):
     return fragment
 
 
-def declarations(graph, ceilings, head, root, problems, warnings=None):
+def declarations(graph, ceilings, head, root, problems, warnings=None, *, earlier=None):
     remaining = defaultdict(dict)
     for (label, runner, case), row in head.items():
         remaining[label, runner][case] = row.cap
-    owners = case_owners(graph)
+    owners = case_owners(graph, earlier)
     matched, exceeded = set(), set()
     fragments = set()
     defaults = {}
@@ -447,7 +450,7 @@ def transitive_readers(graph, file):
     return reached
 
 
-def check(graph, root, ceilings, base, files, problems, warnings, *, changes=None, base_tests=None):
+def check(graph, root, ceilings, base, files, problems, warnings, *, changes=None, base_tests=None, earlier=None):
     try:
         adopted = bool(base and (files / CHECK_PATH).is_file())
         if adopted and not (root / EXCEPTIONS).is_file():
@@ -464,7 +467,11 @@ def check(graph, root, ceilings, base, files, problems, warnings, *, changes=Non
             print(f"test case ratchet: no cap inputs changed from {base}")
             return
         head = read_rows((root / EXCEPTIONS).read_bytes(), EXCEPTIONS)
-        defaults = declarations(graph, ceilings, head, root, problems, warnings) if check_declarations else {}
+        defaults = (
+            declarations(graph, ceilings, head, root, problems, warnings, earlier=earlier)
+            if check_declarations
+            else {}
+        )
         if base is None:
             print("test case ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only.")
             return
@@ -474,7 +481,7 @@ def check(graph, root, ceilings, base, files, problems, warnings, *, changes=Non
         if adopted and (go_actions or central_changed):
             touched = {key[0] for key in head if head[key] != before.get(key)} if central_changed else set()
             check_go(
-                graph, root, head, changes, touched | go_actions, case_owners(graph),
+                graph, root, head, changes, touched | go_actions, case_owners(graph, earlier),
                 problems, warnings, base=base, before=before,
             )
         print(f"test case ratchet: compared {len(head)} exceptions with {source}")

@@ -68,7 +68,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal.
   The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.
+  A name there that is the `test_suite` of a split test's parts, `<name>_shard_1` to `<name>_shard_<N>`, stands for each of those parts.
   A change that removes or renames one that the selector compares fails the check, as a demotion does, also while `KNOWN_FAILURES` lists it: first merge a selector that no longer names it, or get an exception for the exact label in `DEMOTION_EXCEPTIONS` reviewed and merged separately on `main`.
+  One rename needs no exception: a split Go test `<name>`, which ran the first part, becomes the `test_suite` of its parts.
+  The suite must hold exactly `<name>_shard_1` and each `<name>_shard_<n>` that the comparison base has beside `<name>`, and each of them must be small and not `manual`.
 
 - Remove a label from `KNOWN_FAILURES` with its repair.
   That change's own run still omits the label, because the comparison base's list holds it, so run that test by hand, for example `bazel test <label>`, and give the result in the pull request.
@@ -163,6 +166,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Remove or lower exceptions as tests get smaller.
   An unchanged row for a removed target or a Go case that no longer runs warns instead of failing.
   A new Bazel target or Go case cannot inherit a budget from a stale row of the same name.
+  Where `<name>` is the `test_suite` of exactly its parts `<name>_shard_1` to `<name>_shard_<N>`, the row of `<name>` is that of `<name>_shard_1`, which can have no row of its own; each other part has its own row.
+  The case rows of `<name>`, in `bazel/test-case-exceptions.tsv`, hold for each of the parts.
   When moving an exception, name the removed base row in the fifth column, `from`.
   Only one replacement may use that row.
   The replacement stays within the row's limits and the budget its runnable test had at the base.

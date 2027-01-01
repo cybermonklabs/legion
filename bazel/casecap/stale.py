@@ -110,6 +110,7 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
             found = [
                 go_census_request(graph, root, label)
                 for label in (owner, *sorted(shards[owner]))
+                if label != owner or graph.rules[owner].kind != "test_suite"
             ]
         except ValueError as error:
             problems.append(str(error))

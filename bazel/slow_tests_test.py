@@ -846,6 +846,11 @@ def native_rule(label=NATIVE_REFILL, tags=("deadline:3600", "manual")):
     return {"type": "RULE", "rule": {"name": label, "ruleClass": "sh_test", "attribute": attrs}}
 
 
+def suite(label, parts):
+    return json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": "test_suite", "ruleInput": parts,
+                                                "attribute": [{"name": "tags", "stringListValue": ["manual"]}]}})
+
+
 class Files:
     def __init__(self, name, files):
         self.name, self.files = name, files
@@ -901,6 +906,28 @@ class Limits(unittest.TestCase):
         problems = self.check([rule("//pkg:a_test", "small"), rule("//pkg:b_test")], [rule("//pkg:a_test", "small")])
         self.assertEqual(len(problems), 1)
         self.assertIn("//pkg:b_test: a new test above 60 s", problems[0])
+
+    def test_the_first_part_keeps_its_time_under_the_suite_of_its_parts(self):
+        names = [f"//pkg:a_test_shard_{number}" for number in (1, 2, 3)]
+        other = rule("//pkg:b_test", "small")
+        rest = [*(rule(name, "small") for name in names[1:]), other]
+        plain = [rule("//pkg:a_test"), *rest]
+        whole = [suite("//pkg:a_test", names), rule(names[0]), *rest]
+        for base in (plain, whole):
+            with self.subTest(base=base[0]):
+                self.assertEqual(self.check(whole, base), [])
+                self.assertEqual(self.check([whole[0], rule(names[0], "large", "moderate"), *rest], base),
+                                 ["//pkg:a_test: size rose from medium to large"])
+        for name, head, bases in (
+            ("a part left out of the suite", [suite("//pkg:a_test", names[:2]), *whole[1:]], (plain, whole)),
+            ("another test in the suite", [suite("//pkg:a_test", [*names, "//pkg:b_test"]), *whole[1:]], (plain, whole)),
+            ("the last part gone", [suite("//pkg:a_test", names[:2]), *whole[1:3], other], (plain,)),
+            ("a test that was never split", whole, ([plain[0], other],)),
+        ):
+            for base in bases:
+                with self.subTest(name=name, base=base[0]):
+                    problems = self.check(head, base)
+                    self.assertIn(f"{names[0]}: a new test above 60 s", "\n".join(problems))
 
     def test_an_added_row_is_refused(self):
         rows = LISTED + "//pkg:go_test\tTestOther\t75\tslow\n"

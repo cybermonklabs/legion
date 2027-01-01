@@ -700,10 +700,53 @@ def comparison_workspace(base):
     return workspace
 
 
+def packages_of(labels):
+    return {label[2:].partition(':')[0] for label in labels}
+
+
+def split_suites(names, *, cwd=None):
+    """{<name>: its parts} of each of names that is a test_suite of each test <name>_shard_<n> of its package, numbered
+    from 1 without a gap, and of no other test."""
+    if not names:
+        return {}
+    pool = ' '.join(f'//{package}:*' for package in sorted(packages_of(names)))
+    suites, tests = {}, {}
+    for _, entry in query_rows(f'kind("^(test_suite|.*_test) rule$", set({pool}))', cwd=cwd, attrs='tags,tests'):
+        rule = entry['rule']
+        if rule['ruleClass'] != 'test_suite':
+            tests.setdefault(re.sub('_shard_[0-9]+$', '', rule['name']), set()).add(rule['name'])
+        elif rule['name'] in names:
+            values = {attr['name']: set(attr.get('stringListValue', [])) for attr in rule.get('attribute', [])}
+            if values.get('tags', set()) <= {'manual'}:
+                suites[rule['name']] = values.get('tests', set())
+    return {name: parts for name, parts in suites.items() if len(parts) > 1 and parts == tests.get(name) and
+            parts == {f'{name}_shard_{number}' for number in range(1, len(parts) + 1)}}
+
+
+def query_named(packages, mode, named, *, cwd=None, extra_tests=()):
+    """query_labels with the tests of named, and split_suites of named: such a suite stands for its parts, so the labels
+    hold each part that is a small nonmanual test."""
+    labels = query_labels(packages, mode, cwd=cwd, related=named, extra_tests=extra_tests)
+    suites = split_suites(named - labels, cwd=cwd)
+    if suites:
+        labels |= query_labels(packages_of(suites), 'required', cwd=cwd) & with_parts(suites, suites)
+    return labels, suites
+
+
+def with_parts(labels, suites):
+    return set().union(*(suites.get(label, {label}) for label in labels))
+
+
+def named_labels(suites):
+    """The tests that the selector names, with the parts that a name of them stands for."""
+    return NAMED_LABELS | with_parts(NAMED_LABELS, suites)
+
+
 def base_tests(base, packages, related, extra_tests, protected):
-    labels = query_labels(packages, 'required', cwd=comparison_workspace(base), related=related,
-                          extra_tests=extra_tests)
-    return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS) | (labels & protected)
+    """The required tests of base, and split_suites of the tests that the selector names in their packages."""
+    related = related | {label for label in NAMED_LABELS if label[2:].partition(':')[0] in packages}
+    labels, suites = query_named(packages, 'required', related, cwd=comparison_workspace(base), extra_tests=extra_tests)
+    return labels.difference(set(KNOWN_FAILURES) - named_labels(suites)) | (labels & protected), suites
 
 
 def refuse_missing_extra_tests(missing):
@@ -1049,13 +1092,29 @@ def check_dispatch_graph(base):
         sys.exit(broken)
 
 
-def check_demotions(missing, packages, protected):
+def renamed_first_parts(missing, base, packages):
+    """Each missing test <name> that only gave its name to the suite of its parts. At base, it was the first part and
+    stood beside the other parts <name>_shard_<n>. Now the suite holds <name>_shard_1 and exactly those, each a small
+    nonmanual test."""
+    suites = split_suites({label for label in missing if label[2:].partition(':')[0] in packages})
+    if not suites:
+        return set()
+    before = query_labels(packages_of(suites), 'test rules', cwd=comparison_workspace(base))
+    small = query_labels(packages_of(suites), 'required')
+    return {name for name, parts in suites.items() if parts <= small and parts - {f'{name}_shard_1'} == {
+        label for label in before if re.fullmatch(re.escape(name) + '_shard_[0-9]+', label)}}
+
+
+def check_demotions(missing, base, packages, protected, named):
     refuse_missing_extra_tests(missing & protected)
-    affected = {label[2:].partition(':')[0] for label in missing}
+    renamed = renamed_first_parts(missing, base, packages)
+    affected = packages_of(missing)
     present = query_labels(affected & packages, 'rules')
     refused = False
     for label in sorted(missing):
-        if label not in present and label not in NAMED_LABELS:
+        if label in renamed:
+            message = f'The suite of its parts took the name of the first, now {label}_shard_1, a required test'
+        elif label not in present and label not in named:
             message = 'Removed or renamed required test'
         elif label in DEMOTION_EXCEPTIONS:
             message = 'Approved change to required test'
@@ -1129,6 +1188,7 @@ def select(base, head, mode='required'):
      notes_changed, documents_changed, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
     related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
+    suites_before = {}
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
     if mode == 'required':
@@ -1162,22 +1222,24 @@ def select(base, head, mode='required'):
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related - reached
                        if label[2:].partition(':')[0] not in packages | whole}
-        previous = base_tests(base, before | whole | (order & old_tree.keys()), compared, extra_tests,
-                              triggered.keys())
+        previous, suites_before = base_tests(base, before | whole | (order & old_tree.keys()), compared, extra_tests,
+                                             triggered.keys())
     workspace_tests = ()
     if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
-    labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
-                          related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
+    kept = {label for label in suites_before if label[2:].partition(':')[0] in new_tree}
+    labels, suites = query_named(packages | whole | (order & new_tree.keys()), mode, related | guarded | reached | kept,
+                                 extra_tests=extra_tests.union(workspace_tests))
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
-        check_demotions(previous - labels, new_tree.keys(), triggered.keys())
-        unlisted = related - labels - DEMOTION_EXCEPTIONS
+        check_demotions(previous.union(suites_before) - labels - suites.keys(), base, new_tree.keys(),
+                        triggered.keys(), named_labels(suites_before))
+        unlisted = with_parts(related, suites) - labels - DEMOTION_EXCEPTIONS
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
-        labels.difference_update(guarded)
+        labels.difference_update(with_parts(guarded, suites))
         if removed:
             labels.update(route_tests(head, new_tree))
         vet_native_modules(native, paths, status_pipe)

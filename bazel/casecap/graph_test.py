@@ -113,6 +113,10 @@ def test_rule(
     )
 
 
+def suite(label, parts):
+    return json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": "test_suite", "ruleInput": parts}})
+
+
 def commit_base(root, files):
     for path, text in files.items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -274,6 +278,51 @@ class CaseGraphTests(unittest.TestCase):
                     else:
                         self.assertEqual(errors, [])
 
+    def test_the_parts_of_a_suite_take_the_rows_of_its_name(self):
+        parts = [f"{A}_shard_{number}" for number in (1, 2, 3)]
+        label = "//bazel/casecap/fragments:a/test.tsv"
+        reference = f"$(rlocationpath {label})"
+
+        def capped(name):
+            return test_rule(name, cap=reference, fragment=label, tags=["go-case-cap"])
+
+        tests = [capped(part) for part in parts]
+        other = test_rule(B, cap="default")
+        plain = [capped(A), *tests[1:], other]
+        whole = [suite(A, parts), *tests, other]
+        refused = [f"{part}: cap fragment must be {label.replace('test.tsv', f'test_shard_{number}.tsv')}"
+                   for number, part in enumerate(parts, 1)]
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            file = root / "bazel/casecap/fragments/a/test.tsv"
+            file.parent.mkdir(parents=True)
+            file.write_text(f"{OLD}\t122\n")
+            for name, head, base, keyed, want in (
+                ("the suite takes the name of the first part", whole, plain, A, []),
+                ("the base has the suite", whole, whole, A, []),
+                ("no base", whole, None, A, []),
+                ("a row of the first part", whole, whole, parts[0], [f"key them by {A}"]),
+                ("a part left out of the suite", [suite(A, parts[:2]), *tests, other], whole, A, refused),
+                ("another test in the suite", [suite(A, [*parts, B]), *tests, other], whole, A, refused),
+                ("a part that the base does not have", whole, [plain[0], tests[1], other], A, refused),
+                ("the last part gone", [suite(A, parts[:2]), *tests[:2], other], plain, A, refused[:2]),
+                ("a test that was never split", whole, [plain[0], other], A, refused),
+            ):
+                with self.subTest(name=name):
+                    errors = []
+                    declarations(
+                        RuleGraph(head),
+                        {json.loads(test)["rule"]["name"]: 122 for test in head[1:]},
+                        rows(row(keyed)),
+                        root,
+                        errors,
+                        [],
+                        earlier=RuleGraph(base) if base else None,
+                    )
+                    for text in want:
+                        self.assertIn(text, "\n".join(errors))
+                    self.assertEqual(bool(want), bool(errors), errors)
+
     def test_stale_rows_take_the_union_of_a_tests_shards(self):
         shard = A + "_shard_2"
         runs = {A: [], shard: ["TestOld"]}
@@ -285,22 +334,29 @@ class CaseGraphTests(unittest.TestCase):
             )
 
         gone = f'{A} go ["TestGone"]: stale row: remove it'
-        for name, owners, changed, want in (
-            ("union", {shard: A}, {shard}, [gone]),
-            ("one shard alone", {}, {A}, [gone, f"{A} go {OLD}: stale row: remove it"]),
+        first = A + "_shard_1"
+        runs[first] = []
+        tests = [test_rule(A), test_rule(shard)]
+        whole = [suite(A, [first, shard]), test_rule(first), test_rule(shard)]
+        for name, head, owners, changed, want in (
+            ("union", tests, {shard: A}, {shard}, [gone]),
+            ("union of a suite", whole, {first: A, shard: A}, {shard}, [gone]),
+            ("one shard alone", tests, {}, {A}, [gone, f"{A} go {OLD}: stale row: remove it"]),
         ):
             with (
                 self.subTest(name=name),
                 mock.patch.object(
                     stale,
                     "go_census_request",
-                    lambda graph, root, label: {"Label": label, "Files": ["a/a_test.go"]},
+                    lambda graph, root, label: (
+                        {"Label": label, "Files": ["a/a_test.go"]} if label in graph.tests() else None
+                    ),
                 ),
                 mock.patch.object(stale.subprocess, "check_output", census),
             ):
                 errors, warnings = [], []
                 stale.check_go(
-                    RuleGraph([test_rule(A), test_rule(shard)]),
+                    RuleGraph(head),
                     Path("."),
                     rows(row(), row(case='["TestGone"]')),
                     {},
