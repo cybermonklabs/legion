@@ -185,7 +185,6 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		Store:                    database,
 		DocsTestOptions:          apitest.DocsTestOptions{LeavesOwedSettlements: true},
 		Register:                 register,
-		Store:                    database,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
 		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
