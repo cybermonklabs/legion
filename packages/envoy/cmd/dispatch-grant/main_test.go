@@ -129,15 +129,12 @@ func renderedDocument(t *testing.T, args ...string) grantDocument {
 
 // TestTheStagedDocumentHoldsTheControllerEntriesAndTheReadsTheBrokerServesFirst reads
 // dispatch-grant-staged.json as run -staged writes it: the controller entries, the cutover operator's
-// requests and their answers, and the two reads of other services' consumers, the info of every
-// consumer on the notifications stream and the message read of the session consumers' bucket.
-// dispatch-grant.json holds none of them.
+// requests and their answers, and the question about a mailbox's floor with its answers. It holds no
+// read of another service's consumer. dispatch-grant.json holds none of them.
 func TestTheStagedDocumentHoldsTheControllerEntriesAndTheReadsTheBrokerServesFirst(t *testing.T) {
 	t.Parallel()
 	staged := renderedDocument(t, "-staged")
 	require.ElementsMatch(t, []string{
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
 		"envoy.dispatch.controller-delivery.*",
 		"envoy.dispatch.controller-delivery-reply.*",
@@ -146,11 +143,13 @@ func TestTheStagedDocumentHoldsTheControllerEntriesAndTheReadsTheBrokerServesFir
 		"$JS.API.CONSUMER.INFO.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries",
 		"$JS.API.CONSUMER.MSG.NEXT.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries",
 		"$JS.ACK.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries.>",
+		"envoy.dispatch.historical-mail-floor.v1",
 	}, staged.Publish.Allow)
 	require.ElementsMatch(t, []string{
 		"envoy.dispatch.controller-delivery.* dispatch-controller-delivery",
 		"envoy.dispatch.controller-delivery-reply.*",
 		"envoy.dispatch.controller-projection.*",
+		"envoy.dispatch.historical-mail-floor-reply.*",
 	}, staged.Subscribe.Allow)
 	require.Equal(t, []string{}, staged.Publish.Deny)
 	require.Equal(t, []string{}, staged.Subscribe.Deny)

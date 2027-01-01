@@ -88,6 +88,8 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"envoy.controller-feed.intake.*.*", "envoy.controller-feed.intake.*.*", writers(edge)},
 		{"envoy.controller-feed.intake-answers.>", "envoy.controller-feed.intake-answers.>", writers(nil)},
 		{"envoy.dispatch.controller-projection.*", "envoy.dispatch.controller-projection.*", []string{"ControllerCutoverOperator"}},
+		{"envoy.dispatch.historical-mail-floor.v1", "envoy.dispatch.historical-mail-floor.v1", []string{"Dispatch", "static:dispatch", "static:dispatch-stg"}},
+		{"envoy.dispatch.historical-mail-floor-reply.*", "envoy.dispatch.historical-mail-floor-reply.*", sessionListeners},
 		{"notifications.legion.wake", "notifications.legion.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"notifications.legion.*.wake", "notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},

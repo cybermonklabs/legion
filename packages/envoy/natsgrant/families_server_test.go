@@ -113,6 +113,8 @@ func earlyFamilySubjects() map[string][]string {
 		"envoy.controller-feed.intake.*.*":                     {"envoy.controller-feed.intake.FIXTURE.fixture"},
 		"envoy.controller-feed.intake-answers.>":               {"envoy.controller-feed.intake-answers.fixture.answer"},
 		"envoy.dispatch.controller-projection.*":               {"envoy.dispatch.controller-projection.install-projection-w1"},
+		"envoy.dispatch.historical-mail-floor.v1":              {"envoy.dispatch.historical-mail-floor.v1"},
+		"envoy.dispatch.historical-mail-floor-reply.*":         {"envoy.dispatch.historical-mail-floor-reply.x"},
 	}
 	for _, store := range barrierStores() {
 		subjects["$KV."+store+".hold.barrier"] = []string{"$KV." + store + ".hold.barrier"}

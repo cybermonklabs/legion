@@ -22,8 +22,9 @@ func absentEntries(have, want []string) []string {
 // TestTheControllerGrantEntries holds each grant of the controller delivery and feed subjects by its
 // rendered text: the listener grants take the calls and answers of the delivery service, the edge claim
 // and the feed intake, a dispatch entry serves the delivery service and reads the feed receipts, the
-// marked expiries and other services' consumers through DispatchStaged while Dispatch holds none of
-// that, and Edge publishes only its own machine's claim and intake and hears only its own answers.
+// marked expiries and a mailbox's floor through DispatchStaged while Dispatch holds none of that, the
+// listener grants answer the question about a mailbox's floor, DispatchStaged reads no other service's
+// consumer, and Edge publishes only its own machine's claim and intake and hears only its own answers.
 func TestTheControllerGrantEntries(t *testing.T) {
 	t.Parallel()
 	listenerPublish := []string{
@@ -33,15 +34,15 @@ func TestTheControllerGrantEntries(t *testing.T) {
 		"envoy.dispatch.controller-delivery.*",
 		"envoy.dispatch.edge-controller-claim-reply.>",
 		"envoy.controller-feed.intake-answers.>",
+		"envoy.dispatch.historical-mail-floor-reply.*",
 	}
 	listenerSubscribe := []string{
 		"envoy.dispatch.controller-delivery-reply.*",
 		"envoy.dispatch.edge-controller-claim.*.* dispatch-edge-controller-claim",
 		"envoy.controller-feed.intake.*.* controller-feed-intake",
+		"envoy.dispatch.historical-mail-floor.v1 envoy-historical-mail-floor",
 	}
 	dispatchPublish := []string{
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
 		"envoy.dispatch.controller-delivery.*",
 		"envoy.dispatch.controller-delivery-reply.*",
@@ -50,11 +51,13 @@ func TestTheControllerGrantEntries(t *testing.T) {
 		"$JS.API.CONSUMER.INFO.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries",
 		"$JS.API.CONSUMER.MSG.NEXT.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries",
 		"$JS.ACK.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries.>",
+		"envoy.dispatch.historical-mail-floor.v1",
 	}
 	dispatchSubscribe := []string{
 		"envoy.dispatch.controller-delivery.* dispatch-controller-delivery",
 		"envoy.dispatch.controller-delivery-reply.*",
 		"envoy.dispatch.controller-projection.*",
+		"envoy.dispatch.historical-mail-floor-reply.*",
 	}
 	edgePublish := []string{
 		"envoy.dispatch.edge-controller-claim.PRIV.m",
@@ -96,6 +99,9 @@ func TestTheControllerGrantEntries(t *testing.T) {
 	}
 	for _, entry := range dispatchSubscribe {
 		require.NotContains(t, dispatch.Subscribe, entry, "Dispatch subscribes to a staged entry")
+	}
+	for _, entry := range []string{"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*", "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"} {
+		require.NotContains(t, natsgrant.DispatchStaged().Publish, entry, "DispatchStaged reads another service's consumer")
 	}
 }
 

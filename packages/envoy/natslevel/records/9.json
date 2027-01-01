@@ -50,6 +50,8 @@
     {"subject":"envoy.controller-feed.intake.*.*","exempt":["Dispatch","DispatchListener","Edge","Listener","ListenerHost","WebhookListener","WebhookListenerHost"]},
     {"subject":"envoy.controller-feed.intake-answers.>","exempt":["Dispatch","DispatchListener","Listener","ListenerHost","WebhookListener","WebhookListenerHost"]},
     {"subject":"envoy.dispatch.controller-projection.*","exempt":["ControllerCutoverOperator"]},
+    {"subject":"envoy.dispatch.historical-mail-floor.v1","exempt":["Dispatch"]},
+    {"subject":"envoy.dispatch.historical-mail-floor-reply.*","exempt":["Listener","ListenerHost","WebhookListener","WebhookListenerHost"]},
     {"subject":"notifications.legion.wake","exempt":["Dispatch","DispatchListener","Listener","ListenerHost","WebhookListener","WebhookListenerHost","kind:fanout","kind:role-storage"]},
     {"subject":"notifications.legion.*.wake","exempt":["Dispatch","DispatchListener","Listener","ListenerHost","WebhookListener","WebhookListenerHost","kind:fanout","kind:role-storage"]},
     {"subject":"private.*.notifications.legion.*.wake","exempt":["Dispatch","DispatchListener","Listener","ListenerHost","WebhookListener","WebhookListenerHost","kind:fanout","kind:role-storage"]},
