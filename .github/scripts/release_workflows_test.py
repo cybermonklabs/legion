@@ -2055,6 +2055,23 @@ def check_listener_smoke_source(workflows, work):
         selected, "test -stamp-of-the-selected-tree -tags smoke,testhooks -v -timeout 5m ./internal/smoke/"], result
 
 
+def worker_archive_steps(document):
+    found = {}
+    for job_id, job in document["jobs"].items():
+        steps = job.get("steps") or []
+        uploads = [index for index, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-artifact@")
+                   and Path(str((step.get("with") or {}).get("path", ""))).name == "worker.oci.tar"]
+        if not uploads:
+            continue
+        checks = []
+        for index, step in enumerate(steps):
+            words = shlex.split(step["run"]) if "worker-image-check.sh" in step.get("run", "") else []
+            if words and Path(words[0]).name == "worker-image-check.sh" and [Path(word).name for word in words[1:]] == ["worker.oci.tar"]:
+                checks.append(index)
+        found[job_id] = (checks, uploads)
+    return found
+
+
 class ReleaseWorkflowTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -2316,6 +2333,29 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             (running, *waiting), _ = release_runs([(sha, "push") for sha in (source, *pushed)])["release-packages-main"]
             self.assertEqual(running, source, version)
         self.assertEqual(waiting, [])
+
+    def assert_worker_archive_checked_before_upload(self, document):
+        found = worker_archive_steps(document)
+        self.assertEqual(sorted(found), ["worker_image", "worker_image_test"], "the jobs that upload the worker archive")
+        for job_id, (checks, uploads) in found.items():
+            self.assertEqual(len(checks), 1, f"{job_id} checks tool shutdown in the worker archive at steps {checks}, want one step")
+            self.assertLess(checks[0], min(uploads), f"{job_id} uploads the worker archive before it checks tool shutdown in it")
+
+    def test_each_worker_job_checks_tool_shutdown_before_it_uploads_the_archive(self):
+        release = load_workflow("release.yaml")
+        self.assert_worker_archive_checked_before_upload(release)
+        for change, refusal in (("check after upload", "uploads the worker archive before it checks"),
+                                ("no check", r"checks tool shutdown in the worker archive at steps \[\], want one step")):
+            with self.subTest(change=change):
+                changed = copy.deepcopy(release)
+                for job_id, (checks, uploads) in worker_archive_steps(release).items():
+                    steps = list(changed["jobs"][job_id]["steps"])
+                    check = steps.pop(checks[0])
+                    if change == "check after upload":
+                        steps.insert(uploads[-1], check)
+                    changed["jobs"][job_id]["steps"] = steps
+                with self.assertRaisesRegex(AssertionError, refusal):
+                    self.assert_worker_archive_checked_before_upload(changed)
 
 
 class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
