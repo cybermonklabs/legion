@@ -28,7 +28,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:       routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
 		Handler:     (&Server{Server: s}).importTaskWorkflow, Resource: "workflow-import", Kind: routing.KindItem,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: workflowstore.TaskWorkflowImport{}},

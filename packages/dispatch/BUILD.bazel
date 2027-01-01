@@ -175,6 +175,7 @@ web_test_shards(
         "web/src/components/list-pane",
         "web/src/features/conversation-tree",
         "web/src/features/conversation-tree/views",
+        "web/src/features/inbox/check-ins",
         "web/src/features/issue-threads",
         "web/src/features/push",
         "web/src/features/refs/model-access-change",
@@ -454,6 +455,16 @@ bun_test(
     size = "small",
     srcs = _FAKE_TESTS,
     bun_args = _FAKE_TESTS,
+    data = _LANE_DATA + ["//packages/contracts:reads_dispatch_harness"],
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "fake_answer_rules_test",
+    size = "small",
+    srcs = ["e2e/fake/answer-rules.test.ts"],
+    bun_args = ["e2e/fake/answer-rules.test.ts"],
     data = _LANE_DATA + ["//packages/contracts:reads_dispatch_harness"],
     overlay = API_GENERATED,
     script = None,

@@ -20,7 +20,9 @@ var tableWords = statements.Words{
 	Says:  "what it holds",
 	Same:  "hold the same thing",
 	Missing: "has no line in " + tableStatementsPath + ". Look there first for a table that holds the same thing. If none does, " +
-		"add a line that says what this one holds and which table is the nearest; the head of the file gives the form",
+		"add a line that says what this one holds and which table is the nearest; the head of the file gives the form. " +
+		"Name the table in a list of packages/dispatch/e2e/reset.ts too, unless the reset reaches it through a foreign key: " +
+		"the browser test that finds it missing there is none of a pull request's fast checks",
 	Until:    `"until <end>, then <issue> deletes it"`,
 	Replaces: `"replaces <table>"`,
 	Nearest:  `"nearest <table>: <why>"`,
