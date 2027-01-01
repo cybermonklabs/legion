@@ -597,9 +597,10 @@ Take this form only if all of this holds:
 
 Two rules come from the project keys of the rows, which Dispatch itself changes in both tables when an item moves to another project:
 
-- Each trigger that fires on an update names the value columns, in the first release and in the second.
+- Each trigger that fires on an update names the value columns, in the first release and in the second, but for the trigger that takes the one lock.
+  A move has to take that lock too: without it, the move changes both tables while a save holds the lock, and the two deadlock.
   A trigger on old that refuses every update also refuses the new keys, and with them the move.
-  The key fill stops at a trigger before an update that names no columns, unless it knows the trigger (`triggersBeforeKeys` in `key_fill_guard.go`).
+  The key fill stops at a trigger before an update of each row that names no columns, unless it knows the trigger (`triggersBeforeKeys` in `key_fill_guard.go`).
 
 - Old and new each have a `LockOrder` in `RowSecurityClasses`, in the order in which every other write takes them: in this form, old has the smaller one.
   A move changes the tables in that order, and then the tables without one by name, so otherwise it can take new before old and deadlock with the other writes.
