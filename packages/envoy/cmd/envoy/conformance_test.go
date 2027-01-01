@@ -83,10 +83,52 @@ func TestEnvoyConformance(t *testing.T) {
 	}
 	recorder := clitest.NewRecorder(t)
 	bin := cmdtest.Build(t, "envoy")
-	clitest.Conformance(t, bin, clitest.Case{Commands: commands, Env: []string{"ENVOY_URL=" + recorder.URL()}, Server: recorder})
+	clitest.Conformance(t, bin, clitest.Case{
+		Commands: commands, Env: []string{"ENVOY_URL=" + recorder.URL()}, Server: recorder,
+		DryRuns: broadcastDryRuns(t),
+		// Spec R15: the broadcast preview reads the listener; case 8 fails every other dry run
+		// that connects.
+		DryRunReads: [][]string{{"session", "broadcast"}},
+	})
 	if contacts := recorder.Requests(); len(contacts) != 0 {
 		t.Fatalf("conformance made listener requests: %q", contacts)
 	}
+}
+
+// broadcastDryRuns are the dry runs of session broadcast with each filter form of the spec's
+// migration table (new forms of the path session broadcast that take no message), read apart
+// from the command tree, so case 8 runs the preview under each filter.
+func broadcastDryRuns(t *testing.T) [][]string {
+	t.Helper()
+	values := map[string]string{"ID": "machine-1", "SUBSTR": "example"}
+	var runs [][]string
+	seen := map[string]bool{}
+	for _, row := range specMigration(t).Rows {
+		for _, form := range row.New {
+			path, rest := formPath(form)
+			if path != "envoy session broadcast" || slices.ContainsFunc(rest, func(w string) bool { return strings.HasPrefix(w, "--message") }) {
+				continue
+			}
+			args := []string{"session", "broadcast"}
+			for _, word := range rest {
+				if value, ok := values[word]; ok {
+					word = value
+				}
+				args = append(args, word)
+			}
+			if !slices.Contains(args, "--dry-run") {
+				args = append(args, "--dry-run")
+			}
+			if key := strings.Join(args, " "); !seen[key] {
+				seen[key] = true
+				runs = append(runs, args)
+			}
+		}
+	}
+	if len(runs) < 2 {
+		t.Fatalf("the migration table gave %d broadcast dry runs: UNKNOWN", len(runs))
+	}
+	return runs
 }
 
 func TestCatalogueDigestAndInventory(t *testing.T) {

@@ -4,6 +4,7 @@ go_library(
     name = "clitest",
     srcs = [
         "clitest.go",
+        "dryrun.go",
         "group_other.go",
         "group_unix.go",
         "scripts.go",
