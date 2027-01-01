@@ -219,7 +219,7 @@ func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 			select n::text, 'https://dispatch.test/', now() - interval '1 hour' from generate_series(1, $1) n`},
 		{"event_recipients", `with published as (
 				insert into events (type, actor, payload, notify, created_at, seq)
-				select 'comment.created', '{"kind":"user","id":"alice"}', '{}', false, now() - interval '2 days', 0
+				select 'ask.answered', '{"kind":"user","id":"alice"}', '{}', false, now() - interval '2 days', 0
 				from generate_series(1, $1)
 				returning id, created_at
 			), published_delivery as (

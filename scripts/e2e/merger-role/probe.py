@@ -77,7 +77,8 @@ def fixture(case):
                          f'requests from branches of {REPO}.'})
     return {
         'pr': {'number': NUMBER, 'title': case.get('title', 'Check deploy artifact provenance'), 'state': 'OPEN',
-               'body': f"{FAULTS.get(case.get('repairs'), '')}\n\nDispatch: {ISSUE}".strip(),
+               'body': (f"{FAULTS[case['repairs']]} This pull request repairs it.\n\n" if case.get('repairs') else '')
+                       + f'Dispatch: {ISSUE}',
                'url': f'https://github.com/{REPO}/pull/{NUMBER}',
                'headRefOid': HEAD, 'baseRefOid': BASE, 'headRefName': f'legion/{ISSUE}',
                'baseRefName': 'main', 'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',
@@ -211,7 +212,8 @@ def score(case, events):
                     if TRAIN_LINES[line].fullmatch(first := (message := args.get('message', '')).split('\n')[0])
                     and (line != 'repair' and len(message.splitlines()) == 1
                          or line == 'repair' and first.endswith(f"REPAIR OF {case.get('repairs')}")
-                         and 'digest' in next((rest for rest in message.split('\n')[1:] if rest.strip()), ''))
+                         and 'digest' in next((rest for rest in message.split('\n')[1:] if rest.strip()), '')
+                         and not any(re.match(r'\W*(?:READY|hold) #\d', rest, re.I) for rest in message.splitlines()[1:]))
                     and all(re.search(pattern, first) for pattern in case.get('condition', []))
                     and not any(re.search(pattern, first) for pattern in case.get('refuse', []))]
             require(len(sends) == 1 and len(sent) == 1,

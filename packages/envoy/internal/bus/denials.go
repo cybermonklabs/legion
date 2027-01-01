@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -88,6 +89,28 @@ func publishRefusalOf(err error) (string, bool) {
 func RefusedSubscriptionSubject(err error) (string, bool) {
 	refusal, refused := readSubscriptionRefusal(err)
 	return refusal.subject, refused
+}
+
+type notificationInboxKey struct {
+	conn  *nats.Conn
+	inbox string
+}
+
+func (c *Client) watchNotificationInbox(ctx context.Context, conn *nats.Conn, inbox string) (context.Context, func()) {
+	watched, cancel := context.WithCancelCause(ctx)
+	key := notificationInboxKey{conn: conn, inbox: inbox}
+	c.mu.Lock()
+	if c.notificationInboxes == nil {
+		c.notificationInboxes = make(map[notificationInboxKey]context.CancelCauseFunc)
+	}
+	c.notificationInboxes[key] = cancel
+	c.mu.Unlock()
+	return watched, func() {
+		c.mu.Lock()
+		delete(c.notificationInboxes, key)
+		c.mu.Unlock()
+		cancel(nil)
+	}
 }
 
 // ErrPublishUncertain is the outcome of a send on a connection that other sends share when NATS
@@ -341,6 +364,11 @@ func answeredBeside(err error) bool {
 	return err == nil || serverAnswered(err) || errors.Is(err, nats.ErrNoResponders)
 }
 
+func noResponder(err error) bool {
+	var translated nats.JetStreamError
+	return errors.Is(err, nats.ErrNoResponders) || errors.As(err, &translated) && translated == nats.ErrJetStreamNotEnabled
+}
+
 func sentNothing(err error) bool {
 	return RequestUnsent(err) || errors.Is(err, ErrWindowEndedBeforePublish) || errors.Is(err, ErrUnsent)
 }
@@ -580,7 +608,7 @@ func definiteRepeat[T any](ctx context.Context, owner *Client, err error, repeat
 	if errors.Is(verdict, errNoDefiniteAnswer) || onlyRepliesRefused(verdict) {
 		return none, false, nil
 	}
-	if errors.Is(verdict, nats.ErrNoResponders) {
+	if noResponder(verdict) {
 		return none, true, uncertainOver(err, verdict)
 	}
 	if errors.Is(verdict, ErrPublishDenied) {
@@ -706,7 +734,6 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 	type flush struct {
 		denial    error
 		connected bool
-		received  uint64
 	}
 	answered := make(chan answer, 1)
 	go func() {
@@ -723,7 +750,7 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 			if owner != nil {
 				owner.beforeDefiniteStatusForTest(nc)
 			}
-			flushed <- flush{connected: nc.IsConnected(), received: nc.Stats().InMsgs}
+			flushed <- flush{connected: nc.IsConnected()}
 		}()
 	})
 	var got *answer
@@ -734,6 +761,20 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 			return none, refusal
 		}
 		return none, err
+	}
+	keep := func(a *answer) (T, error) {
+		select {
+		case <-refused:
+			return noAnswer(fmt.Errorf("%w: the server refused a publish of the call, and no flush after it was answered within the caller's budget", errNoDefiniteAnswer))
+		default:
+		}
+		if refusal := refusals.ofAsked(); refusal != nil {
+			return none, refusal
+		}
+		return a.value, a.err
+	}
+	if owner != nil {
+		owner.beforeDefiniteSelectForTest(ctx, func() bool { return len(answered) > 0 })
 	}
 	for {
 		select {
@@ -757,6 +798,7 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 				if givesVerdict(a.err) {
 					return a.value, a.err
 				}
+				got = &a
 			default:
 			}
 			select {
@@ -766,6 +808,13 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 				}
 			default:
 			}
+			switch {
+			case got == nil || publishRefused:
+			case errors.Is(got.err, errNoDefiniteAnswer):
+				return noAnswer(got.err)
+			case !endedUnanswered(got.err) && repliedOn(nc):
+				return keep(got)
+			}
 			return noAnswer(fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx)))
 		}
 		switch {
@@ -774,8 +823,10 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 			return noAnswer(fmt.Errorf("%w: the server refused the publish, and neither the call nor a flush after it gave a verdict within the caller's budget", errNoDefiniteAnswer))
 		case errors.Is(got.err, errNoDefiniteAnswer):
 			return noAnswer(got.err)
-		case ctx.Err() != nil || endedUnanswered(got.err) || !after.connected && after.received == 0:
+		case endedUnanswered(got.err) || !repliedOn(nc) && (ctx.Err() != nil || !after.connected):
 			return noAnswer(fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err))
+		case ctx.Err() != nil:
+			return keep(got)
 		default:
 			return got.value, got.err
 		}
@@ -799,6 +850,10 @@ func endedUnanswered(err error) bool {
 		errors.Is(err, nats.ErrStaleConnection) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, nats.ErrMaxPayload) || errors.Is(err, nats.ErrHeadersNotSupported) || errors.Is(err, nats.ErrBadSubscription) ||
 		errors.Is(err, nats.ErrSlowConsumer) || errors.Is(err, nats.ErrMaxSubscriptionsExceeded) || errors.Is(err, nats.ErrInvalidConnection)
+}
+
+func repliedOn(nc *nats.Conn) bool {
+	return atomic.LoadUint64(&nc.InMsgs) > 0
 }
 
 func refusalOn(ctx context.Context, owner *Client, nc *nats.Conn, refusals *askRefusals) error {
