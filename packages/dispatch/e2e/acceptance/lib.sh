@@ -238,7 +238,7 @@ mint_token() {
 revoke_tokens() {
   local person
   for person in "${!minted[@]}"; do
-    request "cookie:$person" DELETE "/api/v2/me/agent-tokens/$(q "${minted[$person]}")"
+    request "cookie:$person" DELETE "/api/v2/tokens/$(q "${minted[$person]}")"
     [[ "$status" == 2?? ]] ||
       printf '%s: could not revoke the token %s minted: HTTP %s: %s\n' "$driver" "$person" "$status" "$(body)" >&2
   done

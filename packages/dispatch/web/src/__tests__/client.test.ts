@@ -2703,7 +2703,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
       keepalive: true,
       key: "press-5",
       method: "DELETE",
-      path: "/api/v2/me/agent-tokens/token-1",
+      path: "/api/v2/tokens/token-1",
     },
   ]);
 });

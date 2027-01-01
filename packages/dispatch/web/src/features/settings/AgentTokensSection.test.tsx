@@ -141,11 +141,11 @@ function scopeLabels(name: string, { hidden = false } = {}): (string | null)[] {
 test("a revoke sent again after a lost answer and refused by a 404 draws its token as it was", async () => {
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([token]);
   const answers = [
-    new NetworkError("/api/v2/me/agent-tokens/token-1", new TypeError("Failed to fetch")),
+    new NetworkError("/api/v2/tokens/token-1", new TypeError("Failed to fetch")),
     new ApiError(404, { code: "TOKEN_NOT_FOUND", error: "no such token" }),
   ];
   const revoke = spyOn(api, "revokeAgentToken").mockImplementation(async (id, bounds) => {
-    bounds.sent?.({ method: "DELETE", path: `/api/v2/me/agent-tokens/${id}` });
+    bounds.sent?.({ method: "DELETE", path: `/api/v2/tokens/${id}` });
     throw answers.shift();
   });
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
@@ -179,11 +179,11 @@ test("a revoke whose answer was lost and whose repeat is answered KEY_COMMITTED 
     .mockResolvedValueOnce([token])
     .mockResolvedValue([madeSince, ended]);
   const answers = [
-    new NetworkError("/api/v2/me/agent-tokens/token-1", new TypeError("Failed to fetch")),
+    new NetworkError("/api/v2/tokens/token-1", new TypeError("Failed to fetch")),
     new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }),
   ];
   const revoke = spyOn(api, "revokeAgentToken").mockImplementation(async (id, bounds) => {
-    bounds.sent?.({ method: "DELETE", path: `/api/v2/me/agent-tokens/${id}` });
+    bounds.sent?.({ method: "DELETE", path: `/api/v2/tokens/${id}` });
     throw answers.shift();
   });
   const confirm = spyOn(window, "confirm").mockReturnValue(true);

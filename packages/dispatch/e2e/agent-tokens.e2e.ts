@@ -466,7 +466,7 @@ async function mintAsAlice(
 }
 
 async function revokeAsAlice(id: string): Promise<void> {
-  const response = await fetch(new URL(`/api/v2/me/agent-tokens/${id}`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/tokens/${id}`, baseUrl), {
     headers: await userHeaders("alice"),
     method: "DELETE",
   });
