@@ -729,10 +729,14 @@ case $program in
           # file and the ref it ran from, exactly (without it, any workflow of the repository);
           # --cert-oidc-issuer the issuer (the Actions issuer by default); --source-ref the ref the run
           # built; --deny-self-hosted-runners a GitHub-hosted runner. FIXTURE_CLI_ATTESTATIONS holds the
-          # attestations of each file by name, "*" for any other file.
+          # attestations of each file by name, "*" for any other file. A repeated option is refused as
+          # unmodelled, as the Go tool's fake refuses one: which of two values gh keeps is not modelled.
           subject=$3 repo='' identity='' issuer=https://token.actions.githubusercontent.com source_ref='' hosted=false
           shift 3
+          given=' '
           while [ "$#" -gt 0 ]; do
+            if [[ $given == *" $1 "* ]]; then event unanswered "attestation verify repeated $1"; exit 2; fi
+            given+="$1 "
             if [ "$1" = --deny-self-hosted-runners ]; then hosted=true; shift; continue; fi
             [ "$#" -ge 2 ] || exit 2
             case $1 in
