@@ -9,19 +9,48 @@ const noticeTypes: Partial<Record<string, true>> = {
   act_receipt_notice: true,
 };
 
-export function isActNotice({ type }: ProxyFailure): boolean {
+export function isActNotice({ type }: Pick<ProxyFailure, "type">): boolean {
   return Object.hasOwn(noticeTypes, type);
 }
 
-export function hasOwnerNoticeReceipt(row: WakeEntry | undefined): boolean {
+function hasOwnerNoticeReceipt(row: WakeEntry): boolean {
   return Boolean(
-    row?.owner_delivered === true &&
+    row.owner_delivered === true &&
       stringField(row, "owner_receipt") &&
       (row.delivery_route === "comment" ||
+        typeof row.delivery_key === "string" ||
         (typeof row.owner_event_id === "number" &&
           Number.isSafeInteger(row.owner_event_id) &&
           row.owner_event_id > 0))
   );
+}
+
+export function isLegacyActNoticeReport(row: WakeEntry): boolean {
+  return (
+    row.type === "report" &&
+    isActNotice({ type: stringField(row, "failure_type") }) &&
+    row.report_occurrence === undefined &&
+    row.delivery_key === undefined
+  );
+}
+
+export function recordedActNoticeKeys(records: readonly WakeEntry[]): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const row of records) {
+    if (row.type !== "report" || !isActNotice({ type: stringField(row, "failure_type") }))
+      continue;
+    if (
+      typeof row.report_occurrence === "string" ||
+      row.delivery_file_written === true ||
+      hasOwnerNoticeReceipt(row) ||
+      stringField(row, "delivery_refusal_code") ||
+      row.notice_source !== undefined
+    ) {
+      const key = stringField(row, "attempted_key") || stringField(row, "failure_key");
+      if (key) keys.add(key);
+    }
+  }
+  return keys;
 }
 
 export function actNotice(row: WakeEntry): ProxyFailure | undefined {

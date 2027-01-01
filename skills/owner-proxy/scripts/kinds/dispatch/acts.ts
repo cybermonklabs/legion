@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { linkedGitHubItem, linkedReceiptMatches } from "../../lib/act-linked.ts";
+import { matchesActText } from "../../lib/act-state.ts";
 import type { ActCheck, ActContext, ActWrite, PreparedAct } from "../../lib/act-types.ts";
 import {
   dispatchAnswerDecision,
   dispatchAnswerEventLink,
 } from "../../lib/dispatch-answer-receipt.ts";
 import { dispatchAskTarget, readAsk } from "../../lib/dispatch-ask.ts";
-import { asObject, field, stringField } from "../../lib/json.ts";
+import { asObject, field, isStrings, stringField } from "../../lib/json.ts";
 import { documentHead, documentVersions } from "./act-documents.ts";
 import { dispatchAnswerEvent } from "./act-event.ts";
 import { askItem } from "./shape.ts";
@@ -15,6 +16,8 @@ import { readAsDispatchOwner } from "./transport.ts";
 export { dispatchActRouteFailure } from "./act-routes.ts";
 
 type Read = (path: string) => Promise<unknown>;
+
+export type DispatchActCheck = ActCheck | { status: "missing"; reason: string };
 
 function targetOf({ entry }: ActContext) {
   const target = dispatchAskTarget(entry.item ?? "");
@@ -115,18 +118,48 @@ function ownsAct(ctx: ActContext, act: unknown, tokenId: string) {
   return field(act, "token_id") === tokenId && field(act, "session") === ctx.entry.judge_session;
 }
 
+function completeAnswer(answer: unknown) {
+  const row = asObject(answer);
+  const act = asObject(row?.act);
+  return (
+    row !== null &&
+    stringField(row, "user").trim() !== "" &&
+    Number.isFinite(Date.parse(stringField(row, "at"))) &&
+    (row.text == null || typeof row.text === "string") &&
+    (row.selected == null || isStrings(row.selected)) &&
+    (row.act == null ||
+      (act !== null &&
+        (act.session === undefined || typeof act.session === "string") &&
+        (act.token_id === undefined || typeof act.token_id === "string")))
+  );
+}
+
 export async function verifyDispatchAct(
   ctx: ActContext,
   get: Read = (path) => readAsDispatchOwner(ctx.config, path)
-): Promise<ActCheck> {
+): Promise<DispatchActCheck> {
   const target = targetOf(ctx);
-  const envelope = asObject(await get(`/api/v1/asks/${target.id}`));
+  const path = `/api/v1/asks/${target.id}`;
+  const envelope = asObject(await get(path));
   const ask = asObject(field(envelope, "ask"));
+  const history = field(envelope, "answers");
+  if (
+    !ask ||
+    ask.id !== target.id ||
+    ask.issue_key !== (target.issue ?? null) ||
+    ask.kind !== (ctx.entry.kind === "approvals" ? "approval" : "question") ||
+    !["open", "answered", "resolved"].includes(stringField(ask, "state")) ||
+    !Array.isArray(history) ||
+    !(ask.answer === null ? ask.state !== "answered" : completeAnswer(ask.answer)) ||
+    !history.every(completeAnswer)
+  ) {
+    return { status: "unknown", reason: "Dispatch did not return the complete requested ask and answer history" };
+  }
+  if (target.artifact) await readAsk(target, (requested) => (requested === path ? Promise.resolve(envelope) : get(requested)));
   const unknown = {
     status: "unknown",
-    reason: "The source did not show this session and credential's act",
+    reason: "The Dispatch answer could not be attributed to this session and credential",
   } as const;
-  if (!ask || ask.id !== target.id) return unknown;
   const selected =
     ctx.entry.kind === "approvals"
       ? ctx.entry.action === "approve"
@@ -135,30 +168,35 @@ export async function verifyDispatchAct(
           ? ["Request changes"]
           : undefined
       : (ctx.entry.selected ?? []);
-  if (!Array.isArray(selected)) return unknown;
+  if (!isStrings(selected)) return unknown;
   const expectedToken = stringField(ctx.entry, "token_id");
-  if (!expectedToken.trim() || !stringField(ctx.entry, "judge_session").trim()) return unknown;
-  const found = new Map<string, { at: string; answer: unknown; tokenId: string }>();
-  const history = envelope?.answers;
-  for (const answer of [ask.answer, ...(Array.isArray(history) ? history : [])]) {
+  const expectedSession = stringField(ctx.entry, "judge_session");
+  if (!expectedToken.trim() || !expectedSession.trim()) return unknown;
+  const found = new Map<string, unknown>();
+  for (const answer of [ask.answer, ...history]) {
     const at = stringField(answer, "at");
     const act = field(answer, "act");
-    const tokenId = stringField(act, "token_id");
     if (
-      Number.isFinite(Date.parse(at)) &&
-      field(answer, "text") === ctx.text &&
+      matchesActText(field(answer, "text"), ctx.text) &&
       isDeepStrictEqual(field(answer, "selected") ?? [], selected) &&
-      stringField(answer, "user").toLowerCase() === ctx.config.owner.email.toLowerCase() &&
-      tokenId === expectedToken &&
-      ownsAct(ctx, act, tokenId)
+      stringField(answer, "user").toLowerCase() === ctx.config.owner.email.toLowerCase()
     ) {
-      const key = JSON.stringify([at, tokenId]);
-      if (!found.has(key)) found.set(key, { at, answer, tokenId });
+      if (ownsAct(ctx, act, expectedToken)) found.set(at, found.get(at) ?? answer);
+      else if (
+        act &&
+        (stringField(act, "session") === "" || stringField(act, "token_id") === "") &&
+        ["", expectedSession].includes(stringField(act, "session")) &&
+        ["", expectedToken].includes(stringField(act, "token_id"))
+      )
+        return unknown;
     }
   }
-  const [match] = found.values();
+  if (found.size === 0)
+    return { status: "missing", reason: "Dispatch showed no matching answer in the requested ask's history" };
+  const [match] = found;
   if (found.size !== 1 || !match) return unknown;
-  const { at: acted_at, answer, tokenId } = match;
+  const [acted_at, answer] = match;
+  const tokenId = expectedToken;
   const source_event_id = await dispatchAnswerEvent(ctx, target.id, acted_at, answer, tokenId, get);
   if (source_event_id === undefined)
     return { status: "unknown", reason: "No exact Dispatch answer event confirms the write" };
@@ -175,7 +213,7 @@ export async function verifyDispatchAct(
           field(review, "version") === version &&
           field(review, "state") ===
             (ctx.entry.action === "approve" ? "approved" : "changes_requested") &&
-          field(review, "reason") === ctx.text &&
+          matchesActText(field(review, "reason"), ctx.text) &&
           ownsAct(ctx, field(actor, "act"), tokenId) &&
           stringField(actor, "id").toLowerCase() === ctx.config.owner.email.toLowerCase()
         );

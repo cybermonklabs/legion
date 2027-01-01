@@ -1,18 +1,26 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bindReviewDismissal } from "../../../skills/owner-proxy/scripts/kinds/github/act-review.ts";
 import * as githubActs from "../../../skills/owner-proxy/scripts/kinds/github/acts.ts";
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
+import { runReleasedAct } from "../../../skills/owner-proxy/scripts/lib/act-send.ts";
 import type {
   ActCheck,
   ActContext,
   ActWrite,
 } from "../../../skills/owner-proxy/scripts/lib/act-types.ts";
+import { actForEntry } from "../../../skills/owner-proxy/scripts/lib/act.ts";
 import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import {
+  entrySection,
+  newEntry,
+  type ProxyEntry,
+  renderEntry,
+} from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
@@ -265,7 +273,7 @@ test("dismisses the exact review accepted after the head moves after the final r
   });
   if (checked.status !== "stale") throw new Error("Expected a stale review");
   const { context, write } = sendingDismissal(checked);
-  expect(write.body.message).toBe(boundDismissalMessage("intent", own.id));
+  expect(write.body.message).toBe(`${boundDismissalMessage("intent", own.id)}\n\n${disclosure}`);
   expect((await verifyGitHubUndo(context, write, source.read)).confirmed).toBe(false);
   expect(await githubActs.refreshGitHubUndo(context, write, source.read)).toBe(true);
   expect(source.send(write).ok).toBe(true);
@@ -512,8 +520,6 @@ test("binds a request for changes to the same head", async () => {
 
 const releasedAct = new URL("../../../skills/owner-proxy/scripts/lib/act-send.ts", import.meta.url)
   .pathname;
-const recoverAct = new URL("../../../skills/owner-proxy/scripts/lib/act.ts", import.meta.url)
-  .pathname;
 const reviewKind = "code_owner_reviews";
 const judge = "review-judge";
 const recoveryJudge = "review-recovery";
@@ -522,6 +528,7 @@ const grant = { name: "FIXTURE_GITHUB_WRITE", id: "fixture-grant" };
 const credential = "fixture-github-credential";
 const tokenId = `sha256:${createHash("sha256").update(credential).digest("hex")}`;
 const reviewText = "Approve the tests.";
+const disclosure = "Written by the owner's proxy, an agent that acts for the owner.";
 type ReviewPhase = "approval" | "dismissal" | "recovery";
 type UndoIdentityField = "undo_judge_session" | "undo_token_id";
 
@@ -543,13 +550,23 @@ async function reviewCommandFixture(
   const configPath = join(directory, "proxy.json");
   const ledgerPath = join(directory, "ledger.md");
   const ledger = openLedger(ledgerPath);
-  const append = (fields: Record<string, unknown>) =>
-    ledger.append(newEntry({ session: judge, actor: judge, ...fields }));
+  const rows: ProxyEntry[] = [];
+  const seed = {
+    ...ledger,
+    async append(entry: ProxyEntry) {
+      rows.push(entry);
+      return entry;
+    },
+  };
+  const row = (fields: Record<string, unknown>) =>
+    newEntry({ session: judge, actor: judge, ...fields });
+  const append = (fields: Record<string, unknown>) => ledger.append(row(fields));
   await Bun.write(
     configPath,
     JSON.stringify({
       owner: ctx.config.owner,
       ledger: ledgerPath,
+      report_to: `file:${join(directory, "reports.jsonl")}`,
       model: "fixture",
       kinds: {
         approvals: "off",
@@ -562,20 +579,43 @@ async function reviewCommandFixture(
     })
   );
   const config = loadConfig(configPath);
-  await appendDecideMeasurements(ledger, config, reviewKind, judge);
-  const start = await append({ type: "start", kind: "proxy", state: "active" });
-  await append({
-    type: "grant_status",
-    kind: "proxy",
-    start_id: start.id,
-    config_at: config.changed_at,
-    write_grants: { [grant.name]: grant.id },
-    write_grant_expiries: { [grant.name]: null },
-  });
-  const { revision } = await readJudgeInstructions(config, project, await ledger.readDays());
+  await appendDecideMeasurements(seed, config, reviewKind, judge);
+  const start = await seed.append(
+    row({
+      type: "start",
+      kind: "proxy",
+      state: "active",
+      at: new Date(Date.parse(config.changed_at) - 100).toISOString(),
+    })
+  );
+  await seed.append(
+    row({
+      type: "grant_status",
+      kind: "proxy",
+      start_id: start.id,
+      config_at: config.changed_at,
+      write_grants: { [grant.name]: grant.id },
+      write_grant_expiries: { [grant.name]: null },
+    })
+  );
+  rows.push(
+    row({
+      type: "sample_draw",
+      kind: reviewKind,
+      item,
+      project,
+      revision: head,
+      arrived,
+      mode: "decide",
+      rate: 0,
+      sampled: false,
+    })
+  );
+  const { revision } = await readJudgeInstructions(config, project, rows);
   const intent = newEntry({
     type: "intent",
     state: "intent",
+    at: new Date(Date.now() - 1).toISOString(),
     kind: reviewKind,
     session: judge,
     actor: judge,
@@ -589,7 +629,8 @@ async function reviewCommandFixture(
     act_text: reviewText,
     instructions_revision: revision,
   });
-  const boundIntent = await ledger.append({ ...intent, intent_id: intent.id });
+  const boundIntent = { ...intent, intent_id: intent.id };
+  rows.push(boundIntent);
   const review = {
     ...own,
     body: `${reviewText}\n\nThe owner's proxy wrote this.\n\nOwner proxy act ${intent.id} (judge ${judge}).`,
@@ -602,12 +643,15 @@ async function reviewCommandFixture(
   };
   const boundDismissal = {
     ...dismissal,
-    body: { ...dismissal.body, message: boundDismissalMessage(intent.id, review.id) },
+    body: {
+      ...dismissal.body,
+      message: `${boundDismissalMessage(intent.id, review.id)}${phase === "recovery" ? "" : `\n\n${disclosure}`}`,
+    },
   };
   const entry =
     phase === "approval"
       ? boundIntent
-      : await append({
+      : newEntry({
           ...boundIntent,
           id: undefined,
           at: undefined,
@@ -633,12 +677,20 @@ async function reviewCommandFixture(
             needs_review: true,
           },
         });
+  if (entry !== boundIntent) rows.push(entry);
+  let markdown = "";
+  for (const row of rows) {
+    const day = (row.arrived ?? row.at).slice(0, 10);
+    markdown = insertInDay(markdown, day, entrySection(row), renderEntry(row));
+  }
   const preload = join(directory, "github-fetch.js");
   const dispatch = join(directory, "dispatch");
   const broker = join(directory, "agent-secrets");
-  await Bun.write(
-    preload,
-    `const send = globalThis.fetch;
+  await Promise.all([
+    Bun.write(ledgerPath, markdown),
+    Bun.write(
+      preload,
+      `const send = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const url = new URL(input);
   if (url.origin !== "https://api.github.com") throw new Error("Unexpected fixture origin");
@@ -647,25 +699,27 @@ globalThis.fetch = (input, init) => {
   target.search = url.search;
   return send(target, init);
 };\n`
-  );
-  await Bun.write(
-    dispatch,
-    `#!/bin/sh
+    ),
+    writeFile(
+      dispatch,
+      `#!/bin/sh
 [ "$#" = 3 ] && [ "$1" = api ] && [ "$2" = --path ] && [ "$3" = /api/v1/projects ] || exit 4
-printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: repository }])}'\n`
-  );
-  await Bun.write(
-    broker,
-    `#!/bin/sh
+printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: repository }])}'\n`,
+      { mode: 0o700 }
+    ),
+    writeFile(
+      broker,
+      `#!/bin/sh
 [ "$1" = FIXTURE_GITHUB_READ=OWNER_PROXY_GITHUB_READ_TOKEN ] || exit 4
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
 [ "$#" -ge 2 ] || exit 5
 shift
 bun="$1"
 shift
-exec env OWNER_PROXY_GITHUB_READ_TOKEN=${credential} "$bun" --preload "$OWNER_PROXY_TEST_GITHUB_PRELOAD" "$@"\n`
-  );
-  await Promise.all([chmod(dispatch, 0o700), chmod(broker, 0o700)]);
+exec env OWNER_PROXY_GITHUB_READ_TOKEN=${credential} "$bun" --preload "$OWNER_PROXY_TEST_GITHUB_PRELOAD" "$@"\n`,
+      { mode: 0o700 }
+    ),
+  ]);
 
   let nativeReview = phase === "approval" ? undefined : review;
   const timeline: object[] = [];
@@ -685,6 +739,7 @@ exec env OWNER_PROXY_GITHUB_READ_TOKEN=${credential} "$bun" --preload "$OWNER_PR
   const reads: string[] = [];
   const writes: string[] = [];
   const dismissalBodies: unknown[] = [];
+  const reviewBodies: unknown[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -695,6 +750,7 @@ exec env OWNER_PROXY_GITHUB_READ_TOKEN=${credential} "$bun" --preload "$OWNER_PR
       if (request.headers.get("authorization") !== `Bearer ${credential}`)
         return new Response(null, { status: 401 });
       if (request.method === "POST" && route === `${path}/reviews`) {
+        reviewBodies.push(await request.json());
         nativeReview = review;
         return Response.json(omitReviewId ? {} : review, { status: 201 });
       }
@@ -731,46 +787,66 @@ exec env OWNER_PROXY_GITHUB_READ_TOKEN=${credential} "$bun" --preload "$OWNER_PR
       return new Response(null, { status: 404 });
     },
   });
-  const command = phase === "recovery" ? recoverAct : releasedAct;
-  const args =
-    phase === "recovery"
-      ? [configPath, entry.id, recoveryJudge]
-      : [
-          phase === "approval" ? "send" : "reverse",
-          configPath,
-          grant.name,
-          grant.id,
-          entry.id,
-          judge,
-          ...(phase === "dismissal" ? [JSON.stringify(dismissal)] : []),
-        ];
+  const args = [
+    phase === "approval" ? "send" : "reverse",
+    configPath,
+    grant.name,
+    grant.id,
+    entry.id,
+    judge,
+    ...(phase === "dismissal" ? [JSON.stringify(dismissal)] : []),
+  ];
+  const env = {
+    PATH: `${directory}:${process.env.PATH}`,
+    XDG_STATE_HOME: directory,
+    OMP_SESSION_ID: phase === "recovery" ? recoveryJudge : judge,
+    OWNER_PROXY_TEST_GITHUB_ORIGIN: server.url.origin,
+    OWNER_PROXY_TEST_GITHUB_PRELOAD: preload,
+    DISPATCH_URL: server.url.origin,
+    OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: undefined,
+  };
+  const runInProcess = async () => {
+    const previous = Object.keys(env).map((key) => [key, process.env[key]] as const);
+    const fetch = globalThis.fetch;
+    try {
+      for (const [key, value] of Object.entries(env)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      globalThis.fetch = Object.assign(
+        (input: string | URL | Request, init?: RequestInit) => {
+          const url = new URL(input instanceof Request ? input.url : input);
+          if (url.origin !== "https://api.github.com") throw new Error("Unexpected fixture origin");
+          return fetch(new URL(`${url.pathname}${url.search}`, server.url.origin), init);
+        },
+        { preconnect: fetch.preconnect }
+      );
+      const result =
+        phase === "recovery"
+          ? await actForEntry(entry.id, configPath, recoveryJudge, true)
+          : await runReleasedAct("send", configPath, grant, entry.id, judge, credential);
+      return { code: 0, stdout: JSON.stringify(result), stderr: "" };
+    } finally {
+      globalThis.fetch = fetch;
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  };
   const run = async () => {
-    const child = Bun.spawn([process.execPath, "--preload", preload, command, ...args], {
+    if (phase === "recovery" || omitReviewId) return runInProcess();
+    const child = Bun.spawn([process.execPath, "--preload", preload, releasedAct, ...args], {
       stdout: "pipe",
       stderr: "pipe",
-      env: {
-        ...process.env,
-        PATH: `${directory}:${process.env.PATH}`,
-        XDG_STATE_HOME: directory,
-        OMP_SESSION_ID: phase === "recovery" ? recoveryJudge : judge,
-        OWNER_PROXY_TEST_GITHUB_ORIGIN: server.url.origin,
-        OWNER_PROXY_TEST_GITHUB_PRELOAD: preload,
-        OWNER_PROXY_ACT_CREDENTIAL: phase === "recovery" ? undefined : credential,
-        DISPATCH_URL: server.url.origin,
-        OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: undefined,
-      },
+      env: { ...process.env, ...env, OWNER_PROXY_ACT_CREDENTIAL: credential },
     });
-    const timeout = setTimeout(() => child.kill("SIGKILL"), 45_000);
-    try {
-      const [code, stdout, stderr] = await Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ]);
-      return { code, stdout, stderr, timedOut: code === 137 };
-    } finally {
-      clearTimeout(timeout);
-    }
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return { code, stdout, stderr };
   };
   return {
     append,
@@ -782,6 +858,8 @@ exec env OWNER_PROXY_GITHUB_READ_TOKEN=${credential} "$bun" --preload "$OWNER_PR
     server,
     run,
     dismissalBodies,
+    reviewBodies,
+    expectedReviewBody: `${reviewText}\n\nOwner proxy act ${intent.id} (judge ${judge}).\n\n${disclosure}`,
     boundDismissal,
   };
 }
@@ -823,9 +901,12 @@ test.each([
         command.release.resolve();
         const outcome = await result;
         expect(command.writes, JSON.stringify(outcome)).toEqual([...expected]);
-        expect(outcome.timedOut, JSON.stringify(outcome)).toBe(false);
+        expect(outcome.code, JSON.stringify(outcome)).not.toBe(137);
         if (change === "none") expect(outcome.code, JSON.stringify(outcome)).toBe(0);
         if (phase === "approval" && change === "none") {
+          expect(command.reviewBodies).toEqual([
+            { event: "APPROVE", commit_id: head, body: command.expectedReviewBody },
+          ]);
           const rows = (await command.ledger.readDays()).filter((row) => row.item === item);
           expect(rows.find((row) => row.type === "sent")?.write_source_id).toBe("745");
           expect(rows.at(-1)).toMatchObject({ type: "confirmed", source_id: "745" });
@@ -840,8 +921,7 @@ test.each([
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  },
-  60_000
+  }
 );
 
 test("recovery does not credit a dismissal by another GitHub actor or retry the review", async () => {
@@ -869,7 +949,7 @@ test("recovery does not credit a dismissal by another GitHub actor or retry the 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 60_000);
+});
 
 test("GitHub review command records unknown after a successful POST without a review ID", async () => {
   const dir = await mkdtemp(join(tmpdir(), "owner-proxy-review-no-id-"));
@@ -890,7 +970,7 @@ test("GitHub review command records unknown after a successful POST without a re
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 60_000);
+});
 
 test.each([{ field: "undo_judge_session" }, { field: "undo_token_id" }] as const)(
   "GitHub recovery refuses dismissal credit when $field disagrees with the observed message",
@@ -917,6 +997,5 @@ test.each([{ field: "undo_judge_session" }, { field: "undo_token_id" }] as const
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  },
-  60_000
+  }
 );

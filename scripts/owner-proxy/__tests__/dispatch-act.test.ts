@@ -3,6 +3,7 @@ import {
   prepareDispatchAct,
   verifyDispatchAct,
 } from "../../../skills/owner-proxy/scripts/kinds/dispatch/acts.ts";
+import { actText } from "../../../skills/owner-proxy/scripts/lib/act-state.ts";
 import type { ActContext } from "../../../skills/owner-proxy/scripts/lib/act-types.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
@@ -51,8 +52,38 @@ const waiting = {
   options: [{ label: "Proceed" }, { label: "Later" }],
 };
 
+test.each([
+  ["complete history", { ask: { ...waiting, answer: null }, answers: [] }, "missing"],
+  ["absent history", { ask: { ...waiting, answer: null } }, "unknown"],
+  ["malformed history", { ask: { ...waiting, answer: null }, answers: {} }, "unknown"],
+  ["malformed history row", { ask: { ...waiting, answer: null }, answers: [null] }, "unknown"],
+  ["absent current answer", { ask: waiting, answers: [] }, "unknown"],
+  [
+    "mismatched issue",
+    { ask: { ...waiting, issue_key: "DEMO-2", answer: null }, answers: [] },
+    "unknown",
+  ],
+  [
+    "mismatched ask kind",
+    { ask: { ...waiting, kind: "approval", answer: null }, answers: [] },
+    "unknown",
+  ],
+] as const)("Dispatch read-back classifies %s", async (_, envelope, status) => {
+  const paths: string[] = [];
+  const result = await verifyDispatchAct(fixture(), async (path) => {
+    paths.push(path);
+    return envelope;
+  });
+  expect(paths).toEqual([readPath]);
+  expect(result.status).toBe(status);
+});
+
 test("the question write carries the exact ask revision and offered selection", async () => {
-  const bound = fixture();
+  const bound = fixture({
+    act_text: "Proceed.\n\nThe owner's proxy wrote this.",
+    intent_id: "distinct-intent",
+  });
+  bound.text = actText(bound.entry);
   const result = await prepareDispatchAct(bound, async (path) => {
     expect(path).toBe(readPath);
     return { ask: waiting };
@@ -65,7 +96,7 @@ test("the question write carries the exact ask revision and offered selection", 
       body: {
         actor: { kind: "session", id: judge },
         selected: ["Proceed"],
-        text: words,
+        text: `Proceed.\n\nOwner proxy act distinct-intent (judge ${judge}).\n\nWritten by the owner's proxy, an agent that acts for the owner.`,
         expected_edited_at: null,
         expected_waiting_on_person: waiting.waiting_on_person,
       },
@@ -181,21 +212,14 @@ test("a saved Dispatch receipt links to the event that carries the original deci
   }
 });
 
-test("a source answer and event agreeing on a different option cannot confirm the verdict", async () => {
+test("an otherwise complete read cannot confirm a different selected option", async () => {
   const act = { session: judge, token_id: token };
   const answer = { user: owner, selected: ["Later"], text: words, at, act };
   const result = await verifyDispatchAct(fixture({ write_event_ids: [2712] }), async (path) => {
-    if (path === readPath) return { ask: { ...waiting, state: "answered", answer } };
-    if (!path.startsWith("/api/v2/events/2712?")) throw new Error(`Unexpected path ${path}`);
-    return {
-      id: 2712,
-      type: "ask.answered",
-      project: "DEMO",
-      actor: { kind: "user", id: owner, act },
-      payload: { id: askId, answer },
-    };
+    expect(path).toBe(readPath);
+    return { ask: { ...waiting, state: "answered", answer }, answers: [answer] };
   });
-  expect(result.status).toBe("unknown");
+  expect(result.status).toBe("missing");
 });
 
 test("confirmation identifies the original answer after the source changes", async () => {
@@ -242,12 +266,12 @@ test("confirmation identifies the original answer after the source changes", asy
     ask: changed,
     answers: [differentSender, correction],
   }));
-  expect(onlyOther.status).toBe("unknown");
+  expect(onlyOther.status).toBe("missing");
   const differentToken = { ...answer, act: { session: judge, token_id: "another-token" } };
   expect(
     (await verifyDispatchAct(fixture(), async () => ({ ask: changed, answers: [differentToken] })))
       .status
-  ).toBe("unknown");
+  ).toBe("missing");
   const missingEvent = await verifyDispatchAct(fixture(), async () => ({
     ask: changed,
     answers: [{ ...answer, id: "native-block-only" }],
@@ -313,7 +337,7 @@ test("a committed receipt lookup stops after four full index pages", async () =>
   const match = await verifyDispatchAct(
     fixture({ source_event_head: 2690, dispatch_key_outcome: "committed_no_receipt" }),
     async (path) => {
-      if (path === readPath) return { ask: { ...waiting, state: "answered", answer } };
+      if (path === readPath) return { ask: { ...waiting, state: "answered", answer }, answers: [answer] };
       const url = new URL(path, "https://dispatch.example");
       expect(url.pathname).toBe("/api/v1/events/log");
       const cursor = Number(url.searchParams.get("after"));
@@ -329,4 +353,42 @@ test("a committed receipt lookup stops after four full index pages", async () =>
   );
   expect(match.status).toBe("unknown");
   expect(cursors).toEqual([2690, 3690, 4690, 5690]);
+});
+
+test("an exact answer event on a full page stays unconfirmed if a later page also matches", async () => {
+  const act = { session: judge, token_id: token };
+  const answer = { user: owner, selected: ["Proceed"], text: words, at, act };
+  const paths: string[] = [];
+  const match = await verifyDispatchAct(fixture({ source_event_head: 2690 }), async (path) => {
+    paths.push(path);
+    if (path === readPath)
+      return { ask: { ...waiting, state: "answered", answer }, answers: [answer] };
+    if (path === indexAfterSend) {
+      return Array.from({ length: 1_000 }, (_, index) => ({
+        id: 2691 + index,
+        type: index === 0 ? "ask.answered" : "ask.opened",
+        kind: "question",
+        project: "DEMO",
+      }));
+    }
+    if (path === "/api/v1/events/log?view=ids&after=3690&limit=1000")
+      return [{ id: 3691, type: "ask.answered", kind: "question", project: "DEMO" }];
+    const id = path === eventPath(2691) ? 2691 : 3691;
+    expect(path).toBe(eventPath(id));
+    return {
+      id,
+      type: "ask.answered",
+      project: "DEMO",
+      actor: { kind: "user", id: owner, act },
+      payload: { id: askId, answer },
+    };
+  });
+  expect(paths).toEqual([
+    readPath,
+    indexAfterSend,
+    eventPath(2691),
+    "/api/v1/events/log?view=ids&after=3690&limit=1000",
+    eventPath(3691),
+  ]);
+  expect(match.status).toBe("unknown");
 });

@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
+import { matchesActText } from "../../lib/act-state.ts";
 import type { ActContext } from "../../lib/act-types.ts";
 import { isDispatchEventId } from "../../lib/dispatch-answer-receipt.ts";
-import { field, stringField } from "../../lib/json.ts";
+import { asObject, field, stringField } from "../../lib/json.ts";
 import { EVENT_PAGE_SIZE, readDispatchEventIndex } from "./source.ts";
 
 type Get = (path: string) => Promise<unknown>;
@@ -23,32 +24,38 @@ export async function dispatchAnswerEvent(
   const kind = ctx.entry.kind === "questions" ? "ask" : "approval";
   const project = ctx.entry.project ?? "";
   const matching: number[] = [];
-  const check = async (id: number) => {
+  const check = async (id: number, indexed = false) => {
     const query = new URLSearchParams({ assignee: "me", kind, project });
-    const event = await get(`/api/v2/events/${id}?${query}`);
-    const actor = field(event, "actor");
-    const payload = field(event, "payload");
-    const answer = field(payload, "answer");
+    const value = await get(`/api/v2/events/${id}?${query}`);
+    if (value === undefined) return true;
+    const event = asObject(value);
+    if (!event || event.id !== id || event.project !== project || typeof event.type !== "string")
+      return false;
+    if (event.type !== "ask.answered") return !indexed;
+    const payload = asObject(event.payload);
+    const askId = stringField(payload, "id") || stringField(payload, "ask_id");
+    if (!askId) return false;
+    if (askId !== ask || payload?.restored === true) return true;
+    const answer = asObject(payload?.answer);
+    const actor = asObject(event.actor);
+    if (!answer || !actor || !Number.isFinite(Date.parse(stringField(answer, "at"))))
+      return false;
     if (
-      field(event, "id") === id &&
-      field(event, "type") === "ask.answered" &&
-      field(event, "project") === project &&
-      (field(payload, "id") === ask || field(payload, "ask_id") === ask) &&
-      field(payload, "restored") !== true &&
-      field(answer, "at") === at &&
+      answer.at === at &&
       field(actor, "kind") === "user" &&
       stringField(actor, "id").toLowerCase() === ctx.config.owner.email.toLowerCase() &&
-      field(answer, "text") === ctx.text &&
+      matchesActText(field(answer, "text"), ctx.text) &&
       isDeepStrictEqual(field(answer, "selected") ?? [], field(readBack, "selected") ?? []) &&
       matchingAct(ctx, field(actor, "act"), tokenId) &&
       matchingAct(ctx, field(answer, "act"), tokenId)
     )
       matching.push(id);
+    return true;
   };
   if (ctx.entry.write_event_ids !== undefined) {
     const ids = ctx.entry.write_event_ids;
     if (!Array.isArray(ids) || !ids.every(isDispatchEventId)) return;
-    for (const id of new Set(ids)) await check(id);
+    for (const id of new Set(ids)) if (!(await check(id))) return;
     return matching.length === 1 ? matching[0] : undefined;
   }
   const head = ctx.entry.source_event_head;
@@ -57,15 +64,17 @@ export async function dispatchAnswerEvent(
   for (let page = 0; page < maxEventPages; page++) {
     const events = await readDispatchEventIndex(ctx.config, after, (_, path) => get(path));
     for (const event of events) {
+      if (event.type !== "ask.answered") continue;
+      if (!event.project || !event.kind) return;
       if (
-        event.type === "ask.answered" &&
         event.project === project &&
-        event.kind === (kind === "ask" ? "question" : kind)
+        event.kind === (kind === "ask" ? "question" : kind) &&
+        !(await check(event.id, true))
       )
-        await check(event.id);
+        return;
+      if (matching.length > 1) return;
     }
-    if (matching.length || events.length < EVENT_PAGE_SIZE) break;
+    if (events.length < EVENT_PAGE_SIZE) return matching[0];
     after = events.at(-1)?.id ?? after;
   }
-  return matching.length === 1 ? matching[0] : undefined;
 }

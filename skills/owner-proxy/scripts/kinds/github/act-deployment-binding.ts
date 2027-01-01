@@ -1,4 +1,4 @@
-import { actText } from "../../lib/act-state.ts";
+import { actMarker, actText, matchesActText } from "../../lib/act-state.ts";
 import type { ActContext, ActReceipt, ActWrite } from "../../lib/act-types.ts";
 import { field, stringField } from "../../lib/json.ts";
 import { repositoryName } from "../code-owner-reviews/review-api.ts";
@@ -95,10 +95,9 @@ export function changedDeploymentIdentity(run: Run, bound: BoundDeployment): str
 
 export function deploymentWriteSourceId(ctx: ActContext): string {
   const bound = bindDeployment(ctx);
-  const expected = actText(ctx.entry);
-  if (ctx.text !== expected)
+  if (!matchesActText(ctx.text, actText(ctx.entry)))
     throw new Error("The deployment write does not carry the original judge's act text.");
-  return `${bound.id}/${bound.environment.id}:${expected.slice(expected.lastIndexOf("\n") + 1)}`;
+  return `${bound.id}/${bound.environment.id}:${actMarker(ctx.entry)}`;
 }
 
 export function matchesDeploymentJob(bound: BoundDeployment, run: Run, job?: GateJob): boolean {

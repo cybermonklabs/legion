@@ -35,6 +35,7 @@ import type { ActWrite, PreparedAct } from "./act-types.ts";
 import { loadConfig, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { field, stringField } from "./json.ts";
+import { recordedJudgeSample } from "./judge-records.ts";
 import { type Ledger, LedgerConflictError, openLedger } from "./ledger.ts";
 import { requireCurrentLedger, withLedgerLocationLock } from "./lifecycle-location.ts";
 
@@ -233,6 +234,8 @@ async function runReleased(
   }
   if (operation !== "send" || previous.type !== "intent" || previous.judge_session !== session)
     throw new Error("Only the original judge can send its pending intent");
+  const sampled = recordedJudgeSample(records, previous);
+  if (sampled !== false) return actResult(previous, sampled ? "sampled" : "pending");
   const authorization = await authorizeAct(config, records, previous);
   if ("reason" in authorization)
     return actResult(
@@ -373,6 +376,20 @@ async function runReleased(
   });
 }
 
+export function runReleasedAct(
+  operation: string,
+  path: string,
+  grant: ReleasedGrant,
+  id: string,
+  session: string,
+  token: string,
+  reverse?: string
+) {
+  return withLedgerLocationLock(path, false, () =>
+    runReleased(operation, path, grant, id, session, token, reverse)
+  );
+}
+
 if (import.meta.main) {
   const token = process.env[credentialEnv] ?? "";
   delete process.env[credentialEnv];
@@ -380,9 +397,7 @@ if (import.meta.main) {
     const [operation, path, name, grant, id, session, reverse] = Bun.argv.slice(2);
     if (!operation || !path || !name || !grant || !id || !session)
       throw new Error("Missing bounded act arguments");
-    const result = await withLedgerLocationLock(path, false, () =>
-      runReleased(operation, path, { name, id: grant }, id, session, token, reverse)
-    );
+    const result = await runReleasedAct(operation, path, { name, id: grant }, id, session, token, reverse);
     console.log(JSON.stringify(result));
   } catch {
     console.log(JSON.stringify({ error: "The one-call act could not complete" }));

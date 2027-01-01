@@ -18,6 +18,7 @@ import { loadConfig, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { proxySession } from "./failure-report.ts";
 import { stringField } from "./json.ts";
+import { recordedJudgeSample } from "./judge-records.ts";
 import { judgeDirectory } from "./judge-runtime.ts";
 import { openLedger } from "./ledger.ts";
 import { requireCurrentLedger, withLedgerLocationLock } from "./lifecycle-location.ts";
@@ -95,12 +96,13 @@ async function runAct(id: string, config: ProxyConfig, session: string, recovery
       return finishStaleAct(options);
     if (entry.type === "confirmed")
       return canWrite ? finishLinkedAct(entry, config, session) : actResult(entry);
+    if (entry.type === "verdict" && entry.verdict === "act" && entry.mode === "decide") {
+      const sampled = recordedJudgeSample(records, entry);
+      if (sampled !== false) return actResult(entry, sampled ? "sampled" : "pending");
+    }
     if (
       entry.type === "intent" ||
-      (entry.type === "verdict" &&
-        entry.verdict === "act" &&
-        !entry.sample &&
-        entry.mode === "decide")
+      (entry.type === "verdict" && entry.verdict === "act" && entry.mode === "decide")
     ) {
       return actResult(
         await transitionAct(ledger, entry, session, "cancelled", {
@@ -114,8 +116,9 @@ async function runAct(id: string, config: ProxyConfig, session: string, recovery
   if (entry.judge_session !== session)
     throw new Error("Only the original judge can write its verdict");
   if (entry.type !== "verdict" || entry.verdict !== "act") return actResult(entry, "settled");
-  if (entry.sample === true) return actResult(entry, "sampled");
-  if (entry.sample !== false || entry.mode !== "decide") return actResult(entry, "shadow");
+  if (entry.mode !== "decide") return actResult(entry, "shadow");
+  const sampled = recordedJudgeSample(records, entry);
+  if (sampled !== false) return actResult(entry, sampled ? "sampled" : "pending");
   if ("reason" in (await authorizeAct(config, records, entry))) return actResult(entry, "held");
   const dependency = deploymentDependency(entry, records);
   if (dependency !== "ready")

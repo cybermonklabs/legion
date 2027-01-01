@@ -7,7 +7,13 @@ import type {
 } from "../../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { effectiveMode, loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
 import { writeDispatchPackets } from "../../../../skills/owner-proxy/scripts/lib/dispatch-packets.ts";
-import { newEntry, type ProxyEntry } from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
+import {
+  entrySection,
+  newEntry,
+  type ProxyEntry,
+  renderEntry,
+} from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { insertInDay } from "../../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 import { readJudgeInstructions } from "../../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import {
   DISPATCH_QUESTION_SUBJECT,
@@ -258,7 +264,7 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$5"
         JSON.stringify({
           owner: { email: owner, github: "owner" },
           ledger: ledgerPath,
-          report_to: `dispatch://${issue}`,
+          report_to: `file:${join(dir, "reports.jsonl")}`,
           model: "fixture",
           kinds: {
             approvals: "off",
@@ -273,9 +279,22 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$5"
       ),
     ]);
     const config = loadConfig(configPath);
-    await appendDecideMeasurements(ledger, config, kind, parent);
-    const start = await ledger.append(row({ type: "start", state: "active" }));
-    await ledger.append(
+    let markdown = "";
+    const seed = {
+      ...ledger,
+      async append(entry: ProxyEntry) {
+        markdown = insertInDay(
+          markdown,
+          entry.at.slice(0, 10),
+          entrySection(entry),
+          renderEntry(entry)
+        );
+        return entry;
+      },
+    };
+    await appendDecideMeasurements(seed, config, kind, parent);
+    const start = await seed.append(row({ type: "start", state: "active" }));
+    await seed.append(
       row({
         type: "grant_status",
         start_id: start.id,
@@ -284,6 +303,19 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$5"
         write_grant_expiries: { FIXTURE_WRITE: null },
       })
     );
+    await seed.append(
+      row({
+        type: "sample_draw",
+        kind,
+        item,
+        project,
+        revision: sourceItem.revision,
+        mode: "decide",
+        rate: 0,
+        sampled: false,
+      })
+    );
+    await Bun.write(ledgerPath, markdown);
     const packetItem: DispatchItem = { ...sourceItem, kind, issue, id: askId, documents: [] };
     const packetDir = await writeDispatchPackets(
       dir,

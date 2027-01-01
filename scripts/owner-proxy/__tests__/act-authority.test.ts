@@ -30,6 +30,7 @@ async function prepareAuthority(dir: string) {
     JSON.stringify({
       owner: { email: "owner@example.test", github: "owner" },
       ledger: path,
+      report_to: `file:${join(dir, "reports.jsonl")}`,
       model: "fixture",
       kinds: {
         approvals: "off",
@@ -72,6 +73,19 @@ async function prepareAuthority(dir: string) {
     });
   const saveGrant = (id: string) => writer.append(grantRow(id));
   await seed.append(grantRow(grant.id));
+  const item = "dispatch://DEMO-1/ask/806174c9-c818-4daf-a574-f833d3b7499d";
+  await seed.append(
+    row({
+      type: "sample_draw",
+      kind,
+      project,
+      item,
+      revision: null,
+      mode: "decide",
+      rate: 0,
+      sampled: false,
+    })
+  );
   const { revision } = await readJudgeInstructions(config, project, await seed.readDays());
   const intent = await seed.append(
     row({
@@ -80,7 +94,7 @@ async function prepareAuthority(dir: string) {
       mode: "decide",
       kind,
       project,
-      item: "dispatch://DEMO-1/ask/806174c9-c818-4daf-a574-f833d3b7499d",
+      item,
       revision: null,
       instructions_revision: revision,
     })

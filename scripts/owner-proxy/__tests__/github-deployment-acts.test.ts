@@ -26,6 +26,8 @@ const base = "https://github.com/example/service/actions/runs";
 const actText = "Approve this run.";
 const text = `${actText}\n\nThe owner's proxy wrote this.\n\nOwner proxy act intent (judge session).`;
 const sourceId = "41/8:Owner proxy act intent (judge session).";
+const reversalComment =
+  "Approve this run.\n\nOwner proxy act intent (judge session).\n\nThe owner's proxy rejects this superseded deployment.\n\nWritten by the owner's proxy, an agent that acts for the owner.";
 const oldItem = `${base}/41#environment-8`;
 const newItem = `${base}/42#environment-8`;
 const actionPath = `${path}/actions/runs/41/pending_deployments`;
@@ -329,7 +331,7 @@ test.each(["before the POST", "after the POST", "during read-back"] as const)(
         body: {
           state: "rejected",
           environment_ids: [8],
-          comment: `${text}\n\nThe owner's proxy rejects this superseded deployment.`,
+          comment: reversalComment,
         },
       },
     ]);
@@ -459,7 +461,7 @@ test("rejects pending approved attempt two when a different newer run approves",
     body: {
       state: "rejected",
       environment_ids: [8],
-      comment: `${text}\n\nThe owner's proxy rejects this superseded deployment.`,
+      comment: reversalComment,
     },
   };
   expect(checked).toMatchObject({

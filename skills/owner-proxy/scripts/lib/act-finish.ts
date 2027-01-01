@@ -1,7 +1,7 @@
-import { verifyDispatchAct } from "../kinds/dispatch/acts.ts";
+import { type DispatchActCheck, verifyDispatchAct } from "../kinds/dispatch/acts.ts";
 import { verifyGitHubAct, verifyGitHubUndo } from "../kinds/github/acts.ts";
 import { actResult, actText, authorizeAct, githubRepository, transitionAct } from "./act-state.ts";
-import type { ActCheck, ActWrite, UndoCheck } from "./act-types.ts";
+import type { ActWrite, UndoCheck } from "./act-types.ts";
 import { dispatchRetryWindowOpen } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import { recordDispatchCommittedUnattributed } from "./dispatch-committed-unattributed.ts";
@@ -16,7 +16,8 @@ interface Finish {
   ledger: Ledger;
   entry: ProxyEntry;
   session: string;
-  verification?: ActCheck;
+  verification?: DispatchActCheck;
+  readDispatch?: (path: string) => Promise<unknown>;
   undo?: (write: ActWrite, source: ProxyEntry) => Promise<string>;
 }
 
@@ -112,14 +113,16 @@ export async function finishAct(options: Finish) {
   if (!checked) {
     const context = { config, entry, records, text: actText(entry) };
     try {
-      checked = await (github ? verifyGitHubAct(context) : verifyDispatchAct(context));
+      checked = await (github
+        ? verifyGitHubAct(context)
+        : verifyDispatchAct(context, options.readDispatch));
     } catch {
       if (committedUnattributed && intent && dispatchRetryWindowOpen(intent.at))
         return actResult(entry, "pending");
       checked = { status: "unknown", reason: "The source could not be read back" };
     }
   }
-  if (checked.status === "unknown") {
+  if (checked.status === "unknown" || checked.status === "missing") {
     if (committedUnattributed && entry.item) {
       await recordDispatchCommittedUnattributed(ledger, {
         key,
@@ -128,13 +131,13 @@ export async function finishAct(options: Finish) {
         session,
       });
     }
-    if (!github && key && !committedUnattributed && entry.dispatch_key_outcome !== "receipt") {
+    if (checked.status === "missing" && !github && !committedUnattributed && entry.dispatch_key_outcome !== "receipt") {
       if (intent && dispatchRetryWindowOpen(intent.at)) return actResult(entry, "pending");
     }
     const row = await transitionAct(ledger, entry, session, "unknown", {
       reason: checked.reason,
       ...(committedUnattributed && { state: "committed_unattributed" }),
-      ...(checked.read_back && { read_back: checked.read_back }),
+      ...("read_back" in checked && checked.read_back && { read_back: checked.read_back }),
     });
     await reportAct(options, row);
     return actResult(row);

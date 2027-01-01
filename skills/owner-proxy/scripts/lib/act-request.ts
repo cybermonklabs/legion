@@ -110,6 +110,27 @@ export async function decodeActRead(response: Response): Promise<unknown> {
   return response.json();
 }
 
+export async function dispatchActJson(response: Response): Promise<unknown> {
+  const mediaType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+  if (
+    (mediaType !== "application/json" && !mediaType?.endsWith("+json")) ||
+    /^\s*attachment(?:;|$)/i.test(response.headers.get("content-disposition") ?? "")
+  )
+    throw new Error("Dispatch did not return a JSON response");
+  return response.json();
+}
+
+export async function decodeDispatchActRead(path: string, response: Response): Promise<unknown> {
+  const scopedNotFound = response.status === 404 && path.startsWith("/api/v2/events/");
+  if (response.status !== 200 && !scopedNotFound)
+    throw new Error(`Dispatch act read returned HTTP ${response.status}`);
+  const payload = await dispatchActJson(response);
+  if (!scopedNotFound) return payload;
+  if (field(payload, "code") === "NOT_FOUND" && field(payload, "error") === "event not found")
+    return undefined;
+  throw new Error("Dispatch did not return an event or a scoped event-not-found response");
+}
+
 export async function writeRefusal(response: Response): Promise<string | undefined> {
   if (response.status !== 409) {
     await response.body?.cancel();

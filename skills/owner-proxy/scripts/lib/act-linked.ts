@@ -3,9 +3,10 @@ import { askItem } from "../kinds/dispatch/shape.ts";
 import { readAsDispatchOwner } from "../kinds/dispatch/transport.ts";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import { dispatchAskTarget, readAsk } from "./dispatch-ask.ts";
-import { newEntry, type ProxyEntry } from "./entry.ts";
+import { isLifecycleEntry, newEntry, type ProxyEntry } from "./entry.ts";
 import { field, stringField } from "./json.ts";
 import { readJudgeInstructions } from "./judge-instructions.ts";
+import { recordedJudgeSample } from "./judge-records.ts";
 import { openLedger, stopIsCurrent } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
 import type { WakeFields } from "./wake-state.ts";
@@ -108,11 +109,12 @@ export async function prepareLinkedQuestion(
     )
   )
     return "waiting";
-  const previous = records.findLast((row) => row.kind === "questions" && row.item === ref);
+  const previous = records.findLast(
+    (row) => isLifecycleEntry(row) && row.kind === "questions" && row.item === ref
+  );
   if (
     previous &&
-    (previous.sample === true ||
-      previous.verdict === "hold" ||
+    (previous.verdict === "hold" ||
       previous.verdict === "cannot_judge" ||
       ["confirmed", "unknown", "owner_answer"].includes(previous.type))
   )
@@ -135,10 +137,15 @@ export async function prepareLinkedQuestion(
   const { item, project, revision, arrived, keys } = askItem(ask, "question");
   if (fresh.always_ask.some((key) => keys?.includes(key))) return "waiting";
   const prior = records.findLast(
-    (row) => row.kind === "questions" && row.item === item && row.revision === revision
+    (row) =>
+      isLifecycleEntry(row) &&
+      row.kind === "questions" &&
+      row.item === item &&
+      row.revision === revision
   );
   if (prior?.id !== previous?.id && prior) return "waiting";
-  const sample = typeof prior?.sample_draw === "number" ? prior.sample_draw : Math.random();
+  const sample = recordedJudgeSample(records, { kind: "questions", item, revision });
+  if (sample === undefined) return "waiting";
   const reviewLink = stringField(review, "link");
   if (!reviewLink) return;
   const statement =
@@ -179,8 +186,7 @@ export async function prepareLinkedQuestion(
       verdict: "act",
       action: "answer",
       instructions_revision: instructionsRevision,
-      sample_draw: sample,
-      sample: sample < fresh.sample,
+      sample,
       act_text: `I ${statement}${qualification}. [GitHub decision](${reviewLink})`,
       evidence: [{ link: reviewLink, quote: stringField(review, "act_text") }],
       confirms_act: review.id,

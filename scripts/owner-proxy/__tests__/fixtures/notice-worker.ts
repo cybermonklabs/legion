@@ -28,10 +28,6 @@ if (mode === "wake") {
     });
   } else if (mode === "finish-missing-attribution") await finishAct(options);
   else if (mode === "act") {
-    const reportLedger = process.env.NOTICE_FIXTURE_REPORT_LEDGER;
-    await reportAct(
-      { config: reportLedger ? { ...config, ledger: reportLedger } : config, ledger },
-      entry
-    );
+    await reportAct({ config, ledger }, entry);
   } else throw new Error(`Unexpected fixture notice worker mode ${mode}`);
 }

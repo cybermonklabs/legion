@@ -2,6 +2,7 @@ import { isIP } from "node:net";
 import { dispatchOrigin } from "./act-request.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { asObject, stringField, stringsField } from "./json.ts";
+import { withoutAttributionLines } from "./proxy-attribution.ts";
 import { isolatedReportOrigin } from "./report-destination.ts";
 
 export function isDispatchEventId(value: unknown): value is number {
@@ -93,15 +94,12 @@ export function dispatchAnswerEventLink(
 }
 
 export function dispatchAnswerDecision(answer: unknown): string | undefined {
-  const text = stringField(answer, "text")
-    .replace(/\r\n?/g, "\n")
-    .trim()
+  const text = withoutAttributionLines(stringField(answer, "text"))
     .replace(
       /(?:^|\n\n)(?:Owner proxy act [^\n]+ \(judge [^\n]+\)\.|<!-- owner-proxy-repair:[\w-]+ -->)$/,
       ""
     )
-    .replace(/(?:^|\n\n)The owner's proxy wrote this\.$/, "")
-    .trim();
+    .trimEnd();
   return [...stringsField(answer, "selected"), text].filter(Boolean).join(", ") || undefined;
 }
 

@@ -1,3 +1,4 @@
+import { matchesActText } from "../../lib/act-state.ts";
 import type { ProxyEntry } from "../../lib/entry.ts";
 import { field, stringField } from "../../lib/json.ts";
 import {
@@ -36,7 +37,7 @@ export function approvalState(
     confirmed &&
     !approvals.some(
       ({ comment, user }) =>
-        comment === confirmed.comment &&
+        matchesActText(comment, confirmed.comment) &&
         (!confirmed.owner || stringField(user, "login").toLowerCase() === confirmed.owner)
     )
   )

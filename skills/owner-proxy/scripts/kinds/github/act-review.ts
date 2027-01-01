@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { matchesActText, matchesActWrite } from "../../lib/act-state.ts";
 import type {
   ActCheck,
   ActContext,
@@ -10,6 +11,7 @@ import type {
 } from "../../lib/act-types.ts";
 import type { ProxyEntry } from "../../lib/entry.ts";
 import { asObject, field, stringField } from "../../lib/json.ts";
+import { withAttribution } from "../../lib/judge-verdict.ts";
 import {
   commitSha,
   type PullTarget,
@@ -107,7 +109,7 @@ export function bindReviewDismissal(
     ...write,
     body: {
       ...write.body,
-      message: `${message}\n\nOwner proxy dismissal ${intentId} (${digest}).`,
+      message: withAttribution(`${message}\n\nOwner proxy dismissal ${intentId} (${digest}).`),
     },
   };
 }
@@ -127,7 +129,7 @@ function matchesBoundDismissal(entry: ProxyEntry, write: ActWrite, template: Act
       stringField(entry, "undo_judge_session"),
       stringField(entry, "undo_token_id")
     );
-    return isDeepStrictEqual(expected, write);
+    return matchesActWrite(write, expected, "message");
   } catch {
     return false;
   }
@@ -216,7 +218,7 @@ export async function verifyReviewAct(ctx: ActContext, read: GitHubRead): Promis
     if (
       review &&
       sameOwner(ctx, review) &&
-      review.body === ctx.text &&
+      matchesActText(review.body, ctx.text) &&
       review.commit_id === head &&
       review.state === state
     )
@@ -319,7 +321,7 @@ export async function refreshReviewUndo(ctx: ActContext, write: ActWrite, read: 
     field(review, "id") !== id ||
     field(review, "state") !== state ||
     field(review, "commit_id") !== head ||
-    field(review, "body") !== ctx.text ||
+    !matchesActText(field(review, "body"), ctx.text) ||
     field(review, "submitted_at") !== field(before, "submitted_at") ||
     !sameOwner(ctx, review)
   )
@@ -356,7 +358,7 @@ export async function verifyReviewUndo(
     field(review, "id") !== id ||
     field(review, "state") !== "DISMISSED" ||
     field(review, "commit_id") !== head ||
-    field(review, "body") !== ctx.text ||
+    !matchesActText(field(review, "body"), ctx.text) ||
     field(review, "submitted_at") !== field(field(ctx.entry.read_back, "review"), "submitted_at") ||
     !sameOwner(ctx, review) ||
     !submitted
@@ -390,7 +392,11 @@ export async function verifyReviewUndo(
   return {
     confirmed:
       matchesBoundDismissal(ctx.entry, write, template) &&
-      field(field(event, "dismissed_review"), "dismissal_message") === write.body.message,
+      typeof write.body.message === "string" &&
+      matchesActText(
+        field(field(event, "dismissed_review"), "dismissal_message"),
+        write.body.message
+      ),
     read_back,
   };
 }

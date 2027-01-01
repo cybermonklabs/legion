@@ -1,13 +1,18 @@
 import { verifyDispatchAct } from "../kinds/dispatch/acts.ts";
 import { type ReleasedGrant, recheckGitHubSendAuthority } from "./act-authority.ts";
 import { finishAct } from "./act-finish.ts";
-import { type AuthenticatedAct, authenticatedAct, decodeActRead } from "./act-request.ts";
+import {
+  type AuthenticatedAct,
+  authenticatedAct,
+  decodeDispatchActRead,
+  dispatchActJson,
+} from "./act-request.ts";
 import { actResult, actText, authorizeAct, transitionAct } from "./act-state.ts";
 import type { ActWrite } from "./act-types.ts";
 import { dispatchCreateKey, dispatchRetryWindowOpen } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { field, stringField } from "./json.ts";
+import { asObject, field, stringField } from "./json.ts";
 import type { Ledger } from "./ledger.ts";
 
 interface DispatchWrite {
@@ -59,58 +64,64 @@ function persistedWrite(entry: ProxyEntry): DispatchWrite | undefined {
   return { path, body, key };
 }
 
+function dispatchRead(auth: AuthenticatedAct) {
+  return async (path: string) => decodeDispatchActRead(path, await auth.request(path));
+}
+
 export async function sendDispatchCheckpoint(
   phase: Phase,
   auth: AuthenticatedAct,
   write: DispatchWrite
 ) {
   const { ledger, entry, session } = phase;
+  const finish = { ...phase, readDispatch: dispatchRead(auth) };
   let response: Response;
   try {
     response = await auth.request(write.path, { method: "POST", body: write.body, key: write.key });
   } catch {
-    return finishAct(phase);
+    return finishAct(finish);
   }
-  const payload: unknown = await response.json().catch(() => undefined);
+  const payload = asObject(await dispatchActJson(response).catch(() => undefined));
   const echo = response.headers.get("idempotency-key") === write.key;
-  const code = stringField(payload, "code") || stringField(field(payload, "error"), "code");
+  const code = stringField(payload, "code").trim();
+  const typed = typeof payload?.error === "string" && code !== "";
+  const keyed = echo && typed && response.status === 409;
+  const committedWithoutReceipt =
+    (keyed && code === "KEY_COMMITTED") ||
+    (echo &&
+      response.ok &&
+      response.headers.get("idempotency-replayed")?.trim() === "?1" &&
+      code === "ANSWER_NOT_KEPT");
+  const inFlight = keyed && code === "KEY_IN_FLIGHT";
   const refused =
     echo &&
-    response.status >= 400 &&
-    response.status < 500 &&
-    ![401, 408, 429].includes(response.status) &&
-    code !== "KEY_IN_FLIGHT" &&
-    code !== "KEY_COMMITTED";
+    typed &&
+    !committedWithoutReceipt &&
+    !inFlight &&
+    ((response.status >= 400 &&
+      response.status < 500 &&
+      ![401, 408, 429].includes(response.status)) ||
+      (response.status === 503 && code === "TRANSACTION_TIMEOUT"));
   if (refused) {
     return actResult(
       await transitionAct(ledger, entry, session, "cancelled", {
         http_status: response.status,
-        reason: code || "Dispatch refused the saved request",
+        reason: code,
         state: changedCodes.has(code) ? "retry" : "final",
       })
     );
   }
-  const committedWithoutReceipt =
-    (response.status === 409 && code === "KEY_COMMITTED") ||
-    (response.ok &&
-      response.headers.get("idempotency-replayed") === "?1" &&
-      code === "ANSWER_NOT_KEPT");
-  const outcome = !echo
-    ? "unsettled"
-    : committedWithoutReceipt
-      ? "committed_no_receipt"
-      : response.ok
-        ? "receipt"
-        : response.status === 409 && code === "KEY_IN_FLIGHT"
-          ? "in_flight"
-          : "unsettled";
+  let outcome = "unsettled";
+  if (committedWithoutReceipt) outcome = "committed_no_receipt";
+  else if (inFlight) outcome = "in_flight";
+  else if (echo && response.ok && payload && !code) outcome = "receipt";
   const ids = field(field(payload, "write_recipients"), "event_ids");
   const sent = await transitionAct(ledger, entry, session, "sent", {
     http_status: response.status,
     dispatch_key_outcome: outcome,
     ...(outcome === "receipt" && Array.isArray(ids) && { write_event_ids: ids }),
   });
-  return finishAct({ ...phase, entry: sent });
+  return finishAct({ ...finish, entry: sent });
 }
 
 export async function recoverDispatchCheckpoint(
@@ -128,20 +139,26 @@ export async function recoverDispatchCheckpoint(
     return finishAct(phase);
   }
   if (!dispatchRetryWindowOpen(original.at)) return finishAct(phase);
+  let auth: AuthenticatedAct;
   try {
-    const auth = await authenticatedAct(config, "dispatch", token, judge);
-    if (auth.tokenId !== entry.token_id) return finishAct(phase);
-    const verification = await verifyDispatchAct(
-      { config, entry, records, text: actText(entry) },
-      async (path) => decodeActRead(await auth.request(path))
-    );
-    if (verification.status !== "unknown") return finishAct({ ...phase, verification });
-    const authorization = await authorizeAct(config, records, original);
-    if ("reason" in authorization) return finishAct({ ...phase, verification });
-    await recheckGitHubSendAuthority(ledger, config, original, entry, grant, authorization.scope);
-    if (!dispatchRetryWindowOpen(original.at)) return finishAct({ ...phase, verification });
-    return sendDispatchCheckpoint(phase, auth, write);
+    auth = await authenticatedAct(config, "dispatch", token, judge);
   } catch {
     return finishAct(phase);
   }
+  if (auth.tokenId !== entry.token_id) return finishAct(phase);
+  const verification = await verifyDispatchAct(
+    { config, entry, records, text: actText(entry) },
+    dispatchRead(auth)
+  ).catch(() => ({ status: "unknown", reason: "The source could not be read back" }) as const);
+  const finish = { ...phase, verification };
+  if (verification.status !== "missing") return finishAct(finish);
+  try {
+    const authorization = await authorizeAct(config, records, original);
+    if ("reason" in authorization) return finishAct(finish);
+    await recheckGitHubSendAuthority(ledger, config, original, entry, grant, authorization.scope);
+    if (!dispatchRetryWindowOpen(original.at)) return finishAct(finish);
+  } catch {
+    return finishAct(finish);
+  }
+  return sendDispatchCheckpoint(phase, auth, write);
 }

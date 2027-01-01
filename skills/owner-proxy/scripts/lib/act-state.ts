@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { orgInScope } from "../kinds/code-owner-reviews/scope.ts";
 import { sourceScopeForMode } from "../kinds/registry.ts";
+import type { ActWrite } from "./act-types.ts";
 import {
   effectiveMode,
   effectiveModeResult,
@@ -9,8 +10,9 @@ import {
   type ProxyConfig,
 } from "./config.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
-import { newEntry, type ProxyEntry } from "./entry.ts";
+import { isLifecycleEntry, newEntry, type ProxyEntry } from "./entry.ts";
 import { indexProjectRepositories, projectInScope } from "./github-projects.ts";
+import { ATTRIBUTION, LEGACY_ATTRIBUTION } from "./judge-verdict.ts";
 import { stringField } from "./json.ts";
 import { type Ledger, type LedgerAppendOptions, stopIsCurrent } from "./ledger.ts";
 import { readProjectRepositories } from "./lifecycle.ts";
@@ -62,7 +64,9 @@ export async function transitionAct(
 
 export function currentAct(records: readonly ProxyEntry[], entry: ProxyEntry): boolean {
   return (
-    records.findLast((row) => row.kind === entry.kind && row.item === entry.item)?.id === entry.id
+    records.findLast(
+      (row) => isLifecycleEntry(row) && row.kind === entry.kind && row.item === entry.item
+    )?.id === entry.id
   );
 }
 
@@ -71,6 +75,7 @@ export function currentActRevision(records: readonly ProxyEntry[], entry: ProxyE
   return (
     records.findLast(
       (row) =>
+        isLifecycleEntry(row) &&
         row.kind === entry.kind &&
         row.item === entry.item &&
         isDeepStrictEqual(row.revision, entry.revision) &&
@@ -117,13 +122,42 @@ export async function authorizeAct(
   return { scope: decision.scope };
 }
 
-export function actText(entry: ProxyEntry): string {
-  const text = stringField(entry, "act_text").replace(/\r\n?/g, "\n").trim();
+export function withoutActAttribution(text: string): string {
+  return text
+    .split("\n\n")
+    .filter((paragraph) => paragraph !== ATTRIBUTION && paragraph !== LEGACY_ATTRIBUTION)
+    .join("\n\n");
+}
+
+export function matchesActText(actual: unknown, expected: string): boolean {
+  return (
+    typeof actual === "string" && withoutActAttribution(actual) === withoutActAttribution(expected)
+  );
+}
+
+export function matchesActWrite(
+  actual: ActWrite,
+  expected: ActWrite,
+  textField: "comment" | "message"
+): boolean {
+  const text = expected.body[textField];
+  return (
+    typeof text === "string" &&
+    matchesActText(actual.body[textField], text) &&
+    isDeepStrictEqual({ ...actual, body: { ...actual.body, [textField]: text } }, expected)
+  );
+}
+
+export function actMarker(entry: ProxyEntry): string {
   const session = stringField(entry, "judge_session");
   const intent = stringField(entry, "intent_id");
-  if (!text || !session || !intent || /[\r\n]/.test(session))
-    throw new Error("The act needs text, the original judging session and an intent ID");
-  const attribution = "The owner's proxy wrote this.";
-  const disclosed = text.endsWith(attribution) ? text : `${text}\n\n${attribution}`;
-  return `${disclosed}\n\nOwner proxy act ${intent} (judge ${session}).`;
+  if (!session || !intent || /[\r\n]/.test(session))
+    throw new Error("The act needs the original judging session and an intent ID");
+  return `Owner proxy act ${intent} (judge ${session}).`;
+}
+
+export function actText(entry: ProxyEntry): string {
+  const text = withoutActAttribution(stringField(entry, "act_text").replace(/\r\n?/g, "\n").trim());
+  if (!text) throw new Error("The act needs text beyond its disclosure");
+  return `${text}\n\n${actMarker(entry)}\n\n${ATTRIBUTION}`;
 }

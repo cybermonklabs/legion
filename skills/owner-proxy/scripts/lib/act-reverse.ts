@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { bindReviewDismissal } from "../kinds/github/act-review.ts";
 import { refreshGitHubUndo, verifyGitHubAct } from "../kinds/github/acts.ts";
 import {
@@ -7,7 +8,7 @@ import {
   sendingAuthority,
 } from "./act-authority.ts";
 import { authenticatedAct } from "./act-request.ts";
-import { actText, authorizeAct, transitionAct } from "./act-state.ts";
+import { actText, authorizeAct, matchesActWrite, transitionAct } from "./act-state.ts";
 import type { ActCheck, ActWrite } from "./act-types.ts";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
@@ -60,13 +61,20 @@ export async function sendGitHubReversal(
     (await settleReleasedDeployment(ledger, source, session, expected))
   )
     return { status: "settled" };
-  if (expected.status !== "stale" || JSON.stringify(expected.undo) !== JSON.stringify(write)) {
+  if (
+    expected.status !== "stale" ||
+    !expected.undo ||
+    !isDeepStrictEqual(source.undo_write, write) ||
+    !(source.kind === "deployments"
+      ? matchesActWrite(write, expected.undo, "comment")
+      : isDeepStrictEqual(expected.undo, write))
+  ) {
     return { status: "The source no longer has the recorded stale act to reverse" };
   }
   const request =
     source.kind === "code_owner_reviews"
       ? bindReviewDismissal(write, source, session, auth.tokenId)
-      : write;
+      : expected.undo;
   let sending: ProxyEntry;
   try {
     sending = await transitionAct(

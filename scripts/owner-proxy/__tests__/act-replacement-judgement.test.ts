@@ -9,7 +9,7 @@ const fixture = new URL("./fixtures/act-replacement-judgement.ts", import.meta.u
 test("a cancelled stale act queues a judge that reads the replacement instructions", async () => {
   const dir = await mkdtemp(join(tmpdir(), "owner-proxy-replacement-judgement-"));
   try {
-    const child = Bun.spawn(["timeout", "--kill-after=1s", "120s", process.execPath, fixture, dir], {
+    const child = Bun.spawn([process.execPath, fixture, dir], {
       cwd: dir,
       env: {
         HOME: dir,
@@ -80,4 +80,4 @@ test("a cancelled stale act queues a judge that reads the replacement instructio
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 130_000);
+});

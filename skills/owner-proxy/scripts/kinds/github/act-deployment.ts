@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { matchesActText, matchesActWrite, withoutActAttribution } from "../../lib/act-state.ts";
 import type {
   ActCheck,
   ActContext,
@@ -7,6 +8,7 @@ import type {
   UndoCheck,
 } from "../../lib/act-types.ts";
 import { field, stringField } from "../../lib/json.ts";
+import { ATTRIBUTION } from "../../lib/judge-verdict.ts";
 import { instant, positiveId } from "../deployments/api.ts";
 import { packetGateJob } from "../deployments/workflow-job.ts";
 import {
@@ -159,7 +161,7 @@ function exactReview(
 ) {
   return (
     review.state === state &&
-    review.comment === text &&
+    matchesActText(review.comment, text) &&
     Array.isArray(review.environments) &&
     review.environments.length === 1 &&
     stringField(review.user, "login").toLowerCase() === ctx.config.owner.github.toLowerCase()
@@ -167,7 +169,7 @@ function exactReview(
 }
 
 function reversalComment(ctx: ActContext) {
-  return `${ctx.text}\n\nThe owner's proxy rejects this superseded deployment.`;
+  return `${withoutActAttribution(ctx.text)}\n\nThe owner's proxy rejects this superseded deployment.\n\n${ATTRIBUTION}`;
 }
 
 export async function verifyDeploymentAct(ctx: ActContext, read: GitHubRead): Promise<ActCheck> {
@@ -335,7 +337,11 @@ export async function refreshDeploymentUndo(
     !approvedAttempt ||
     approvedAttempt < bound.attempt ||
     !replacementLink ||
-    !isDeepStrictEqual(write, deploymentWrite(api, bound, "rejected", reversalComment(ctx)))
+    !matchesActWrite(
+      write,
+      deploymentWrite(api, bound, "rejected", reversalComment(ctx)),
+      "comment"
+    )
   )
     return false;
   const run = await currentRun(api, bound.id);
@@ -377,7 +383,7 @@ export async function verifyDeploymentUndo(
     !stringField(ctx.entry, "undo_token_id").trim() ||
     !witnessedSuccess(ctx.entry.undo_http_status) ||
     !isDeepStrictEqual(write, ctx.entry.undo_write) ||
-    !isDeepStrictEqual(write, deploymentWrite(api, bound, "rejected", comment))
+    !matchesActWrite(write, deploymentWrite(api, bound, "rejected", comment), "comment")
   ) {
     return { confirmed: false };
   }
