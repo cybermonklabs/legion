@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -73,10 +74,14 @@ func (h *syncHold) take() error {
 
 type kernelWrites int
 
-func (w kernelWrites) next() (uint64, bool, error) {
-	const aSecond = 1000
+func (w kernelWrites) next(until time.Time) (uint64, bool, error) {
+	var within *unix.Timespec
+	if !until.IsZero() {
+		left := unix.NsecToTimespec(max(0, time.Until(until).Nanoseconds()))
+		within = &left
+	}
 	ready := []unix.PollFd{{Fd: int32(w), Events: unix.POLLIN}}
-	if n, err := unix.Poll(ready, aSecond); errors.Is(err, unix.EINTR) || err == nil && n == 0 {
+	if n, err := unix.Ppoll(ready, within, nil); errors.Is(err, unix.EINTR) || err == nil && n == 0 {
 		return 0, false, nil
 	} else if err != nil {
 		return 0, false, err
