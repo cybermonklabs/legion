@@ -24,6 +24,9 @@ Do not write a second one.
 To redesign a page, change that page's files.
 Do not build the new page beside the old one.
 
+When you replace something, delete the code, tests and instructions that only the old version used.
+Keep each test of behavior that stays.
+
 If you edit code that exists twice, leave one copy in the same pull request:
 
 1. Keep the copy in the folders above, or else the one with more callers.
