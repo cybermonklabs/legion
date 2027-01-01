@@ -646,7 +646,7 @@ test("the row of the new page's Referenced by that holds the keyboard focus has 
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
-  await asAliceInDetails(browser, testInfo, async ({ drawn, page, seeded }) => {
+  await asAliceAtTheFoot(browser, testInfo, async ({ drawn, page, seeded }) => {
     await (await listControl(page, seeded, "details")).click();
     await expect(drawn).toHaveCount(PAGE_ROWS);
     const link = linkOfRow(drawn.nth(PAGE_ROWS - 5));
@@ -668,7 +668,7 @@ test("the new page stays where its reader wheeled to, away from the row of Refer
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
-  await asAliceInDetails(browser, testInfo, async ({ drawn, more, page, rows, seeded }) => {
+  await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, rows, seeded }) => {
     await (await listControl(page, seeded, "details")).click();
     await readEveryPage({ drawn, more, rows });
     const link = linkOfRow(drawn.nth(4));
