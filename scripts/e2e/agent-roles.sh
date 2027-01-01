@@ -476,7 +476,7 @@ workers=(planner implementer tester reviewer merger)
 
 self_test() {
   local faults=0 of good counts=() ends=() wanted=() edits=() asked=() filters=() gave=()
-  fault() {
+  amiss() {
     printf 'FAIL self-test, %s\n' "$*" >&2
     faults=1
   }
@@ -487,19 +487,19 @@ self_test() {
   compare() {
     local i got said all=()
     mapfile -t all < <(jq -r "$("judge_${of//-/_}" --filter). as \$good | $(printf '($good | (%s) | [judge] | join(" // ")), ' "${edits[@]}")\"end\"" <<<"$good")
-    [ "${#all[@]}" = $((${#edits[@]} + 1)) ] || fault "$of: ${#all[@]} lines for ${#edits[@]} records"
+    [ "${#all[@]}" = $((${#edits[@]} + 1)) ] || amiss "$of: ${#all[@]} lines for ${#edits[@]} records"
     for i in "${!edits[@]}"; do
       said=${all[i]:-} got=0
       verdict "${said// \/\/ /$'\n'}" || got=$?
-      [ "$said" = "${wanted[i]//$'\n'/ // }" ] && [ "$got" = "${ends[i]}" ] || fault "$of: want ${ends[i]} \"${wanted[i]}\", got $got \"$said\""
+      [ "$said" = "${wanted[i]//$'\n'/ // }" ] && [ "$got" = "${ends[i]}" ] || amiss "$of: want ${ends[i]} \"${wanted[i]}\", got $got \"$said\""
     done
   }
   gives() { asked+=("$1") filters+=("$3 | try ($2) catch \"unreadable\"") gave+=("$4"); }
   compare_all() {
     local i got=()
     mapfile -t got < <(jq -nc "$rules$targets$said_to$commands$work$kinds$(printf '(%s), ' "${filters[@]}")\"end\"")
-    [ "${#got[@]}" = $((${#asked[@]} + 1)) ] || fault "${#got[@]} lines for ${#asked[@]} questions"
-    for i in "${!asked[@]}"; do [ "${got[i]:-}" = "${gave[i]}" ] || fault "${asked[i]}: want ${gave[i]}, got ${got[i]:-}"; done
+    [ "${#got[@]}" = $((${#asked[@]} + 1)) ] || amiss "${#got[@]} lines for ${#asked[@]} questions"
+    for i in "${!asked[@]}"; do [ "${got[i]:-}" = "${gave[i]}" ] || amiss "${asked[i]}: want ${gave[i]}, got ${got[i]:-}"; done
   }
 
   # What each call of a tool ran, as the client reads it from the updates of the agent programs.
@@ -534,7 +534,7 @@ EOF
     gives 'a command of several updates' 'commands("dispatch"; "report")' "$got" '"dispatch report --body $()"'
     gives 'a command in the text of a report' 'commands("dispatch"; "plan-register")' "$got" '""'
     while IFS='|' read -r who what wanted; do
-      IFS=';' read -r with verbs < <(needed "$who" "$what") || fault "the $who has no command to $what"
+      IFS=';' read -r with verbs < <(needed "$who" "$what") || amiss "the $who has no command to $what"
       gives "the command of the $who to $what" "commands(\"$with\"; \"$verbs\")" "[{\"done\": true, \"runs\": [\"$wanted\"]}]" "\"$wanted\""
       gives "a command of the $who that does not $what" "commands(\"$with\"; \"$verbs\")" \
         '[{"done": true, "runs": ["dispatch read", "envoy help", "legion controller state"]}]' '""'
@@ -622,10 +622,10 @@ EOF
       expect 2 "UNKNOWN the agent runs another-agent, not $(jq -r '.name // .program' <<<"$good")" '.runs_on = "another-agent"'
     fi
     compare
-    [ "${counts[0]:-0}" -gt 0 ] && [ "${counts[1]:-0}" -gt 0 ] && [ "${counts[2]:-0}" -gt 0 ] || fault "$of has no record for one of the three ends"
+    [ "${counts[0]:-0}" -gt 0 ] && [ "${counts[1]:-0}" -gt 0 ] && [ "${counts[2]:-0}" -gt 0 ] || amiss "$of has no record for one of the three ends"
   done < <(declare -F)
-  verdict $'UNKNOWN a\nb' && fault 'a fault beside an unknown passes' || [ $? = 1 ] || fault 'a fault beside an unknown is no fault'
-  verdict $'b\nUNKNOWN a' && fault 'a fault before an unknown passes' || [ $? = 1 ] || fault 'a fault before an unknown is no fault'
+  verdict $'UNKNOWN a\nb' && amiss 'a fault beside an unknown passes' || [ $? = 1 ] || amiss 'a fault beside an unknown is no fault'
+  verdict $'b\nUNKNOWN a' && amiss 'a fault before an unknown passes' || [ $? = 1 ] || amiss 'a fault before an unknown is no fault'
   local lines='[{"kind":"user","message":"m1","text":"q"},{"kind":"tool"},{"kind":"agent","text":"am"},{"kind":"agent","text":"ber"},
     {"kind":"turn","message":"m1","stop":"end_turn"},{"kind":"user","message":"m2","text":"q"},{"kind":"agent","text":"half"}]'
   gives 'the reply to a message' "said_to(\"m1\")" "$lines" '{"reply":"amber","tools":1,"stop":"end_turn"}'
@@ -648,7 +648,10 @@ reach=(--kubeconfig /dev/null)
 cluster() { timeout 300 kubectl "${reach[@]}" --namespace "$AGENT_ROLES_NAMESPACE" "$@"; }
 daemon() { cluster exec -i "deployment/$AGENT_ROLES_DAEMON" -- "$@"; }
 operator() { daemon legion "$@" --config "$config_path" --operator-token-file "$token_file" </dev/null; }
-runner() { ${kill_after:+timeout --signal=KILL "$kill_after"} bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$at/run" "${@:2}" </dev/null; }
+runner() {
+  local run=("$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$at/run" "${@:2}")
+  if [ -n "$kill_after" ]; then timeout --signal=KILL "$kill_after" bun "${run[@]}" </dev/null; else bun "${run[@]}" </dev/null; fi
+}
 model() { timeout 300 "$AGENT_ROLES_MODEL" "$@" </dev/null; }
 store() { timeout 300 "$AGENT_ROLES_STORE" "$1" </dev/null; }
 view() { timeout 300 "$AGENT_ROLES_VIEW" "$@" </dev/null; }
