@@ -181,6 +181,10 @@ func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 		slices.ContainsFunc(v.Repositories, func(named string) bool { return strings.EqualFold(named, repo) })
 }
 
+func (c SandboxConfig) selectsVirtual() bool {
+	return c.Virtual != nil && len(c.Virtual.Issues)+len(c.Virtual.Repositories) > 0
+}
+
 func (c SandboxConfig) runsInMicroVM(issue string) bool {
 	return (c.Type == SandboxMicroVM) != slices.Contains(c.CanaryIssues, issue)
 }
@@ -2367,6 +2371,9 @@ func checkPodReachable(cfg Config) error {
 	}
 	for _, raw := range cfg.NatsURLs {
 		addresses = append(addresses, struct{ key, value string }{"nats_urls", raw})
+	}
+	for _, raw := range cfg.NativeNatsURLs {
+		addresses = append(addresses, struct{ key, value string }{"native_nats_urls", raw})
 	}
 	for _, address := range addresses {
 		parsed, err := url.Parse(address.value)

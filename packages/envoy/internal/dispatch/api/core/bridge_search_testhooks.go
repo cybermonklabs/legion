@@ -33,41 +33,6 @@ type RelatedExclusionFieldsForTest struct {
 	IssueKey   string
 }
 
-type SearchKeywordListsForTest = SearchKeywordLists
-
-const (
-	SearchKindListsForTest          = SearchKindLists
-	SearchKindListsByOwnRowsForTest = SearchKindListsByOwnRows
-	SearchOneKeywordListForTest     = SearchOneKeywordList
-)
-
-type SearchKeywordListDepthsForTest struct {
-	Rows, Scan, KindRows, KindScan int
-	Again                          bool
-}
-
-func (d SearchKeywordListDepthsForTest) Depths() SearchKeywordListDepths {
-	return SearchKeywordListDepths{Rows: d.Rows, Scan: d.Scan, KindRows: d.KindRows, KindScan: d.KindScan, Again: d.Again}
-}
-
-var SearchKeywordListCountedForTest = SearchKeywordListCounted(SearchKeywordListItemText)
-
-var SearchKeywordListLengthStepsForTest = SearchKeywordListLengthSteps
-
-const SearchKeywordListLengthsForTest = searchKeywordListLengths
-
-var SearchKeywordListLengthOfForTest = searchKeywordListLengthOf
-
-const SearchKeywordListRowsKeptForTest = SearchKeywordListRowsKept
-
-const SearchKeywordListRowsReachedForTest = SearchKeywordListRowsReached
-
-const SearchKeywordListReadOrderForTest = SearchKeywordListReadOrder
-
-var SearchAsOfIssueOfForTest = SearchAsOfIssueOf
-
-const SearchAsOfTextsOfProjectForTest = SearchAsOfTextsOfProject
-
 type SearchBM25ReadFieldsForTest struct {
 	Matched *int64
 }
@@ -86,8 +51,6 @@ type SearchStatementsFieldsForTest struct {
 	MeaningJoined string
 	MeaningScoped string
 }
-
-const SearchStepWordsReadForTest = SearchStepWordsRead
 
 type SearchStepClockFieldsForTest struct {
 	Name    string
@@ -223,8 +186,6 @@ type MeaningItemSeenForTest = MeaningItemSeen
 type MeaningRoleForTest = MeaningRole
 
 type MeaningSettingForTest = MeaningSetting
-
-var MeaningWalkBreakEvenVectorsForTest = MeaningWalkBreakEvenVectors
 
 type SearchExactNumberSourceFieldsForTest struct {
 	Fields []string

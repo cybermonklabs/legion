@@ -629,7 +629,7 @@ func TestAPersonalTokenRefusedAnotherPersonsSessionKeepsItsCharge(t *testing.T) 
 	request.Header.Set("X-Dispatch-User", apitest.SessionPersonOther)
 	browser.Send(t, request, apitest.SessionPersonOther)
 	const foreignSession = "ses-another-persons-query-session"
-	if err := access.TieSession(t.Context(), p.rig.Database.Pool, foreignSession, apitest.SessionPersonOther); err != nil {
+	if _, err := access.TieSession(t.Context(), p.rig.Database.Pool, foreignSession, apitest.SessionPersonOther, access.ProofHeld); err != nil {
 		t.Fatal(err)
 	}
 	authored := testserver.OpenAskAs(t, p.rig.Handler, p.key, apitest.BrokerTestSession, "Which session authored this ask?")

@@ -3,6 +3,7 @@
   "workflow_run": {
     "id": 40203304600,
     "name": "Release Packages",
+    "display_title": "chore(release): version packages",
     "path": ".github/workflows/release.yaml",
     "event": "push",
     "head_branch": "main",

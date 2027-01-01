@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const maxMessageReplyPreview16 = 160
@@ -254,6 +255,7 @@ func (s *Server) PrepareStoredMessage(
 	mention := threads.Write{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
 	if input.MentionPeople != nil {
+		*input.MentionPeople = nil
 		mentionTargets, err = core.VisiblePersonMentions(ctx, tx, mention, threads.PeopleIn(input.Body, s.Deps.Origins), nil)
 		if err != nil {
 			return nil, err
@@ -374,10 +376,6 @@ func validMessageUrgency(value string) bool {
 	return slices.Contains(pmdoc.AskUrgencyChoices, value)
 }
 
-func ValidDelivery(value string) bool {
-	return value == "btw" || value == "aside" || value == "steer"
-}
-
 func validateMessageDelivery(target *string, delivery *string) (*string, string, error) {
 	if target == nil && delivery == nil {
 		return nil, "", nil
@@ -385,7 +383,7 @@ func validateMessageDelivery(target *string, delivery *string) (*string, string,
 	if target == nil || strings.TrimSpace(*target) == "" {
 		return nil, "", core.Errorf(apicode.MessageInput, "delivery requires target")
 	}
-	if delivery == nil || !ValidDelivery(*delivery) {
+	if delivery == nil || !listenerwire.IsDeliveryMode(*delivery) {
 		return nil, "", core.InputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
 	}
 	parsed, err := model.ParseRoute(*target)

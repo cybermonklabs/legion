@@ -810,7 +810,7 @@ func TestCoverReadmitsARowDeadUnderAnotherIdentityOnce(t *testing.T) {
 	}
 
 	held, hold := takeTestQueue(t, deps)
-	row := pendingRow{kind: "issue", id: "DEDA-1", contentHash: contentHashOf(t, database, "issue", "DEDA-1")}
+	row := queuedRow(t, database, "issue", "DEDA-1")
 	for row.confirmedFailures < retry.DeadLetterAttempts {
 		if _, failed := retryRows(ctx, held, []pendingRow{row}, true); failed {
 			t.Fatal("could not record a confirmed failure")

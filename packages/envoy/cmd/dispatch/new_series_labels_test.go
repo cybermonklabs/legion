@@ -67,6 +67,12 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	}
 }
 
+var undrivenSeries = map[string]string{
+	"envoy_dispatch_block_index_owed_seconds":   "every write here indexes its own version; the series carries no label (TestAWriteThatLeavesItsIndexWakesThePassThatCompletesIt)",
+	"envoy_dispatch_ci_unread_undated_heads":    "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
+	"envoy_dispatch_webhook_projection_seconds": "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestAHeadAndACheckStatesWriteAreTimed)",
+}
+
 var schemaSeries = map[string]bool{
 	store.DBTableBytesMetric: true,
 	store.DBIndexBytesMetric: true,
@@ -152,6 +158,9 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 	if got := metricSample(t, text, store.CIReceiptsSetAsideMetric); got != float64(scale.issues) {
 		t.Errorf("%s = %v, want %d seeded receipts", store.CIReceiptsSetAsideMetric, got, scale.issues)
 	}
+	if got := metricSample(t, text, "envoy_dispatch_live_heap_bytes"); got <= 0 {
+		t.Errorf("envoy_dispatch_live_heap_bytes = %v, want what the server's last collection found in use", got)
+	}
 	return scrapeNewSeries(t, text)
 }
 
@@ -183,7 +192,7 @@ func awaitOutbox(t *testing.T, ctx context.Context, process *dispatchProcess, da
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*), count(published_at), count(*) filter (where published_at is null and next_attempt_at is null)
 				+ (select count(*) from delivery_intents where state = 'pending' and attempt_count = 0)
-			from events`).Scan(&written, &published, &untried); err != nil {
+			from event_delivery`).Scan(&written, &published, &untried); err != nil {
 			return err.Error(), false
 		}
 		text := scrapeMetrics(t, process)
@@ -195,8 +204,8 @@ func awaitOutbox(t *testing.T, ctx context.Context, process *dispatchProcess, da
 			}
 		}
 		sent := int(metricSample(t, text, outbox.EventsPublishedMetric))
-		sampled := strings.Contains(text, "\n"+outbox.OldestUnsentMetric+" ")
-		return fmt.Sprintf("%d events, %d published, %d events and deliveries not tried; /metrics counts %d committed and %d published, the oldest unsent sampled: %t",
+		sampled := strings.Contains(text, "\n"+outbox.OldestUnsentMetric+" ") && strings.Contains(text, "\n"+outbox.UnsentReadAtMetric+" ")
+		return fmt.Sprintf("%d events, %d published, %d events and deliveries not tried; /metrics counts %d committed and %d published, both reads of the unsent events sampled: %t",
 				written, published, untried, committed, sent, sampled),
 			untried == 0 && committed == written && sent == published && sampled
 	})

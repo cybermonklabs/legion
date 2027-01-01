@@ -318,7 +318,8 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 			noCaller: "it takes a browser's policy reports from every caller, reading no credential",
 			probes:   []callerProbe{{method: http.MethodPost, path: cspReportsRoute, body: "{}"}},
 		},
-		"POST /api/v2/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
+		"POST /api/v2/rum/forward":       {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
+		"POST /api/internal/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: "/api/internal/rum/forward", body: "{}"}}},
 		"/": {
 			noCaller: "the dashboard's files, and the JSON refusal of a path no route answers, read no credential",
 			probes:   []callerProbe{{method: http.MethodGet, path: "/"}, {method: http.MethodGet, path: "/api/v1/no-such-route"}},
@@ -381,6 +382,7 @@ func (rig *callerRig) routeTable(t *testing.T) map[string]string {
 	if len(v1.Routes) == 0 || len(v2.Items) == 0 {
 		t.Fatalf("the indexes list %d routes of /api/v1 and %d of /api/v2, want both versions' tables", len(v1.Routes), len(v2.Items))
 	}
+	maps.Copy(table, internalRows(t, rig.mux))
 	return table
 }
 

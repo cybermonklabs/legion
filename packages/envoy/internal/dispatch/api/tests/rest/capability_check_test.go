@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -14,14 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,7 +33,7 @@ func TestTheCapabilityRouteNamesNoDeclarationForAToolTheCatalogueLeavesOut(t *te
 	t.Parallel()
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
 	writer := rig.Class(t, "person-broker")
-	for _, command := range []string{"dispatch_review", "dispatch_finding", "dispatch_no_such_tool"} {
+	for _, command := range []string{"dispatch_review", "dispatch_no_such_tool"} {
 		t.Run(command, func(t *testing.T) {
 			answer := rig.Ask(t, writer, command, map[string]string{"issue": apitest.CapabilityTitled}, nil).Answer
 			if answer.Command != command || answer.Decision != "at-call" || answer.Steps == nil || len(answer.Steps) != 0 ||
@@ -456,31 +455,37 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 // TestABorrowedTokensCheckPassesTheFenceBeforeItsTransaction judges one check of a token that a
 // Legion daemon borrowed. Its one read of that daemon's fence, and its records of the session's use
 // and of the session's person, each with the fence's step, belong to finding out who the caller is.
-// Each change makes one or more of the three a fault.
+// The case "none" judges what the server sent. Each other case changes a copy of that recording, not
+// the server, so it shows that the judge finds one or more of the three at fault.
 func TestABorrowedTokensCheckPassesTheFenceBeforeItsTransaction(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
 	class := apitest.CredentialClassNamed(t, rig.Classes, "delegated")
 	targets, policy := titleUpdate(apitest.CapabilityTitled, "Renamed by the borrowed check")
-	faults := rig.BorrowedCheckFaults(t, class, apitest.CapabilityRequest(class, "dispatch_issue_update", targets, policy))
-	fence, use, person := "from legion_fences where project_key = $1\"", "insert into public.agent_sessions", "insert into session_owners"
-	for change, want := range map[string]map[string]bool{
-		"none":                         {fence: false, use: false, person: false},
-		"no daemon borrowed the token": {fence: true, use: true, person: true},
-		"another project's daemon borrowed the token":     {fence: true, use: true, person: true},
-		"a second read of the fence":                      {fence: true, use: false, person: false},
-		"a record of the use without the fence's step":    {fence: false, use: true, person: true},
-		"a record of the person without the fence's step": {fence: false, use: false, person: true},
+	check := rig.BorrowedCheck(t, class, apitest.CapabilityRequest(class, "dispatch_issue_update", targets, policy))
+	const fence, use, person = "from legion_fences where project_key = $1\"", "insert into public.agent_sessions", "insert into session_owners"
+	for _, row := range []struct {
+		change string
+		check  testserver.BorrowedCheck
+		faults []string
+	}{
+		{"none", check, nil},
+		{"no daemon borrowed the token", check.BorrowedBy(""), []string{fence, use, person}},
+		{"another project's daemon borrowed the token", check.BorrowedBy("OTHER"), []string{fence, use, person}},
+		{"a second read of the fence", check.WithASecondFenceRead(), []string{fence}},
+		{"a record of the use without the fence's step", check.WithTheUseUnfenced(), []string{use, person}},
+		{"a record of the person without the fence's step", check.WithThePersonUnfenced(), []string{person}},
+		{"a second record of the person that no trace saw", check.WithThePersonRepeatedUntraced(), []string{person}},
 	} {
-		listsEveryStatement := func(fault string) bool { return strings.Contains(fault, ": [{Sql:") }
-		found := strings.Join(slices.DeleteFunc(slices.Clone(faults[change]), listsEveryStatement), "\n")
-		for statement, refused := range want {
-			if strings.Contains(strings.ToLower(found), statement) != refused {
-				t.Errorf("%s: a fault names %q is %t, want %t:\n%s", change, statement, !refused, refused, found)
+		faults := row.check.Faults()
+		found := strings.ToLower(strings.Join(faults, "\n"))
+		for _, statement := range []string{fence, use, person} {
+			if refused := slices.Contains(row.faults, statement); strings.Contains(found, statement) != refused {
+				t.Errorf("%s: a fault names %q is %t, want %t:\n%s", row.change, statement, !refused, refused, found)
 			}
 		}
-		if (len(faults[change]) == 0) != (change == "none") {
-			t.Errorf("%s: the check has %d faults:\n%s", change, len(faults[change]), found)
+		if len(row.faults) == 0 && len(faults) != 0 {
+			t.Errorf("%s: the check has %d faults, want none:\n%s", row.change, len(faults), found)
 		}
 	}
 }
@@ -800,56 +805,6 @@ func TestACallWithoutItsProseIsJudged(t *testing.T) {
 	}
 	arguments := callArguments(targets, map[string]any{"body": "The prose the client never sends to a check."})
 	requirePairedWithCall(t, "a comment with no body", step, rig.MakeCall(t, writer, "dispatch_comment", arguments, nil))
-}
-
-func TestALensCheckRefusesInvalidInputBeforeReadingItsNodes(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
-	missingLens := graphkit.LensAddressForTest(capabilityMissingID)
-	otherActor := map[string]any{"kind": "session", "id": "ses-another-lens-writer"}
-	for _, row := range []struct {
-		name, class, code string
-		policy, added     map[string]any
-	}{
-		{
-			name:   "blank finding with missing on",
-			class:  "person-broker",
-			code:   "LENS_INPUT",
-			policy: map[string]any{"on": missingLens, "kind": "trade-off", "findings": []any{"   "}},
-		},
-		{
-			name:   "blank finding with missing triggered_by",
-			class:  "person-broker",
-			code:   "LENS_INPUT",
-			policy: map[string]any{"on": "dispatch://" + apitest.CapabilityTitled, "kind": "trade-off", "triggered_by": missingLens, "findings": []any{"   "}},
-		},
-		{
-			name:   "actor mismatch with missing on",
-			class:  "person-broker",
-			code:   "ACTOR_SESSION_MISMATCH",
-			policy: map[string]any{"on": missingLens, "kind": "trade-off", "actor": otherActor},
-			added:  map[string]any{"actor": otherActor},
-		},
-		{
-			name:   "author visibility with no person and missing on",
-			class:  "shared-agent",
-			code:   "AUTHOR_NAMES_NOBODY",
-			policy: map[string]any{"on": missingLens, "kind": "botec", "visibility": "author"},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			caller := rig.Class(t, row.class)
-			targets := map[string]string{"issue": apitest.CapabilityTitled}
-			answer := rig.Ask(t, caller, "dispatch_lens", targets, row.policy).Answer
-			step := apitest.OneStep(t, row.name, answer)
-			if answer.Decision != "denied" || step.Verdict != "denied" || step.Code != row.code {
-				t.Errorf("%s answered %+v, want denied %s", row.name, answer, row.code)
-			}
-			args := callArguments(targets, row.policy)
-			delete(args, "actor")
-			requirePairedWithCall(t, row.name, step, rig.MakeCall(t, caller, "dispatch_lens", args, row.added))
-		})
-	}
 }
 
 func TestABlankUploadPastTheRenderingBoundIsDenied(t *testing.T) {

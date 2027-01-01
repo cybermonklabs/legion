@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { type ComponentProps, useEffect, useState } from "react";
+import { Dialog, DialogPopup } from "./Dialog";
+import { PopupContainer } from "./layers";
 import { Popover, PopoverPopup, PopoverTrigger } from "./Popover";
 
 test("a popover's trigger is a button by default and a round pill with a look of its own while open when asked", () => {
@@ -114,3 +116,33 @@ test.each([
     expect(seen).toEqual(["drawn", "focus left"]);
   }
 );
+
+test("a popover is drawn in the element that its part of the page gives its popups, and in a dialog there with the dialog", async () => {
+  const container = document.body.appendChild(document.createElement("div"));
+  const popover = (name: string) => (
+    <Popover open>
+      <PopoverTrigger>{name}</PopoverTrigger>
+      <PopoverPopup aria-label={name}>Rows</PopoverPopup>
+    </Popover>
+  );
+  try {
+    render(
+      <PopupContainer.Provider value={container}>
+        {popover("On the page")}
+        <Dialog open>
+          <DialogPopup aria-label="Filters">{popover("In the dialog")}</DialogPopup>
+        </Dialog>
+      </PopupContainer.Provider>
+    );
+    const labelled = (name: string) =>
+      waitFor(() => {
+        const popup = document.querySelector(`[role="dialog"][aria-label="${name}"]`);
+        if (popup === null) throw new Error(`no popup ${name}`);
+        return popup;
+      });
+    expect(container.contains(await labelled("On the page"))).toBe(true);
+    expect(container.contains(await labelled("In the dialog"))).toBe(false);
+  } finally {
+    container.remove();
+  }
+});

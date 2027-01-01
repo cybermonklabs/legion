@@ -8,12 +8,126 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type installationLookupWait struct {
+	context.Context
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (ctx *installationLookupWait) Done() <-chan struct{} {
+	ctx.once.Do(func() { close(ctx.waiting) })
+	return ctx.Context.Done()
+}
+
+func TestConcurrentAppInstallationLookupsShareOneHTTPReceiveAcrossPacing(t *testing.T) {
+	t.Parallel()
+	var received, permits atomic.Int32
+	firstReceived := make(chan struct{})
+	release := make(chan struct{})
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/installation" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !bearer || strings.Count(token, ".") != 2 {
+			t.Error("installation lookup did not use the App JWT")
+		}
+		if received.Add(1) == 1 {
+			close(firstReceived)
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		http.NotFound(w, r)
+	}})
+	client := pageTestClient(t, base)
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	paced := WithRESTInstallationPermit(t.Context(), func(context.Context, int64) error {
+		permits.Add(1)
+		return errors.New("the installation permit must not be used by the App lookup")
+	})
+	answers := make(chan error, 2)
+	lookup := func(ctx context.Context) {
+		_, err := client.installationID(ctx, "acme", "widgets")
+		answers <- err
+	}
+	go lookup(paced)
+	testwait.Receive(t, "the first installation GET to reach the receiver", firstReceived)
+	waiting := &installationLookupWait{Context: t.Context(), waiting: make(chan struct{})}
+	go lookup(waiting)
+	testwait.Receive(t, "the second caller to wait on its lookup", waiting.waiting)
+	unblock()
+	for range 2 {
+		if err := testwait.Receive(t, "the installation lookup's answer", answers); !errors.Is(err, ErrNoInstallation) {
+			t.Errorf("installation lookup returned %v, want ErrNoInstallation", err)
+		}
+	}
+	if count := received.Load(); count != 1 {
+		t.Errorf("the receiver got %d App installation GETs, want 1", count)
+	}
+	if count := permits.Load(); count != 0 {
+		t.Errorf("the App installation GET asked for %d installation permits, want 0", count)
+	}
+}
+
+func TestAnInstallationRepositoryLookupDoesNotInheritAnotherCallersRefusedPermit(t *testing.T) {
+	t.Parallel()
+	client := installationListing(t, 1)
+	if _, err := client.Token(t.Context(), 7); err != nil {
+		t.Fatalf("warm the installation token: %v", err)
+	}
+	spent := errors.New("installation permit refused")
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	paced := WithRESTInstallationPermit(t.Context(), func(ctx context.Context, installation int64) error {
+		if installation != 7 {
+			t.Errorf("permit installation = %d, want 7", installation)
+		}
+		close(entered)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return spent
+	})
+	refused := make(chan error, 1)
+	go func() {
+		_, err := client.ListInstallationRepositoriesByID(paced, 7)
+		refused <- err
+	}()
+	testwait.Receive(t, "the paced caller to ask for its permit", entered)
+	waiting := &installationLookupWait{Context: t.Context(), waiting: make(chan struct{})}
+	answer := make(chan error, 1)
+	go func() {
+		names, err := client.ListInstallationRepositoriesByID(waiting, 7)
+		if err == nil && (len(names) != 1 || names[0] != "acme/repo-001") {
+			err = fmt.Errorf("installation repository lookup returned %v, want [acme/repo-001]", names)
+		}
+		answer <- err
+	}()
+	testwait.Receive(t, "the ordinary caller to wait on its lookup", waiting.waiting)
+	unblock()
+	if err := testwait.Receive(t, "the paced caller's answer", refused); !errors.Is(err, spent) {
+		t.Errorf("the paced caller returned %v, want its own refusal", err)
+	}
+	if err := testwait.Receive(t, "the ordinary caller's answer", answer); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestTwoThousandAndOneInstallationsListWhole(t *testing.T) {
 	c := installationListing(t, 2001)

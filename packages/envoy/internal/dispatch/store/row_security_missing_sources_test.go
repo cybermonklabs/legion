@@ -47,7 +47,7 @@ func TestARowWithoutAnOwnerIsClosedWhileItsSourceIsMissing(t *testing.T) {
 		},
 		"kept_delivery_expiries": {
 			insert: `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('kept', 'role', 'comment', '` + missingPost + `')`,
-			closed: "! - - {!}", source: []string{comment}, open: "SEEDA - - {}",
+			closed: "! - - {!}", source: []string{comment, again("kept_delivery_expiries")}, open: "SEEDA - - {}",
 		},
 		"delivery_intents": {
 			insert: `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
@@ -99,18 +99,20 @@ func TestARowWithoutAnOwnerIsClosedWhileItsSourceIsMissing(t *testing.T) {
 }
 
 // TestACopyNeverKeepsTheMarkOfAMissingSource: a Going request copies the projects of its posts. While a post is missing the
-// request is closed. A copied mark would close it for good, since the request keeps each project that it ever copied.
+// request is closed. A copied mark would close it for good, since the request keeps each project that it ever copied. The
+// next write of the link to the post finds the post, and passes its project on.
 func TestACopyNeverKeepsTheMarkOfAMissingSource(t *testing.T) {
 	t.Parallel()
 	const request = "e7400000-0000-4000-8000-0000000000f1"
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
-	contentExec(t, database, `insert into going_requests (id, author, project, words, created_at, ends_at)
+	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, created_at, ends_at)
 		values ('`+request+`', '{"kind":"user","id":"carol"}', 'SEEDA', 'words', now(), now())`)
 	contentExec(t, database, `insert into going_request_posts (request_id, comment_id) values ('`+request+`', '`+missingPost+`')`)
 	contentWant(t, database, `select coalesce(target_project_keys::text, 'none yet') || ' ' || copied_project_keys::text from going_requests`, "none yet {NULL}")
 	contentExec(t, database, `insert into comments (id, issue_key, author, body) values ('`+missingPost+`', 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'Stored later.')`)
+	contentExec(t, database, `update going_request_posts set project_key = project_key`)
 	contentWant(t, database, `select target_project_keys::text || ' ' || copied_project_keys::text from going_requests`, "{SEEDB} {SEEDB}")
 	requireRowSecurityExpectedKeys(t, database, []string{"going_requests", "going_request_posts"})
 }
@@ -125,7 +127,7 @@ func TestAMarkThatTheServerWroteIntoACopyStays(t *testing.T) {
 		values ($1, 'carol', 'What is next?', '{"project":"SEEDA"}'::jsonb, $1, 'standard', 'ask', 'queued', 1, $2, $3)`
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	contentExec(t, database, insert, older, nil, nil)
+	facts.Exec(t, database.Pool, insert, older, nil, nil)
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `set local session_replication_role = replica;
 			update going_runs set project_key = null, owner = null, parties = null, target_project_keys = null, copied_project_keys = null`)
@@ -133,7 +135,7 @@ func TestAMarkThatTheServerWroteIntoACopyStays(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	contentExec(t, database, insert, run, older, []string{NobodyTarget})
+	facts.Exec(t, database.Pool, insert, run, older, []string{NobodyTarget})
 	for _, step := range []struct{ when, statement string }{
 		{"at its insert", ""},
 		{"after a save of the run", `update going_runs set context = context || '{"later":true}' where continues is not null`},
