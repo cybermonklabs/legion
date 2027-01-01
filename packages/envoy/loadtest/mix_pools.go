@@ -263,7 +263,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	}
 	if planned[correlateBlock] {
 		done := s.listing("the document blocks")
-		if p.blockPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, block_id from public.document_blocks order by md5(artifact_id::text) limit $1`); err != nil {
+		if p.blockPairs, err = loadMixPairs(ctx, conn, mixStandingBlocks); err != nil {
 			return p, fmt.Errorf("mix pools: document blocks: %w", err)
 		}
 		done(len(p.blockPairs))
@@ -762,6 +762,13 @@ func loadMixPhases(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []stri
 	})
 	return err
 }
+
+var mixStandingBlocks = `with read as materialized (
+		select a.id from public.artifacts a where ` + mixLiveDocument + ` and exists (select 1 from public.document_blocks d where d.artifact_id = a.id)
+		order by md5(a.id::text) limit $1)
+	select read.id::text, block.block_id from read cross join lateral (
+		select d.block_id from public.document_blocks d where d.artifact_id = read.id order by md5(d.block_id) limit 1) block
+	order by md5(read.id::text)`
 
 func loadMixPairs(ctx context.Context, conn *pgx.Conn, q string) ([][2]string, error) {
 	rows, err := conn.Query(ctx, q, mixDocPairLimit)
