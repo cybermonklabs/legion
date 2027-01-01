@@ -19,6 +19,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { seedChunk } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { answerThreadReads } from "../../__tests__/send-answers";
@@ -34,7 +35,9 @@ import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { runningAgent } from "../credentials/agent-fixture";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { namesValues } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
@@ -336,6 +339,43 @@ for (const [where, wrapper, unnamed] of [
       }
     });
   }
+}
+
+for (const [where, wrapper, tooltip] of [
+  ["today's page", undefined, "0123456789abcdef"],
+  ["the new issue page", NoTooltips, null],
+] as const) {
+  test(`on ${where} a folded card with no words of its own shows that its agent is running`, async () => {
+    const agentRoot = comment("root-1", "Hidden note.", root.created_at, {
+      anchor: null,
+      author: { id: "0123456789abcdef", kind: "session" },
+      body_tree: snippetTree(""),
+    });
+    const client = newQueryClient();
+    seedChunk(client, namesValues({ sessions: ["0123456789abcdef"] }), [
+      runningAgent({ session_id: "0123456789abcdef", title: "" }),
+    ]);
+    const view = renderCard(
+      thread({ anchor: null, replies: [], root: { comment: agentRoot, kind: "comment" } }),
+      { expanded: false },
+      client,
+      wrapper
+    );
+    try {
+      const card = screen.getByTestId("margin-comment-root-1");
+      const byline = card.querySelector<HTMLElement>(`p:has(time[datetime="${root.created_at}"])`);
+      await waitFor(() =>
+        expect(
+          within(byline ?? card).getByRole("img", { name: /^Running/ }),
+          "the folded card does not say that its agent is running"
+        ).toBeVisible()
+      );
+      const name = byline?.querySelector('[data-agent-name="0123456789abcdef"]');
+      expect(name?.getAttribute("title") ?? null).toBe(tooltip);
+    } finally {
+      view.unmount();
+    }
+  });
 }
 
 test("a resolved comment thread names its resolver and exposes Reopen", async () => {

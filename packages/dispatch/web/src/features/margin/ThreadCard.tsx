@@ -436,6 +436,7 @@ export function ThreadCard({
     (proseHasWords
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
+  const foldedWords = proseHasWords || showSuggestionDiff;
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
   const offered = isClosed ? [] : offeredActions(root, actionFailure);
   const resolutionLabel =
@@ -919,8 +920,12 @@ export function ThreadCard({
                   comment={root}
                   deleted={rootDeleted}
                   edited={!showProsePreview}
-                  elementTiming={proseHasWords || showSuggestionDiff ? undefined : elementtiming}
-                  name={root.author.kind === "session" ? authorText.byline(root.author) : undefined}
+                  elementTiming={foldedWords ? undefined : elementtiming}
+                  name={
+                    foldedWords && root.author.kind === "session"
+                      ? authorText.byline(root.author)
+                      : undefined
+                  }
                   staticActor
                 />
                 {showSuggestionDiff ? (
