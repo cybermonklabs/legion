@@ -56,7 +56,7 @@ func (s *Server) listenAgentAt(runtime string, plans bool) (*core.AgentListener,
 }
 
 func goingReasonDispatchWrote(reason string) bool {
-	if reason == core.GoingEndUnknown || reason == goingStoppedByPerson || goingrun.DispatchReason(reason) {
+	if reason == core.GoingEndUnknown || reason == goingStoppedByPerson || reason == goingSupersededByPerson || goingrun.DispatchReason(reason) {
 		return true
 	}
 	for _, code := range slices.Concat(core.GoingGrantEndCodes, core.GoingBoundCodes, slices.Collect(maps.Keys(core.GoingEndWords))) {
