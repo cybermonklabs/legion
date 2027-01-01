@@ -325,10 +325,11 @@ func stagingJSONText(t *testing.T, value any) string {
 
 // Each push gives the database time at which the bot first saw its run end (completed_at), the
 // jobs of a stored timeout (timed_out), and its stored lost work (cancel): the reason of the push
-// after it, the pull requests its departures name, and each lost work with its run and the time
-// the bot stored it, ordered by work. Lost work that an earlier build stored has no reason and no
-// names: it reads as an outside cancel's, with no names. A push with no lost work has a null
-// cancel, and a push with no timeout an empty timed_out.
+// after it, the pull requests its departures name, the wait for a listed check the bot was under
+// when it stored the lost work (check_wait, a Go duration), and each lost work with its run and the
+// time the bot stored it, ordered by work. Lost work that an earlier build stored has no reason, no
+// names and no wait: it reads as an outside cancel's, with no names and a null check_wait. A push
+// with no lost work has a null cancel, and a push with no timeout an empty timed_out.
 func TestMergeBotStagingRouteAnswersEachPushsEndAndItsLostWork(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
@@ -337,11 +338,11 @@ func TestMergeBotStagingRouteAnswersEachPushsEndAndItsLostWork(t *testing.T) {
 	cancelled := stagingDayRow(t, db, "acme/widgets", day, members)
 	passed := stagingDayRow(t, db, "acme/widgets", day.Add(time.Hour), members)
 	apitest.SeedExec(t, db, "pushes", `insert into merge_bot_staging_pushes
-		(repo,staging,n,ref,reason,intended_at,sent_at,run,completed_at,timed_out,cancel_reason,cancel_named_pull_requests) values
-		('acme/widgets',$1,1,'automation/merge-bot/c/1','first',$3,$3,41,null,null,null,null),
-		('acme/widgets',$1,2,'automation/merge-bot/c/2','outside_cancel',$3,$3,42,null,null,'runs_again','{9}'),
-		('acme/widgets',$1,3,'automation/merge-bot/c/3','runs_again',$3,$3,43,$3::timestamptz + interval '20 minutes','{"build (linux)","test (slow)"}',null,null),
-		('acme/widgets',$2,1,'automation/merge-bot/p/1','first',$4,$4,51,$4::timestamptz + interval '5 minutes',null,null,null)`,
+		(repo,staging,n,ref,reason,intended_at,sent_at,run,completed_at,timed_out,cancel_reason,cancel_named_pull_requests,cancel_check_wait) values
+		('acme/widgets',$1,1,'automation/merge-bot/c/1','first',$3,$3,41,null,null,null,null,null),
+		('acme/widgets',$1,2,'automation/merge-bot/c/2','outside_cancel',$3,$3,42,null,null,'runs_again','{9}',interval '4 minutes'),
+		('acme/widgets',$1,3,'automation/merge-bot/c/3','runs_again',$3,$3,43,$3::timestamptz + interval '20 minutes','{"build (linux)","test (slow)"}',null,null,null),
+		('acme/widgets',$2,1,'automation/merge-bot/p/1','first',$4,$4,51,$4::timestamptz + interval '5 minutes',null,null,null,null)`,
 		cancelled, passed, day.Add(time.Minute), day.Add(time.Hour+time.Minute))
 	apitest.SeedExec(t, db, "lost work", `insert into merge_bot_staging_cancels (repo,staging,n,run,work,observed_at) values
 		('acme/widgets',$1,1,41,'z-work',$2),('acme/widgets',$1,1,41,'a-work',$2),
@@ -360,9 +361,9 @@ func TestMergeBotStagingRouteAnswersEachPushsEndAndItsLostWork(t *testing.T) {
 		want []map[string]any
 	}{
 		{"the cancelled staging", []map[string]any{
-			{"n": 1, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "outside_cancel", "named": []int{},
+			{"n": 1, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "outside_cancel", "named": []int{}, "check_wait": nil,
 				"works": []map[string]any{lost("a-work", 41, "2026-12-07T00:02:00Z"), lost("z-work", 41, "2026-12-07T00:02:00Z")}}},
-			{"n": 2, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "runs_again", "named": []int{9},
+			{"n": 2, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "runs_again", "named": []int{9}, "check_wait": "4m0s",
 				"works": []map[string]any{lost("a-work", 42, "2026-12-07T00:11:00Z"), lost("z-work", 42, "2026-12-07T00:10:00Z")}}},
 			{"n": 3, "completed_at": "2026-12-07T00:21:00Z", "timed_out": []string{"build (linux)", "test (slow)"}, "cancel": nil},
 		}},
@@ -382,7 +383,8 @@ func TestMergeBotStagingRouteAnswersEachPushsEndAndItsLostWork(t *testing.T) {
 
 // A staging that holds a pull request the viewer does not see answers no work or job name, as its
 // staging-level cancels answer none: each lost work of a push and each job of its timeout keep
-// their place with an empty name, and the times, runs, reason and pull request numbers stay.
+// their place with an empty name, and the times, runs, reason, pull request numbers and check wait
+// stay.
 func TestMergeBotStagingRouteBlanksThePushWorkNamesOfABatchWithAnUnseenMember(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
@@ -393,9 +395,9 @@ func TestMergeBotStagingRouteBlanksThePushWorkNamesOfABatchWithAnUnseenMember(t 
 	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{{Number: 7, Head: "head-seven",
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", BoardRank: "a0"}}})
 	apitest.SeedExec(t, db, "pushes", `insert into merge_bot_staging_pushes
-		(repo,staging,n,ref,reason,intended_at,sent_at,run,completed_at,timed_out,cancel_reason,cancel_named_pull_requests) values
-		('acme/widgets',$1,1,'automation/merge-bot/x/1','first',$2,$2,41,null,null,'runs_again','{7}'),
-		('acme/widgets',$1,2,'automation/merge-bot/x/2','runs_again',$2,$2,42,$2::timestamptz + interval '20 minutes','{"test (//private:slow)"}',null,null)`,
+		(repo,staging,n,ref,reason,intended_at,sent_at,run,completed_at,timed_out,cancel_reason,cancel_named_pull_requests,cancel_check_wait) values
+		('acme/widgets',$1,1,'automation/merge-bot/x/1','first',$2,$2,41,null,null,'runs_again','{7}',interval '10 minutes'),
+		('acme/widgets',$1,2,'automation/merge-bot/x/2','runs_again',$2,$2,42,$2::timestamptz + interval '20 minutes','{"test (//private:slow)"}',null,null,null)`,
 		id, day.Add(time.Minute))
 	apitest.SeedExec(t, db, "lost work", `insert into merge_bot_staging_cancels (repo,staging,n,run,work,observed_at) values
 		('acme/widgets',$1,1,41,'test (//private:a)',$2)`, id, day.Add(2*time.Minute))
@@ -410,7 +412,7 @@ func TestMergeBotStagingRouteBlanksThePushWorkNamesOfABatchWithAnUnseenMember(t 
 				t.Fatalf("staging day = %v; want one staging", report)
 			}
 			want := stagingJSONText(t, []map[string]any{
-				{"n": 1, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "runs_again", "named": []int{7},
+				{"n": 1, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "runs_again", "named": []int{7}, "check_wait": "10m0s",
 					"works": []map[string]any{{"work": tc.work, "run": 41, "observed_at": "2026-12-07T00:02:00Z"}}}},
 				{"n": 2, "completed_at": "2026-12-07T00:21:00Z", "timed_out": []string{tc.job}, "cancel": nil},
 			})
