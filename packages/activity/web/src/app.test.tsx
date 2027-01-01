@@ -15,7 +15,7 @@ import {
 } from "../../shared/page-markers";
 import { registerDom } from "../test/dom";
 import { readActivity } from "./api";
-import { createSurfaceRegistry, type SurfaceRegistry } from "./routes";
+import { createSurfaceRegistry } from "./routes";
 import type { SurfaceDescriptor, SurfaceProps } from "./surface";
 import { startAsk } from "./surfaces/ask/api";
 
@@ -365,6 +365,10 @@ function setViewport(width: number, height = 800) {
   act(() => happyDOM.setViewport({ width, height }));
 }
 
+// Vite expands the import.meta.glob of browserSurfaceRegistry (routes.tsx), as the browser build
+// does, and its module graph names the surface modules the glob found. Bun then imports them and
+// takes their default export, as the glob's `import: "default"` does: running every surface's
+// module graph through Vite's own loader took most of this row's time.
 test("at 1280 px the rail links every registered surface in order", async () => {
   const vite = await createServer({
     root: `${import.meta.dir}/..`,
@@ -372,16 +376,26 @@ test("at 1280 px the rail links every registered surface in order", async () => 
     optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, watch: null, hmr: false, ws: false },
   });
-  let registry: SurfaceRegistry;
+  let found: string[];
   try {
-    const routes = await vite.ssrLoadModule("/src/routes.tsx");
-    const loadRegistry: () => SurfaceRegistry = routes.browserSurfaceRegistry;
-    registry = loadRegistry();
+    await vite.transformRequest("/src/routes.tsx");
+    const routes = await vite.moduleGraph.getModuleByUrl("/src/routes.tsx");
+    found = [...(routes?.importedModules ?? [])].flatMap(({ file }) => (file ? [file] : []));
   } finally {
     await vite.close();
   }
+  expect(found.length).toBeGreaterThan(0);
+  const registry = createSurfaceRegistry(
+    await Promise.all(
+      found.map(async (file) => {
+        // Each file is a surface's index.tsx, whose default export is its SurfaceDescriptor.
+        const surface: { default: SurfaceDescriptor } = await import(file);
+        return surface.default;
+      })
+    )
+  );
   const expected = [...registry.surfaces].sort((a, b) => a.order - b.order).map(({ path }) => path);
-  expect(expected.length).toBeGreaterThan(0);
+  expect(expected.length).toBe(found.length);
 
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   setViewport(1280);
