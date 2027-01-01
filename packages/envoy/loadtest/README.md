@@ -444,6 +444,16 @@ It then refuses missing trees among that fill's eligible texts, using its record
 Document versions are outside that fill; their first display reads store their trees.
 The check logs the native parser version, cutoff and eligible text counts by kind.
 
+`cluster.sh prepare` runs `loadgen copy-derived-rows` on the 1x clone, and on the finished copy beside its steps up to the freeze.
+It counts, for each table that the server derives from another one, such as `document_search`, the source rows that lack their row.
+It compares shares and not numbers, and *derived-rows-production.json* holds those of production's dump of 31 December 2026, 08:54Z.
+It refuses the finished copy where a table lacks over two percentage points more than production's data did, names the table with both shares, and `prepare` stops before the freeze.
+Two dumps a few days apart can differ by five points for `comment_list_marks` and the tables of question revisions, so the command says so where the copy's source is another dump: renew the file from that dump's own source then.
+Of each kind of `meaning_vectors`, which a copy fills itself, the copy may lack two percent, whatever production lacked.
+For `issue_facts` and `issue_filings` only the issues of a project that Legion works in count, since the server keeps them for no other.
+A table whose source holds no row stops a copy of production too; on a seed the output names it and the check goes on.
+The clone's count stops nothing.
+
 The copy holds the text of each uploaded text file (`file_text`), with made-up words where the file is private.
 A file whose text the source still owes is owed in each replica too. Where its bytes are only in production's file store, a server on the copy cannot read them: the text stays owed, and the server tries again after waits that grow to a day.
 In a replica the issue keys in a file's text are the replica's own, while the stored file keeps those of its source.
