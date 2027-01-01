@@ -22,27 +22,30 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 // shadowStagings reads Dispatch's stagings of the shadowDays UTC days that end on the day of the
-// read, and keeps the stagings at the --group and --planted commits. It gives every staging that
-// those days list, each once, for the runs of main they list (shadowMainRuns).
-func (c *apiClient) shadowStagings(ctx context.Context, r *buildShadowRecord) ([]shadowStaging, error) {
+// read, and keeps the stagings at the --group and --planted commits. A day whose read fails is
+// recorded with its error. It gives every staging that the read days list, each once, for the
+// runs of main they list (shadowMainRuns).
+func (c *apiClient) shadowStagings(ctx context.Context, r *buildShadowRecord) []shadowStaging {
 	r.StagingDays, r.Stagings = []string{}, []shadowStaging{}
 	var listed []shadowStaging
 	seen := map[string]bool{}
 	for i := range shadowDays {
 		date := utcDay(r.ReadAt).AddDate(0, 0, -i).Format(time.DateOnly)
-		raw, err := c.dispatchDayRaw(ctx, "staging", r.Repo, date)
+		rows, err := c.shadowStagingDay(ctx, r.Repo, date)
 		if err != nil {
-			return nil, err
-		}
-		rows, g := readStagingRows("Dispatch staging for "+date, raw, func(s shadowStaging) string { return s.ID })
-		if len(g) != 0 {
-			return nil, buildReadError(g)
+			if r.StagingDayErrors == nil {
+				r.StagingDayErrors = map[string]string{}
+			}
+			r.StagingDayErrors[date] = err.Error()
+			continue
 		}
 		r.StagingDays = append(r.StagingDays, date)
 		for _, s := range rows {
@@ -58,7 +61,23 @@ func (c *apiClient) shadowStagings(ctx context.Context, r *buildShadowRecord) ([
 			r.Stagings = append(r.Stagings, s)
 		}
 	}
-	return listed, nil
+	return listed
+}
+
+// shadowStagingDay reads Dispatch's stagings that started on one UTC day.
+func (c *apiClient) shadowStagingDay(ctx context.Context, repo, date string) ([]shadowStaging, error) {
+	raw, err := c.dispatchDayRaw(ctx, "staging", repo, date)
+	if err != nil {
+		return nil, err
+	}
+	rows, g := readStagingRows("Dispatch staging for "+date, raw, func(s shadowStaging) string { return s.ID })
+	if len(g) != 0 {
+		return nil, buildReadError(g)
+	}
+	for i := range rows {
+		rows[i].Tester = stagingTester(rows[i].Tester)
+	}
+	return rows, nil
 }
 
 // shadowMainRuns reads the runs of main at the base of each kept staging the build service
@@ -76,7 +95,8 @@ func (c *apiClient) shadowMainRuns(ctx context.Context, r *buildShadowRecord, li
 		seen[s.ID] = true
 	}
 	for _, s := range r.buildStagings() {
-		if bases[s.BaseSHA] {
+		// A base that is no full commit names no commit to read; the check says so once.
+		if bases[s.BaseSHA] || !stagingCommit(s.BaseSHA) {
 			continue
 		}
 		bases[s.BaseSHA] = true
@@ -119,6 +139,10 @@ func (c *apiClient) readBaseCommit(ctx context.Context, r *buildShadowRecord, co
 		return read, nil
 	}
 	date := got.Commit.Committer.Date.UTC()
+	if date.After(r.ReadAt) {
+		read.ReadError = fmt.Sprintf("GitHub dates the base commit at %s, after the read at %s", date.Format(time.RFC3339), r.ReadAt.UTC().Format(time.RFC3339))
+		return read, nil
+	}
 	read.CommittedAt = &date
 	var ended []shadowStaging
 	for d := utcDay(date); !d.After(utcDay(r.ReadAt)); d = d.AddDate(0, 0, 1) {
@@ -288,12 +312,12 @@ func partFailed(part buildPartRead) bool {
 
 // readFailedTargets reads the failed-targets.json of each failed part that lists one, by the
 // part's Job. A failed part that lists none has no entry.
-func readFailedTargets(ctx context.Context, cmd commandRunner, root string, build *buildService, parts []buildPartRead) (map[string][]shadowFailedTarget, error) {
+func readFailedTargets(ctx context.Context, cmd commandRunner, root string, build *buildService, parts []buildPartRead) (map[string]shadowFailedFile, error) {
 	jobs := map[string]buildJob{}
 	for _, job := range build.Jobs {
 		jobs[job.Name] = job
 	}
-	read := map[string][]shadowFailedTarget{}
+	read := map[string]shadowFailedFile{}
 	for _, part := range parts {
 		job, ok := jobs[part.Job]
 		if !ok || !partFailed(part) {
@@ -307,61 +331,75 @@ func readFailedTargets(ctx context.Context, cmd commandRunner, root string, buil
 		if err != nil {
 			return read, err
 		}
-		file, g := decodeStrict[struct {
-			Targets []shadowFailedTarget `json:"targets"`
-		}]("part "+job.Name+" "+mergebot.FailedTargetsName, b, false)
+		file, g := decodeStrict[shadowFailedFile]("part "+job.Name+" "+mergebot.FailedTargetsName, b, false)
 		if len(g) != 0 {
 			return read, buildReadError(g)
 		}
-		read[part.Job] = append([]shadowFailedTarget{}, file.Targets...)
+		read[part.Job] = file
 	}
 	return read, nil
 }
 
-func (c *apiClient) readShadowPush(ctx context.Context, cmd commandRunner, o options, s shadowStaging, p buildPush, reports map[string][]targetReportBatch) (shadowPushRead, error) {
+// readShadowPush reads a push's witnesses, each on its own: the Actions runs on its branch, the
+// audit rows of its Jobs and, with an accepted result, its parts with their failed-targets.json
+// files and the base files they staged, the list of //... at the staging commit, and Dispatch's
+// target reports there. A read that fails is recorded with its error, and the others still run.
+func (c *apiClient) readShadowPush(ctx context.Context, cmd commandRunner, o options, s shadowStaging, p buildPush, reports map[string][]targetReportBatch) shadowPushRead {
 	read := shadowPushRead{Staging: s.ID, Push: p.N, Evidence: &buildEvidence{}}
 	var err error
 	if read.Actions, err = c.refRuns(ctx, o.repo, strings.TrimPrefix(p.Ref, "refs/heads/")); err != nil {
-		return read, err
+		read.Actions, read.ActionsError = nil, err.Error()
+	}
+	var names []string
+	for _, job := range p.Build.Jobs {
+		if job.Name != "" {
+			names = append(names, job.Name)
+		}
+	}
+	if len(names) > 0 {
+		if read.Evidence.Audit, err = collectBuildAuditCreates(ctx, cmd, o, names, s.StartedAt); err != nil {
+			read.Evidence.Audit, read.AuditError = nil, err.Error()
+		}
 	}
 	if !acceptedResult(p) {
-		var names []string
-		for _, job := range p.Build.Jobs {
-			if job.Name != "" {
-				names = append(names, job.Name)
-			}
-		}
-		if len(names) > 0 {
-			read.Evidence.Audit, err = collectBuildAuditCreates(ctx, cmd, o, names, s.StartedAt)
-		}
-		return read, err
+		return read
 	}
-	if err := readBuildEvidence(ctx, cmd, o, s.StartedAt, p.Build, evidenceReads{audit: true, exitAndBase: true, testXML: true}, read.Evidence); err != nil {
-		return read, err
-	}
-	if read.FailedTargets, err = readFailedTargets(ctx, cmd, o.objects, p.Build, read.Evidence.Parts); err != nil {
-		return read, err
-	}
-	if read.BaseFiles, err = hashBaseFiles(ctx, cmd, s.BaseSHA, read.Evidence.Parts); err != nil {
-		return read, err
+	if err := readShadowParts(ctx, cmd, o, s, p, &read); err != nil {
+		read.ReadError = err.Error()
 	}
 	if read.Query, read.QueryRun, err = readShadowQuery(o.queryDir, s.SHA); err != nil {
-		return read, err
+		read.Query, read.QueryRun, read.QueryError = nil, nil, err.Error()
 	}
 	batches, done := reports[s.SHA]
 	if !done {
 		raw, err := c.dispatchTargetReportsRaw(ctx, o.repo, s.SHA)
 		if err != nil {
-			return read, err
+			read.BatchesError = err.Error()
+			return read
 		}
 		var g gaps
 		if batches, g = readTargetReports("Dispatch target reports at "+s.SHA, raw); len(g) != 0 {
-			return read, buildReadError(g)
+			read.BatchesError = buildReadError(g).Error()
+			return read
 		}
 		reports[s.SHA] = batches
 	}
 	read.Batches = batches
-	return read, nil
+	return read
+}
+
+// readShadowParts reads an accepted push's parts, the failed-targets.json of each failed part, and
+// the base files the parts staged, at a base that is a full commit.
+func readShadowParts(ctx context.Context, cmd commandRunner, o options, s shadowStaging, p buildPush, read *shadowPushRead) error {
+	if err := readBuildEvidence(ctx, cmd, o, s.StartedAt, p.Build, evidenceReads{exitAndBase: true, testXML: true}, read.Evidence); err != nil {
+		return err
+	}
+	var err error
+	if read.FailedTargets, err = readFailedTargets(ctx, cmd, o.objects, p.Build, read.Evidence.Parts); err != nil || !stagingCommit(s.BaseSHA) {
+		return err
+	}
+	read.BaseFiles, err = hashBaseFiles(ctx, cmd, s.BaseSHA, read.Evidence.Parts)
+	return err
 }
 
 // readShadowQuery reads the independent list of //... at a staging commit. A commit with no files in
@@ -396,35 +434,72 @@ func acceptedMainRuns(runs []shadowMainRun, commit string) []buildMainRead {
 	return accepted
 }
 
-// readShadowBases reads, for each base of the stagings, the one accepted run of main at it: its
-// parts and the failed-targets.json of each failed part. A base with no such run, or with two or
-// more, has no read: like the bot, which takes exactly one, the check reads no failure records
-// there. A read that fails is recorded with its error and judged UNKNOWN.
+// shadowDecisionTime is when the bot computed a staging's target set, the last time a run of main
+// at its base can count: the intent of its first push that names targets, or else the staging's
+// end, or else the read.
+func shadowDecisionTime(s shadowStaging, readAt time.Time) time.Time {
+	first := -1
+	for i, p := range s.Pushes {
+		if len(p.Named) > 0 && (first < 0 || p.N < s.Pushes[first].N) {
+			first = i
+		}
+	}
+	switch {
+	case first >= 0:
+		return s.Pushes[first].IntendedAt
+	case s.EndedAt != nil:
+		return *s.EndedAt
+	}
+	return readAt
+}
+
+// countedMainRuns are the runs of main at base whose accepted result Dispatch recorded by at, as
+// the bot reads them when it computes a target set. untimed reports an accepted run whose result
+// has no time, which may or may not count.
+func countedMainRuns(runs []shadowMainRun, base string, at time.Time) (counted []buildMainRead, untimed bool) {
+	for _, run := range acceptedMainRuns(runs, base) {
+		switch recorded := run.Build.Result.RecordedAt; {
+		case recorded == nil:
+			untimed = true
+		case !recorded.After(at):
+			counted = append(counted, run)
+		}
+	}
+	return counted, untimed
+}
+
+// mainRunKey names a run of main by its first Job.
+func mainRunKey(run buildMainRead) string {
+	if run.Build == nil || len(run.Build.Jobs) == 0 {
+		return ""
+	}
+	return run.Build.Jobs[0].Name
+}
+
+// readShadowBases reads, for each staging, the one run of main at its base that counts for it
+// (countedMainRuns): its parts and the failed-targets.json of each failed part, each run once. A
+// staging with no such run, or with two or more, reads none: like the bot, which takes exactly one,
+// the check reads no failure records there. A read that fails is recorded with its error.
 func readShadowBases(ctx context.Context, cmd commandRunner, o options, r *buildShadowRecord, stagings []shadowStaging) []shadowBaseRead {
 	reads, done := []shadowBaseRead{}, map[string]bool{}
 	for _, s := range stagings {
-		if done[s.BaseSHA] {
+		if !stagingCommit(s.BaseSHA) {
 			continue
 		}
-		done[s.BaseSHA] = true
-		runs := acceptedMainRuns(r.MainRuns, s.BaseSHA)
-		if len(runs) != 1 {
+		runs, untimed := countedMainRuns(r.MainRuns, s.BaseSHA, shadowDecisionTime(s, r.ReadAt))
+		if untimed || len(runs) != 1 {
 			continue
 		}
-		read := shadowBaseRead{Commit: s.BaseSHA}
+		read := shadowBaseRead{Commit: s.BaseSHA, Run: mainRunKey(runs[0])}
+		if done[read.Commit+" "+read.Run] {
+			continue
+		}
+		done[read.Commit+" "+read.Run] = true
 		e := buildEvidence{}
 		err := readBuildEvidence(ctx, cmd, o, s.StartedAt, runs[0].Build, evidenceReads{exitAndBase: true}, &e)
 		read.Parts = e.Parts
 		if err == nil {
 			read.FailedTargets, err = readFailedTargets(ctx, cmd, o.objects, runs[0].Build, e.Parts)
-		}
-		if err == nil {
-			for _, part := range e.Parts {
-				if _, listed := read.FailedTargets[part.Job]; partFailed(part) && !listed {
-					err = fmt.Errorf("part %s failed, and it lists no %s", part.Job, mergebot.FailedTargetsName)
-					break
-				}
-			}
 		}
 		if err != nil {
 			read.ReadError = err.Error()
@@ -471,7 +546,12 @@ func readTrainPart(ctx context.Context, cmd commandRunner, at string, query []qu
 		return unread(errors.New("its run record names no gs:// evidence object with a SHA-256"))
 	}
 	run := record.TestRun
-	part.Commit, part.Exit, part.Labels = run.Commit, run.Exit, run.Labels
+	part.Commit, part.Exit = run.Commit, run.Exit
+	// The run record names labels as Bazel does; @@ names the main repository, as in BEP and
+	// query labels.
+	for _, label := range run.Labels {
+		part.Labels = append(part.Labels, strings.TrimPrefix(label, "@@"))
+	}
 	part.Object, part.SHA256 = run.Evidence.Object, run.Evidence.SHA256
 	archive, err := cmd(ctx, "gcloud", "storage", "cat", part.Object)
 	if err != nil {
@@ -493,7 +573,7 @@ func readTrainPart(ctx context.Context, cmd commandRunner, at string, query []qu
 	if err != nil {
 		return unread(fmt.Errorf("its archive's %s: %w", bepMember, err))
 	}
-	part.BEP = &bep
+	part.BEP, part.Workspace = &bep, bepWorkspace(events)
 	results, err := trainFailedLogs(events)
 	if err != nil {
 		return unread(fmt.Errorf("its archive's %s: %w", bepMember, err))
@@ -515,9 +595,9 @@ func readTrainPart(ctx context.Context, cmd commandRunner, at string, query []qu
 	if members, err = trainArchiveMembers(archive, func(name string) bool { return wanted[name] }); err != nil {
 		return unread(fmt.Errorf("its archive %s was not read: %w", part.Object, err))
 	}
-	classes := map[string]string{}
+	rules := map[string]queryTarget{}
 	for _, target := range query {
-		classes[target.Label] = target.Class
+		rules[target.Label] = target
 	}
 	dir, err := os.MkdirTemp("", "build-shadow-train-")
 	if err != nil {
@@ -541,7 +621,7 @@ func readTrainPart(ctx context.Context, cmd commandRunner, at string, query []qu
 			if err := os.WriteFile(stem+".log", data, 0o600); err != nil {
 				return unread(err)
 			}
-			fromLog, _ := readFailureRecords(stem, "", label, classes[label])
+			fromLog, _ := readFailureRecords(stem, part.Workspace, label, rules[label].Class, rules[label].Tags)
 			if len(fromLog) == 0 || size > failedTargetLogLimit {
 				whole = false
 			}
@@ -553,6 +633,21 @@ func readTrainPart(ctx context.Context, cmd commandRunner, at string, query []qu
 		part.Records[label] = records
 	}
 	return part
+}
+
+// bepWorkspace is the workspace directory a BEP's started event names, "" where it names none.
+func bepWorkspace(events []byte) string {
+	for line := range bytes.Lines(events) {
+		var e struct {
+			Started *struct {
+				WorkspaceDirectory string `json:"workspaceDirectory"`
+			} `json:"started"`
+		}
+		if json.Unmarshal(line, &e) == nil && e.Started != nil {
+			return e.Started.WorkspaceDirectory
+		}
+	}
+	return ""
 }
 
 // trainFailedLog is a FAILED test result of a train part's BEP and the archive member of the
@@ -726,8 +821,9 @@ func (c *apiClient) shadowComments(ctx context.Context, issue string) ([]shadowC
 }
 
 // shadowNamesMember reports whether body names #number as a token of its own: '#' at the start of
-// the text or after whitespace, a backtick, '(' or '[', and after the number the end of the text,
-// whitespace, a backtick or one of . , ; : ! ? ) ]. A digit or a letter after it makes another token.
+// the text or after whitespace (any Unicode space), a backtick, '(' or '[', and after the number the
+// end of the text, whitespace, a backtick or one of . , ; : ! ? ) ]. A digit or a letter after it
+// makes another token.
 func shadowNamesMember(body string, number int) bool {
 	needle := "#" + strconv.Itoa(number)
 	for i := 0; ; {
@@ -736,7 +832,10 @@ func shadowNamesMember(body string, number int) bool {
 			return false
 		}
 		at, end := i+k, i+k+len(needle)
-		if (at == 0 || strings.IndexByte(" \t\n\r\f\v`([", body[at-1]) >= 0) && (end == len(body) || strings.IndexByte(" \t\n\r\f\v`.,;:!?)]", body[end]) >= 0) {
+		before, _ := utf8.DecodeLastRuneInString(body[:at])
+		after, _ := utf8.DecodeRuneInString(body[end:])
+		if (at == 0 || unicode.IsSpace(before) || strings.ContainsRune("`([", before)) &&
+			(end == len(body) || unicode.IsSpace(after) || strings.ContainsRune("`.,;:!?)]", after)) {
 			return true
 		}
 		i = at + 1
@@ -744,9 +843,9 @@ func shadowNamesMember(body string, number int) bool {
 }
 
 // shadowNamesWord reports whether body holds word as a whole label. A Bazel target name can hold
-// most punctuation, so a label starts only at the start of the text, after an ASCII space or after
-// a backtick, and ends only at the end of the text, an ASCII space or a backtick. One full stop
-// before the end or a space is the sentence's own.
+// most punctuation, so a label starts only at the start of the text, after whitespace (any Unicode
+// space) or after a backtick, and ends only at the end of the text, whitespace or a backtick. One
+// full stop before the end or whitespace is the sentence's own.
 func shadowNamesWord(body, word string) bool {
 	for i := 0; word != ""; {
 		k := strings.Index(body[i:], word)
@@ -754,7 +853,8 @@ func shadowNamesWord(body, word string) bool {
 			return false
 		}
 		at, end := i+k, i+k+len(word)
-		if (at == 0 || shadowOpensWord(body[at-1])) && shadowClosesWord(body[end:]) {
+		before, _ := utf8.DecodeLastRuneInString(body[:at])
+		if (at == 0 || shadowBoundsWord(before)) && shadowClosesWord(body[end:]) {
 			return true
 		}
 		i = at + 1
@@ -762,17 +862,22 @@ func shadowNamesWord(body, word string) bool {
 	return false
 }
 
-// shadowOpensWord is a byte a whole label can follow: an ASCII space or a backtick.
-func shadowOpensWord(b byte) bool {
-	return strings.IndexByte(" \t\n\r\f\v`", b) >= 0
+// shadowBoundsWord is a rune that bounds a whole label: whitespace or a backtick.
+func shadowBoundsWord(r rune) bool {
+	return unicode.IsSpace(r) || r == '`'
 }
 
 // shadowClosesWord reports whether rest, the text after a label, ends the label: the end of the
-// text, an ASCII space or a backtick, or one full stop at the end of the text or before a space.
-// Any other byte, such as ',', ')', '-', '/' or a letter, continues the label.
+// text, whitespace or a backtick, or one full stop at the end of the text or before whitespace.
+// Any other rune, such as ',', ')', '-', '/' or a letter, continues the label.
 func shadowClosesWord(rest string) bool {
-	if rest != "" && rest[0] == '.' {
-		return len(rest) == 1 || strings.IndexByte(" \t\n\r\f\v", rest[1]) >= 0
+	if rest == "" {
+		return true
 	}
-	return rest == "" || strings.IndexByte(" \t\n\r\f\v`", rest[0]) >= 0
+	first, size := utf8.DecodeRuneInString(rest)
+	if first != '.' {
+		return shadowBoundsWord(first)
+	}
+	next, _ := utf8.DecodeRuneInString(rest[size:])
+	return size == len(rest) || unicode.IsSpace(next)
 }

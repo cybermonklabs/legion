@@ -35,7 +35,7 @@ type dispatchStaging struct {
 	Cancels   []dispatchStagingCancel `json:"cancels"`
 	Retried   []string                `json:"retried"`
 	Left      []dispatchStagingLeft   `json:"left"`
-	Tester    string                  `json:"tester" enum:"github|build"`
+	Tester    string                  `json:"tester" strict:"optional" enum:"github|build"`
 	// MainRuns are the build service's runs of the branch at the commit of the staging's last
 	// merge, ahead of the producer: legion#15158 serves them at 5088277b, for a staging the build
 	// service tested.
@@ -204,6 +204,7 @@ func readDispatchStagings(source string, raw []byte) ([]dispatchStaging, gaps) {
 	_, repeated := uniqueBy("stagings", view.Stagings, func(s dispatchStaging) string { return s.ID })
 	g = append(g, repeated.from(source)...)
 	for i, staging := range view.Stagings {
+		view.Stagings[i].Tester = stagingTester(staging.Tester)
 		at := fmt.Sprintf("stagings[%d]", i)
 		_, pushes := uniqueBy(at+".pushes", staging.Pushes, func(p dispatchStagingPush) int { return p.N })
 		g = append(g, pushes.under("").from(source)...)

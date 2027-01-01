@@ -14,9 +14,14 @@ import (
 )
 
 // checkBuildShadow judges the rehearsal's record: the two stagings, read once each, then the rules
-// of the help text in turn.
+// of the help text in turn. A rule whose evidence was not read reads UNKNOWN, and the other rules
+// still judge.
 func checkBuildShadow(r *buildShadowRecord, _ options) result {
 	var out result
+	if !dispatchIssueKey.MatchString(r.Issue) {
+		out.unread("the record's issue %q is no Dispatch issue key", r.Issue)
+		return out
+	}
 	if !repoName.MatchString(r.Repo) || !stagingCommit(r.Group) || !stagingCommit(r.Planted) || r.Group == r.Planted || r.ReadAt.IsZero() {
 		out.unread("the record names no repository, two staging commits or a time of the read")
 		return out
@@ -25,36 +30,40 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 		out.unread("the record holds no read of the bot's stagings")
 		return out
 	}
+	daysUnread := checkShadowDays(&out, r)
+	found := true
 	for _, c := range []struct{ flag, commit string }{{"--group", r.Group}, {"--planted", r.Planted}} {
 		at := r.stagingsAt(c.commit)
-		switch len(at) {
-		case 0:
-			from, through := "", ""
-			if n := len(r.StagingDays); n > 0 {
-				from, through = r.StagingDays[n-1], r.StagingDays[0]
-			}
-			out.unread("Dispatch lists no staging at the %s commit %s on any day from %s through %s", c.flag, c.commit, from, through)
-		case 1:
-		default:
+		switch {
+		case len(at) == 1:
+			continue
+		case len(at) > 1:
 			ids := make([]string, len(at))
 			for i, s := range at {
 				ids[i] = s.ID
 			}
 			slices.Sort(ids)
 			out.unread("Dispatch lists %d stagings at the %s commit %s (%s), not one", len(at), c.flag, c.commit, strings.Join(ids, ", "))
+		case !daysUnread:
+			// A day whose stagings were not read may hold the staging: that day's line says so.
+			from, through := "", ""
+			if n := len(r.StagingDays); n > 0 {
+				from, through = r.StagingDays[n-1], r.StagingDays[0]
+			}
+			out.unread("Dispatch lists no staging at the %s commit %s on any day from %s through %s", c.flag, c.commit, from, through)
 		}
+		found = false
 	}
-	if len(out.unknown) > 0 {
+	if !found {
 		return out
 	}
-	if r.Groups == nil {
-		out.unread("Dispatch's groups were not read")
+	groupsRead := r.GroupsError == "" && r.Groups != nil
+	if !groupsRead {
+		unreadWith(&out, "Dispatch's groups were not read", r.GroupsError)
 	}
-	if r.Journal == nil {
-		out.unread("the bot's merge journal was not read")
-	}
-	if len(out.unknown) > 0 {
-		return out
+	journalRead := r.JournalError == "" && r.Journal != nil
+	if !journalRead {
+		unreadWith(&out, "the bot's merge journal was not read", r.JournalError)
 	}
 	trainRead := len(r.Train) > 0
 	if !trainRead {
@@ -71,15 +80,18 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 	}
 	group, planted := r.stagingsAt(r.Group)[0], r.stagingsAt(r.Planted)[0]
 	// Rule 1: the build service tested each staging, and Dispatch's groups give its group stage
-	// mode. A staging another tester tested is judged by this rule alone.
+	// mode. A staging another tester tested is judged by rules 1 and 6 alone.
 	var build []shadowStaging
 	groupOf := map[string]*shadowGroup{}
 	for _, s := range []shadowStaging{group, planted} {
-		if s.Tester != "build" {
+		if s.Tester == "build" {
+			build = append(build, s)
+		} else {
 			out.fail("staging %s was tested by %s, not the build service", s.ID, cmp.Or(s.Tester, "no named tester"))
+		}
+		if !groupsRead {
 			continue
 		}
-		build = append(build, s)
 		i := slices.IndexFunc(r.Groups, func(g shadowGroup) bool { return g.ID == s.GroupID })
 		days := shadowGroupDays(s)
 		switch {
@@ -93,14 +105,21 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 		}
 		groupOf[s.ID] = &r.Groups[i]
 	}
+	// Rule 6 holds the --group staging to its group's size, whichever tester tested it.
+	if g := groupOf[group.ID]; g != nil {
+		checkShadowSize(&out, group, g)
+	}
 	// Rule 2.
 	stage := map[string]bool{}
 	for _, s := range build {
 		stage[s.ID] = true
 	}
-	checkShadowJournal(&out, r.Journal, stage)
+	if journalRead {
+		checkShadowJournal(&out, r.Journal, stage)
+	}
 	checkShadowPosts(&out, r, build, stage)
-	checkShadowRuns(&out, r, build)
+	queries := shadowQueryJudge{}
+	checkShadowRuns(&out, r, build, queries)
 	// Rules 3 to 5, and the rules of each staging.
 	said := map[string]bool{}
 	for _, s := range build {
@@ -108,17 +127,38 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 		a := analyzeShadowStaging(&out, r, s, base)
 		switch s.ID {
 		case group.ID:
-			if g := groupOf[s.ID]; g != nil {
-				checkShadowSize(&out, s, g)
-			}
 			if trainRead {
-				checkShadowTrain(&out, r, a, base)
+				checkShadowTrain(&out, r, a, base, queries)
 			}
 		case planted.ID:
 			checkShadowPlanted(&out, r, a, commentsRead)
 		}
 	}
 	return out
+}
+
+// unreadWith says what was not read, with the error of its read where the record holds one.
+func unreadWith(out *result, what, err string) {
+	if err == "" {
+		out.unread("%s", what)
+		return
+	}
+	out.unread("%s: %s", what, err)
+}
+
+// checkShadowDays holds the record to Dispatch's stagings of each of the shadowDays UTC days that
+// end on the day of the read, and says each day whose stagings were not read. It reports whether
+// any day was not read.
+func checkShadowDays(out *result, r *buildShadowRecord) (unread bool) {
+	for i := range shadowDays {
+		day := utcDay(r.ReadAt).AddDate(0, 0, -i).Format(time.DateOnly)
+		if slices.Contains(r.StagingDays, day) {
+			continue
+		}
+		unread = true
+		unreadWith(out, "Dispatch's stagings of "+day+" were not read", r.StagingDayErrors[day])
+	}
+	return unread
 }
 
 func checkShadowJournal(out *result, journal []dispatchJournalEntry, stage map[string]bool) {
@@ -221,7 +261,17 @@ func shadowRefPrefix(recorded string, stagings []shadowStaging) (string, error) 
 	return slices.Sorted(maps.Keys(prefixes))[0], nil
 }
 
-func checkShadowRuns(out *result, r *buildShadowRecord, stagings []shadowStaging) {
+// shadowRunJudge is what the judgement of each push shares: the test-branch prefix, the Actions
+// runs already judged, the remote caches the parts name, and the lists of //... already judged.
+type shadowRunJudge struct {
+	prefix     string
+	prefixRead bool
+	judged     map[int64]bool
+	caches     map[string]bool
+	queries    shadowQueryJudge
+}
+
+func checkShadowRuns(out *result, r *buildShadowRecord, stagings []shadowStaging, queries shadowQueryJudge) {
 	prefix, err := shadowRefPrefix(r.RefPrefix, stagings)
 	switch {
 	case err != nil:
@@ -230,8 +280,7 @@ func checkShadowRuns(out *result, r *buildShadowRecord, stagings []shadowStaging
 		out.summary = append(out.summary, fmt.Sprintf("the test-branch prefix %s comes from the push refs", prefix))
 	}
 	reads, repeated := uniqueBy("pushes", r.Pushes, func(g shadowPushRead) string { return fmt.Sprintf("%s/%d", g.Staging, g.Push) })
-	caches := map[string]bool{}
-	judged := map[int64]bool{}
+	j := &shadowRunJudge{prefix: prefix, prefixRead: err == nil, judged: map[int64]bool{}, caches: map[string]bool{}, queries: queries}
 	for _, s := range stagings {
 		for _, p := range s.Pushes {
 			if p.Build == nil {
@@ -242,18 +291,10 @@ func checkShadowRuns(out *result, r *buildShadowRecord, stagings []shadowStaging
 			switch {
 			case len(repeated.about(run)) != 0:
 				out.unread("the evidence of push %d of stage group %s is recorded more than once", p.N, s.ID)
-			case read && g.ReadError != "":
-				out.unread("run %s: %s", run, g.ReadError)
 			case !read || g.Evidence == nil:
 				out.unread("the evidence of push %d of stage group %s was not read", p.N, s.ID)
 			default:
-				if err == nil {
-					checkActions(out, p.Ref, prefix, g.Actions)
-					for _, a := range g.Actions {
-						judged[a.ID] = true
-					}
-				}
-				checkShadowPush(out, r, s, p, g, caches)
+				checkShadowPush(out, r, s, p, g, j)
 			}
 		}
 	}
@@ -270,10 +311,10 @@ func checkShadowRuns(out *result, r *buildShadowRecord, stagings []shadowStaging
 	case r.WindowActionsRuns == nil:
 		out.unread("%s", window)
 	case err == nil:
-		checkWindowActions(out, prefix, r.WindowActionsRuns, judged)
+		checkWindowActions(out, prefix, r.WindowActionsRuns, j.judged)
 	}
-	if len(caches) > 1 {
-		endpoints := slices.Sorted(maps.Keys(caches))
+	if len(j.caches) > 1 {
+		endpoints := slices.Sorted(maps.Keys(j.caches))
 		for i, endpoint := range endpoints {
 			endpoints[i] = strconv.Quote(endpoint)
 		}
@@ -311,17 +352,39 @@ func underRun(out *result, what string, sub result) {
 	out.summary = append(out.summary, sub.summary...)
 }
 
-// checkShadowPush holds a push to its Job creates and, with an accepted result, to the staging
-// commit on its base, the shared cache, and a report of each test target it owed: each test of
-// //... for a first run, each named test for a second run. Only a run that names no target owes
-// the coverage of //....
-func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p buildPush, g shadowPushRead, caches map[string]bool) {
+// checkShadowPush judges each witness of a push on its own: the audit rows of its Job creates, the
+// Actions runs on its branch and, with an accepted result, the staging commit and base its parts
+// name, the shared cache, and a report of each test target it owed: each test of //... for a first
+// run, each named test for a second run. Only a run that names no target owes the coverage of
+// //.... A push at a base that is no full commit is judged by its audit rows and Actions runs alone.
+func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p buildPush, g shadowPushRead, j *shadowRunJudge) {
 	run := fmt.Sprintf("%s/%d", s.ID, p.N)
 	what := "run " + run
-	if len(p.Build.Jobs) > 0 {
+	switch {
+	case len(p.Build.Jobs) == 0:
+	case g.AuditError != "":
+		out.unread("%s: the audit rows of its Jobs were not read: %s", what, g.AuditError)
+	default:
 		checkJobsCreated(out, what, r.Principal, p.Build, g.Evidence.Audit)
 	}
+	switch {
+	case g.ActionsError != "":
+		out.unread("GitHub Actions runs on %s were not read: %s", strings.TrimPrefix(p.Ref, "refs/heads/"), g.ActionsError)
+	case j.prefixRead:
+		checkActions(out, p.Ref, j.prefix, g.Actions)
+		for _, a := range g.Actions {
+			j.judged[a.ID] = true
+		}
+	}
 	if !acceptedResult(p) {
+		return
+	}
+	if g.ReadError != "" {
+		out.unread("%s: %s", what, g.ReadError)
+		return
+	}
+	// readShadowBase says once for the staging that its base is no full commit.
+	if !stagingCommit(s.BaseSHA) {
 		return
 	}
 	var sub result
@@ -331,8 +394,18 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 	}
 	checkPartJobs(out, what, p.Build, g.Evidence.Parts)
 	checkTested(&sub, &buildRunRecord{Staging: &s.buildStaging, Group: g.Evidence, BaseFiles: g.BaseFiles})
-	queried := checkQueryList(&sub, g.QueryRun, g.Query, s.SHA, "no list of //... at its commit was given (--query-dir)")
-	if queried && len(p.Named) == 0 {
+	for _, part := range g.Evidence.Parts {
+		if part.Commit != s.SHA {
+			sub.fail("part %s's part.json names commit %q, not the staging commit %s", part.Job, part.Commit, s.SHA)
+		}
+		if part.Base != s.BaseSHA {
+			sub.fail("part %s's part.json names base %q, not the staging's base %s", part.Job, part.Base, s.BaseSHA)
+		}
+	}
+	queried := j.queries.usable(out, s.SHA, g.Query, g.QueryRun, g.QueryError)
+	// A BEP that is not whole names no whole set of targets; checkTested says so.
+	whole := !slices.ContainsFunc(g.Evidence.Parts, func(part buildPartRead) bool { return part.BEP == nil || !part.BEP.Complete })
+	if queried && whole && len(p.Named) == 0 {
 		checkCoverage(out, what, g.Query, attempted(g.Evidence.Parts))
 	}
 	checkRunEnd(out, what, p.Build, g.Evidence.Parts)
@@ -345,29 +418,81 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 			out.fail("%s: part %s's Bazel command names no remote cache, so it did not use the shared cache", what, part.Job)
 			continue
 		}
-		caches[endpoint] = true
+		j.caches[endpoint] = true
 	}
-	if !queried {
+	if !queried || !whole {
 		return
 	}
 	tests := queryTests(g.Query)
 	if len(p.Named) > 0 {
 		tests = slices.DeleteFunc(tests, func(t queryTarget) bool { return !slices.Contains(p.Named, t.Label) })
 	}
+	// A run that owes no test, such as a second run of targets that are not tests, owes no report.
 	if len(tests) == 0 {
-		sub.unread("the list of //... at the staging commit holds no test target the run owed")
 		return
 	}
 	for _, part := range g.Evidence.Parts {
-		if part.BEP == nil || !part.BEP.Complete || part.TestXML == nil && len(part.BEP.Tests) > 0 {
+		if part.TestXML == nil && len(part.BEP.Tests) > 0 {
 			sub.unread("part %s's BEP and test.xml files were not read whole", part.Job)
 			return
 		}
+	}
+	if g.BatchesError != "" {
+		sub.unread("Dispatch's target reports at %s were not read: %s", s.SHA, g.BatchesError)
+		return
 	}
 	// A batch of another push of the staging is that push's; any other batch at the commit is a fault.
 	batches := slices.DeleteFunc(slices.Clone(g.Batches), func(b targetReportBatch) bool { return b.Run != run && strings.HasPrefix(b.Run, s.ID+"/") })
 	checkTargetBatches(&sub, run, &s.buildStaging, tests, g.Evidence.Parts, batches)
 	checkReportsHaveResults(&sub, run, tests, batches)
+}
+
+// shadowQueryJudge judges the list of //... at each commit once, for every run and train part that
+// reads it, and keeps whether the list can judge what was tested.
+type shadowQueryJudge map[string]bool
+
+func (j shadowQueryJudge) usable(out *result, commit string, query []queryTarget, run *queryRun, readError string) bool {
+	if usable, judged := j[commit]; judged {
+		return usable
+	}
+	usable := judgeShadowQuery(out, commit, query, run, readError)
+	j[commit] = usable
+	return usable
+}
+
+// judgeShadowQuery holds the list of //... at a commit to the bazel query run that listed it: the
+// run's commit, a zero exit and the same count of targets, each target once with its label and
+// class, and at least one test.
+func judgeShadowQuery(out *result, commit string, query []queryTarget, run *queryRun, readError string) bool {
+	switch {
+	case readError != "":
+		out.unread("the list of //... at %s was not read: %s", commit, readError)
+	case run == nil:
+		out.unread("no list of //... at %s was given (--query-dir)", commit)
+	case run.Exit == nil || run.Targets == nil:
+		out.unread("the bazel query run that listed //... at %s was not recorded with its exit and target count", commit)
+	case *run.Exit != 0:
+		out.unread("bazel query over //... at %s exited %d, so its list is partial", commit, *run.Exit)
+	case run.Commit != commit:
+		out.unread("the list of //... at %s was queried at %q", commit, run.Commit)
+	case *run.Targets != len(query):
+		out.unread("the list of //... at %s holds %d targets, but bazel query listed %d: the list is partial", commit, len(query), *run.Targets)
+	default:
+		if _, g := uniqueBy("labels", query, func(t queryTarget) string { return t.Label }); len(g) != 0 {
+			g.from("the list of //... at " + commit).report(out)
+			return false
+		}
+		if slices.ContainsFunc(query, func(t queryTarget) bool { return t.Label == "" || t.Class == "" }) {
+			out.unread("the list of //... at %s has a rule without a label or class", commit)
+			return false
+		}
+		if len(queryTests(query)) == 0 {
+			out.unread("the list of //... at %s holds no test target", commit)
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 // checkReportsHaveResults holds a run, passed or failed, to a result of each test target for each
@@ -405,6 +530,9 @@ func attempted(parts []buildPartRead) []buildPartRead {
 		}
 		bep := *part.BEP
 		bep.Built, bep.Tests = slices.Clone(bep.Built), maps.Clone(bep.Tests)
+		if bep.Tests == nil {
+			bep.Tests = map[string]bepTest{}
+		}
 		for label := range part.BEP.Failed {
 			bep.Built = append(bep.Built, label)
 			if bep.Tests[label].Status == "" {
@@ -417,16 +545,17 @@ func attempted(parts []buildPartRead) []buildPartRead {
 }
 
 // shadowBase is what the check reads at a staging's base, as the bot reads it: the failed-targets
-// entries of the one accepted run of main there, by label, and the status its BEPs give each
-// label. With no such run, or two or more, it holds none. known is false when the runs of main at
-// the base, or that one run, were not read, or when the run has no readable part, a part Job with
-// no read result, or a part that tested another commit.
+// files of the one run of main there that Dispatch accepted by the time the bot computed the
+// staging's target set, and the status its BEPs give each label. With no such run, or two or
+// more, or a run the bot takes no base files from, it holds none. known is false when the runs of
+// main at the base, or that one run, were not read, or when the run has a part that was not read
+// whole, whose exits disagree or that tested another commit.
 type shadowBase struct {
-	commit  string
-	runs    int
-	known   bool
-	entries map[string][]shadowFailedTarget
-	status  map[string]string
+	commit string
+	runs   int
+	known  bool
+	files  map[string]shadowFailedFile
+	status map[string]string
 }
 
 // baseCommitGap says what of the runs of main at a base was not read: the base commit's date, or
@@ -451,99 +580,163 @@ func (r *buildShadowRecord) baseCommitGap(base string) (gap string, read bool) {
 	return "", true
 }
 
-// readShadowBase reads a staging's base from the record, saying an unread run once for each commit.
+// readShadowBase reads a staging's base from the record, saying a gap once for each commit.
 func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map[string]bool) shadowBase {
-	mains := acceptedMainRuns(r.MainRuns, s.BaseSHA)
-	b := shadowBase{commit: s.BaseSHA, runs: len(mains), known: true, entries: map[string][]shadowFailedTarget{}, status: map[string]string{}}
-	if gap, read := r.baseCommitGap(s.BaseSHA); !read {
-		b.known = false
-		switch {
-		case said[s.BaseSHA]:
-		case gap == "":
-			out.unread("the runs of main at the base %s were not read", s.BaseSHA)
-		default:
-			out.unread("the runs of main at the base %s were not read: %s", s.BaseSHA, gap)
-		}
-		said[s.BaseSHA] = true
-		return b
-	}
-	switch {
-	case b.runs == 0:
-		out.summary = append(out.summary, fmt.Sprintf("staging %s: Dispatch lists no accepted run of main at the base %s, so, like the bot, the check reads no failure records at the base", s.ID, s.BaseSHA))
-		return b
-	case b.runs > 1:
-		out.summary = append(out.summary, fmt.Sprintf("staging %s: Dispatch lists %d accepted runs of main at the base %s; like the bot, which takes exactly one, the check reads no failure records at the base", s.ID, b.runs, s.BaseSHA))
-		return b
-	}
-	i := slices.IndexFunc(r.BaseRuns, func(read shadowBaseRead) bool { return read.Commit == s.BaseSHA })
-	if i < 0 || r.BaseRuns[i].ReadError != "" {
+	b := shadowBase{commit: s.BaseSHA, known: true, status: map[string]string{}}
+	unknown := func(format string, args ...any) shadowBase {
 		b.known = false
 		if !said[s.BaseSHA] {
-			if i < 0 {
-				out.unread("the run of main at %s was not read", s.BaseSHA)
-			} else {
-				out.unread("the run of main at %s was not read: %s", s.BaseSHA, r.BaseRuns[i].ReadError)
-			}
+			out.unread(format, args...)
 		}
 		said[s.BaseSHA] = true
 		return b
 	}
-	// The one accepted run gives the base's records only where each of its parts was read and tested
-	// the base; otherwise the base's records are unknown, not empty.
+	noRecords := func(format string, args ...any) shadowBase {
+		out.summary = append(out.summary, fmt.Sprintf("staging %s: ", s.ID)+fmt.Sprintf(format, args...))
+		return b
+	}
+	if !stagingCommit(s.BaseSHA) {
+		b.known = false
+		out.unread("staging %s names base %q, not a full commit", s.ID, s.BaseSHA)
+		return b
+	}
+	if gap, read := r.baseCommitGap(s.BaseSHA); !read {
+		if gap == "" {
+			return unknown("the runs of main at the base %s were not read", s.BaseSHA)
+		}
+		return unknown("the runs of main at the base %s were not read: %s", s.BaseSHA, gap)
+	}
+	decided := shadowDecisionTime(s, r.ReadAt)
+	mains, untimed := countedMainRuns(r.MainRuns, s.BaseSHA, decided)
+	if untimed {
+		return unknown("main's run at base %s has no time of its accepted result, so the base's failure records are unknown", s.BaseSHA)
+	}
+	b.runs = len(mains)
+	switch {
+	case b.runs == 0 && len(acceptedMainRuns(r.MainRuns, s.BaseSHA)) > 0:
+		return noRecords("Dispatch accepted no run of main at the base %s by %s, when the bot computed the target set, so, like the bot, the check reads no failure records at the base",
+			s.BaseSHA, decided.UTC().Format(time.RFC3339))
+	case b.runs == 0:
+		return noRecords("Dispatch lists no accepted run of main at the base %s, so, like the bot, the check reads no failure records at the base", s.BaseSHA)
+	case b.runs > 1:
+		return noRecords("Dispatch lists %d accepted runs of main at the base %s; like the bot, which takes exactly one, the check reads no failure records at the base", b.runs, s.BaseSHA)
+	}
+	mainRun := mains[0]
+	if mainRun.Build.Result.Outcome != "failed" {
+		return b
+	}
+	for _, job := range mainRun.Build.Jobs {
+		if job.Role == "part" && job.End != "complete" {
+			return noRecords("main's run at base %s has part Job %s that ended %s, so, like the bot, the check reads no failure records at the base", s.BaseSHA, job.Name, job.End)
+		}
+	}
+	i := slices.IndexFunc(r.BaseRuns, func(read shadowBaseRead) bool { return read.Commit == s.BaseSHA && read.Run == mainRunKey(mainRun) })
+	switch {
+	case i < 0:
+		return unknown("the run of main at %s was not read", s.BaseSHA)
+	case r.BaseRuns[i].ReadError != "":
+		return unknown("the run of main at %s was not read: %s", s.BaseSHA, r.BaseRuns[i].ReadError)
+	}
+	// The one accepted run gives the base's records only where each of its parts was read whole and
+	// tested the base; otherwise the base's records are unknown, not empty.
 	run := r.BaseRuns[i]
-	gap := ""
-	if len(run.Parts) == 0 {
-		gap = fmt.Sprintf("main's run at base %s has no readable part, so the base's failure records are unknown", s.BaseSHA)
-	}
-	readParts := map[string]bool{}
+	read := map[string]bool{}
 	for _, part := range run.Parts {
-		readParts[part.Job] = true
+		read[part.Job] = true
+		switch {
+		case part.BEP == nil || !part.BEP.Complete:
+			return unknown("main's run at base %s: part %s's BEP was not read whole, so the base's failure records are unknown", s.BaseSHA, part.Job)
+		case part.BEP.Commit != s.BaseSHA:
+			return unknown("main's run at base %s: part %s tested %s, so the base's failure records are unknown", s.BaseSHA, part.Job, cmp.Or(part.BEP.Commit, "no commit"))
+		case part.Exit != nil && part.BEP.Exit != nil && *part.Exit != *part.BEP.Exit:
+			return unknown("main's run at base %s: part %s's group.exit gives %d, but its BEP ends with exit %d, so the base's failure records are unknown",
+				s.BaseSHA, part.Job, *part.Exit, *part.BEP.Exit)
+		}
 	}
-	for _, job := range mains[0].Build.Jobs {
-		if gap != "" || job.Role != "part" || readParts[job.Name] {
+	for _, job := range mainRun.Build.Jobs {
+		if job.Role == "part" && !read[job.Name] {
+			return unknown("main's run at base %s: part %s has no result, so the base's failure records are unknown", s.BaseSHA, job.Name)
+		}
+	}
+	for _, part := range run.Parts {
+		if !partFailed(part) {
 			continue
 		}
-		if job.End != "" && job.End != "complete" {
-			gap = fmt.Sprintf("main's run at base %s: part %s ended %s with no result, so the base's failure records are unknown", s.BaseSHA, job.Name, job.End)
-		} else {
-			gap = fmt.Sprintf("main's run at base %s: part %s has no result, so the base's failure records are unknown", s.BaseSHA, job.Name)
+		file, listed := run.FailedTargets[part.Job]
+		if why := baseFileUnused(file, listed); why != "" {
+			return noRecords("main's run at base %s: part %s %s, so, like the bot, the check reads no failure records at the base", s.BaseSHA, part.Job, why)
 		}
-	}
-	for _, part := range run.Parts {
-		if gap != "" {
-			break
-		}
-		if part.BEP == nil || part.BEP.Commit != s.BaseSHA {
-			tested := "no commit"
-			if part.BEP != nil {
-				tested = cmp.Or(part.BEP.Commit, tested)
-			}
-			gap = fmt.Sprintf("main's run at base %s: part %s tested %s, so the base's failure records are unknown", s.BaseSHA, part.Job, tested)
-			break
-		}
-	}
-	if gap != "" {
-		b.known = false
-		if !said[s.BaseSHA] {
-			out.unread("%s", gap)
-		}
-		said[s.BaseSHA] = true
-		return b
 	}
 	if !said["statuses "+s.BaseSHA] {
 		checkFailedTargetStatuses(out, "main's run at the base "+s.BaseSHA, run.Parts, run.FailedTargets)
 	}
 	said["statuses "+s.BaseSHA] = true
-	b.entries, b.status = failedTargetsByLabel(run.FailedTargets), runStatuses(run.Parts)
+	b.files, b.status = run.FailedTargets, runStatuses(run.Parts)
 	return b
+}
+
+// shadowBuildServiceClasses are the classes Bazel gives a target that failed to build because the
+// remote cache lost a blob or an input: the build service's fault, not the code's.
+var shadowBuildServiceClasses = []string{"spawn.REMOTE_CACHE_EVICTED", "execution.ACTION_INPUT_LOST", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES"}
+
+// buildServiceFailure reports whether a target failed to build for a fault of the build service.
+func buildServiceFailure(t shadowFailedTarget) bool {
+	return t.Status == "FAILED_TO_BUILD" && t.Infrastructure && slices.Contains(shadowBuildServiceClasses, t.Class)
+}
+
+// buildServiceMark reports whether a file's infrastructure mark is one the writer gives for a
+// target that failed for a fault of the build service.
+func buildServiceMark(f shadowFailedFile) bool {
+	return !f.TargetsOnly && f.Infrastructure != "" && f.InfrastructureExit == 0 && slices.ContainsFunc(f.Targets, func(t shadowFailedTarget) bool {
+		return buildServiceFailure(t) && strings.HasPrefix(f.Infrastructure, t.Label+" failed to build ")
+	})
+}
+
+// baseFileUnused says why the bot takes no base files from a failed part of a run of main, "" when
+// it takes them: the part lists no failed-targets.json, or its file is not version 2, lists
+// targets only, names no Bazel options, marks an infrastructure fault other than the build
+// service's own, or gives a target a Bazel exit of 128 or more.
+func baseFileUnused(file shadowFailedFile, listed bool) string {
+	name := mergebot.FailedTargetsName
+	switch {
+	case !listed:
+		return "lists no " + name
+	case file.Version != mergebot.FailedTargetsVersion:
+		return fmt.Sprintf("has a %s of version %d", name, file.Version)
+	case file.TargetsOnly:
+		return "has a " + name + " that lists targets only"
+	case len(file.BazelOptions) == 0:
+		return "has a " + name + " that names no Bazel options"
+	case file.Infrastructure != "" && !buildServiceMark(file):
+		return fmt.Sprintf("has a %s that marks infrastructure %q", name, file.Infrastructure)
+	}
+	for _, t := range file.Targets {
+		if t.Exit >= 128 {
+			return fmt.Sprintf("has a %s that gives %s Bazel exit %d", name, t.Label, t.Exit)
+		}
+	}
+	return ""
+}
+
+// firstFileUncompared says why the bot does not compare a first run's failed-targets.json with the
+// base, "" when it does: the file is not version 2, or marks an infrastructure fault other than
+// the build service's own.
+func firstFileUncompared(file shadowFailedFile) string {
+	switch {
+	case file.Version != mergebot.FailedTargetsVersion:
+		return fmt.Sprintf("its %s is version %d", mergebot.FailedTargetsName, file.Version)
+	case file.Infrastructure != "" && !buildServiceMark(file):
+		return fmt.Sprintf("its %s marks infrastructure %q", mergebot.FailedTargetsName, file.Infrastructure)
+	}
+	return ""
 }
 
 // checkFailedTargetStatuses holds each entry of a part's failed-targets.json to the status that
 // its part's BEP gives the label. The check compares failures by the BEP's status, so a
 // disagreement is unread evidence and changes no comparison.
-func checkFailedTargetStatuses(out *result, run string, parts []buildPartRead, files map[string][]shadowFailedTarget) {
+func checkFailedTargetStatuses(out *result, run string, parts []buildPartRead, files map[string]shadowFailedFile) {
 	for _, part := range parts {
-		for _, e := range files[part.Job] {
+		for _, e := range files[part.Job].Targets {
 			if status := bepStatus(part.BEP, e.Label); status != e.Status {
 				out.unread("%s: part %s's %s gives %s status %s, but its BEP gives %s", run, part.Job, mergebot.FailedTargetsName, e.Label, e.Status, cmp.Or(status, "no status"))
 			}
@@ -551,32 +744,89 @@ func checkFailedTargetStatuses(out *result, run string, parts []buildPartRead, f
 	}
 }
 
-// failedTargetsByLabel gives the entries of failed-targets.json files, by label, in the order of
-// their parts' Jobs.
-func failedTargetsByLabel(files map[string][]shadowFailedTarget) map[string][]shadowFailedTarget {
-	entries := map[string][]shadowFailedTarget{}
-	for _, job := range slices.Sorted(maps.Keys(files)) {
-		for _, e := range files[job] {
-			entries[e.Label] = append(entries[e.Label], e)
+// baseEntries are the base's entries of label, less the build service's own failures, in the files
+// that take reports whether to read.
+func (b shadowBase) baseEntries(label string, take func(shadowFailedFile) bool) []shadowFailedTarget {
+	var entries []shadowFailedTarget
+	for _, job := range slices.Sorted(maps.Keys(b.files)) {
+		if !take(b.files[job]) {
+			continue
+		}
+		for _, t := range b.files[job].Targets {
+			if t.Label == label && !buildServiceFailure(t) {
+				entries = append(entries, t)
+			}
 		}
 	}
 	return entries
 }
 
-// matches reports whether a failure matches the base as the bot compares them: the label FAILED in
-// the base's BEPs, each entry of the label at the base is FAILED with the same failure records,
-// the failure's BEP status is FAILED with records, and each of its records is among the base's.
-func (b shadowBase) matches(label, status string, records []string) bool {
-	base := b.entries[label]
-	if len(base) == 0 || b.status[label] != "FAILED" || status != "FAILED" || len(records) == 0 {
+func everyFile(shadowFailedFile) bool { return true }
+
+// agreedBase reports whether the base's entries of a label agree: at least one, each FAILED with
+// the same failure records.
+func agreedBase(entries []shadowFailedTarget) bool {
+	if len(entries) == 0 {
 		return false
 	}
-	for _, e := range base {
-		if e.Status != "FAILED" || !shadowSubMultiset(e.Records, base[0].Records) || !shadowSubMultiset(base[0].Records, e.Records) {
+	for _, e := range entries {
+		if e.Status != "FAILED" || !shadowSubMultiset(e.Records, entries[0].Records) || !shadowSubMultiset(entries[0].Records, e.Records) {
 			return false
 		}
 	}
-	return shadowSubMultiset(records, base[0].Records)
+	return true
+}
+
+// shadowEntry is an entry of a first run's failed-targets.json, with its part and the Bazel
+// options its file names.
+type shadowEntry struct {
+	shadowFailedTarget
+	part    string
+	options []string
+}
+
+// shadowUncompared is a first-run failure the bot does not compare with the base: its part and why.
+type shadowUncompared struct{ part, why string }
+
+// firstRunEntries gives the entries of a first run's failed-targets.json files, by label, in the
+// order of their parts' Jobs, and the labels of a file the bot does not compare with the base.
+func firstRunEntries(files map[string]shadowFailedFile) (map[string][]shadowEntry, map[string]shadowUncompared) {
+	entries, uncompared := map[string][]shadowEntry{}, map[string]shadowUncompared{}
+	for _, job := range slices.Sorted(maps.Keys(files)) {
+		file := files[job]
+		why := firstFileUncompared(file)
+		for _, t := range file.Targets {
+			entries[t.Label] = append(entries[t.Label], shadowEntry{t, job, file.BazelOptions})
+			if _, said := uncompared[t.Label]; why != "" && !said {
+				uncompared[t.Label] = shadowUncompared{job, why}
+			}
+		}
+	}
+	return entries, uncompared
+}
+
+// firstMatches reports whether a first-run failure matches the base as the bot compares them: the
+// label FAILED in both runs' BEPs, and each of its first-run entries is FAILED with failure
+// records, each one among the records of the base's entries in the files with the same Bazel
+// options, which agree.
+func (b shadowBase) firstMatches(label, status string, entries []shadowEntry) bool {
+	if b.status[label] != "FAILED" || status != "FAILED" || len(entries) == 0 {
+		return false
+	}
+	for _, e := range entries {
+		base := b.baseEntries(label, func(f shadowFailedFile) bool { return slices.Equal(f.BazelOptions, e.options) })
+		if e.Status != "FAILED" || len(e.Records) == 0 || !agreedBase(base) || !shadowSubMultiset(e.Records, base[0].Records) {
+			return false
+		}
+	}
+	return true
+}
+
+// trainMatches reports whether a train failure matches the base: the label FAILED in the base's
+// BEPs and the train's, the base's entries agree, and each of the train's records is among theirs.
+func (b shadowBase) trainMatches(label, status string, records []string) bool {
+	base := b.baseEntries(label, everyFile)
+	return b.status[label] == "FAILED" && status == "FAILED" && len(records) > 0 && agreedBase(base) && shadowSubMultiset(records, base[0].Records)
 }
 
 // shadowSubMultiset reports whether each record of a is in b, as many times as a holds it.
@@ -630,12 +880,17 @@ func runStatuses(parts []buildPartRead) map[string]string {
 
 // botFailedLabels are the labels a run of the bot failed, as the bot reads its parts: in a part
 // that exited 1 or 3, each label whose status is not PASSED, FLAKY too, and each target Bazel did
-// not build. A part that exited 0 beside such a label is no result to the bot: contradiction names it.
-func botFailedLabels(parts []buildPartRead) (labels []string, contradiction string) {
+// not build. A part whose exit or whole BEP was not read leaves them unknown, and other rules say
+// so. A part whose group.exit and BEP exit differ, or that exited 0 beside such a label, is no
+// result to the bot: contradiction names it.
+func botFailedLabels(parts []buildPartRead) (labels []string, contradiction string, known bool) {
 	failed := map[string]bool{}
 	for _, part := range parts {
-		if part.BEP == nil || part.Exit == nil {
-			continue
+		if part.Exit == nil || part.BEP == nil || !part.BEP.Complete {
+			return nil, "", false
+		}
+		if bep := part.BEP.Exit; bep != nil && *bep != *part.Exit {
+			return nil, fmt.Sprintf("part %s's group.exit gives %d, but its BEP ends with exit %d", part.Job, *part.Exit, *bep), false
 		}
 		var notPassed []string
 		for label := range part.BEP.Tests {
@@ -652,8 +907,8 @@ func botFailedLabels(parts []buildPartRead) (labels []string, contradiction stri
 				failed[label] = true
 			}
 		case 0:
-			if len(notPassed) > 0 && contradiction == "" {
-				contradiction = fmt.Sprintf("part %s exited 0, but its BEP gives %s status %s", part.Job, notPassed[0], bepStatus(part.BEP, notPassed[0]))
+			if len(notPassed) > 0 {
+				return nil, fmt.Sprintf("part %s exited 0, but its BEP gives %s status %s", part.Job, notPassed[0], bepStatus(part.BEP, notPassed[0])), false
 			}
 		default:
 			for _, label := range bepFailedLabels(part.BEP) {
@@ -661,7 +916,34 @@ func botFailedLabels(parts []buildPartRead) (labels []string, contradiction stri
 			}
 		}
 	}
-	return slices.Sorted(maps.Keys(failed)), contradiction
+	return slices.Sorted(maps.Keys(failed)), "", true
+}
+
+// trainFailedLabels are the labels a train part failed: in a part that exits 1 or 3, each label
+// whose status is not PASSED, FLAKY too, and each target Bazel did not build; in a part that
+// exits 0, where a FLAKY test passed, the labels bepFailedLabels gives.
+func trainFailedLabels(part shadowTrainPart) []string {
+	if part.BEP == nil || part.Exit == nil || *part.Exit != 1 && *part.Exit != 3 {
+		return bepFailedLabels(part.BEP)
+	}
+	failed := map[string]bool{}
+	for label, test := range part.BEP.Tests {
+		if test.Status != "" && test.Status != "PASSED" {
+			failed[label] = true
+		}
+	}
+	for label := range part.BEP.Failed {
+		failed[label] = true
+	}
+	return slices.Sorted(maps.Keys(failed))
+}
+
+// shadowResults names a count of test results.
+func shadowResults(n int) string {
+	if n == 1 {
+		return "1 result"
+	}
+	return strconv.Itoa(n) + " results"
 }
 
 // shadowAnalysis is what rules 3 to 5 read of a staging: the bot's verdict ("" when unread or
@@ -695,7 +977,7 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 			reads[read.Push] = read
 		}
 	}
-	var pushes, accepted, named, unnamed, seconds []buildPush
+	var pushes, accepted, named, unnamed, seconds, firsts []buildPush
 	for _, p := range s.Pushes {
 		if p.Build != nil {
 			pushes = append(pushes, p)
@@ -709,11 +991,15 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 		case p.Reason == "second_run":
 			unnamed = append(unnamed, p)
 		}
-		if acceptedResult(p) {
-			accepted = append(accepted, p)
-			if len(p.Named) > 0 {
-				seconds = append(seconds, p)
-			}
+		if !acceptedResult(p) {
+			continue
+		}
+		accepted = append(accepted, p)
+		switch {
+		case len(p.Named) > 0:
+			seconds = append(seconds, p)
+		case p.Reason != "second_run":
+			firsts = append(firsts, p)
 		}
 	}
 	// Rule 5: the bot's verdict is the staging's.
@@ -745,19 +1031,27 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 		if !ok || read.Evidence == nil || read.ReadError != "" {
 			continue
 		}
-		labels, contradiction := botFailedLabels(read.Evidence.Parts)
-		if contradiction != "" {
+		labels, contradiction, whole := botFailedLabels(read.Evidence.Parts)
+		switch {
+		case contradiction != "":
 			out.unread("run %s/%d: %s, so the run has no result", s.ID, p.N, contradiction)
-			continue
+		case whole:
+			failed[p.N], known[p.N] = labels, true
 		}
-		failed[p.N], known[p.N] = labels, true
 	}
-	fi := slices.IndexFunc(accepted, func(p buildPush) bool { return len(p.Named) == 0 && p.Reason != "second_run" })
-	if fi < 0 {
+	if len(firsts) == 0 {
 		out.unread("staging %s: no push that names no target has an accepted result, so its first run is unread", s.ID)
 		return a
 	}
-	first := accepted[fi]
+	if len(firsts) > 1 {
+		ns := make([]string, len(firsts))
+		for i, p := range firsts {
+			ns[i] = strconv.Itoa(p.N)
+		}
+		out.fail("staging %s has %d accepted runs that name no target, pushes %s and %s; the bot runs //... once", s.ID, len(firsts),
+			strings.Join(ns[:len(ns)-1], ", "), ns[len(ns)-1])
+	}
+	first := firsts[0]
 	// Rule 4: a second run names each target once, and every push of it names the same targets.
 	twice := map[string]bool{}
 	for _, p := range named {
@@ -783,6 +1077,11 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 				named[0].N, strings.Join(sortedNamed(named[0]), ", "), named[0].NamedOf)
 		}
 	}
+	for _, p := range seconds {
+		if p.N < first.N {
+			out.fail("staging %s: the second run, push %d, comes before its first run, push %d", s.ID, p.N, first.N)
+		}
+	}
 	if len(seconds) > 1 {
 		ns := make([]string, len(seconds))
 		for i, p := range seconds {
@@ -799,12 +1098,17 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 	if ref == nil && len(named) > 0 {
 		ref = &named[0]
 	}
-	if ref != nil && ref.NamedOf != first.N {
+	switch {
+	case ref == nil:
+	case ref.NamedOf == 0:
+		out.unread("staging %s: push %d names targets but no first run (named_of)", s.ID, ref.N)
+	case ref.NamedOf != first.N:
 		out.fail("staging %s: the second run names push %d as its first run, not push %d", s.ID, ref.NamedOf, first.N)
 	}
 	// Rule 3: the first run's failed tests, less those that match the base, form the target set.
 	setKnown := base.known && known[first.N]
 	var set []string
+	uncompared := map[string]shadowUncompared{}
 	if known[first.N] {
 		firstRead := reads[first.N]
 		a.firstFailed = failed[first.N]
@@ -814,12 +1118,21 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 				out.unread("run %s/%d: part %s failed, and its %s was not read, so the second run's target set is unread", s.ID, first.N, part.Job, mergebot.FailedTargetsName)
 				setKnown = false
 			}
+			// The records of a failed test need each run its summary counts.
+			for _, label := range slices.Sorted(maps.Keys(part.BEP.Tests)) {
+				if test := part.BEP.Tests[label]; test.Status == "FAILED" && test.Runs > test.Results {
+					out.unread("run %s/%d: part %s's BEP's summary of %s counts %d runs, but it holds %s, so the target set is unknown",
+						s.ID, first.N, part.Job, label, test.Runs, shadowResults(test.Results))
+					setKnown = false
+				}
+			}
 		}
 		checkFailedTargetStatuses(out, fmt.Sprintf("run %s/%d", s.ID, first.N), firstRead.Evidence.Parts, firstRead.FailedTargets)
-		entries := failedTargetsByLabel(firstRead.FailedTargets)
+		var entries map[string][]shadowEntry
+		entries, uncompared = firstRunEntries(firstRead.FailedTargets)
 		for _, label := range a.firstFailed {
-			e := entries[label]
-			a.firstMatch[label] = len(e) > 0 && base.matches(label, a.firstStatus[label], e[0].Records)
+			_, skip := uncompared[label]
+			a.firstMatch[label] = !skip && base.firstMatches(label, a.firstStatus[label], entries[label])
 			if !a.firstMatch[label] {
 				set = append(set, label)
 			}
@@ -838,10 +1151,12 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 				if slices.Contains(names, label) {
 					continue
 				}
-				switch {
+				switch u, skip := uncompared[label]; {
 				case a.firstStatus[label] != "FAILED" || base.runs > 1:
 					out.fail("staging %s: the second run omits %s of its set", s.ID, label)
-				case len(base.entries[label]) > 0:
+				case skip:
+					out.fail("staging %s: the set omits %s, whose failure in part %s the bot does not compare with the base (%s)", s.ID, label, u.part, u.why)
+				case len(base.baseEntries(label, everyFile)) > 0:
 					out.fail("staging %s: the set omits %s, a new failure in a target that already failed at the base %s", s.ID, label, base.commit)
 				default:
 					out.fail("staging %s: the set omits %s, which has no matching failure record at the base %s", s.ID, label, base.commit)
@@ -867,13 +1182,23 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 	}
 	switch {
 	case len(named) == 0:
-		a.leftKnown = true
+		// With no second run, the failures left are the first run's set.
+		a.left, a.leftKnown = set, setKnown
 	case counted == nil:
 		out.unread("staging %s: no push of the second run has an accepted result, so its tests are unread", s.ID)
 	case !known[counted.N]:
 		// Rule 2, or the run's own result, already says the run is unread.
 	default:
-		a.secondStatus = runStatuses(reads[counted.N].Evidence.Parts)
+		parts := reads[counted.N].Evidence.Parts
+		a.secondStatus = runStatuses(parts)
+		// A target that is not a test has its build as its result.
+		for _, part := range parts {
+			for _, label := range part.BEP.Built {
+				if a.secondStatus[label] == "" {
+					a.secondStatus[label] = "BUILT"
+				}
+			}
+		}
 		for _, label := range slices.Sorted(maps.Keys(a.secondStatus)) {
 			if !slices.Contains(counted.Named, label) {
 				out.fail("staging %s: the second run tested %s outside its set", s.ID, label)
@@ -934,35 +1259,35 @@ func checkShadowSize(out *result, s shadowStaging, g *shadowGroup) {
 }
 
 // checkShadowTrain compares the --group staging with the train's full run of its pull requests.
-func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base shadowBase) {
-	unread := false
+func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base shadowBase, queries shadowQueryJudge) {
+	// Each read part tested the staging commit; an unread part, or a part at another commit, stops
+	// the comparison.
+	stop := false
 	for _, part := range r.Train {
 		if part.ReadError != "" {
 			out.unread("train run %s was not read: %s", part.URL, part.ReadError)
-			unread = true
+			stop = true
+			continue
+		}
+		switch {
+		case part.Commit == "":
+			out.unread("train part %s names no commit", part.URL)
+			stop = true
+		case part.Commit != a.s.SHA:
+			out.fail("train run %s tested %s, not the staging commit %s", part.URL, part.Commit, a.s.SHA)
+			stop = true
+		}
+		switch {
+		case part.BEP == nil || part.BEP.Commit == part.Commit && part.Commit != "":
+		case part.BEP.Commit == "":
+			out.unread("train part %s: its BEP names no commit", part.URL)
+			stop = true
+		case part.BEP.Commit != a.s.SHA:
+			out.fail("train run %s tested %s, not the staging commit %s", part.URL, part.BEP.Commit, a.s.SHA)
+			stop = true
 		}
 	}
-	if unread {
-		return
-	}
-	wrong := false
-	for _, part := range r.Train {
-		commits := []string{part.Commit}
-		if part.BEP != nil && part.BEP.Commit != part.Commit {
-			commits = append(commits, part.BEP.Commit)
-		}
-		for _, commit := range commits {
-			if commit != a.s.SHA {
-				out.fail("train run %s tested %s, not the staging commit %s", part.URL, commit, a.s.SHA)
-				wrong = true
-			}
-		}
-	}
-	if wrong {
-		return
-	}
-	if r.GroupQuery == nil {
-		out.unread("the list of //... at the --group commit %s was not read (--query-dir)", a.s.SHA)
+	if stop || !queries.usable(out, a.s.SHA, r.GroupQuery, r.GroupQueryRun, r.GroupQueryError) {
 		return
 	}
 	tests := queryTests(r.GroupQuery)
@@ -1009,15 +1334,17 @@ func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base
 	if undeclared {
 		return
 	}
-	// A part's exit and its BEP agree, or the part has no result.
+	// A part's exit, its BEP's exit and its results agree, or the part has no result.
 	noResult := false
 	for _, part := range r.Train {
-		failed := bepFailedLabels(part.BEP)
+		failed := trainFailedLabels(part)
 		switch {
 		case part.Exit == nil:
 			out.unread("train part %s records no exit, so it has no result", part.URL)
 		case part.BEP == nil || !part.BEP.Complete || *part.Exit != 0 && *part.Exit != 1 && *part.Exit != 3:
 			out.unread("train part %s ended with exit %d and no result", part.URL, *part.Exit)
+		case part.BEP.Exit != nil && *part.BEP.Exit != *part.Exit:
+			out.unread("train part %s: its run record gives exit %d, but its BEP ends with exit %d, so it has no result", part.URL, *part.Exit, *part.BEP.Exit)
 		case *part.Exit == 0 && len(failed) > 0:
 			out.unread("train part %s exited 0, but its BEP gives %s status %s", part.URL, failed[0], bepStatus(part.BEP, failed[0]))
 		case *part.Exit != 0 && len(failed) == 0:
@@ -1062,19 +1389,26 @@ func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base
 			out.fail("the train's full run: part %s's Bazel command holds the size filter --test_size_filters=%s", part.URL, filter)
 		}
 	}
+	// A test that no read part tested may be in a part whose --train-run was not given.
 	for _, t := range tests {
 		if len(where[t.Label]) == 0 {
-			out.fail("the train's full run: no part tested %s, a test of //...", t.Label)
+			out.unread("the train's full run: no read part tested %s, a test of //...; a --train-run may be missing", t.Label)
+			return
 		}
 	}
-	// The failure records of each FAILED test, from its logs.
+	// The failure records of each FAILED test, from its logs, which need each run its summary counts.
 	var trainFailed []string
 	records := map[string][]string{}
 	missing := false
 	for _, part := range r.Train {
-		for _, label := range bepFailedLabels(part.BEP) {
+		for _, label := range trainFailedLabels(part) {
 			trainFailed = append(trainFailed, label)
 			if status[label] != "FAILED" {
+				continue
+			}
+			if test := part.BEP.Tests[label]; test.Runs > test.Results {
+				out.unread("train part %s: its BEP's summary of %s counts %d runs, but it holds %s, so %s has no records", part.URL, label, test.Runs, shadowResults(test.Results), label)
+				missing = true
 				continue
 			}
 			read, ok := part.Records[label]
@@ -1093,7 +1427,7 @@ func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base
 	var newFailures []string
 	trainMatch := map[string]bool{}
 	for _, label := range trainFailed {
-		if base.matches(label, status[label], records[label]) {
+		if base.trainMatches(label, status[label], records[label]) {
 			trainMatch[label] = true
 		} else {
 			newFailures = append(newFailures, label)

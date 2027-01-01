@@ -213,7 +213,7 @@ type buildStaging struct {
 	StartedAt time.Time       `json:"started_at"`
 	EndedAt   *time.Time      `json:"ended_at"`
 	Verdict   string          `json:"verdict"`
-	Tester    string          `json:"tester"`
+	Tester    string          `json:"tester" strict:"optional" enum:"github|build"`
 	Members   []goalMember    `json:"members"`
 	Pushes    []buildPush     `json:"pushes,omitempty"`
 	MainRuns  []buildMainRead `json:"main_runs,omitempty"`
@@ -222,7 +222,7 @@ type buildStaging struct {
 type buildPush struct {
 	N          int           `json:"n"`
 	Ref        string        `json:"ref"`
-	Reason     string        `json:"reason,omitempty"`
+	Reason     string        `json:"reason,omitempty" enum:"first|outside_cancel|runs_again|retry|second_run"`
 	IntendedAt time.Time     `json:"intended_at,omitempty"`
 	SentAt     *time.Time    `json:"sent_at,omitempty"`
 	Build      *buildService `json:"build,omitempty"`
@@ -245,16 +245,16 @@ type buildService struct {
 type buildJob struct {
 	Name       string        `json:"name"`
 	Run        string        `json:"run,omitempty"`
-	Role       string        `json:"role"`
+	Role       string        `json:"role" enum:"plan|part"`
 	Part       int           `json:"part"`
 	ManagerUID string        `json:"manager_uid"`
-	End        string        `json:"end"`
+	End        string        `json:"end" enum:"running|complete|lost"`
 	GroupExit  string        `json:"group_exit,omitempty"`
 	Objects    []buildObject `json:"objects"`
 }
 
 type buildResult struct {
-	Outcome    string     `json:"outcome"`
+	Outcome    string     `json:"outcome" enum:"passed|failed|none"`
 	Reason     string     `json:"reason,omitempty"`
 	RecordedAt *time.Time `json:"recorded_at,omitempty"`
 }
@@ -273,9 +273,12 @@ type buildAuditCreate struct {
 type testCase = dispatchTestCase
 
 type buildPartRead struct {
-	Job       string                `json:"job"`
-	Exit      *int                  `json:"exit"`
-	BaseFiles map[string]string     `json:"base_files"`
+	Job  string `json:"job"`
+	Exit *int   `json:"exit"`
+	// Commit and Base are the commit and base the part's part.json names.
+	Commit    string                `json:"commit,omitempty"`
+	Base      string                `json:"base,omitempty"`
+	BaseFiles map[string]string     `json:"base_files,omitzero" strict:"optional"`
 	BEP       *bepRead              `json:"bep"`
 	TestXML   map[string][]testCase `json:"test_xml,omitempty"`
 }
@@ -284,8 +287,8 @@ type buildEvidence struct {
 	Commit     string             `json:"commit,omitempty"`
 	IntendedAt *time.Time         `json:"intended_at,omitempty"`
 	Build      *buildService      `json:"build,omitempty"`
-	Audit      []buildAuditCreate `json:"audit"`
-	Parts      []buildPartRead    `json:"parts"`
+	Audit      []buildAuditCreate `json:"audit,omitzero" strict:"optional"`
+	Parts      []buildPartRead    `json:"parts,omitzero" strict:"optional"`
 }
 
 type bepRead struct {
@@ -298,6 +301,8 @@ type bepRead struct {
 	Built       []string           `json:"built"`
 	Failed      map[string]string  `json:"failed,omitempty"`
 	Tests       map[string]bepTest `json:"tests"`
+	// Exit is the exit code of the BEP's finish event, for a BEP read whole.
+	Exit *int `json:"exit,omitempty"`
 }
 
 type bepTest struct {
@@ -305,6 +310,10 @@ type bepTest struct {
 	Ran    bool   `json:"ran"`
 	Cached bool   `json:"cached"`
 	Remote bool   `json:"remote"`
+	// Runs are the runs the test's summaries count (totalRunCount), and Results the test results
+	// the BEP holds: one for each run, shard and attempt.
+	Runs    int `json:"runs,omitempty"`
+	Results int `json:"results,omitempty"`
 }
 
 type queryTarget struct {
@@ -357,7 +366,20 @@ type buildRunRecord struct {
 }
 
 func readBuildStagings(source string, raw []byte) ([]buildStaging, gaps) {
-	return readStagingRows(source, raw, func(s buildStaging) string { return s.ID })
+	rows, g := readStagingRows(source, raw, func(s buildStaging) string { return s.ID })
+	for i := range rows {
+		rows[i].Tester = stagingTester(rows[i].Tester)
+	}
+	return rows, g
+}
+
+// stagingTester is the tester a staging row names. Dispatch leaves tester out of rows older than
+// the build service, and GitHub tested those.
+func stagingTester(tester string) string {
+	if tester == "" {
+		return "github"
+	}
+	return tester
 }
 
 func readStagingRows[S any](source string, raw []byte, id func(S) string) ([]S, gaps) {
@@ -489,12 +511,14 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 			read.Exit = &exit
 		case "part.json":
 			spec, g := decodeStrict[struct {
+				Commit    string            `json:"commit,omitempty"`
+				Base      string            `json:"base,omitempty"`
 				BaseFiles map[string]string `json:"base_files"`
 			}]("part "+job.Name+" part.json", b, false)
 			if len(g) != 0 {
 				return buildReadError(g)
 			}
-			read.BaseFiles = spec.BaseFiles
+			read.Commit, read.Base, read.BaseFiles = spec.Commit, spec.Base, spec.BaseFiles
 		default:
 			bep, err := readBEP(bytes.NewReader(b))
 			if err != nil {
@@ -503,7 +527,8 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 			read.BEP, bepBytes = &bep, b
 		}
 	}
-	if !reads.testXML {
+	// A BEP that is not whole names no whole set of test results: its part reads as not whole.
+	if !reads.testXML || read.BEP == nil || !read.BEP.Complete {
 		return nil
 	}
 	positions, g := readBEPPositions("part "+job.Name+" BEP", bytes.NewReader(bepBytes))
@@ -1190,6 +1215,7 @@ type bepEvent struct {
 	} `json:"id"`
 	Summary *struct {
 		OverallStatus string `json:"overallStatus"`
+		TotalRunCount int    `json:"totalRunCount"`
 	} `json:"testSummary"`
 	Result *struct {
 		CachedLocally bool `json:"cachedLocally"`
@@ -1283,11 +1309,13 @@ func readBEP(r io.Reader) (bepRead, error) {
 			if test.Status == "" || test.Status == "PASSED" {
 				test.Status = e.Summary.OverallStatus
 			}
+			test.Runs += e.Summary.TotalRunCount
 			bep.Tests[label] = test
 		case e.ID.Result != nil && e.Result != nil:
 			remote := e.Result.ExecutionInfo.CachedRemotely
 			cached := remote || e.Result.CachedLocally
 			test.Cached, test.Ran, test.Remote = test.Cached || cached, test.Ran || !cached, test.Remote || remote
+			test.Results++
 			bep.Tests[label] = test
 		case e.ID.Completed != nil && e.Completed != nil && e.Completed.Success:
 			built[label] = true
@@ -1303,6 +1331,9 @@ func readBEP(r io.Reader) (bepRead, error) {
 	if err != nil {
 		return bep, err
 	}
-	bep.Complete, bep.Command, bep.Built = run.Complete, run.Command, slices.Sorted(maps.Keys(built))
+	bep.Complete, bep.Command, bep.Built = run.Complete, run.Command, append([]string{}, slices.Sorted(maps.Keys(built))...)
+	if run.Complete {
+		bep.Exit = &run.ExitCode
+	}
 	return bep, nil
 }
