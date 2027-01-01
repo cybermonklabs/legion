@@ -3,7 +3,8 @@ import { createContext, type ReactNode, useContext, useMemo } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
-import { AgentName } from "../refs/AgentName";
+import { AgentName, actorLabelText, useAgentText } from "../refs/AgentName";
+import { agentRoleWord } from "./agent-role";
 import type { ConversationNode } from "./conversation-wire";
 
 const TreeTitles = createContext<ReadonlyMap<string, string>>(new Map());
@@ -50,6 +51,13 @@ export function TreeTitlesProvider({
   return <TreeTitles.Provider value={titles}>{children}</TreeTitles.Provider>;
 }
 
+function namedBy(actor: Actor, titles: ReadonlyMap<string, string>): Actor {
+  const known = titleOf(actor) === undefined ? titles.get(actor.id) : undefined;
+  return known === undefined
+    ? actor
+    : { ...actor, origin: { ...actor.origin, session_title: known } };
+}
+
 export function NodeActor({
   actor,
   className,
@@ -57,9 +65,17 @@ export function NodeActor({
   readonly actor: Actor;
   readonly className?: string;
 }): ReactNode {
-  const titles = useContext(TreeTitles);
-  const known = titleOf(actor) === undefined ? titles.get(actor.id) : undefined;
-  const named: Actor =
-    known === undefined ? actor : { ...actor, origin: { ...actor.origin, session_title: known } };
+  const named = namedBy(actor, useContext(TreeTitles));
   return <AgentName actor={named} className={className} kind="static" />;
+}
+
+export function useActorName(actor: Actor | undefined): string | undefined {
+  const titles = useContext(TreeTitles);
+  const named = actor === undefined ? undefined : namedBy(actor, titles);
+  const text = useAgentText(named?.id, named?.origin?.session_title);
+  if (named === undefined) return undefined;
+  const name = text.author(named);
+  if (named.kind !== "session") return name;
+  const untitled = actorLabelText({ ...named, origin: { ...named.origin, session_title: "" } });
+  return name === untitled ? name : agentRoleWord(name);
 }

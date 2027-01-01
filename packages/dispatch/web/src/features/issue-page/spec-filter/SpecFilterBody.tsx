@@ -41,6 +41,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { agentRoleWord } from "../../conversation-tree/agent-role";
 import { moveTheScroll } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
@@ -56,7 +57,6 @@ import {
 import { appKeymap } from "../../shell/keymap";
 import { focusIsLoose } from "../../shell/roving";
 import { treeItemOf, useAddressActed, useAddressLanding } from "../address-landing";
-import { agentRoleWord } from "../agent-role";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
 import { useDocumentStage } from "../document-stage";

@@ -354,16 +354,21 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
   ).toBeVisible();
 });
 
-async function fitSteps(holder: Locator): Promise<readonly string[]> {
-  return holder.evaluate((element) =>
-    [...element.attributes].flatMap((each) =>
-      each.name.startsWith("data-fit-") ? [each.name.slice("data-fit-".length)] : []
-    )
-  );
+async function partsOutside(label: Locator): Promise<readonly string[]> {
+  return label.evaluate((element) => {
+    const row = element.closest("[data-tree-row]")?.getBoundingClientRect();
+    const right = Math.min(row?.right ?? window.innerWidth, document.documentElement.clientWidth);
+    return ["data-node-tag", "data-node-author", "data-node-time", "data-node-state"].flatMap(
+      (part) => {
+        const box = element.querySelector(`[${part}]`)?.getBoundingClientRect();
+        return box !== undefined && box.right > right + 0.5 ? [part] : [];
+      }
+    );
+  });
 }
 
 // SLOW(>=2s): one page load with a requirement and a check that wait.
-test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waiting check keep their waits word and their kind word beside Accept, Edit and Reject, and a by line keeps its name and time", async ({
+test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waiting check keep their kind word and Waits for you whole in their label, with Accept, Edit and Reject under the words, and a post keeps its name and day", async ({
   page,
 }) => {
   const key = await newIssue("Waiting rows that keep their words");
@@ -391,26 +396,21 @@ test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waitin
     [check, "check"],
   ] as const) {
     const row = rowOf(page, nodeRow(written.address));
-    const holder = row.locator("[data-tree-field]:has([data-tree-act])");
+    const holder = row.locator('[data-tree-field="acts"]');
     await expect(holder.locator("[data-tree-act]")).toHaveCount(3);
+    const label = row.locator("[data-tree-label]");
+    await expect.soft(label.locator("[data-node-tag]"), `${kind}: the kind word`).toHaveText(kind);
+    await expect
+      .soft(label.locator("[data-node-state]"), `${kind}: the waits word`)
+      .toHaveText("Waits for you");
     expect
-      .soft(
-        (await fitSteps(holder)).filter((step) => step !== "label"),
-        `${kind}: the status line fits with its waits word and its kind word`
-      )
+      .soft(await partsOutside(label), `${kind}: no part of the label leaves the row`)
       .toEqual([]);
-    const mark = row.locator("[data-tree-narrow-kind]");
-    await expect.soft(mark, `${kind}: the kind word stands in the margin`).toBeVisible();
-    await expect.soft(mark).toHaveText(kind);
   }
-  const by = rowOf(page, `comment/${post}`).locator('[data-tree-field="by"]');
-  await expect(by).toContainText("alice");
-  expect
-    .soft(
-      (await fitSteps(by)).filter((step) => step !== "label"),
-      "the by line keeps its name and its time"
-    )
-    .toEqual([]);
+  const label = rowOf(page, `comment/${post}`).locator("[data-tree-label]");
+  await expect(label.locator("[data-node-author]")).toHaveText("alice");
+  await expect(label.locator("[data-node-time]")).not.toHaveText("");
+  expect.soft(await partsOutside(label), "the post's label keeps its name and day").toEqual([]);
 });
 
 // SLOW(>=2s): forty long posts seeded, then one page load at each of two widths.

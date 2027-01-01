@@ -12,6 +12,7 @@ import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { DisplayTree, IssueAskRow } from "../../api/types";
+import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -207,11 +208,13 @@ async function withTree(
   }
 }
 
-const stateOf = (row: HTMLElement) =>
-  row.querySelector("[data-tree-state]")?.getAttribute("data-tree-state");
-const statusOf = (row: HTMLElement) => row.querySelector("[data-tree-state]")?.textContent ?? "";
+const stateOf = (row: HTMLElement) => row.getAttribute("data-tree-state");
+const labelStateOf = (row: HTMLElement) => row.querySelector("[data-tree-label] [data-node-state]");
+const statusOf = (row: HTMLElement) => labelStateOf(row)?.textContent ?? "";
+const openStateOf = (row: HTMLElement) => labelStateOf(row)?.getAttribute("data-node-state");
 const noteOf = (row: HTMLElement) => row.querySelector("[data-tree-note]")?.textContent ?? "";
-const byOf = (row: HTMLElement) => row.querySelector('[data-tree-field="by"]')?.textContent ?? "";
+const byOf = (row: HTMLElement) =>
+  row.querySelector("[data-tree-label] [data-node-byline]")?.textContent ?? "";
 const button = (row: HTMLElement, name: string) => within(row).getByRole("button", { name });
 const drawnRows = () =>
   [...document.querySelectorAll("[data-tree-row]")].map((each) =>
@@ -277,7 +280,7 @@ test("Reject of a requirement is one batch with the check that serves only it, b
     ]);
     await waitFor(() => expect(given.reads).toBeGreaterThan(1));
     const rejectedBy = new RegExp(
-      `^${TREE_WORDS.states.rejected} ${TREE_WORDS.by} ${READER.id} · `
+      `^${sentenceCase(TREE_WORDS.states.rejected)} ${TREE_WORDS.by} ${READER.id} · `
     );
     await waitFor(() =>
       expect([statusOf(row(R1)), statusOf(row(C1))]).toEqual([
@@ -305,14 +308,14 @@ test("Reject of a requirement is one batch with the check that serves only it, b
   });
 });
 
-test("a requirement that is gone reads rejected on its status line, as the server's word for it says", async () => {
+test("a requirement that is gone reads rejected in its label, as the server's word for it says", async () => {
   const page = samplePage();
   const nodes = page.nodes.map((node) =>
     node.id === IDS.r1 ? { ...node, state: "gone" as const } : node
   );
   await withTree(server({ ...page, nodes }), async ({ row }) => {
     await waitFor(() => expect(stateOf(row(R1))).toBe("gone"));
-    expect(statusOf(row(R1))).toStartWith(TREE_WORDS.rejected);
+    expect(statusOf(row(R1))).toStartWith(sentenceCase(TREE_WORDS.rejected));
   });
 });
 
@@ -328,7 +331,7 @@ test("an agent's row is named by the title the issue's asks carry for its sessio
   });
 });
 
-test("a question closed with no answer draws closed: Declined by who and when in its Status, the reason under it, no options, no unanswered mark, and Enter opens no answer", async () => {
+test("a question closed with no answer draws closed: Declined by who and when in its label, the reason under it, no options, no open mark, and Enter opens no answer", async () => {
   const page = samplePage();
   const reason = "The map keeps its width for now; we look again after the first week.";
   const closedAt = "2026-12-22T10:00:00Z";
@@ -345,12 +348,12 @@ test("a question closed with no answer draws closed: Declined by who and when in
       expect(row(`ask/${IDS.q1}`).querySelector("[data-ask-option-label]")).not.toBeNull()
     );
     const q2 = row(`ask/${IDS.q2}`);
-    expect(q2.querySelector("[data-tree-closed]")?.textContent).toMatch(
+    expect(statusOf(q2)).toMatch(
       new RegExp(`^${TREE_WORDS.closed.declined} ${TREE_WORDS.by} ${READER.id} · `)
     );
     expect(q2.querySelector("[data-tree-reason]")?.textContent).toBe(reason);
     expect(q2.querySelector("[data-ask-option-label]")).toBeNull();
-    expect(byOf(q2)).not.toContain(TREE_WORDS.unanswered);
+    expect(openStateOf(q2)).toBe("declined");
     await user.click(within(q2).getByText(page.nodes.find((n) => n.id === IDS.q2)?.text ?? ""));
     await waitFor(() => expect(q2.getAttribute("aria-selected")).toBe("true"));
     await user.keyboard("{Enter}");
@@ -358,14 +361,12 @@ test("a question closed with no answer draws closed: Declined by who and when in
   });
 });
 
-test("an open question the person asked back on says asked back in its by-line, not unanswered, and its card draws no turn line", async () => {
+test("an open question the person asked back on says asked back in its label, not open, and its card draws no turn line", async () => {
   const waiting = server();
   await withTree(waiting, async ({ row }) => {
     const q2 = row(`ask/${IDS.q2}`);
-    await waitFor(() => expect(byOf(q2)).toContain(TREE_WORDS.unanswered));
-    expect(q2.querySelector("[data-tree-open-state]")?.getAttribute("data-tree-open-state")).toBe(
-      "unanswered"
-    );
+    await waitFor(() => expect(openStateOf(q2)).toBe("unanswered"));
+    expect(statusOf(q2)).toBe(NODE_STATE_WORDS.ask.open);
   });
   const given = server();
   given.asks = sampleAsks(given.page.nodes).map((ask) =>
@@ -373,13 +374,8 @@ test("an open question the person asked back on says asked back in its by-line, 
   );
   await withTree(given, async ({ row }) => {
     const q2 = row(`ask/${IDS.q2}`);
-    await waitFor(() =>
-      expect(q2.querySelector("[data-tree-open-state]")?.getAttribute("data-tree-open-state")).toBe(
-        "asked-back"
-      )
-    );
-    expect(byOf(q2)).toContain(TREE_WORDS.askedBack);
-    expect(byOf(q2)).not.toContain(TREE_WORDS.unanswered);
+    await waitFor(() => expect(openStateOf(q2)).toBe("asked-back"));
+    expect(statusOf(q2)).toBe(sentenceCase(TREE_WORDS.askedBack));
     expect(within(q2).queryByTestId(`turn-${IDS.q2}`), "the card draws no turn line").toBeNull();
   });
 });

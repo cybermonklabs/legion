@@ -6,7 +6,6 @@ export const TREE_WORDS = {
   answerFailed: "Couldn't load the answer box.",
   closed: { declined: "Declined", resolved: "Closed", retracted: "Withdrawn" },
   contents: "Contents",
-  decided: "decided",
   editLabel: "Row words",
   fieldLabel: "Row words",
   kindMenu: "Kind of this row",
@@ -14,7 +13,7 @@ export const TREE_WORDS = {
   emptyLabel: "Tree empty state",
   failed: "The tree could not be read.",
   refreshFailed: "Couldn't refresh the tree.",
-  fields: { by: "By", failsWhen: "Fails when", status: "Status" },
+  fields: { failsWhen: "Fails when" },
   kinds: {
     answer: "answer",
     check: "check",
@@ -83,7 +82,6 @@ export const TREE_WORDS = {
   takenBack: "Taken back by its writer.",
   by: "by",
   treeLabel: "Conversation tree",
-  unanswered: "unanswered",
   askedBack: "asked back",
   waits: "waits for you",
   writeLabel: {

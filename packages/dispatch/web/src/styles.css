@@ -598,7 +598,7 @@ html[data-issue-page-drawn] {
     inset: -9px -3px;
   }
 
-  [data-conversation-tree] :is([data-tree-words], [data-tree-fields]) {
+  [data-conversation-tree] :is([data-tree-words], [data-tree-fields], [data-tree-label]) {
     margin-left: 8px;
   }
 
@@ -1133,10 +1133,6 @@ html[data-issue-page-drawn]
   font-weight: inherit;
   text-decoration-color: var(--color-page-bullet);
   text-underline-offset: 3px;
-}
-
-[data-tree-field="by"][data-fit-whom] [data-agent-attribution] {
-  display: none;
 }
 
 [data-node-words] a[data-row-chip] {

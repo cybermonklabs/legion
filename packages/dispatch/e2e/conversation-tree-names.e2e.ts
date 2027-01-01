@@ -94,7 +94,7 @@ interface Fit {
 }
 
 async function fitOf(row: Locator): Promise<Fit> {
-  return row.locator('[data-tree-state="rejected"]').evaluate((element) => {
+  return row.locator('[data-tree-label] [data-node-state="rejected"]').evaluate((element) => {
     const box = element.getBoundingClientRect();
     const rowElement = element.closest("[data-tree-row]");
     const right = Math.min(
@@ -136,15 +136,17 @@ test("the outline names a session by the title its asks carry, and the rejected 
       const soft = expect.configure({ soft: true });
       const reply = rowOf(page, rows.reply);
       await soft(
-        reply.locator('[data-tree-field="by"]'),
+        reply.locator("[data-tree-label] [data-node-author]"),
         "the session is named as the Inbox names it"
       ).toContainText(TITLE);
       const requirement = rowOf(page, rows.requirement);
       await expect(requirement).toHaveAttribute("data-tree-state", "rejected");
-      await expect(requirement.locator('[data-tree-state="rejected"]')).toContainText(PERSON);
+      await expect(
+        requirement.locator('[data-tree-label] [data-node-state="rejected"]')
+      ).toContainText(PERSON);
       await soft
         .poll(() => fitOf(requirement), { message: "the rejected line fits in its row" })
-        .toMatchObject({ cut: false, outside: false, shown: expect.stringMatching(/^rejected/) });
+        .toMatchObject({ cut: false, outside: false, shown: expect.stringMatching(/^Rejected/) });
       const fit = await fitOf(requirement);
       expect(fit.said, "a screen reader still hears who rejected it").toContain(PERSON);
     });
@@ -178,7 +180,7 @@ async function deepQuestion(key: string, token: string): Promise<string> {
 }
 
 // SLOW(>=2s): one page load at 800 px over a chain six levels deep written through the API.
-test("a question six levels deep at 800 px keeps the name and unanswered, and drops the person the agent writes for", async ({
+test("a question six levels deep at 800 px keeps the name and Open, and drops the person the agent writes for", async ({
   page,
 }) => {
   await setLiveSessions([{ session_id: sessionIds.planner, title: SHORT_TITLE }]);
@@ -193,22 +195,17 @@ test("a question six levels deep at 800 px keeps the name and unanswered, and dr
   expect(Number(await row.getAttribute("aria-level")), "the question stands six levels deep").toBe(
     6
   );
-  const by = row.locator('[data-tree-field="by"]');
+  const label = row.locator("[data-tree-label]");
   await expect(
-    by.locator("[data-agent-name]"),
-    "the name of the writer stands in the line"
-  ).toBeVisible();
-  await expect(by, "the line names the writer and says the question waits").toContainText(
-    SHORT_TITLE
+    label.locator("[data-node-author]"),
+    "the label names the writer by its title's role word"
+  ).toHaveText(SHORT_TITLE);
+  await expect(label.locator("[data-node-state]"), "the label says the question waits").toHaveText(
+    "Open"
   );
-  await expect(by).toContainText("unanswered");
-  await expect(
-    by.locator("[data-agent-attribution]"),
-    "the person the agent writes for is the part the narrow line drops"
-  ).toBeHidden();
-  const drawn = await by.evaluate((element) => (element as HTMLElement).innerText);
+  const drawn = await label.evaluate((element) => (element as HTMLElement).innerText);
   expect(drawn, `no part of (for ${PERSON}) is drawn`).not.toContain(PERSON);
-  await expect(row.locator("[data-tree-margin]"), "the kind stays in the margin").toContainText(
+  await expect(label.locator("[data-node-tag]"), "the kind stays in the label").toContainText(
     "question"
   );
 });

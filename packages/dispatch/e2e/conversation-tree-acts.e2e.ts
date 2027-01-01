@@ -861,7 +861,7 @@ test("tree-remake: Delete and Ctrl+Z open the person's own question and post aga
 });
 
 // SLOW(>=2s): fourteen questions five levels deep on a held clock, moved three minutes on.
-test("tree-time-height: a question's row keeps its height when its time reads minutes ago, whatever the length of its by line", async ({
+test("tree-time-height: a question's row keeps its height and its day as its time ages, whatever the length of its author's name", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
@@ -889,12 +889,17 @@ test("tree-time-height: a question's row keeps its height when its time reads mi
     Promise.all(
       rows.map((row) => row.evaluate((element) => element.getBoundingClientRect().height))
     );
+  const days = () =>
+    Promise.all(rows.map((row) => row.locator("[data-tree-label] [data-node-time]").textContent()));
   const before = await heights();
+  const dayBefore = await days();
+  expect(
+    dayBefore.every((day) => (day ?? "") !== ""),
+    "each row shows its day"
+  ).toBe(true);
   await page.clock.fastForward("03:00");
-  for (const row of rows) {
-    await expect(row.locator('[data-tree-field="by"]')).toContainText("3 minutes ago");
-  }
   await page.waitForTimeout(300);
+  expect(await days(), "no row's day changed with its time").toEqual(dayBefore);
   expect(await heights(), "no row's height changed with its time").toEqual(before);
   for (const row of rows) expect(await cutWords(row), "nothing in its lines is cut").toEqual([]);
 });
@@ -1028,7 +1033,9 @@ test.describe("signed in with a long login", () => {
         const pageRow = rowOf(page, nodeRow(onPage.address));
         await pageRow.getByRole("button", { exact: true, name: "Reject" }).click();
         await expect(pageRow).toHaveAttribute("data-tree-state", "rejected");
-        await expect(pageRow.locator('[data-tree-state="rejected"]')).toContainText(PERSON);
+        await expect(
+          pageRow.locator('[data-tree-label] [data-node-state="rejected"]')
+        ).toContainText(PERSON);
         const rows: Record<string, Locator> = {
           accepted: rowOf(page, nodeRow(accepted.address)),
           closed: rowOf(page, `ask/${closed}`),
@@ -1077,7 +1084,7 @@ test("tree-origin-title: a session's own title on its write names its row when n
     title
   );
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
-  const by = rowOf(page, `comment/${reply}`).locator('[data-tree-field="by"]');
+  const by = rowOf(page, `comment/${reply}`).locator("[data-tree-label] [data-node-author]");
   await expect(by, "the page names the session by the title its write carried").toContainText(
     title
   );

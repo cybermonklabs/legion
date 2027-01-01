@@ -31,6 +31,8 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { agentRoleWord } from "../../conversation-tree/agent-role";
+import { EDITED_MARKS } from "../../conversation-tree/RowLabel";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
@@ -42,13 +44,11 @@ import {
 import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { useAddressActed, useAddressLanding } from "../address-landing";
-import { agentRoleWord } from "../agent-role";
 import { CutWords } from "../CutWords";
 import { chipName } from "../first-line";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { NodeFacts } from "../NodeFacts";
 import { NodeGlyph } from "../NodeGlyph";
-import { NODE_EDITED_MARKS } from "../NodeRow";
 import { DeletedLine, NodeParentLine } from "../node-line";
 import { shortDay } from "../node-time";
 import type { OutlineReads } from "../outline-reads";
@@ -1138,7 +1138,7 @@ function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): Rea
     >
       <p className={`text-xs ${pageQuietText}`}>
         <span {...pageChrome}>{NODE_TYPE_NAMES[node.type]}</span>
-        <EditedMark at={node.editedAt} marks={NODE_EDITED_MARKS} />
+        <EditedMark at={node.editedAt} marks={EDITED_MARKS} />
       </p>
       <div className={`min-w-0 text-sm leading-prose ${pageWordsText}`} data-node-words="">
         {deleted === null ? (
