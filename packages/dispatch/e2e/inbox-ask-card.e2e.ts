@@ -1404,6 +1404,7 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
   for (const width of [1280, 1024, 1023]) {
     const card = await openCard(page, width, id);
     await expect(card.locator("[data-approval-request-approve]")).toBeVisible();
+    await expect(card.getByRole("button", { exact: true, name: "Reaches 1" })).toBeVisible();
     named[width] = (
       await card
         .locator("[data-ask-card-head] button, [data-held-foot] button")
