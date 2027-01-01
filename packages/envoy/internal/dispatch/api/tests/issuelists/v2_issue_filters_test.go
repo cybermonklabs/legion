@@ -2491,10 +2491,11 @@ func TestAV2ProjectReadOfAMissingProjectAnswersProjectNotFound(t *testing.T) {
 	}
 }
 
-// TestTheV2IssueListServesNoReadAtACut verifies that both /api/v2 issue-list routes, plain and
-// with each new filter, refuse as_of= with 400 QUERY_KEY_UNKNOWN naming as_of, and refuse a
-// read-only broker token carrying a cut with 403 AS_OF_TOKEN_NOT_SERVED.
-func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
+// TestTheV2IssueListAtACutServesNoFormOfThePresentAlone verifies that both /api/v2 issue-list
+// routes answer as_of=, and a read-only broker token carrying a cut, as of the cut, plain and by key,
+// that they refuse both 400 AS_OF_NOT_SERVED naming each form that reads the present alone, and that
+// no such read writes a continuation.
+func TestTheV2IssueListAtACutServesNoFormOfThePresentAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
@@ -2507,7 +2508,6 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 	cut := asof.CutAt(clock.Add(-time.Hour))
 	const cutToken = "v2-issue-list-cut-token"
 	testserver.SayCutToken(t, rig, caller, cutToken, cut)
-	asOfValue := cut.Time().Format(time.RFC3339)
 
 	routes := []struct {
 		pattern string
@@ -2525,49 +2525,46 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 		_, token := apitest.NextLinkOf(t, first)
 		tokens[route.path] = token.Encode()
 	}
-	type cutRow struct{ name, query string }
+	type cutRow struct{ name, query, refused string }
 	filters := []cutRow{
-		{"plain", ""},
-		{"ancestor", "ancestor=" + corpus.Root},
-		{"key", "key=" + corpus.Root},
-		{"ancestor+key", "ancestor=" + corpus.Root + "&key=" + corpus.VisibleChild},
-		{"changed_after", "changed_after=0"},
-		{"changed_after+key", "changed_after=0&key=" + corpus.Root},
-		{"changed_after+ancestor", "ancestor=" + corpus.Root + "&changed_after=0"},
+		{"plain", "", ""},
+		{"ancestor", "ancestor=" + corpus.Root, "ancestor"},
+		{"key", "key=" + corpus.Root, ""},
+		{"ancestor+key", "ancestor=" + corpus.Root + "&key=" + corpus.VisibleChild, "ancestor"},
+		{"changed_after", "changed_after=0", "changed_after"},
+		{"changed_after+key", "changed_after=0&key=" + corpus.Root, "changed_after"},
+		{"changed_after+ancestor", "ancestor=" + corpus.Root + "&changed_after=0", "changed_after"},
 	}
 
 	for _, route := range routes {
 		rows := append(slices.Clone(filters),
-			cutRow{"continuation", "continuation=true&limit=1"},
-			cutRow{"page_token", "page_token=" + tokens[route.path]})
+			cutRow{"continuation", "continuation=true&limit=1", "continuation"},
+			cutRow{"page_token", "page_token=" + tokens[route.path], "page_token"})
 		for _, f := range rows {
 			t.Run(route.pattern+"/"+f.name, func(t *testing.T) {
 				before := continuationTablesDigest(t, rig.Database)
-				q := "as_of=" + url.QueryEscape(asOfValue)
-				if f.query != "" {
-					q = f.query + "&" + q
-				}
-				resp := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, route.path+"?"+q, nil, corpus.Owner)
-				var body core.QueryKeyUnknownBody
-				if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
-					t.Fatalf("decode as_of refusal: %v body=%s", err, resp.Body.String())
-				}
-				if resp.Code != http.StatusBadRequest || body.Code != apicode.QueryKeyUnknown.Name() || body.Key != "as_of" {
-					t.Fatalf("GET %s?%s: status=%d code=%s key=%q body=%s, want 400 QUERY_KEY_UNKNOWN key=as_of",
-						route.path, q, resp.Code, body.Code, body.Key, resp.Body.String())
-				}
-
 				target := route.path
 				if f.query != "" {
 					target += "?" + f.query
 				}
-				cutResp := rig.Serve(caller.Presenting(t, http.MethodGet, target, cutToken, nil))
-				if diff := testserver.CutTokenRefusalDifference(cutResp, cut, route.pattern); diff != "" {
-					t.Fatalf("cut token GET %s: %s", target, diff)
+				for sent, answer := range map[string]*httptest.ResponseRecorder{
+					"as_of":       apitest.DispatchRequest(t, rig.Handler, http.MethodGet, testserver.WithAsOf(t, target, cut), nil, corpus.Owner),
+					"a cut token": rig.Serve(caller.Presenting(t, http.MethodGet, target, cutToken, nil)),
+				} {
+					if f.refused == "" {
+						if answer.Code != http.StatusOK || answer.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+							t.Errorf("GET %s with %s: status=%d %s=%q body=%s, want 200 as of %s", target, sent, answer.Code,
+								contracts.DispatchAsOfHeader, answer.Header().Get(contracts.DispatchAsOfHeader), answer.Body.String(), cut)
+						}
+						continue
+					}
+					if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusBadRequest || code != contracts.DispatchAsOfNotServed || !strings.Contains(answer.Body.String(), `"`+f.refused+`: `) {
+						t.Errorf("GET %s with %s: status=%d body=%s, want 400 %s naming %s", target, sent, answer.Code, answer.Body.String(), contracts.DispatchAsOfNotServed, f.refused)
+					}
 				}
 
 				if after := continuationTablesDigest(t, rig.Database); after != before {
-					t.Fatalf("the refusals on %s changed the continuation tables from %s to %s", target, before, after)
+					t.Fatalf("the reads at a cut of %s changed the continuation tables from %s to %s", target, before, after)
 				}
 			})
 		}
@@ -2974,7 +2971,7 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
 		disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`)
 	exec(insert, arguments...)
-	exec(apitest.EnqueueIssueEmbeddings(`$1::text[]`), keys)
+	exec(apitest.IssueEmbeddingsInsert(`$1::text[]`), keys)
 	exec(`set constraints all immediate`)
 	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
 		enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)

@@ -37,10 +37,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		Status: http.StatusOK, Response: displaymodel.SessionAnswersResponse{}, Params: apiaccess.SessionAnswersQuery{},
 		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: displaymodel.SessionAnswersChanges{}}},
 	},
-	AbsentFields: []asof.AbsentField{
-		{Pointer: "/items", Reason: asof.ReasonSessionPublication},
-		{Pointer: "/items/*/ask/question", Reason: asof.ReasonAskWording},
-		{Pointer: "/items/*/ask/question_tree", Reason: asof.ReasonAskWording},
-		{Pointer: "/total", Reason: asof.ReasonSessionPublication},
-	},
+	AbsentFields: asof.SessionAnswersFields(),
 })

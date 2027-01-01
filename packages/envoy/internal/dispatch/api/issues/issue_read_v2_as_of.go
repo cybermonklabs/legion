@@ -1,0 +1,95 @@
+package issues
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+)
+
+// IssueReadAtACutText says what the /api/v2 read of one issue answers at a past time and what it refuses there.
+const IssueReadAtACutText = "At a cut the route reads the issue from its newest state event at or before the cut, with the documents " +
+	"that existed then and have not been removed since, and an issue made after the cut is 404 ISSUE_NOT_FOUND. include= answers blocks, " +
+	"comment_count, open_asks, children, progress and approval_gate from the same time: progress.tasks counts the " +
+	"task items of the primary document's newest version at the cut, and plan_needed_by and a child's plan_needs are " +
+	"absent. include= with design_gates, reach, referenced_by_count, legion, blocker_evidence, plan_needs, " +
+	"pull_request or conversation_nodes is 400 AS_OF_NOT_SERVED at a cut, and the refusal names the member: no " +
+	"record gives it at a past time."
+
+var issueMembersNotReadAtACut = []struct{ name, reason string }{
+	{"design_gates", asof.ReasonNoEvent},
+	{"reach", asof.ReasonLiveness},
+	{model.ReferencedByCountKey, asof.ReasonGraph},
+	{"legion", "The Legion intake keeps only the newest state of an issue."},
+	{"blocker_evidence", "The evidence reads the current plan, steps and pull requests of the issue."},
+	{"plan_needs", selectedPlanNeedsAtTheCut},
+	{"pull_request", asof.ReasonPullRequest},
+	{"conversation_nodes", asof.ReasonGraph},
+}
+
+// RefuseIssueReadAtCut refuses the members of the /api/v2 read of one issue that no record gives at a
+// past time. The handler calls it before it reads anything.
+func RefuseIssueReadAtCut(w http.ResponseWriter, r *http.Request, include []string) bool {
+	refusals := make([]error, len(issueMembersNotReadAtACut))
+	for index, member := range issueMembersNotReadAtACut {
+		refusals[index] = apiform.RefuseFormAtCut(r.Context(), slices.Contains(include, member.name), "include="+member.name, strings.TrimSuffix(member.reason, "."))
+	}
+	return core.RefuseAtCut(w, r, refusals...)
+}
+
+// IssueReadAbsentFields are the members that the /api/v2 read of one issue leaves out at a past time.
+func IssueReadAbsentFields() []asof.AbsentField {
+	return slices.Concat([]asof.AbsentField{
+		{Pointer: "/components/ids", Reason: asof.ReasonComponents, StillRequired: requiredByComponentsLine},
+		{Pointer: "/components/unknown", Reason: asof.ReasonComponents, StillRequired: requiredByComponentsLine},
+		{Pointer: "/plan_needed_by", Reason: selectedPlanNeedsAtTheCut},
+		{Pointer: "/children/*/plan_needs", Reason: selectedPlanNeedsAtTheCut},
+	}, asof.StillRequiring(asof.SharedWithInboxRow, asof.AskFields("/open_asks/*"),
+		"/open_asks/*/anchor/block_id", "/open_asks/*/approval/documents",
+	), asof.DocumentFields("/artifacts/*"), asof.DocumentFields("/approval_gate/*"))
+}
+
+const requiredByComponentsLine = "The web app draws the components of an issue from a type that requires this member, and asks for no past time."
+
+// IssueReadV2AtTheCut finishes the /api/v2 answer of one issue read at a past time: it counts the task
+// items of the primary document then, and leaves out what no record of that time gives.
+func (s *Server) IssueReadV2AtTheCut(ctx context.Context, answer *IssueReadV2, trees bool) error {
+	if answer.Components.Mode == "explicit" {
+		asof.LeaveOut(ctx, "/components/ids", "/components/unknown")
+	}
+	if answer.Blocks != nil {
+		asof.LeaveOut(ctx, "/plan_needed_by")
+	}
+	if answer.Children != nil {
+		child := asof.ElementsOf("/children")
+		for index := range *answer.Children {
+			asof.LeaveOut(ctx, child(index)+"/plan_needs")
+		}
+	}
+	if answer.ApprovalGate != nil {
+		documentkit.ApprovalGateAtTheCut(ctx, *answer.ApprovalGate, "")
+	}
+	if answer.Progress != nil {
+		tasks, err := s.TasksAtTheCut(ctx, []string{answer.Key})
+		if err != nil {
+			return err
+		}
+		if counted, ok := tasks[answer.Key]; ok {
+			answer.Progress.Tasks = counted
+		}
+	}
+	if answer.OpenAsks == nil {
+		return nil
+	}
+	open := make([]model.Ask, len(*answer.OpenAsks))
+	for index := range open {
+		open[index] = (*answer.OpenAsks)[index].Ask
+	}
+	return s.AskReads().LeaveOut(ctx, open, asof.ElementsOf("/open_asks"), trees)
+}

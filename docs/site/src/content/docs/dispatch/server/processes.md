@@ -23,7 +23,7 @@ An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `r
 
 Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
-Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([Preparing the permanent search-upkeep switch](/legion/dispatch/server/search/#preparing-the-permanent-search-upkeep-switch)).
+Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
@@ -255,7 +255,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   By default Dispatch ignores a JSON body member that the route does not declare, because a newer build's page or command can reach an older build during a roll.
   Some routes refuse one instead, such as a delegated token's write and `POST /projects/{key}/results`.
   A member whose loss changes the requested action needs a new route unless an exception below makes ignoring it safe: an older build can ignore an undeclared member and act without its guard.
-  A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
+  A task attestation naming a pull request uses `PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}`, so a build without that route refuses it instead of storing it under no pull request.
   A Dispatch that serves numeric task sizes requires every consuming daemon to include `43928698342277ea5c06069c2241f43becdad700` or a later compatible build: the earlier decoder accepts only JSON strings, so a number fails its plan read.
 
 - An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.

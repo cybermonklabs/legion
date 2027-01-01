@@ -248,9 +248,8 @@ const owedWork = `
 
 func awaitNothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
-	wakeTwoBuildBlockIndex(t, database)
 	ctx := context.Background()
-	testwait.Until(t, "every pass the writes started to have run (what is still owed)", func() (string, bool) {
+	wakeTwoBuildBlockIndexUntil(t, database, "every pass the writes started to have run (what is still owed)", func() (string, bool) {
 		var counts [9]int
 		if err := database.Pool.QueryRow(ctx, owedWork).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4],
 			&counts[5], &counts[6], &counts[7], &counts[8]); err != nil {
@@ -712,7 +711,14 @@ func planTaskIdentities(answer versionAnswer) (map[string]string, error) {
 	return identities, nil
 }
 
-func (w *previousWorld) requirePlanTaskIdentities(t *testing.T, label string, reading versionManifest) {
+type asOfOnV2 bool
+
+const (
+	servesAsOfOnV2  asOfOnV2 = true
+	mayLackAsOfOnV2 asOfOnV2 = false
+)
+
+func (w *previousWorld) requirePlanTaskIdentities(t *testing.T, label string, reading versionManifest, asOf asOfOnV2) {
 	t.Helper()
 	refKey := w.issue + "/plan-md"
 	for _, version := range []struct {
@@ -745,16 +751,7 @@ func (w *previousWorld) requirePlanTaskIdentities(t *testing.T, label string, re
 					t.Errorf("%s: the manifest holds no plan task identity request GET %s", label, read.target)
 					continue
 				}
-				if atCut && route.v2 {
-					var refusal struct {
-						Code string `json:"code"`
-						Key  string `json:"key"`
-					}
-					if err := json.Unmarshal(answer.body, &refusal); err != nil || answer.status != http.StatusBadRequest ||
-						refusal.Code != queryKeyUnknownCode || refusal.Key != "as_of" {
-						t.Errorf("%s: GET %s answered %d %s, want 400 %s naming the key as_of, which the /api/v2 version route does not declare: %v",
-							label, read.target, answer.status, abbreviatedBody(answer.body), queryKeyUnknownCode, err)
-					}
+				if route.v2 && asOf == mayLackAsOfOnV2 && unknownQueryKey(read, answer) == "as_of" {
 					continue
 				}
 				if atCut && version.number > 2 {
@@ -850,7 +847,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	reads := world.reads(t)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, previous)
 	manifest := recordManifest(t, reads, world.readThroughPlanIndexGap(t, builds.database, previous))
-	world.requirePlanTaskIdentities(t, "the previous build before the pass", manifest)
+	world.requirePlanTaskIdentities(t, "the previous build before the pass", manifest, mayLackAsOfOnV2)
 	releasePlanIndex()
 
 	type versionFact struct {
@@ -927,8 +924,8 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
 	currentReading = manifest.withoutNewAbsentMarkers(builds.build.commit, currentReading)
 	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
-	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
-	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading)
+	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading, servesAsOfOnV2)
+	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading, mayLackAsOfOnV2)
 	t.Run("the plan's task identities read through deltas without saved starts", func(t *testing.T) {
 		if _, err := builds.database.Pool.Exec(ctx, `
 			update artifact_version_forms f set task_run_starts = null
@@ -955,7 +952,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		requireNoStarts()
 		for _, reader := range []*dispatchProcess{current, previous} {
 			reading := readEvery(identities, world.readThroughPlanIndexGap(t, builds.database, reader))
-			world.requirePlanTaskIdentities(t, "the "+builds.buildName(reader)+" without saved task run starts", reading)
+			world.requirePlanTaskIdentities(t, "the "+builds.buildName(reader)+" without saved task run starts", reading, asOfOnV2(reader == current))
 			requireNoStarts()
 		}
 	})
@@ -1690,7 +1687,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, builds.previous(), builds.current())
 	dumped := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, builds.current()))
-	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped)
+	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped, servesAsOfOnV2)
 	releasePlanIndex()
 	planTaskRuns := world.storedPlanTaskRuns(t, builds.database)
 	const wantPlanTaskRuns = `{"1": null, "2": {"steady": 2, "returning": 2}, "3": {"steady": 2}, "4": {"steady": 2, "returning": 4}, "5": {"steady": 2, "returning": 4}}`
@@ -1715,7 +1712,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 		releasePlanIndex := world.holdPlanIndexGap(t, restored, process)
 		defer releasePlanIndex()
 		reading := readEvery(reads, world.readThroughPlanIndexGap(t, restored, process))
-		world.requirePlanTaskIdentities(t, "the current build on the restored database", reading)
+		world.requirePlanTaskIdentities(t, "the current build on the restored database", reading, servesAsOfOnV2)
 		lines, _ := dumped.differences(reading, oneBuild)
 		for _, line := range lines {
 			t.Errorf("the %s on the restored database, against its own reading just before the dump: %s", builds.currentName(), line)

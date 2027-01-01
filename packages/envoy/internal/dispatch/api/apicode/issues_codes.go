@@ -27,8 +27,8 @@ var (
 )
 
 var (
-	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest, "The close's input is invalid: request_id is not a UUID, expected_revision is missing or negative, or a supplied reason is blank or holds a NUL character.")
-	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden, "The caller may not close the issue: a close without a reason takes a person or the issue's proven project daemon, and a close with a reason takes a person or the current managing parent's proven architect.")
+	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest, "The close's input is invalid: request_id is not a UUID, expected_revision is missing or negative, or a supplied reason has no visible character (a letter, digit, punctuation mark or symbol) or holds a NUL character.")
+	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden, "The caller may not close the issue: a close without a reason takes a person or the issue's proven project daemon, and a close with a reason takes a person, or the proven architect of the current managing parent or, when the issue has no other proven architect, of the nearest issue above it in its Legion tree that has one. That walk stops at an ancestor whose key is the issue's tree, and before an ancestor whose tree, its own report or else that of its nearest reporting ancestor, differs from the issue's or, while the issue's tree is known, is unknown. The parent's architect may not cancel an issue that reports itself as a tree root, whose key is its own tree, or whose tree differs from the parent's.")
 	CloseRevisionStale   = v2Only("CLOSE_REVISION_STALE", http.StatusConflict, "The issue's revision is not the expected_revision the close names. Read the issue again and close it at its current revision under a new request_id.")
 	CloseChildOpen       = v2Only("CLOSE_CHILD_OPEN", http.StatusConflict, "The issue has a direct child that is not done, so it stays open; the answer names the children the caller may read and says without a number that there are others.")
 	ClosePullRequestOpen = v2Only("CLOSE_PULL_REQUEST_OPEN", http.StatusConflict, "The issue has an attributed pull request that is still open, so the issue stays open.")
@@ -106,7 +106,7 @@ var (
 )
 
 var (
-	NearCopyCheckNotFound = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound, "No near-copy check has the id the request names.")
+	NearCopyCheckNotFound = v2Only("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound, "No near-copy check has the id the request names.")
 	NeedsInput            = both("NEEDS_INPUT", http.StatusBadRequest, "The needs list is invalid: for example it is not an array of issue keys, holds more keys than the cap, or names the issue itself or no issue the caller sees.")
 )
 
@@ -133,7 +133,7 @@ var (
 	// too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the issue's log for
 	// the event that carries its UUID, so the two spellings change together: each Go module holds
 	// its own.
-	WriteIDTaken = both("WRITE_ID_TAKEN", http.StatusConflict, "An event, on this issue or another, already carries the marked status write's write_id, and Dispatch stores a UUID on at most one event, so the write wrote nothing.")
+	WriteIDTaken = v2Only("WRITE_ID_TAKEN", http.StatusConflict, "An event, on this issue or another, already carries the marked status write's write_id, and Dispatch stores a UUID on at most one event, so the write wrote nothing.")
 )
 
 var (

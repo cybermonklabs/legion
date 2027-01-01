@@ -10,7 +10,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightFilteredForAPI,
-		Read:  core.ReadNoHistoryNoted(IssueContinuationWriteNote),
+		Read:  core.AnswersAtACut(core.ReadNoHistoryNoted(IssueContinuationWriteNote), core.IssueListAtACutText),
 		Description: "List the issues, filtered. project=<key>, repeatable, keeps those projects' " +
 			"issues, with no default project; GET /api/v2/projects/{key}/issues lists one project's. ref=<KEY or " +
 			"owner/repo#n> keeps the issue a key names, or the issues linked to that GitHub issue or pull request (an " +
@@ -19,13 +19,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listIssuesV2,
 		Resource: "issues", Kind: core.KindCollectionForAPI, Key: "{key}",
 		TimeFields: V2IssueTimes, CrossProject: true,
-		Query:       issueListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: IssueListPageV2{}},
-		List:        V2IssueList,
-		Orders:      V2IssueOrders,
-		OwnPage:     V2IssueOwnPage,
-		Authorities: []core.AuthorityRuleForAPI{IssuePinnedAuthority, IssueUnreadAuthority},
-		Refusals:    IssueListRefusals(issueRefInvalidRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:        issueListV2Query{},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: IssueListPageV2{}},
+		List:         V2IssueList,
+		Orders:       V2IssueOrders,
+		OwnPage:      V2IssueOwnPage,
+		Authorities:  []core.AuthorityRuleForAPI{IssuePinnedAuthority, IssueUnreadAuthority},
+		AbsentFields: core.IssueListAbsentFields(),
+		Refusals:     IssueListRefusals(issueRefInvalidRefusal, core.FormNotServedAtACutRefusal),
+		RefusalForm:  core.RefusalProblem,
 	}
 })

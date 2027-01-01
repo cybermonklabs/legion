@@ -393,18 +393,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: checkkit.IssueCheckResults{}, Params: issueResultsQuery{},
 	},
-	AbsentFields: []asof.AbsentField{
-		{Pointer: "/checks/*/compared_with", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/compared_nothing", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/pass_stands", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/ci", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/ci_unread", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/results/*/commit_stands", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/results/*/currency", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/results/*/not_counted", Reason: asof.ReasonResultQualification},
-		{Pointer: "/checks/*/version", Reason: asof.ReasonUndatedBlockIndex},
-		{Pointer: "/checks/*/sha256", Reason: asof.ReasonUndatedBlockIndex},
-		{Pointer: "/checks/*/results/*/check_words_moved", Reason: asof.ReasonUndatedBlockIndex},
-		{Pointer: "/checks/*/repo", Reason: asof.ReasonCheckRepository},
-	},
+	AbsentFields: asof.CheckFields("/checks/*"),
 })

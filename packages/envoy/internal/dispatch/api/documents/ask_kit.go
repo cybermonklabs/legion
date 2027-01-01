@@ -37,10 +37,9 @@ func (s *Server) listDocumentAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	owner := conversationkit.Of(s.Server).AskOwner(core.DocumentOwner(id))
-	owner.Held = func(b *pgx.Batch) error {
+	held := func(b *pgx.Batch) error {
 		_, err := QueueDocumentAskOwner(b, r)
 		return err
 	}
-	apiasks.Of(s.Server).AskRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
+	apiasks.Of(s.Server).AskRoutes().ListOfDocumentV2(w, r, id, held, core.V2Query[askroutes.AskPageV2Query](r))
 }

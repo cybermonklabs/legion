@@ -192,6 +192,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(askroutes.DeclineAskStateInput{}), "expected_edited_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(apiinbox.AskMarkV2Input{}), "snoozed_until"}:             rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "assignee"}:                rawField{Fragment: openAPIPersonEmail, Nullable: true},
+	{reflect.TypeOf(apiissues.IssueDesignGatesInput{}), "open"}:              rawField{Fragment: map[string]any{"type": []any{"null", "boolean"}}},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "design_gates_open"}:     rawField{Fragment: map[string]any{"type": "boolean"}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:                    rawField{Fragment: openAPIPersonEmail, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "components"}:              rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
@@ -320,7 +321,7 @@ func MultipartSchema(writesContent bool) map[string]any {
 		},
 		contracts.DispatchUploadSourceField: map[string]any{
 			"type": "string",
-			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+			"description": "Only an upload to an agent's conversation uses this field, for access log attribution. " +
 				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
 		},
 	}

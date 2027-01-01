@@ -44,7 +44,7 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the result record route held on the recording issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheRecordingIssue},
 	{name: "the result record route held on the check's issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheChecksIssue},
 	{name: "the design gates route", route: "PUT /api/v1/issues/{key}/design-gates (putIssueDesignGates)", ready: readyDesignGates},
-	{name: "the role holders route", route: "PUT /api/v1/issues/{key}/role-holders (putIssueRoleHolders)", ready: readyRoleHolders},
+	{name: "the role holders route", route: "PUT /api/v2/issues/{key}/role-holder-set (putIssueRoleHoldersV2)", ready: readyRoleHolders},
 	{name: "the project default assignee route", route: "PUT /api/v1/projects/{key}/default-assignee (putProjectDefaultAssignee)", ready: readyProjectDefaultAssignee},
 	{name: "the project gated steps route", route: "PUT /api/v1/projects/{key}/gated-steps (putProjectGatedSteps)", ready: readyProjectGatedSteps},
 	{name: "the project proven sessions on route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOn},
@@ -374,7 +374,7 @@ func roleHolderRouteWrite(t *testing.T, base testserver.RouteFixture, path strin
 
 func readyRoleHolders(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
 	t.Helper()
-	return roleHolderRouteWrite(t, base, "/api/v1/issues/{key}/role-holders",
+	return roleHolderRouteWrite(t, base, "/api/v2/issues/{key}/role-holder-set",
 		func(session string) any { return map[string]any{"role": "tester", "session": session} })
 }
 

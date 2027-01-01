@@ -4,9 +4,7 @@ package projects_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -44,36 +42,13 @@ func testCrossRankUpdatedSince(t *testing.T) {
 		{"/api/v2/issues?sort=rank", "updated_from"},
 	} {
 		target := route.path + "&" + route.parameter + "=" + cut.UTC().Format(time.RFC3339Nano)
-		rows, _ := crossRankListed(t, apitest.DispatchRequest(t, r.H, http.MethodGet, target, nil, "alice"))
+		rows, _ := issuestest.CrossRankListed(t, apitest.DispatchRequest(t, r.H, http.MethodGet, target, nil, "alice"))
 		if got, want := crossRankRowKeys(rows), []string{moved, b, c}; !slices.Equal(got, want) {
 			t.Fatalf("%s lists %v, want each rank changed after the read %v", target, got, want)
 		}
 	}
 	r.KeepsOthers(before, moved)
 	r.Events(before, moved)
-}
-
-func crossRankListed(t *testing.T, response *httptest.ResponseRecorder) ([]displaymodel.IssueSummary, int) {
-	t.Helper()
-	if response.Code != http.StatusOK {
-		t.Fatalf("list: %d %s", response.Code, response.Body)
-	}
-	var page struct {
-		Items  []displaymodel.IssueSummary `json:"items"`
-		Issues []displaymodel.IssueSummary `json:"issues"`
-		Total  int                         `json:"total"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
-		var rows []displaymodel.IssueSummary
-		if err := json.Unmarshal(response.Body.Bytes(), &rows); err != nil {
-			t.Fatalf("decode list: %v: %s", err, response.Body)
-		}
-		return rows, len(rows)
-	}
-	if page.Items != nil {
-		return page.Items, page.Total
-	}
-	return page.Issues, page.Total
 }
 
 func crossRankRowKeys(rows []displaymodel.IssueSummary) []string {
@@ -106,7 +81,7 @@ func crossRankPages(t *testing.T, h http.Handler, target string) []displaymodel.
 		if strings.Contains(target, "?") {
 			separator = "&"
 		}
-		rows, total := crossRankListed(t, apitest.DispatchRequest(t, h, http.MethodGet, target+separator+"limit=2&offset="+strconv.Itoa(offset), nil, "alice"))
+		rows, total := issuestest.CrossRankListed(t, apitest.DispatchRequest(t, h, http.MethodGet, target+separator+"limit=2&offset="+strconv.Itoa(offset), nil, "alice"))
 		joined = append(joined, rows...)
 		if offset+2 >= total {
 			if len(joined) != total {
@@ -252,20 +227,18 @@ func testCrossRankLists(t *testing.T) {
 				t.Fatalf("%s %q default order: %v, want status first %v", version, filter, got, want)
 			}
 		}
-		empty, total := crossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/issues?"+orderKey+"=rank&limit=5&offset=500", nil, "alice"))
+		empty, total := issuestest.CrossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/issues?"+orderKey+"=rank&limit=5&offset=500", nil, "alice"))
 		if len(empty) != 0 || total != len(keys)+1 {
 			t.Fatalf("%s empty page: %d rows of %d", version, len(empty), total)
 		}
 		whole := crossRankRowKeys(crossRankPages(t, handler, "/api/"+version+"/issues?"+orderKey+"=rank"))
-		offsetOnly, offsetTotal := crossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/issues?"+orderKey+"=rank&offset=3", nil, "alice"))
+		offsetOnly, offsetTotal := issuestest.CrossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/issues?"+orderKey+"=rank&offset=3", nil, "alice"))
 		if got := crossRankRowKeys(offsetOnly); !slices.Equal(got, whole[3:]) || offsetTotal != len(whole) {
 			t.Fatalf("%s offset=3 alone: %v of %d, want %v of %d", version, got, offsetTotal, whole[3:], len(whole))
 		}
 	}
-	if refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?sort=rank&as_of=2026-01-01T00:00:00Z", nil, "alice"); refused.Code != http.StatusBadRequest {
-		t.Fatalf("v2 as_of: %d %s, want 400", refused.Code, refused.Body)
-	} else if code, _ := testserver.RefusalOf(t, refused); code != "QUERY_KEY_UNKNOWN" {
-		t.Fatalf("v2 as_of: %s, want QUERY_KEY_UNKNOWN", refused.Body)
+	if early, earlyTotal := issuestest.CrossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?sort=rank&as_of=2026-01-01T00:00:00Z", nil, "alice")); len(early) != 0 || earlyTotal != 0 {
+		t.Fatalf("v2 as_of before the first issue: %v of %d, want no issue", crossRankRowKeys(early), earlyTotal)
 	}
 	if refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?order=priority", nil, "alice"); refused.Code != http.StatusBadRequest {
 		t.Fatalf("v1 order=priority: %d %s, want 400", refused.Code, refused.Body)

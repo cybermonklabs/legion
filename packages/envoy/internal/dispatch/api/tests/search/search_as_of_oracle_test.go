@@ -1374,7 +1374,7 @@ func cutExpectedAbsent(t *testing.T, served *api.ServerForTest, cut asof.Cut, pa
 	t.Helper()
 	answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: httptest.NewRecorder(), Route: cutSearchRoute, Absent: testserver.DeclaredAbsent(cutSearchRoute), Cut: cut, Misnamed: requestkit.MisnamedAbsentForTest})
 	ctx := asof.WithLeaver(asof.WithCut(t.Context(), cut), core.PastAnswerLeaveFuncForTest(answer))
-	if err := searchkit.ServerSearchAsksAtTheCutForTest(served.Server, ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, searchkit.PageItemsAsksForTest(page.Results), false); err != nil {
+	if err := searchkit.ServerSearchAsksAtTheCutForTest(served.Server, ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, searchkit.PageItemsAsksForTest(page.Results), "/results", false); err != nil {
 		t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
 	}
 	answer.WriteHeader(http.StatusOK)
@@ -1908,8 +1908,6 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 	}
 }
 
-// Each reader keeps its own transaction but shares the same statistics fence.
-// SHARE UPDATE EXCLUSIVE keeps maintenance out without blocking routed writes.
 func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 	t.Helper()
 	ctx := t.Context()

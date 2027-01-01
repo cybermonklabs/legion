@@ -137,6 +137,17 @@ func asksTourSteps() []TourStep {
 			Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/asks", Name: "those of one document, with the issue's other open ones", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				tour.Ask(t, issue)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, Query: url.Values{
+					"artifact": {issue.Document}, "include_issue_open": {"true"},
+				}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/ask-threads", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)

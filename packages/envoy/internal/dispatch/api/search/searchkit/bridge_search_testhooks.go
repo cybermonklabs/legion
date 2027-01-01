@@ -544,8 +544,8 @@ var ServerRunMeaningSearchWithFallbackForTest = func(s *core.Server, ctx apicont
 	return Of(s).runMeaningSearchWithFallback(ctx, parameters, embedding)
 }
 
-var ServerSearchAsksAtTheCutForTest = func(s *core.Server, ctx apicontext.Context, reads apistore.Queryer, results []apidisplaymodel.SearchResult, asks []string, trees bool) error {
-	return Of(s).searchAsksAtTheCut(ctx, reads, results, asks, trees)
+var ServerSearchAsksAtTheCutForTest = func(s *core.Server, ctx apicontext.Context, reads apistore.Queryer, results []apidisplaymodel.SearchResult, asks []string, hitsPointer string, trees bool) error {
+	return Of(s).searchAsksAtTheCut(ctx, reads, results, asks, hitsPointer, trees)
 }
 
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement
@@ -830,13 +830,16 @@ func NewMeaningItemForTest(f MeaningItemFieldsForTest) *meaningItem {
 }
 
 type MeaningItemAnswerFieldsForTest struct {
-	Flag bool
-	Rows string
-	Held bool
+	Flag       bool
+	Rows       string
+	Held       bool
+	Timeout    time.Duration
+	Left       time.Duration
+	RolledBack bool
 }
 
 func NewMeaningItemAnswerForTest(f MeaningItemAnswerFieldsForTest) *meaningItemAnswer {
-	return &meaningItemAnswer{flag: f.Flag, rows: f.Rows, held: f.Held}
+	return &meaningItemAnswer{flag: f.Flag, rows: f.Rows, held: f.Held, timeout: f.Timeout, left: f.Left, rolledBack: f.RolledBack}
 }
 
 type MeaningItemArmFieldsForTest struct {

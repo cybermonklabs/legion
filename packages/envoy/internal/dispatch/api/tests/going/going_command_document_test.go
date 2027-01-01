@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -107,6 +108,9 @@ func TestCommandDocumentExplicitDirectEditCreatesVersion(t *testing.T) {
 		t.Fatalf("decode the versioned edit response: %v", err)
 	}
 	requireCommandDocumentEditResult(t, result)
+	if result.Token != "" {
+		t.Errorf("the kept answer of an edit that carried block tokens alone holds the document's token: %s", landings[0].Answer.Body)
+	}
 }
 
 func TestCommandDocumentUndoRejectsOnlyItsOpenSuggestion(t *testing.T) {
@@ -270,6 +274,8 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 		bobEdit.Version.Authors[0].ID != apitest.CommandWitnessBob {
 		t.Fatalf("want version 2 authored by Bob: %s", edited.Body)
 	}
+	bobRead := apitest.DecodeBody[documentkit.ArtifactV2](t, apitest.WantStatus(t, "Bob reads his edit",
+		apitest.DispatchRequest(t, f.Bob, http.MethodGet, strings.ReplaceAll(goingtools.Document, "{id}", f.Artifact)+"?include=text", nil, ""), http.StatusOK))
 	resume()
 
 	got := testwait.Receive(t, "the worker to answer after Bob's edit", done)
@@ -293,7 +299,7 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 	}
 	var base core.GoingDocumentBaseForTest
 	if err := json.Unmarshal(fresh.Rows[0].Before, &base); err != nil ||
-		base.Version != 2 || base.Token == "" || base.Token != bobEdit.Token {
+		base.Version != 2 || base.Token == "" || bobRead.Token == nil || base.Token != *bobRead.Token {
 		t.Fatalf("refreshed row did not show Bob's document version and token: %s (%v)", fresh.Rows[0].Before, err)
 	}
 	claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "command-document-race"})

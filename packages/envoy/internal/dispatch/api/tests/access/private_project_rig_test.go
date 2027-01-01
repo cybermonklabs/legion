@@ -675,57 +675,42 @@ func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
 	localChild := rig.Issue(t, apitest.BrokerTestProject, "Another public child", map[string]any{"parent": localParent})
 	rig.MakePrivate(t)
 
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			path := "/api/v1/near-copy-checks?project=" + apitest.BrokerTestProject
-			if version == "v2" {
-				path = "/api/v2/projects/" + apitest.BrokerTestProject + "/near-copy-checks"
+	path := "/api/v2/projects/" + apitest.BrokerTestProject + "/near-copy-checks"
+	read := func(path string, authorized bool) *httptest.ResponseRecorder {
+		t.Helper()
+		var response *httptest.ResponseRecorder
+		if authorized {
+			response = rig.AsPerson(t, http.MethodGet, path, nil)
+		} else {
+			response = rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
+		}
+		apitest.RequireTaken(t, path, response, http.StatusOK)
+		return response
+	}
+	for _, authorized := range []bool{true, false} {
+		response := read(path, authorized)
+		rows := apitest.DecodeBody[core.PageForTest[model.NearCopyCheck]](t, response).Items
+		for _, want := range []struct {
+			issue, parent string
+			visible       bool
+		}{
+			{child, parent, authorized},
+			{localChild, localParent, true},
+		} {
+			at := slices.IndexFunc(rows, func(row model.NearCopyCheck) bool { return row.Issue != nil && *row.Issue == want.issue })
+			if at < 0 {
+				t.Fatalf("missing the visible issue's check for %s: %s", want.issue, response.Body)
 			}
-			read := func(path string, authorized bool) *httptest.ResponseRecorder {
-				t.Helper()
-				var response *httptest.ResponseRecorder
-				if authorized {
-					response = rig.AsPerson(t, http.MethodGet, path, nil)
-				} else {
-					response = rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
-				}
-				apitest.RequireTaken(t, path, response, http.StatusOK)
-				return response
-			}
-			for _, authorized := range []bool{true, false} {
-				response := read(path, authorized)
-				var rows []model.NearCopyCheck
-				if version == "v1" {
-					rows = apitest.DecodeBody[model.NearCopyChecksPage](t, response).Checks
-				} else {
-					rows = apitest.DecodeBody[core.PageForTest[model.NearCopyCheck]](t, response).Items
-				}
-				for _, want := range []struct {
-					issue, parent string
-					visible       bool
-				}{
-					{child, parent, authorized},
-					{localChild, localParent, true},
-				} {
-					at := slices.IndexFunc(rows, func(row model.NearCopyCheck) bool { return row.Issue != nil && *row.Issue == want.issue })
-					if at < 0 {
-						t.Fatalf("missing the visible issue's check for %s: %s", want.issue, response.Body)
-					}
-					reads := []model.NearCopyCheck{rows[at]}
-					if version == "v2" {
-						reads = append(reads, apitest.DecodeBody[model.NearCopyCheck](t, read("/api/v2/near-copy-checks/"+rows[at].ID, authorized)))
-					}
-					for _, row := range reads {
-						if row.Issue == nil || *row.Issue != want.issue ||
-							want.visible && (row.Parent == nil || *row.Parent != want.parent) ||
-							!want.visible && row.Parent != nil {
-							t.Errorf("wrong check for %s (authorized=%t): issue=%v parent=%v",
-								want.issue, authorized, row.Issue, row.Parent)
-						}
-					}
+			byID := apitest.DecodeBody[model.NearCopyCheck](t, read("/api/v2/near-copy-checks/"+rows[at].ID, authorized))
+			for _, row := range []model.NearCopyCheck{rows[at], byID} {
+				if row.Issue == nil || *row.Issue != want.issue ||
+					want.visible && (row.Parent == nil || *row.Parent != want.parent) ||
+					!want.visible && row.Parent != nil {
+					t.Errorf("wrong check for %s (authorized=%t): issue=%v parent=%v",
+						want.issue, authorized, row.Issue, row.Parent)
 				}
 			}
-		})
+		}
 	}
 }
 
@@ -1012,5 +997,76 @@ func TestTheRootOfAPersonsOwnAnswersAndReviewsStopsAtAnIssueTheyMayNotRead(t *te
 				}
 			}
 		})
+	}
+}
+
+type askUnderAPrivateIssue struct{ Seen, Hidden, Child string }
+
+func asksUnderAPrivateIssue(t *testing.T, asked func(f *testserver.SightFixture, login, ask string)) (*testserver.SightFixture, map[string]askUnderAPrivateIssue) {
+	t.Helper()
+	asks := map[string]askUnderAPrivateIssue{}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+		apitest.RequireTaken(t, "give HIDDEN's issue P1", f.Rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+f.Hidden.Issue, map[string]any{"priority": 1}), http.StatusOK)
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
+			made := askUnderAPrivateIssue{Child: apitest.CreatedIssue(t, "file SEEN's issue under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": apitest.SightSeen, "title": "Under another", "parent": f.Hidden.Issue, "force": true})).Key}
+			for issue, ask := range map[string]*string{made.Child: &made.Seen, f.Hidden.Issue: &made.Hidden} {
+				created := f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which way?", "asked_of": login})
+				apitest.RequireTaken(t, "ask "+login, created, http.StatusCreated)
+				*ask = apitest.DecodeBody[model.Ask](t, created).ID
+				if asked != nil {
+					asked(f, login, *ask)
+				}
+			}
+			asks[login] = made
+		}
+	})
+	return f, asks
+}
+
+func TestAskReadsNameNoPrivateIssueThatAPriorityComesFrom(t *testing.T) {
+	t.Parallel()
+	f, asks := asksUnderAPrivateIssue(t, nil)
+	type row struct {
+		ID               string  `json:"id"`
+		Priority         *int    `json:"priority"`
+		ResolvedPriority *int    `json:"resolved_priority"`
+		PriorityFrom     *string `json:"priority_from"`
+	}
+	type rows struct {
+		Items []row
+		Asks  []row `json:"open_asks"`
+	}
+	list := func(t *testing.T, response *httptest.ResponseRecorder) []row {
+		read := apitest.DecodeBody[rows](t, response)
+		return append(read.Items, read.Asks...)
+	}
+	for login, made := range asks {
+		for target, read := range map[string]func(*testing.T, *httptest.ResponseRecorder) []row{
+			"/api/v2/asks?project=" + apitest.SightSeen:           list,
+			"/api/v2/issues/" + made.Child + "/asks":              list,
+			"/api/v2/issues/" + made.Child + "/ask-threads":       list,
+			"/api/v2/issues/" + made.Child + "?include=open_asks": list,
+			"/api/v2/asks/" + made.Seen: func(t *testing.T, response *httptest.ResponseRecorder) []row {
+				return []row{apitest.DecodeBody[row](t, response)}
+			},
+		} {
+			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, login)
+			apitest.RequireTaken(t, "GET "+target+" as "+login, response, http.StatusOK)
+			found := read(t, response)
+			at := slices.IndexFunc(found, func(r row) bool { return r.ID == made.Seen })
+			if at < 0 {
+				t.Errorf("GET %s as %s holds no ask %s: %s", target, login, made.Seen, response.Body)
+				continue
+			}
+			ask := found[at]
+			if ask.Priority != nil || ask.ResolvedPriority == nil || *ask.ResolvedPriority != 1 {
+				t.Errorf("GET %s as %s: the ask has priority %v and resolved_priority %v, want none and 1: %s", target, login, ask.Priority, ask.ResolvedPriority, response.Body)
+			}
+			if named := ask.PriorityFrom != nil; named != (login == apitest.SightControl) || named && *ask.PriorityFrom != f.Hidden.Issue {
+				t.Errorf("GET %s as %s: priority_from is %v, want HIDDEN's issue for %s alone: %s", target, login, ask.PriorityFrom, apitest.SightControl, response.Body)
+			}
+		}
 	}
 }

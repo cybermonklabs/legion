@@ -259,10 +259,12 @@ invoke() {
 
 seeded_catalogue() {
   local held
-  send GET /api/v1/schema/blocks
+  send GET /api/v2/lens-kinds
   want_status 200 "$driver" "read the catalogue"
   cp "$work/body" "$work/catalogue.json"
-  held="$(jq -cS --argjson want "$seeded_kinds" '[.lens_kinds[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
+  jq -e '.total == (.items | length)' "$work/catalogue.json" >/dev/null ||
+    fail "$driver" "the read answers the whole catalogue" "$(body)"
+  held="$(jq -cS --argjson want "$seeded_kinds" '[.items[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
     "$work/catalogue.json")" || fail "$driver" "read the catalogue" "unreadable: $(body)"
   [[ "$held" == "$seeded_kinds" ]] ||
     fail "$driver" "the catalogue holds its ten kinds" "it holds $held of $seeded_kinds"
@@ -299,7 +301,7 @@ another_project() {
 hold_roles() {
   local section="$1" issue="$2"
   shift 2
-  send PUT "/api/v1/issues/$issue/role-holders" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
+  send PUT "/api/v2/issues/$issue/role-holder-set" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
     '{actor: {kind: "session", id: $d},
       holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
     --args "$@")"

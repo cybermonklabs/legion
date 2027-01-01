@@ -3,6 +3,7 @@ package issuekit
 import (
 	"context"
 
+	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,13 +18,60 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// KeepDecisionV2 answers an /api/v2 request that keeps the decision which find names, as the text
+// that the caller read it at. An equal keep by the person who kept it writes nothing.
+func (s *Server) KeepDecisionV2(
+	w http.ResponseWriter, r *http.Request, actor model.Actor,
+	find func() (document model.Artifact, decision displaymodel.Decision, onNode bool, err error),
+) {
+	body := core.V2Body[core.KeepDecisionStateInput](r)
+	if body.TextSHA256 == "" {
+		core.WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
+		return
+	}
+	document, decision, onNode, err := find()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if decision.TextSHA256 != body.TextSHA256 {
+		core.WriteError(w, r, apicode.DecisionChanged,
+			"the decision changed since it was read; read it again and keep what it says now")
+		return
+	}
+	stands := func(kept *model.DecisionKeep) bool {
+		if kept == nil {
+			return false
+		}
+		present := body
+		present.TextSHA256 = kept.TextSHA256
+		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
+		return apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor))
+	}
+	if stands(decision.Kept) {
+		core.WriteJSON(w, http.StatusOK, *decision.Kept)
+		return
+	}
+	keep, err := s.WriteDecisionKeep(r.Context(), actor, document, decision, onNode, stands)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, keep)
+}
+
+// WriteDecisionKeep keeps the decision for actor and appends its event. A keep that stands accepts,
+// read under the lock of the document's owner, is answered with nothing written. With a nil stands
+// every keep is written.
 func (s *Server) WriteDecisionKeep(
 	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, onNode bool,
+	stands func(kept *model.DecisionKeep) bool,
 ) (model.DecisionKeep, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -31,12 +79,12 @@ func (s *Server) WriteDecisionKeep(
 	}
 	defer tx.Rollback(ctx)
 	var keep model.DecisionKeep
-	var event model.Event
+	var written []model.Event
 	if onNode {
-		keep, event, err = s.keepDecisionNode(ctx, tx, actor, document, decision)
+		keep, written, err = s.keepDecisionNode(ctx, tx, actor, document, decision, stands)
 	} else {
 		// kept for one release: heading-keep
-		keep, event, err = s.keepDecisionHeading(ctx, tx, actor, document, decision)
+		keep, written, err = s.keepDecisionHeading(ctx, tx, actor, document, decision, stands)
 	}
 	if err != nil {
 		return model.DecisionKeep{}, err
@@ -44,30 +92,39 @@ func (s *Server) WriteDecisionKeep(
 	if err := tx.Commit(ctx); err != nil {
 		return model.DecisionKeep{}, err
 	}
-	s.Publish(ctx, event)
+	s.Publish(ctx, written...)
 	return keep, nil
 }
 
 // kept for one release: heading-keep
-func (s *Server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
+func (s *Server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision, stands func(kept *model.DecisionKeep) bool) (model.DecisionKeep, []model.Event, error) {
 	own := core.IssueOwner(*document.IssueKey)
 	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(actor)); err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
+		return model.DecisionKeep{}, nil, err
 	}
 	document, err := documentkit.LoadLiveArtifactRowByID(ctx, tx, document.ID)
 	if err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
+		return model.DecisionKeep{}, nil, err
 	}
 	heading, found, err := s.Deps.Docs.DecisionHeading(ctx, tx, document.ID, decision.BlockID)
 	if err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
+		return model.DecisionKeep{}, nil, err
 	}
 	if !found {
-		return model.DecisionKeep{}, model.Event{}, core.Errorf(apicode.BlockNotFound, "no decision %q in %s", decision.BlockID, document.Name)
+		return model.DecisionKeep{}, nil, core.Errorf(apicode.BlockNotFound, "no decision %q in %s", decision.BlockID, document.Name)
 	}
 	if heading.TextSHA256 != decision.TextSHA256 {
-		return model.DecisionKeep{}, model.Event{}, core.Errorf(apicode.DecisionChanged,
+		return model.DecisionKeep{}, nil, core.Errorf(apicode.DecisionChanged,
 			"the decision changed since it was read; read it again and keep what it says now")
+	}
+	if stands != nil {
+		kept, err := core.HeadingKeep(ctx, tx, document.ID, decision.BlockID)
+		if err != nil {
+			return model.DecisionKeep{}, nil, err
+		}
+		if stands(kept) {
+			return *kept, nil, nil
+		}
 	}
 	keep := model.DecisionKeep{ArtifactID: document.ID}
 	if err := tx.QueryRow(ctx, `
@@ -80,35 +137,38 @@ func (s *Server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model
 	`, document.ID, decision.BlockID, decision.TextSHA256, decision.ChangedVersion,
 		model.CanonicalLogin(actor.ID)).
 		Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt); err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
+		return model.DecisionKeep{}, nil, err
 	}
 	event, err := s.AppendEvent(ctx, tx, model.DecisionKept.New(own.Event(actor), actor, model.DecisionKeptEventPayload{
 		ArtifactID:     document.ID,
 		BlockID:        decision.BlockID,
 		ChangedVersion: keep.ChangedVersion,
 	}))
-	return keep, event, err
+	return keep, []model.Event{event}, err
 }
 
-func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
+func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision, stands func(kept *model.DecisionKeep) bool) (model.DecisionKeep, []model.Event, error) {
 	own := core.IssueOwner(*document.IssueKey)
 	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(actor)); err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
+		return model.DecisionKeep{}, nil, err
 	}
 	document, err := documentkit.LoadLiveArtifactRowByID(ctx, tx, document.ID)
 	if err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
+		return model.DecisionKeep{}, nil, err
 	}
 	current, found, err := s.ReadDecisionNode(ctx, tx, actor, document, decision.BlockID)
 	if err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
+		return model.DecisionKeep{}, nil, err
 	}
 	if !found || current.Replaced {
-		return model.DecisionKeep{}, model.Event{}, core.Errorf(apicode.BlockNotFound, "no decision %q in %s", decision.BlockID, document.Name)
+		return model.DecisionKeep{}, nil, core.Errorf(apicode.BlockNotFound, "no decision %q in %s", decision.BlockID, document.Name)
 	}
 	if current.TextSHA256 != decision.TextSHA256 {
-		return model.DecisionKeep{}, model.Event{}, core.Errorf(apicode.DecisionChanged,
+		return model.DecisionKeep{}, nil, core.Errorf(apicode.DecisionChanged,
 			"the decision changed since it was read; read it again and keep what it says now")
+	}
+	if stands != nil && stands(current.Kept) {
+		return *current.Kept, nil, nil
 	}
 	decision = current
 	login := model.CanonicalLogin(actor.ID)
@@ -116,7 +176,7 @@ func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	earlier, err := graphstore.CurrentOut(ctx, tx, refs.BlockNodeKind, address, []string{refs.TupleKeptBy})
 	if err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
+		return model.DecisionKeep{}, nil, err
 	}
 	var tuples []graphstore.Tuple
 	for _, kept := range earlier {
@@ -162,9 +222,9 @@ func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 		graphstore.QueueCaused(b, held, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
+		return model.DecisionKeep{}, nil, err
 	}
-	return keep, event, nil
+	return keep, []model.Event{event}, nil
 }
 
 func (s *Server) KeptDecision(ctx context.Context, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, bool, error) {
@@ -190,9 +250,13 @@ func (s *Server) KeptDecision(ctx context.Context, who model.Actor, document mod
 	if !found {
 		return displaymodel.Decision{}, false, notFound
 	}
+	kept, err := core.HeadingKeep(ctx, s.Deps.Store.Pool, document.ID, blockID)
+	if err != nil {
+		return displaymodel.Decision{}, false, err
+	}
 	return displaymodel.Decision{
 		BlockID: blockID, Text: heading.Text, TextSHA256: heading.TextSHA256,
-		ChangedVersion: heading.ChangedVersion, Kind: "agent",
+		ChangedVersion: heading.ChangedVersion, Kind: "agent", Kept: kept,
 	}, false, nil
 }
 

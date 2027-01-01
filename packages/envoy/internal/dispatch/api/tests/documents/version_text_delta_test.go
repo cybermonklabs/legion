@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -24,7 +23,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -396,6 +394,8 @@ type deltaRead struct {
 
 const deltaListText = "/artifacts?include=text"
 
+func deltaFilesV2(session string) string { return "/api/v2/agents/" + session + "/artifacts" }
+
 func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	t.Helper()
 	var present []deltaRead
@@ -429,7 +429,8 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add("the issue's documents", issue+"/artifacts", false, "")
 	add("the project's documents", project+"/artifacts", false, "")
 	add("the agent session's files", "/api/v1/agents/"+w.session+"/artifacts", false, "")
-	add("the agent session's files", "/api/v2/agents/"+w.session+"/artifacts", false, "")
+	add("the agent session's files", deltaFilesV2(w.session), false, "")
+	add("the agent session's files", deltaFilesV2(w.session)+"?slug="+w.brief.slug, false, "")
 	add("the issue", "/api/v2/issues/"+w.issue, false, "")
 	add("the issue's documents with their text", "/api/v2/issues/"+w.issue+deltaListText, false, "")
 	add("the project's documents with their text", "/api/v2/projects/"+deltaProject+deltaListText, false, "")
@@ -501,7 +502,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 			switch {
 			case later[read.version]:
 				atCut.want = http.StatusNotFound
-			case strings.HasSuffix(read.target, deltaListText):
+			case strings.HasSuffix(read.target, deltaListText), read.target == deltaFilesV2(w.session), strings.HasPrefix(read.target, "/api/v2/asks?source="):
 				atCut.want = http.StatusBadRequest
 			}
 			reads = append(reads, atCut)
@@ -547,6 +548,7 @@ var deltaVolatileMembers = []deltaVolatile{
 
 var deltaPresenceHeaders = []struct{ route, header, reason string }{
 	{"GET /api/v1/references/questions", "Etag", "the question map's validator is its state sealed under AES-256-GCM with a random nonce on each answer (questionMapETagSeal), so two answers of one state carry two values"},
+	{"GET /api/v2/asks", contracts.DispatchAsOfHeader, "the moment the list was read, which each read takes from its own clock"},
 }
 
 func deltaDifference(route string, whole, delta apitest.AsOfAnswer) string {
@@ -554,26 +556,14 @@ func deltaDifference(route string, whole, delta apitest.AsOfAnswer) string {
 		return fmt.Sprintf("answered %d %s, and %d %s while every row was whole",
 			delta.Status, apitest.AbbreviateAnswer(delta.Body), whole.Status, apitest.AbbreviateAnswer(whole.Body))
 	}
-	presence := func(name string) bool {
-		return slices.ContainsFunc(deltaPresenceHeaders, func(held struct{ route, header, reason string }) bool {
-			return held.route == route && http.CanonicalHeaderKey(held.header) == name
-		})
-	}
-	for _, name := range slices.Sorted(maps.Keys(whole.Header)) {
-		if presence(name) {
-			if len(delta.Header.Values(name)) == 0 {
-				return fmt.Sprintf("it carries no header %s, and carried %q while every row was whole", name, whole.Header.Values(name))
-			}
-			continue
-		}
-		if !slices.Equal(whole.Header.Values(name), delta.Header.Values(name)) {
-			return fmt.Sprintf("its header %s is %q, and was %q while every row was whole", name, delta.Header.Values(name), whole.Header.Values(name))
+	var anyValue []string
+	for _, held := range deltaPresenceHeaders {
+		if held.route == route {
+			anyValue = append(anyValue, held.header)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(delta.Header)) {
-		if _, held := whole.Header[name]; !held {
-			return fmt.Sprintf("it carries the header %s %q, which it did not carry while every row was whole", name, delta.Header.Values(name))
-		}
+	if differences := apitest.HeaderDifferences(delta.Header, whole.Header, anyValue...); len(differences) > 0 {
+		return strings.Join(differences, "; ") + ", the other being its answer while every row was whole"
 	}
 	if !strings.HasPrefix(whole.Header.Get("Content-Type"), "application/json") {
 		if !bytes.Equal(whole.Body, delta.Body) {
@@ -1161,8 +1151,8 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 			err := database.Pool.QueryRow(t.Context(), `
 				select artifact_version_text(artifact_id, number) from artifact_versions
 				 where artifact_id = $1::uuid and number = 1`, doc.id).Scan(&text)
-			var refused *pgconn.PgError
-			if !errors.As(err, &refused) || refused.Code != doc.sqlstate || !strings.Contains(refused.Message, doc.message) {
+			refused := store.ReadSQLState(err)
+			if !refused.Is(doc.sqlstate) || !strings.Contains(refused.PgError().Message, doc.message) {
 				want := "SQLSTATE " + doc.sqlstate
 				if doc.message != "" {
 					want += fmt.Sprintf(" with a message holding %q", doc.message)

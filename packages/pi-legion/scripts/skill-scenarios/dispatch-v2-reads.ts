@@ -501,13 +501,17 @@ function lastReply(read: Read, ask: Json): unknown {
 }
 
 function askRow(read: Read, ask: Json): Json {
+  const ofIssue = typeof ask.issue_key === "string";
   const document =
-    typeof ask.issue_key !== "string" && typeof ask.artifact_id === "string"
+    !ofIssue && typeof ask.artifact_id === "string"
       ? read.held(v1At("/artifacts/{id}", { id: ask.artifact_id }))
       : undefined;
   const opened = read.v1.opened(ask.id) ? STAND_INS.openedEventIdOfRunAsk : undefined;
+  const issue = read.issue(ask.issue_key);
   return {
-    ...askV2(ask, read.issue(ask.issue_key), document),
+    ...askV2(ask, issue, document),
+    resolved_priority: ofIssue ? issue?.resolved_priority : null,
+    priority_from: ofIssue ? issue?.priority_from : null,
     opened_event_id: ask.opened_event_id ?? opened,
     last_reply: lastReply(read, ask),
   };

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -260,6 +261,9 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	for _, query := range pastResultsQueries {
 		past.read(t, query)
 	}
+	if paged := apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, "/api/v2/issues/"+past.issue+"/checks", past.cut)); paged.Status != http.StatusOK {
+		t.Fatalf("the /api/v2 checks at the cut: status=%d body=%s, want 200", paged.Status, paged.Body)
+	}
 	if rows := storedRowContents(t, past.Database); rows != beforeRows {
 		t.Errorf("the reads at the cut changed the stored rows of pull_request_heads, branch_commits or events:\nbefore:\n%s\nafter:\n%s", beforeRows, rows)
 	}
@@ -313,6 +317,74 @@ func TestPastTimeResultsLeaveOutWhatOnlyThePresentKnows(t *testing.T) {
 				}
 			}
 		}
+	}
+
+	old, _ := past.read(t, "")
+	whole := apitest.DecodeAnswer[struct{ Checks []any }](t, old.Body).Checks
+	pageAt := func(limit, offset int) apitest.AsOfAnswer {
+		target := "/api/v2/issues/" + past.issue + "/checks?limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(offset)
+		return apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, target, past.cut))
+	}
+	for _, page := range []struct{ limit, offset int }{{50, 0}, {2, 0}, {2, 1}, {1, 5}} {
+		answer := pageAt(page.limit, page.offset)
+		body := apitest.DecodeAnswer[struct {
+			Items []any
+			Total int
+		}](t, answer.Body)
+		want := whole[page.offset:min(page.offset+page.limit, len(whole))]
+		if answer.Status != http.StatusOK || body.Total != len(whole) || !reflect.DeepEqual(body.Items, want) {
+			t.Errorf("the /api/v2 checks from %d, %d a page, at the cut: status=%d total=%d items=%v, want %d in all and %v",
+				page.offset, page.limit, answer.Status, body.Total, body.Items, len(whole), want)
+		}
+		named := apitest.AbsentPointers(answer.Header.Get(contracts.DispatchAsOfAbsentHeader))
+		if !slices.Contains(named, "/items/*/pass_stands") || slices.ContainsFunc(named, func(pointer string) bool {
+			return !slices.Contains(v2Pointers(strings.Split(absent, ","), "checks"), pointer)
+		}) {
+			t.Errorf("the /api/v2 checks from %d, %d a page, at the cut name %v absent, want members of the /api/v1 list", page.offset, page.limit, named)
+		}
+	}
+}
+
+func TestTheV2ChecksAtACutTakeEachFormThatNarrowsThem(t *testing.T) {
+	t.Parallel()
+	past := newPastResults(t)
+	for _, form := range []struct{ name, query string }{
+		{"results=standing", "?results=standing"},
+		{"comparisons=none", "?results=standing&comparisons=none"},
+		{"check of one block", "?check=c4"},
+		{"check of no block", "?check=no-such-block"},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			v1, _ := past.read(t, form.query)
+			old := apitest.DecodeAnswer[struct{ Checks []any }](t, v1.Body).Checks
+			target := "/api/v2/issues/" + past.issue + "/checks" + form.query
+			response := past.Serve(past.caller.Presenting(t, http.MethodGet, target, pastResultsToken, nil))
+			for name, answer := range map[string]apitest.AsOfAnswer{
+				"as_of":   apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, target, past.cut)),
+				"a token": {Status: response.Code, Header: response.Header(), Body: response.Body.Bytes()},
+			} {
+				body := apitest.DecodeAnswer[struct {
+					Items []any
+					Total int
+				}](t, answer.Body)
+				if answer.Status != http.StatusOK || body.Total != len(old) || len(body.Items) != len(old) || len(old) > 0 && !reflect.DeepEqual(body.Items, old) {
+					t.Errorf("GET %s at the cut by %s: status=%d body=%s, want the checks of /api/v1, %s", target, name, answer.Status, answer.Body, v1.Body)
+				}
+				left := apitest.AbsentPointers(answer.Header.Get(contracts.DispatchAsOfAbsentHeader))
+				if want := v2Pointers(apitest.AbsentPointers(v1.Header.Get(contracts.DispatchAsOfAbsentHeader)), "checks"); !slices.Equal(left, want) {
+					t.Errorf("GET %s at the cut by %s leaves out %v, want what /api/v1 leaves out, %v", target, name, left, want)
+				}
+			}
+			paged := apitest.DecodeAnswer[struct{ Items []any }](t,
+				apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, target+"&limit=1&offset=1", past.cut)).Body).Items
+			if want := old[min(1, len(old)):min(2, len(old))]; len(paged) != len(want) || len(want) > 0 && !reflect.DeepEqual(paged, want) {
+				t.Errorf("GET %s at the cut, one a page from the second: %v, want %v", target, paged, want)
+			}
+			refused := apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, target+"&at="+apitest.HeadCommit, past.cut))
+			if refusal := apitest.DecodeAnswer[apitest.RefusalAnswer](t, refused.Body); refused.Status != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed {
+				t.Errorf("GET %s at the cut with at: status=%d body=%s, want 400 %s", target, refused.Status, refused.Body, contracts.DispatchAsOfNotServed)
+			}
+		})
 	}
 }
 

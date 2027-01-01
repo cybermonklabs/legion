@@ -6,13 +6,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/events", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/events"),
+		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/issues/{key}/events"), "At a cut the route pages only the events written at or before the cut: total counts those the filters keep, "+
+			"and an after above the log's last seq at the cut is 400 POSITION_INVALID. For callers who are not limited members, the ETag covers the cut and the answer's own bytes. "+
+			core.AsOfEventLogAtACut+" An issue made after the cut is 404 ISSUE_NOT_FOUND."),
 		Description: "Page an issue's event log. " + core.OwnerLogText + " For callers who are not limited members, the ETag covers the issue's event " +
 			"sequence, the query, the caller and what decides the documents the page's texts resolve against. For a limited member the server recomputes the filtered page and tags the response bytes. " +
 			"If-None-Match answers 304 on a match. An event's actor carries proven: true when the write's " +
@@ -20,10 +23,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"only named it. " + core.EventDocumentsText + " 404 ISSUE_NOT_FOUND for an issue that does not exist." + issuekit.LimitedEventAudience + childEventFeedDescription + " exclude_types takes such a row under that type alone.",
 		Handler:  (&Server{Server: s}).listIssueEventsV2,
 		Resource: "events", Kind: core.KindLogForAPI, Position: core.SeqPosition,
-		Query:       core.OwnerEventsV2Query{},
-		List:        core.ListBoundsForAPI{Default: core.MaxEventPage, Max: core.MaxEventPage},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
-		Refusals:    core.ListRefusals(core.PositionRefusal, documentkit.IssueMissingRefusal, core.EventIDsPastCapRefusal, core.EventTypesInvalidRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:        issueEventsV2Query{},
+		List:         core.ListBoundsForAPI{Default: core.MaxEventPage, Max: core.MaxEventPage},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
+		AbsentFields: asof.EventLogFields("/items/*"),
+		Refusals:     core.ListRefusals(core.PositionRefusal, documentkit.IssueMissingRefusal, core.EventIDsPastCapRefusal, core.EventTypesInvalidRefusal),
+		RefusalForm:  core.RefusalProblem,
 	}
 })

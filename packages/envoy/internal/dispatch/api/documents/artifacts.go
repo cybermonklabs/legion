@@ -1109,6 +1109,17 @@ type EditArtifactResponse struct {
 	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
 }
 
+func editAnswer(removal model.RemovalRule, sent *model.EditPrecondition, edit EditArtifactResponse) any {
+	if removal == model.RemovalNeedsNoToken {
+		return edit
+	}
+	answer := core.EditArtifactResponseV2(edit)
+	if sent == nil || sent.Document == "" {
+		answer.Token = ""
+	}
+	return answer
+}
+
 func (s *Server) EditArtifact(w http.ResponseWriter, r *http.Request) {
 	var input documentkit.EditArtifactInput
 	body, err := core.DecodeJSONBody(r, &input)
@@ -1116,10 +1127,10 @@ func (s *Server) EditArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.ApplyEdits(w, r, input, body)
+	s.ApplyEdits(w, r, input, body, model.RemovalNeedsNoToken)
 }
 
-func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input documentkit.EditArtifactInput, body []byte) {
+func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input documentkit.EditArtifactInput, body []byte, removal model.RemovalRule) {
 	if err := documentkit.ReplaceFieldsRefusal(input.Ops, body); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1189,7 +1200,8 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	edit, err := s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, DocumentPrecondition(input.Precondition, input.DeleteCount))
+	precondition := DocumentPrecondition(input.Precondition, input.DeleteCount).WithRemoval(removal)
+	edit, err := s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, precondition)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1276,7 +1288,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			mutation.AnswerBody = core.GoingValue(responsePayload)
+			mutation.AnswerBody = core.GoingValue(editAnswer(removal, input.Precondition, responsePayload))
 			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 	}
@@ -1290,6 +1302,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	}
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
+	answer := editAnswer(removal, input.Precondition, responsePayload)
 	blocks := &displaymodel.EditBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
 		DecisionBlockChecks: s.DecisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, committed,
@@ -1297,7 +1310,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 		AnsweredAsksReverting: reverting,
 	}
 	if artifact.IssueKey == nil || advice == nil {
-		core.WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
+		core.WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(answer, DocumentWriteAdvice{
 			EditBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
 		}))
 		return
@@ -1305,7 +1318,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 	advice.EditBlocks = blocks
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
-	core.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(responsePayload, advice))
+	core.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(answer, advice))
 }
 
 func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {

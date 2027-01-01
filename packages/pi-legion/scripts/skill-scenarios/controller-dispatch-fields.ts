@@ -184,10 +184,6 @@ const SCOPED_BODY = [
       ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       [
         "PUT",
-        "/api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-      ],
-      [
-        "PUT",
         "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
       ],
     ]),
@@ -330,10 +326,7 @@ const SCOPED_BODY = [
     ),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/issues/{key}/status-writes"],
-      ["POST", "/api/v2/issues/{key}/status-writes"],
-    ]),
+    match: routes([["POST", "/api/v2/issues/{key}/status-writes"]]),
     fields: exclusions([
       "write_id",
       "the marked status write's machine UUID, not person-written prose",
@@ -692,10 +685,7 @@ const SCOPED_BODY = [
     ]),
   },
   {
-    match: routes([
-      ["PUT", "/api/v1/projects/{key}/privacy-state/acks/{store}"],
-      ["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"],
-    ]),
+    match: routes([["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"]]),
     fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
 ];

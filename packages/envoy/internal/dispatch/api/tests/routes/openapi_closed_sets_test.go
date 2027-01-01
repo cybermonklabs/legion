@@ -206,7 +206,7 @@ func TestEachAskListTakesTheStatesInItsOwnOrder(t *testing.T) {
 		want  []string
 	}{
 		{askroutes.AskListV2Query{}, slices.Concat(pmdoc.AskStateChoices, []string{asks.StateAll})},
-		{askroutes.IssueAsksV2Query{}, slices.Concat([]string{asks.StateAll}, pmdoc.AskStateChoices)},
+		{askroutes.AskPageV2Query{}, slices.Concat([]string{asks.StateAll}, pmdoc.AskStateChoices)},
 	} {
 		schema, err := core.CompileV2Query(list.query)
 		if err != nil {

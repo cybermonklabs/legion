@@ -141,6 +141,7 @@ var designDocumentRoutes = func() []string {
 	add(http.MethodGet, "/api/v1/artifacts/{id}", "/text", "/blocks")
 	add(http.MethodPost, "/api/v1/artifacts/{id}", "/blocks/{block_id}/keep", "/rebuild", "/versions", "/versions/{number}/reviews")
 	add(http.MethodGet, "/api/v2/artifacts/{id}", "/versions")
+	add(http.MethodPut, "/api/v2/artifacts/{id}", "/decisions/{block_id}/state")
 	add(http.MethodPost, "/api/v2/artifacts/{id}", "/versions", "/rebuilds", "/restores")
 	add(http.MethodDelete, "/api/v2/artifacts/{id}", "/subscribers/{session_id}")
 	add(http.MethodGet, "/api/v1/issues/{key}/artifacts", "/{slug}", "/{slug}/text", "/{slug}/blocks", "/{slug}/versions/{number}")
@@ -237,7 +238,8 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRout
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	wildcard := testserver.TargetWildcard(route)
-	byID := requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route))
+	// A route of WithinSeenTarget hides its document there, and hands its handler the same hidden read.
+	byID := requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) || api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route)
 	var outcome chainOutcome
 	route.Handler = func(w http.ResponseWriter, r *http.Request) {
 		outcome.ran++

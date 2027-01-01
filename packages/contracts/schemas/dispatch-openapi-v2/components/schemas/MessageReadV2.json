@@ -87,6 +87,9 @@
         "null"
       ]
     },
+    "replaced_session": {
+      "type": "string"
+    },
     "replies": {
       "items": {
         "$ref": "#/components/schemas/MessageWithTrees"

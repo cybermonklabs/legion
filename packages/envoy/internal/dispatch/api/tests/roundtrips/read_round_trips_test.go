@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -25,6 +26,7 @@ import (
 const (
 	v2AskRoute          = "/api/v2/asks/{id}"
 	v2AskThreadsRoute   = "/api/v2/issues/{key}/ask-threads"
+	oldestAsksForm      = "project=RINB&state=open&sort=created_at&include=thread"
 	artifactAsksRoute   = "/api/v1/artifacts/{id}/asks"
 	v2ArtifactAsksRoute = "/api/v2/artifacts/{id}/asks"
 	myThreadsRoute      = "/api/v2/me/threads"
@@ -78,8 +80,8 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, apitest.IssueAsksRoute, "", []apitest.ReadStage{{"asks.OfIssue"}, apitest.AskDetailsStage}},
 	{http.MethodGet, apitest.IssueAsksRoute, "thread=1", []apitest.ReadStage{{"asks.OfIssue"}, slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
 	{http.MethodGet, apitest.IssueAsksRoute, activityForm, []apitest.ReadStage{{"asks.ThreadPageStatements"}, slices.Concat(apitest.ReadStage{"asks.Picked"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
-	{http.MethodGet, apitest.V2IssueAsksRoute, "", []apitest.ReadStage{{"issueHeldQuery", "asks.OfIssue count", "asks.OfIssue page"}, apitest.AskDetailsStage}},
-	{http.MethodGet, apitest.V2IssueAsksRoute, "include=thread", []apitest.ReadStage{{"issueHeldQuery", "asks.OfIssue count", "asks.OfIssue page"}, slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
+	{http.MethodGet, apitest.V2IssueAsksRoute, "", []apitest.ReadStage{{"asks.SnapshotTime", "issueHeldQuery", "asks.OfIssue count", "asks.OfIssue page"}, apitest.AskDetailsStage}},
+	{http.MethodGet, apitest.V2IssueAsksRoute, "include=thread", []apitest.ReadStage{{"asks.SnapshotTime", "issueHeldQuery", "asks.OfIssue count", "asks.OfIssue page"}, slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
 	{http.MethodGet, v2AskThreadsRoute, "include=thread", []apitest.ReadStage{{apitest.BeginSnapshot}, {"access.VisibleProjectsSQL"}, {"sightIssueStatement"}, {"asks.ThreadPageStatements"}, slices.Concat(apitest.ReadStage{"asks.Picked"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides, {apitest.CommitRead}}},
 	{http.MethodGet, artifactAsksRoute, "", []apitest.ReadStage{readDocumentStage, {"asks.OfDocument"}, apitest.AskDetailsStage}},
 	{http.MethodGet, v2ArtifactAsksRoute, "", []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{"asks.OfDocument count", "asks.OfDocument page"}), apitest.AskDetailsStage}},
@@ -94,6 +96,7 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, openAsksRoute, "author_session=session-0123456789abcdef", []apitest.ReadStage{{"asks.ListOpen"}}},
 	{http.MethodGet, apitest.V2AsksRoute, "project=RINB&state=open&include=thread", apitest.V2InboxStages("all")},
 	{http.MethodGet, apitest.V2AsksRoute, "project=RINB&state=open&include=thread&waiting_on=me", apitest.V2InboxStages("me")},
+	{http.MethodGet, apitest.V2AsksRoute, oldestAsksForm, apitest.V2InboxStages("all")},
 	{http.MethodGet, apitest.InboxRoute, "", inboxStages()},
 	{http.MethodGet, apitest.InboxRoute, "assignee=me", inboxStages()},
 	{http.MethodGet, apitest.InboxRoute, "project=RINB", inboxStages()},
@@ -188,7 +191,7 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 			label := name(statement.SQL)
 			stage = append(stage, label)
 			if statement.Failed {
-				if label != "routeRosterQuery" || statement.Code != pgerrcode.UndefinedTable {
+				if label != "routeRosterQuery" || !store.SQLStateOf(statement.Code).Is(pgerrcode.UndefinedTable) {
 					t.Errorf("%s failed with SQLSTATE %s", label, statement.Code)
 				}
 				label += "!" + statement.Code
@@ -203,7 +206,7 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 		for _, refusal := range trip.Refused {
 			label := name(refusal.SQL)
 			x.refused = append(x.refused, label+"!"+string(refusal.Phase)+":"+refusal.Code)
-			if label != "routeRosterQuery" || refusal.Code != pgerrcode.UndefinedTable {
+			if label != "routeRosterQuery" || !store.SQLStateOf(refusal.Code).Is(pgerrcode.UndefinedTable) {
 				t.Errorf("unexpected statement refusal: %s", x.refused[len(x.refused)-1])
 			}
 			stage = append(stage, label)
@@ -259,15 +262,25 @@ func requirePreparationPrecedesExecution(t *testing.T, read readMeasurement) {
 	}
 }
 
-// refusesACut reports a read of /api/v2, which declares no as_of: it refuses a cut as it refuses any
-// query key it does not declare, before it reads a row.
-func (r roundTripRoute) refusesACut() bool { return strings.HasPrefix(r.pattern, "/api/v2/") }
+var v2RoutesWithAPast = []string{v2AskRoute, apitest.V2IssueAsksRoute, v2ArtifactAsksRoute, apitest.V2AsksRoute, apitest.V2CommentRoute}
+
+// refusesACut reports a read of an /api/v2 route that declares no as_of: it refuses a cut as it
+// refuses any query key it does not declare, before it reads a row.
+func (r roundTripRoute) refusesACut() bool {
+	return strings.HasPrefix(r.pattern, "/api/v2/") && !slices.Contains(v2RoutesWithAPast, r.pattern)
+}
 
 func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadStage) {
 	switch {
+	case r.pattern == apitest.V2CommentRoute && r.query == "include=blocks":
+		stages = slices.Concat([]apitest.ReadStage{{apitest.ClockRead}}, apitest.SightGateStages)
+		for _, stage := range commentGuardStages {
+			stages = append(stages, apitest.ReadStage{apitest.BeginRead}, stage, apitest.ReadStage{apitest.RollbackRead})
+		}
+		return http.StatusBadRequest, "AS_OF_NOT_SERVED", stages
 	case r.pattern == apitest.MyRepliesRoute:
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", nil
-	case r.query == activityForm:
+	case r.query == activityForm, r.pattern == apitest.V2AsksRoute && r.query != oldestAsksForm:
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", slices.Concat([]apitest.ReadStage{{apitest.ClockRead}}, apitest.SightGateStages)
 	}
 
@@ -276,7 +289,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 		for _, statement := range stage {
 			switch statement {
 			case "store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts",
-				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "asks.Rewordings", "store.LocalSettingSQL":
+				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "asks.Rewordings", "store.LocalSettingSQL", "asks.SnapshotTime":
 				continue
 			case "inboxsql.GateOpenAsks":
 				statement = "inboxsql.GateOpenAsksAtCut"
@@ -289,11 +302,11 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 	}
 	askAbsences := apitest.ReadStage{"asof.AsksWordingUnknownStatement", "asof.AskAnchorBlocksNotGivenStatement"}
 	switch r.pattern {
-	case apitest.SingleAskRoute:
+	case apitest.SingleAskRoute, v2AskRoute:
 		stages[0] = append(stages[0], askAbsences...)
-	case apitest.IssueAsksRoute, artifactAsksRoute, apitest.InboxRoute:
+	case apitest.IssueAsksRoute, apitest.V2IssueAsksRoute, artifactAsksRoute, v2ArtifactAsksRoute, apitest.InboxRoute, apitest.V2AsksRoute:
 		details := 1
-		if r.pattern == artifactAsksRoute || r.pattern == apitest.InboxRoute {
+		if r.pattern == artifactAsksRoute || r.pattern == apitest.InboxRoute || r.pattern == apitest.V2AsksRoute {
 			details = 2
 		}
 		stages[details] = append(stages[details], askAbsences...)

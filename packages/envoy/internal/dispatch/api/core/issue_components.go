@@ -12,14 +12,14 @@ type ComponentsInput struct {
 
 var IssueComponentsTerms = refs.IssueComponentOwnerTerms(IssueComponentsWalk) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason,
-		       ` + IssueComponentsMemberArrays + `
+		       ` + issueComponentsMemberArrays + `
 		from comp_owner o
 		left join issue_component_members m on m.issue_key = o.owner_key
 		` + IssueComponentsModelJoin + `
 		group by o.key, o.owner_key, o.mode, o.reason
 	)`
 
-const IssueComponentsMemberArrays = `coalesce(array_agg(m.component_id order by m.component_id) filter (where x.id is not null), '{}'::text[]) as ids,
+const issueComponentsMemberArrays = `coalesce(array_agg(m.component_id order by m.component_id) filter (where x.id is not null), '{}'::text[]) as ids,
 		       coalesce(array_agg(m.component_id order by m.component_id) filter (where m.component_id is not null and x.id is null), '{}'::text[]) as unknown`
 
 const IssueComponentsModelJoin = `left join components x on x.project_key = m.project_key and x.id = m.component_id`

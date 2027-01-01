@@ -211,7 +211,7 @@ func TestAdvancesInheritance(t *testing.T) {
 		t.Fatalf("the pages together answer %v, want the unpaged listing's %v", paged, whole)
 	}
 
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/"+holdTheLine,
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/"+holdTheLine,
 		nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete %s: status=%d body=%s", holdTheLine, deleted.Code, deleted.Body.String())
 	}
@@ -260,7 +260,7 @@ func TestAdvancesToAGonePriorityReadAsNone(t *testing.T) {
 		t.Fatalf("%s answers no advances revision before the delete, want the log position of its relation", only.Key)
 	}
 
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/"+dropped,
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/"+dropped,
 		nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete %s: status=%d body=%s", dropped, deleted.Code, deleted.Body.String())
 	}
@@ -423,7 +423,7 @@ func TestAdvancesAnyIsTheComplementOfNone(t *testing.T) {
 	underDropped := apitest.SeedPriorityIssue(t, handler, "RIGHT", "Under the dropped goal", "", "", []string{dropped})
 	belowDropped := apitest.SeedPriorityIssue(t, handler, "RIGHT", "Below the dropped goal", "", underDropped, nil)
 	unrelated := apitest.SeedPriorityIssue(t, handler, "LEFT", "Under nothing", "", "", nil)
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/"+dropped,
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/"+dropped,
 		nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete %s: status=%d body=%s", dropped, deleted.Code, deleted.Body.String())
 	}
@@ -576,7 +576,7 @@ func TestTheListingAnswersTheFaultLists(t *testing.T) {
 	apitest.SeedPriorityIssue(t, handler, "OPS", "In backlog under nothing", "backlog", "", nil)
 	apitest.SeedPriorityIssue(t, handler, "OPS", "Iced under the gone goal", "icebox", "", []string{"gone-goal"})
 	apitest.SeedPriorityIssue(t, handler, "CORE", "Finished under a priority", "done", "", []string{"ship-the-daemon"})
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/gone-goal",
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/gone-goal",
 		nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete gone-goal: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}

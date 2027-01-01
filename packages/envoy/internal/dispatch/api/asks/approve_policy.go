@@ -26,6 +26,8 @@ func approveFault(route core.ApiRoute) string {
 	switch {
 	case !route.ApproveOnly && (states != nil || route.ApproveApprovalAsks):
 		return "limits what an approve-only token may do there and does not state ApproveOnly"
+	case route.ApproveApprovalAsks && route.HidesRow == nil:
+		return "holds an approve-only token to approval asks, and names no answer for an ask that the caller may not read"
 	case route.ApproveOnly && byState && len(states) == 0:
 		return "names no state for an approve-only token, and takes several operations by state, which the grant would all admit"
 	case states != nil && !byState:

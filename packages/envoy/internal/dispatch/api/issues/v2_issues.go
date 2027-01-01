@@ -25,11 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -46,6 +48,9 @@ const stepRecordText = "attempt its place among the issue's runs of the same tas
 	"when it started and when it ended and the block id of the CI check a fix run fixes, and repo and " +
 	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
 	"where the run holds none"
+
+const hiddenRunText = "A run that an agent of a private project recorded is left out for a caller who cannot see that " +
+	"project, and attempt counts the runs that are left. "
 
 const DependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
 	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
@@ -173,18 +178,21 @@ var (
 )
 
 type issueListV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	IssueFiltersV2 `dispatch:"private"`
 	Project        []string `query:"project"`
 	Ref            *string  `query:"ref"`
 }
 
 type projectIssuesV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	IssueFiltersV2 `dispatch:"private"`
 }
 
 type IssueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
-	Exclude []string `query:"exclude,comma" enum:"artifacts"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
+	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
@@ -246,17 +254,16 @@ func (body PatchIssueV2Input) CheckedDesignGates(warn func(string, ...string)) (
 
 // CheckedGatesOpen is the design_gates_open the request sent, nil where it sent none.
 func (body PatchIssueV2Input) CheckedGatesOpen() (*core.GatesOpen, error) {
-	if body.DesignGatesOpen == nil {
+	open, sent, err := gatesOpenSent(body.DesignGatesOpen)
+	switch {
+	case !sent:
 		return nil, nil
-	}
-	if body.DesignGates == nil {
+	case body.DesignGates == nil:
 		return nil, core.Errorf(apicode.InvalidIssue, "design_gates_open goes with design_gates, the set of documents whose gate it tells of")
-	}
-	var sent core.GatesOpen
-	if err := json.Unmarshal(body.DesignGatesOpen, &sent.Open); err != nil {
+	case err != nil:
 		return nil, core.Errorf(apicode.InvalidIssue, "design_gates_open is true, false or null")
 	}
-	return &sent, nil
+	return &core.GatesOpen{Open: open}, nil
 }
 
 func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool) {
@@ -329,11 +336,6 @@ type IssueDecisionsV2 struct {
 	Document                         *string               `json:"document"`
 	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
 	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
-}
-
-type keepDecisionStateInput struct {
-	State      string `json:"state"`
-	TextSHA256 string `json:"text_sha256" required:"true"`
 }
 
 type issueReferencesV2Query struct {
@@ -498,7 +500,7 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[issueListV2Query](r)
-	if issueListContinuationRefused(w, r, query.IssueFiltersV2) {
+	if RefuseIssueListAtCut(w, r, query.IssueFiltersV2) || issueListContinuationRefused(w, r, query.IssueFiltersV2) {
 		return
 	}
 	projects := make([]string, 0, len(query.Project))
@@ -529,7 +531,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters := core.V2Query[projectIssuesV2Query](r).IssueFiltersV2
-	if issueListContinuationRefused(w, r, filters) {
+	if RefuseIssueListAtCut(w, r, filters) || issueListContinuationRefused(w, r, filters) {
 		return
 	}
 	s.AnswerIssueListV2(w, r, viewer, []string{key}, nil, filters, core.RequestKeyLogin(caller, human))
@@ -646,40 +648,9 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	body := core.V2Body[keepDecisionStateInput](r)
-	if body.TextSHA256 == "" {
-		core.WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
-		return
-	}
-	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if refusal := core.ArtifactDeletedError(document); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
-		return
-	}
-	if decision.TextSHA256 != body.TextSHA256 {
-		core.WriteError(w, r, apicode.DecisionChanged,
-			"the decision changed since it was read; read it again and keep what it says now")
-		return
-	}
-	if kept := decision.Kept; kept != nil {
-		present := body
-		present.TextSHA256 = kept.TextSHA256
-		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, *kept)
-			return
-		}
-	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, keep)
+	issuekit.Of(s.Server).KeepDecisionV2(w, r, actor, func() (model.Artifact, displaymodel.Decision, bool, error) {
+		return s.issueDecisionOf(r.Context(), actor, key, blockID)
+	})
 }
 
 func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (string, error) {
@@ -1103,9 +1074,7 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	core.MaxListLimitForAPI, DefaultListLimitForAPI)
 
 const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after); limit=0 counts them " +
-	"and lists none, and is refused with changed_after and on a continued list. This " +
-	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
-	"QUERY_KEY_UNKNOWN, and a read-only token that carries a cut with 403 " + contracts.DispatchAsOfTokenNotServed + "."
+	"and lists none, and is refused with changed_after and on a continued list."
 
 const IssueListContinuationText = " next is the address of the next page, to be sent as it stands, and null on the last page. " +
 	"Its page_token holds the place of the page's last issue, and the page after it starts behind that place: " +
@@ -1175,8 +1144,10 @@ func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filter
 }
 
 func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects []string, ref *string, filters IssueFiltersV2, owner string) {
-	page := core.V2Page(r)
-	if filters.PageToken != nil && page == nil {
+	var window keyset.Page
+	if page := core.V2Page(r); page != nil {
+		window = *page
+	} else if filters.PageToken != nil {
 		if _, ok := s.issueListLoginV2(w, r, filters); !ok {
 			return
 		}
@@ -1305,6 +1276,16 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		core.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery, nil))
 		return
 	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		shared := []any{
+			projects, statuses, parent, store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
+			store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
+			advances, noAdvances, anyAdvances, filters.Moved, filters.Own, labelsFrom, labelsTo,
+			store.MicrosecondCeiling(filters.UpdatedTo), viewerArg,
+		}
+		s.answerIssueListV2AtCut(w, r, cut, order, shared, keySet, filters.PageQuery, window)
+		return
+	}
 	noProjectSeen := false
 	if filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
 		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
@@ -1340,10 +1321,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		anchor: anchor, keys: keySet, ref: ref, projects: projects, statuses: statuses, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.PageQuery, noProjectSeen: noProjectSeen,
-		known: claimRoster, steps: steps, billingOwner: billingOwner,
-	}
-	if page != nil {
-		read.window = *page
+		known: claimRoster, steps: steps, billingOwner: billingOwner, window: window,
 	}
 	switch {
 	case filterSet.ChangedAfter:

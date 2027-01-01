@@ -34,7 +34,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
@@ -238,10 +237,7 @@ func personRaise(t *testing.T, project string, epoch int64, login string) *http.
 
 func (rig *fenceRig) publishRequest(t *testing.T, project string, epoch int64, session, key string) *http.Request {
 	t.Helper()
-	path := "/api/v1/issues/" + rig.issues[project] + "/role-holders"
-	if key != "" {
-		path = "/api/v2/issues/" + rig.issues[project] + "/role-holder-set"
-	}
+	path := "/api/v2/issues/" + rig.issues[project] + "/role-holder-set"
 	request := rig.caller.Presenting(t, http.MethodPut, path, fenceDaemonTokenOf(project), map[string]any{
 		"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "tester", Session: session}},
 	})
@@ -512,11 +508,11 @@ func describeAnswer(answer any) string {
 
 func requireSQLState(t *testing.T, what string, err error, state string) string {
 	t.Helper()
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) || refusal.Code != state {
+	read := store.ReadSQLState(err)
+	if !read.Is(state) {
 		t.Fatalf("%s: %v, want SQLSTATE %s", what, err, state)
 	}
-	return refusal.Message
+	return read.PgError().Message
 }
 
 // TestOnlyTheProjectsDaemonRaisesItsFence: with FENCEA's fence at 2, raised by its
@@ -1434,7 +1430,7 @@ type fenceRouteWrite struct {
 // FENCEA's fence is raised to 3; released, the write answers 409 STALE_EPOCH and stores nothing of
 // its own: every row DatabaseFingerprint reads, request_keys among them, is as it stood once the
 // raise had answered.
-// The extra scenarios retain the per-role publication at /api/v1, reply in a comment's thread
+// The other scenarios retain the per-role publication, reply in a comment's thread
 // (reply_to) beside the primary's reply on an ask (ask_id), comment with a mention of a role, join
 // an open outage and end it, its document settled first so that the end is one transaction, beside
 // the primary's join that opens one, send an acceptance PATCH at /api/v1, the by-session
@@ -1562,7 +1558,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		{route: "POST /api/v2/issues/{key}/status-writes", request: func(t *testing.T) *http.Request {
 			current := apitest.ReadMarkedIssueState(t, rig.Database, issue.Key)
 			writeID := uuid.NewString()
-			request := rig.daemonWrite(t, http.MethodPost, apitest.MarkedStatusWritePath("v2", issue.Key), 2, map[string]any{
+			request := rig.daemonWrite(t, http.MethodPost, apitest.MarkedStatusWritePath(issue.Key), 2, map[string]any{
 				"status": "in_progress", "expected_sequence": current.LastSeq, "write_id": writeID, "actor": daemon,
 			})
 			request.Header.Set(contracts.IdempotencyKeyHeader, apitest.MarkedStatusWriteKey(writeID, current.LastSeq, 0))
@@ -1581,7 +1577,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		{route: "PUT /api/v1/issues/{key}/design-gates", request: write(http.MethodPut, issuePath+"/design-gates",
 			map[string]any{"gates": []map[string]any{{"step": "spec", "artifact_id": issue.PrimaryArtifactID}}, "actor": daemon})},
 		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", request: publishSessionSet},
-		{route: "PUT /api/v1/issues/{key}/role-holders", also: "the per-role v1 publication", request: write(http.MethodPut, issuePath+"/role-holders",
+		{route: "PUT /api/v2/issues/{key}/role-holder-set", request: write(http.MethodPut, "/api/v2/issues/"+issue.Key+"/role-holder-set",
 			map[string]any{"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a-deposed-tester"}}, "actor": daemon})},
 		{route: "PUT /api/v1/issues/{key}/steps/{id}", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString(), apitest.ImplementerStart(daemon))},
 		{route: "PUT /api/v1/issues/{key}/steps/{id}/rating", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString()+"/rating",
@@ -1876,7 +1872,7 @@ func TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence(t *testing.T) {
 		}
 	}
 	want := map[string]any{
-		"route": "PUT /api/v1/issues/{key}/role-holders", "project": fenceTestProject, "epoch": float64(2), "named": true,
+		"route": "PUT /api/v2/issues/{key}/role-holder-set", "project": fenceTestProject, "epoch": float64(2), "named": true,
 		"fence": float64(3), "code": contracts.StaleEpochCode, "check": requestkit.FenceCheckTransactionForTest,
 	}
 	if len(refusals) != 1 || refusals[0]["level"] != "INFO" {
@@ -2462,7 +2458,7 @@ func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
 // pool hands out once the rig has filed its issues, since an issue's create runs triggers that take
 // only READ COMMITTED), with FENCEA's fence at 2 and every write at FENCEA/2:
 //
-//   - a write whose transaction names no level and writes (PUT /api/v1/issues/{key}/role-holders)
+//   - a write whose transaction names no level and writes (PUT /api/v2/issues/{key}/role-holder-set)
 //     is refused at its step: 500, counted isolation, and nothing of it stored;
 //   - a write whose transaction names no level and only reads (the release of a claim the issue
 //     does not hold, which commits a transaction that changed nothing) commits as it would with no

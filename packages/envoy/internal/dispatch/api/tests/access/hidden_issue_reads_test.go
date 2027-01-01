@@ -299,6 +299,7 @@ func TestAnIssuesChildrenAndTheirBlockersLeaveOutAHiddenIssue(t *testing.T) {
 		"/api/v1/issues/" + reads.Seen.Issue,
 		"/api/v1/issues/" + reads.Seen.Issue + "?" + past,
 		"/api/v2/issues/" + reads.Seen.Issue + "?include=children",
+		"/api/v2/issues/" + reads.Seen.Issue + "?include=children&" + past,
 	} {
 		type issue struct {
 			Children []model.IssueChild `json:"children"`
@@ -320,6 +321,18 @@ func TestAnIssuesChildrenAndTheirBlockersLeaveOutAHiddenIssue(t *testing.T) {
 		if waiting == nil || len(waiting.Blockers) != 1 || waiting.Blockers[0].Key != reads.belowHidden {
 			t.Errorf("GET %s answers an outsider the child %+v, want it with the blocker %s alone", target, waiting, reads.belowHidden)
 		}
+	}
+
+	apitest.RequireTaken(t, "the hidden child leaves its parent", reads.Rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+reads.HiddenChild,
+		map[string]any{"parent": nil}), http.StatusOK)
+	for _, target := range []string{
+		"/api/v1/issues/" + reads.Seen.Issue + "?" + past,
+		"/api/v2/issues/" + reads.Seen.Issue + "?include=children&" + past,
+	} {
+		if every := reads.read(t, target, apitest.SightControl); !strings.Contains(every, `"`+reads.HiddenChild+`"`) {
+			t.Fatalf("GET %s answers a member of HIDDEN %s, want the child %s, which has left since", target, every, reads.HiddenChild)
+		}
+		reads.requireNothingHidden(t, target, reads.read(t, target, apitest.SightOutsider))
 	}
 }
 
@@ -362,6 +375,7 @@ func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testin
 		{"/api/v1/issues/" + reads.waitingChild, reads.Hidden.Issue},
 		{"/api/v1/issues/" + reads.waitingChild + "?" + past, reads.Hidden.Issue},
 		{waiting, reads.Hidden.Issue},
+		{waiting + "?" + past, reads.Hidden.Issue},
 		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.HiddenChild},
 		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.Hidden.Issue},
 		{"/api/v1/issues/" + reads.Seen.Issue + "/map", reads.HiddenChild},

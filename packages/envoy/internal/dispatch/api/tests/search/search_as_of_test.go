@@ -469,7 +469,7 @@ func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 	w := newSearchAtCutWorld(t, "ASNF", "Fill the keyword table", "The fill's notes.")
 	w.Comment(t, "The lighthouse log, before the fill.")
 	before := w.Cut(t)
-	for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
+	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		refusal := requireNotFilled(t, w.handler, testserver.WithAsOf(t, path+"?"+apitest.Keywords("lighthouse").Encode(), before))
 		if through := refusal.Header().Get(contracts.DispatchAsOfFilledThroughHeader); through != "" {
 			t.Errorf("%s with no fill names %s %q, want none: the fill has reached no time", path, contracts.DispatchAsOfFilledThroughHeader, through)
@@ -485,7 +485,7 @@ func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 		t.Fatalf("read the comment's event: %v", err)
 	}
 	cut := apitest.DatabaseCut(t, w.database)
-	for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
+	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		refusal := requireNotFilled(t, w.handler, testserver.WithAsOf(t, path+"?"+apitest.Keywords("lighthouse").Encode(), cut))
 		through := refusal.Header().Get(contracts.DispatchAsOfFilledThroughHeader)
 		reach, err := time.Parse(time.RFC3339Nano, through)
