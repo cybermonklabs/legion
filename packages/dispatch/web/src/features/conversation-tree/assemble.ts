@@ -1,11 +1,10 @@
 import { referenceSpans } from "@legion/contracts/reference-spans";
+import { cutText } from "@legion/contracts/text-cut";
 
 import type { Actor, Ask, DisplayTree } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { storedReading } from "../decision-card/stored-reading";
 import { firstSentenceOf } from "../issue-page/first-line";
-import { chipWords } from "../issue-page/node-row-chip";
-import { parseDispatchReference } from "../refs/routes";
 import { firstWordedBlock, linkedWordsOf } from "../refs/tree-fragment";
 import {
   type ConversationNode,
@@ -274,26 +273,20 @@ function firstLineOfRow(row: WordedRow): string {
   return firstSentenceOf(words.trim() === "" ? chosenWords(row) : words);
 }
 
-function citedWords(tree: AssembledTree, address: string, limit: number): string {
-  const cited = tree.rows.get(tree.byAddress.get(address) ?? "");
-  if (cited !== undefined) return firstLineOfRow(cited).slice(0, limit + 1);
-  const route = parseDispatchReference(address);
-  return route?.kind === "issue" ? route.key : "";
-}
-
 export function firstLineIn(tree: AssembledTree, row: WordedRow, limit = 80): string {
   const line = firstLineOfRow(row);
   let named = "";
   let at = 0;
   for (const { start, value } of referenceSpans(line, "dispatch://")) {
     if (named.length > limit) break;
-    const words = citedWords(tree, value, limit);
+    const cited = tree.rows.get(tree.byAddress.get(value) ?? "");
+    const words = cited === undefined ? "" : firstLineOfRow(cited).slice(0, limit + 1);
     if (words === "") continue;
     named += `${line.slice(at, start)}${words}`;
     at = start + value.length;
   }
   named += line.slice(at);
-  return chipWords(named, limit);
+  return named.length > limit ? `${cutText(named, limit - 1).trimEnd()}…` : named;
 }
 
 export function rowWaits(row: TreeRow, maySettle: boolean): boolean {
