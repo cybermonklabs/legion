@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -29,13 +30,13 @@ func TestTheEdgeWritesSessionRecordsAlone(t *testing.T) {
 			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(tc.grant)})
 			admin := testnats.Connect(t, server.AdminURL)
 			t.Cleanup(admin.Close)
-			adminStore, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1,
+			adminStore, err := consumernames.CreateSessionBucket(ctx, admin, bustest.ConnRequester{Conn: admin}, 1,
 				consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1, ReplayFrom: 4})
 			require.NoError(t, err)
 			conn, err := testnats.ConnectSeed(t, server.URL(), seed, natsgo.CustomInboxPrefix(tc.prefix))
 			require.NoError(t, err)
 			t.Cleanup(conn.Close)
-			store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
+			store := consumernames.NewKVStore(bustest.ConnRequester{Conn: conn})
 
 			_, err = store.Write(ctx, "ses_edge_selection", consumernames.Record{Start: 1}, 0)
 			require.NoError(t, err, "write a session's record")

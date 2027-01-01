@@ -299,7 +299,7 @@ func StoreCensus(ctx context.Context, databaseURL string) (*StoreReport, error) 
 		// The highest seq is one probe of graph_tuples' primary key from its end, and reading it
 		// in this transaction is what makes it the sequence of the snapshot the kinds are read in
 		// (ReadSeq).
-		if report.ReadSeq, err = highestSeq(ctx, tx); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&report.ReadSeq); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence: %w", err)
 		}
 		if report.Kinds, err = censusOfKinds(ctx, tx); err != nil {

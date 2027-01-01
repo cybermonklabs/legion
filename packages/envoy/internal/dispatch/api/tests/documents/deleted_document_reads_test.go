@@ -413,14 +413,12 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v1/reference-targets": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/reference-targets?ref=" + url.QueryEscape(s.ref)
 	}, nil),
-	"GET /api/v1/people/{login}/nodes":  sentAt(issueDocument, fixedTarget("/api/v1/people/alice/nodes"), nil),
-	"GET /api/v1/issues/{key}/comments": sentAt(issueDocument, issueTarget("v1", "/comments"), nil),
-	"GET /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), nil),
-	"GET /api/v1/issues/{key}/results":  sentAt(issueDocument, issueTarget("v1", "/results"), nil),
-	"GET /api/v1/search":                sentAt(bothDocuments, nil, nil),
-	"GET /api/v1/search/results":        sentAt(bothDocuments, nil, nil),
-	"GET /api/v1/projects/{key}/related": sentAt(bothDocuments,
-		projectTarget("v1", "/related?title=The+marbled+"+apitest.DeletedSearchWord+"&text=The+marbled+"+apitest.DeletedSearchWord+"+counts."), nil),
+	"GET /api/v1/people/{login}/nodes":    sentAt(issueDocument, fixedTarget("/api/v1/people/alice/nodes"), nil),
+	"GET /api/v1/issues/{key}/comments":   sentAt(issueDocument, issueTarget("v1", "/comments"), nil),
+	"GET /api/v1/issues/{key}/asks":       sentAt(issueDocument, issueTarget("v1", "/asks"), nil),
+	"GET /api/v1/issues/{key}/results":    sentAt(issueDocument, issueTarget("v1", "/results"), nil),
+	"GET /api/v1/search":                  sentAt(bothDocuments, nil, nil),
+	"GET /api/v1/search/results":          sentAt(bothDocuments, nil, nil),
 	"POST /api/v1/projects/{key}/related": sentAt(bothDocuments, projectTarget("v1", "/related"), fixed(relatedText)),
 
 	"PATCH /api/v1/asks/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask },
@@ -543,7 +541,6 @@ var deletedListings = map[string]deletedListing{
 	"GET /api/v1/issues/{key}/decisions":   {decisionsListed, true},
 	"GET /api/v1/search":                   {documentHit, true},
 	"GET /api/v1/search/results":           {documentHit, true},
-	"GET /api/v1/projects/{key}/related":   {documentHit, true},
 	"POST /api/v1/projects/{key}/related":  {documentHit, true},
 }
 

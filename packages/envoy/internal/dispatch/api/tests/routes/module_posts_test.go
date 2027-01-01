@@ -37,7 +37,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/artifacts/{id}/comments":      {postCall: v1PostCall("POST /api/v1/artifacts/{id}/comments")},
 	"POST /api/v2/issues/{key}/messages":        {postCall: v1PostCall("POST /api/v1/issues/{key}/messages")},
 	"POST /api/v2/agents/{session_id}/messages": {postCall: v1PostCall("POST /api/v1/agents/{session_id}/messages")},
-	"POST /api/v2/broadcasts":                   {postCall: v1PostCall("POST /api/v1/broadcasts")},
+	"POST /api/v2/broadcasts":                   {postCall: postCall{succeeds: true, body: map[string]any{"body": "To everyone.", "delivery": "btw", "session_ids": []string{"s1"}}}},
 	"POST /api/v2/comments/{id}/replies":        {postCall: v1PostCall("POST /api/v1/comments/{id}/reply")},
 	"POST /api/v2/messages/{id}/replies":        {postCall: v1PostCall("POST /api/v1/messages/{id}/reply")},
 	"POST /api/v2/issues/{key}/notice-comments": {
