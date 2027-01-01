@@ -121,7 +121,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			continue
 		}
 		if w.taskIssues != nil && (recorded == nil || !claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
-			unread, stopped, err := w.stopAboveTodo(ctx, records, ancestry, recorded, fact)
+			unread, stopped, err := w.stopAboveTodo(ctx, records, ancestry, recorded, &fact)
 			if err != nil {
 				w.log.Warn("could not read whether a stop above a listed todo holds it; the issue reconcile reads it again", "issue", fact.Key, "error", err)
 				w.taskIssues.deferAdmissionRead(fact.Key)
@@ -345,7 +345,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	})
 }
 
-func (w *workflowRuntime) stopAboveTodo(ctx context.Context, records map[string]*record.Issue, shown ancestry, recorded *record.Issue, todo intake.DispatchIssue) (unread string, stopped bool, err error) {
+func (w *workflowRuntime) stopAboveTodo(ctx context.Context, records map[string]*record.Issue, shown ancestry, recorded *record.Issue, todo *intake.DispatchIssue) (unread string, stopped bool, err error) {
 	if recorded != nil && treeEnded(records[recorded.Tree]) {
 		return "", false, nil
 	}
@@ -368,7 +368,7 @@ func (w *workflowRuntime) stopAboveTodo(ctx context.Context, records map[string]
 	return "", stopped, err
 }
 
-func (w *workflowRuntime) todoWaitsForStopAbove(ctx context.Context, todo intake.DispatchIssue) (bool, error) {
+func (w *workflowRuntime) todoWaitsForStopAbove(ctx context.Context, todo *intake.DispatchIssue) (bool, error) {
 	records, shown, err := w.listingAncestry(ctx, nil)
 	if err != nil {
 		return false, err
@@ -401,14 +401,14 @@ func treeEnded(top *record.Issue) bool {
 	return top == nil || top.StoppedBy != "" || record.OutOfWorkflow(top.Status)
 }
 
-func (w *workflowRuntime) firstTodoStopped(ctx context.Context, todo intake.DispatchIssue) (bool, error) {
+func (w *workflowRuntime) firstTodoStopped(ctx context.Context, todo *intake.DispatchIssue) (bool, error) {
 	w.issueReconcileMu.Lock()
 	known := w.stoppedFirstTodos[todo.Key] == todo.Seq
 	w.issueReconcileMu.Unlock()
 	if known {
 		return true, nil
 	}
-	by, err := intake.FirstTodoHeldBy(ctx, w.dispatch.EventsPage, todo.Key, todo.Seq)
+	by, move, err := intake.FirstTodoHeldBy(ctx, w.dispatch.EventsPage, todo.Key, todo.Seq)
 	if errors.Is(err, intake.ErrTaskLogUnusable) {
 		w.log.Warn("workflow: a listed todo starts its issue though Dispatch's log does not show whether a stop is newer", "issue", todo.Key, "sequence", todo.Seq, "error", err)
 		return false, nil
@@ -420,6 +420,7 @@ func (w *workflowRuntime) firstTodoStopped(ctx context.Context, todo intake.Disp
 	defer w.issueReconcileMu.Unlock()
 	if by == "" {
 		delete(w.stoppedFirstTodos, todo.Key)
+		todo.TodoMoveSeq = max(todo.TodoMoveSeq, move)
 		return false, nil
 	}
 	if w.stoppedFirstTodos == nil {

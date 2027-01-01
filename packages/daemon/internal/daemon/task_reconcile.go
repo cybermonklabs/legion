@@ -1712,7 +1712,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		return false, err
 	}
 	if !stop && snapshot.Status == "todo" && fact.Parent != "" {
-		if waits, err := q.work.todoWaitsForStopAbove(ctx, fact); err != nil || waits {
+		if waits, err := q.work.todoWaitsForStopAbove(ctx, &fact); err != nil || waits {
 			return false, err
 		}
 	}

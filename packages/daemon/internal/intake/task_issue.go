@@ -1008,10 +1008,16 @@ func TaskRootStartHeldBy(ctx context.Context, read func(context.Context, string,
 // FirstTodoHeldBy names the first stored change that holds the first start of an issue the daemon has no
 // record of, or nothing. The same changes hold it as hold a root, and every later todo or added legion
 // label ends the hold, whoever made it: the daemon keeps no stop of that issue that only a person ends.
-func FirstTodoHeldBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, through int64) (string, error) {
-	return taskStartHold(ctx, read, issue, 0, through, func(event dispatchEvent, payload taskLifecyclePayload, _, _ bool) bool {
-		return movedToTodo(event, payload) || payload.LegionLabelChange == "added"
+// It also answers the sequence of the newest move to todo, or zero where the log holds none.
+func FirstTodoHeldBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, through int64) (by string, move int64, err error) {
+	by, err = taskStartHold(ctx, read, issue, 0, through, func(event dispatchEvent, payload taskLifecyclePayload, _, _ bool) bool {
+		if movedToTodo(event, payload) {
+			move = event.Seq
+			return true
+		}
+		return payload.LegionLabelChange == "added"
 	})
+	return by, move, err
 }
 
 // TaskRootEndedBy names the first stored change in the range that ends the run of a root of its own tree, or

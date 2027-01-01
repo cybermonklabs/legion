@@ -39,6 +39,11 @@ func firstSeenUnder(t *testing.T, parent string) *historyRig {
 	return h
 }
 
+func (h *historyRig) storeStopNotice() intake.IssueHint {
+	h.t.Helper()
+	return h.board.store(xpRoot, intake.StopReachedEventType, gcPerson, map[string]any{"by": liveParent, "by_seq": h.board.revision(liveParent), "cause": "backlog"})
+}
+
 func (h *historyRig) listTwice() {
 	h.t.Helper()
 	for range 2 {
@@ -88,7 +93,7 @@ func TestATodoNewerThanTheStopAboveItStarts(t *testing.T) {
 	t.Parallel()
 	eachFirstSight(t, func(t *testing.T, h *historyRig, leave func(*historyRig) intake.IssueHint, todo rootStep, read func(*historyRig, intake.IssueHint)) {
 		left := leave(h)
-		notice := h.store(stopFromAbove)
+		notice := h.storeStopNotice()
 		read(h, h.store(todo))
 		h.deliver(left)
 		h.listTwice()
@@ -108,7 +113,7 @@ func TestATodoOlderThanTheStopAboveItStartsNothingUntilTheNextTodo(t *testing.T)
 	eachFirstSight(t, func(t *testing.T, h *historyRig, leave func(*historyRig) intake.IssueHint, todo rootStep, read func(*historyRig, intake.IssueHint)) {
 		set := h.store(todo)
 		left := leave(h)
-		h.store(stopFromAbove)
+		h.storeStopNotice()
 		read(h, set)
 		h.deliver(left)
 		h.listTwice()
@@ -130,13 +135,13 @@ func TestAPersonsNextTodoStartsAChildWhoseTreeEnded(t *testing.T) {
 		for order, read := range map[string]func(*historyRig){
 			"its events are read before the stop above": func(h *historyRig) {
 				left := leave(h)
-				h.deliver(h.store(stopFromAbove), h.store(parkRoot), h.store(todoRoot))
+				h.deliver(h.storeStopNotice(), h.store(parkRoot), h.store(todoRoot))
 				h.admit()
 				h.deliver(left)
 			},
 			"only restarts show its events": func(h *historyRig) {
 				leave(h)
-				h.store(stopFromAbove)
+				h.storeStopNotice()
 				h.restart()
 				h.admit()
 				h.store(parkRoot)
@@ -146,7 +151,7 @@ func TestAPersonsNextTodoStartsAChildWhoseTreeEnded(t *testing.T) {
 			},
 			"one restart shows all of them": func(h *historyRig) {
 				leave(h)
-				h.store(stopFromAbove)
+				h.storeStopNotice()
 				h.store(parkRoot)
 				h.store(todoRoot)
 				h.restart()
@@ -176,7 +181,7 @@ func TestAnIssueBelowANewerStopHasItsLogReadOncePerChange(t *testing.T) {
 	h := firstSeenUnder(t, liveParent)
 	h.store(todoRoot)
 	left := liveParentLeaves["is parked"](h)
-	h.store(stopFromAbove)
+	h.storeStopNotice()
 	h.deliver(left)
 	h.listTwice()
 	reads := func() int64 {
