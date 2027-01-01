@@ -461,7 +461,7 @@ describe("the harness scheduler", () => {
 
   test("an unfollow that its client gave up can still be released, which applies it, until the listener's bound after it arrived and not later", async () => {
     const at = async (sinceArrival: number) => {
-      const listener = createListenerModel();
+      const listener = createListenerModel({ age: "older" });
       const scheduler = createScheduler({ seed: 1, listener });
       try {
         const topic = "notifications.team.late";
@@ -492,8 +492,8 @@ describe("the harness scheduler", () => {
     };
 
     expect({
-      atTheBound: await at(UNFOLLOW_APPLIED_WITHIN_MS),
-      after: await at(UNFOLLOW_APPLIED_WITHIN_MS + 1),
+      atTheBound: await at(UNFOLLOW_APPLIED_WITHIN_MS.older),
+      after: await at(UNFOLLOW_APPLIED_WITHIN_MS.older + 1),
     }).toEqual({
       atTheBound: { ended: "TimeoutError", calls: ["call:p:0:release"], row: { topics: [] } },
       after: {

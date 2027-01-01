@@ -6,6 +6,7 @@ export type RoleClaimAnswer =
   | {
       readonly claimed: true;
       readonly interest?: Interest;
+      readonly holderEpoch?: number;
       readonly warnings: readonly string[];
     }
   | { readonly claimed: false; readonly holder: string };
