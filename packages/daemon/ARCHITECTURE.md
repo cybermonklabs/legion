@@ -827,7 +827,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - No pod is released for idle time.
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
-  A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless the close spares a claim: the checking role of a merged child that leaves the workflow other than as `done` while its production check is open, or the agent of a retro after the close (`leave`, `beginLinger`, `internal/workflow/linger.go`); a close as `done` closes the issue's open checks as not run and spares no checking role.
+  A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless it keeps an agent running (`leave`, `beginLinger`, `internal/workflow/linger.go`).
+  At verified close, a retro or an agent still running a previously taken Dispatch production task can keep its pod to finish and report.
+  A close as `done` closes any open production check in the daemon as `not_run`.
+  A merged child leaving the workflow without closing can still have a worker for an open daemon check.
   While its tree runs on, a separate cleanup pass closes such a pod that still stands, without reading its workspace either.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
@@ -979,7 +982,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The controller's check (`internal/controller/liveness.go`) asks the same side: the listener with a request of its own, and the role service through the senders' client.
   The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener on every stack.
 
-- A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
+- A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`, a `410` from the listener), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
   The daemon can hear of one end twice, from the answer to a send and from the stored notice about the same message, in either order.
   The first one leaves a mark (`record.KeptUnreadSource`), and the second gives nothing back: a later catch-up can have told the decisions since.

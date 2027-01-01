@@ -161,12 +161,15 @@ BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/p
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
 API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-internal|-test-hooks)?/.+|'
                           r'scripts/(gen-api|openapi-files)\.ts)')
+API_LABELS = '//packages/contracts:api_(documents|generated)'
+API_ROUTES = ':(glob)packages/contracts/schemas/dispatch-openapi*/paths/*'
 API_DOCUMENT_READERS = {
     ENVOY + '/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'},
     ENVOY + '/cmd/merge-bot-check': {'merge-bot-check_test'},
     'packages/pi-legion': {'bun_test_controller_p0_api_fields'},
     'scripts/search-measure': {'unittest_measure_test'},
 }
+REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
@@ -181,6 +184,7 @@ RELATED_TESTS = {
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **API_DOCUMENT_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
+    **{package: names | API_DOCUMENT_READERS[package] for package, names in REMOVED_ROUTE_READERS.items()},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
@@ -359,7 +363,8 @@ def changed_inputs(base, head, *, exclude_docs=False):
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
-        documents_changed |= API_DOCUMENT.fullmatch(path) is not None
+        documents_changed |= API_DOCUMENT.fullmatch(path) is not None or (
+            path == 'packages/contracts/BUILD.bazel' and status == 'M' and documents_rule(base) != documents_rule(head))
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
         if is_proof_selection_input(path):
@@ -400,6 +405,22 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
             entries, build_changed, notes_changed, documents_changed, dispatch_inputs, script_tests)
+
+
+def documents_rule(commit):
+    build = ast.parse(git('show', f'{commit}:packages/contracts/BUILD.bazel'))
+    return [ast.dump(call) for call in ast.walk(build) if isinstance(call, ast.Call) and any(
+        keyword.arg == 'name' and getattr(keyword.value, 'value', None) == 'api_documents' for keyword in call.keywords)]
+
+
+def routes_removed(base, head):
+    rows = git('diff', '--raw', '--no-abbrev', '--no-renames', '-z', base, head, '--', API_ROUTES).split('\0')[:-1:2]
+    files = [row.split()[2:] for row in rows]
+    edited = [(old, new) for old, new, status in files if status == 'M']
+    texts = blob_texts({blob for pair in edited for blob in pair})
+    operations = {blob: json.loads(text).keys() for blob, text in texts.items()}
+    return any(status == 'D' for *_, status in files) or any(
+        not operations[old] <= operations[new] for old, new in edited)
 
 
 def root_module(paths):
@@ -482,13 +503,13 @@ def related_targets(changed, definitions, script_tests, census):
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
-    if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
-        sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
-                 'guards them.')
     return labels_in(targets, definitions)
 
 
 def labels_in(targets, definitions):
+    if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
+        sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
+                 'guards them.')
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
@@ -575,6 +596,52 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go {action} failed in {module} (exit {result.returncode})')
             if action == 'list' and not result.stdout.strip():
                 sys.exit(f'go list found no packages in {module}')
+
+
+def names_in(*nodes):
+    return [part.id for node in nodes for part in ast.walk(node) if isinstance(part, ast.Name)]
+
+
+def names_bound(text, uses):
+    for statement in ast.parse(text).body:
+        if not uses.search(ast.get_source_segment(text, statement)):
+            continue
+        match statement:
+            case ast.FunctionDef():
+                yield statement.name
+            case ast.Assign():
+                yield from names_in(*statement.targets)
+            case ast.AugAssign():
+                yield from names_in(statement.target)
+            case ast.Expr(value=ast.Call(func=ast.Name(id='load'), keywords=aliases)):
+                yield from (alias.arg for alias in aliases if uses.search(ast.unparse(alias.value)))
+            case _:
+                yield from names_in(statement)
+
+
+def document_packages(commit, definitions):
+    names, known = {API_LABELS}, set()
+    while names != known:
+        known = set(names)
+        uses = '|'.join(sorted(names))
+        files = git('grep', '-lzwE', uses, commit, '--', '*BUILD', '*BUILD.bazel', '*.bzl').split('\0')[:-1]
+        for file in files:
+            if file.endswith('.bzl'):
+                names.update(names_bound(git('show', file), re.compile(rf'(?<!\w)({uses})(?!\w)')))
+    parents = ([parent.as_posix() if parent.parts else '' for parent in PurePosixPath(file.partition(':')[2]).parents]
+               for file in files)
+    return {next(parent for parent in above if parent in definitions) for above in parents}
+
+
+def route_tests(commit, definitions):
+    packages = ' '.join(f'//{package}:*' for package in sorted(document_packages(commit, definitions)))
+    held = ' union '.join(rf'attr({name}, "{API_LABELS}[,\]]", $all)' for name in ('data', 'generated', 'srcs'))
+    rows = query_rows(rf'let all = set({packages}) in let held = {held} in attr(size, "^small$", '
+                      r'kind(".*_test rule$", $held union same_pkg_direct_rdeps($held))) '
+                      r'except attr(tags, "[\[ ]manual[,\]]", $all)')
+    if not rows:
+        sys.exit('No small test holds the API documents of //packages/contracts, so nothing checks a removed route.')
+    return {entry['rule']['name'] for _, entry in rows}
 
 
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
@@ -1070,14 +1137,17 @@ def select(base, head, mode='required'):
         changed = before | packages
         census = census_wanted(changed, census_inputs(base))
         readers = API_DOCUMENT_READERS if documents_changed else {}
-        compared = related_targets(changed, old_tree, script_tests, census) | labels_in(readers, old_tree)
+        removed = REMOVED_ROUTE_READERS if routes_removed(base, head) else {}
+        compared = (related_targets(changed, old_tree, script_tests, census) | labels_in(readers, old_tree) |
+                    labels_in(removed, old_tree))
         gone = sorted(label for label in compared
                       if label[2:].partition(':')[0] not in new_tree and label not in DEMOTION_EXCEPTIONS)
         if gone:
             sys.exit(f'The change removes the package of {", ".join(gone)}')
         if census and CENSUS not in new_tree:
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
-        related = related_targets(changed, new_tree, script_tests, census) | labels_in(readers, new_tree)
+        related = (related_targets(changed, new_tree, script_tests, census) | labels_in(readers, new_tree) |
+                   labels_in(removed, new_tree))
         if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
             graph, reads = dispatch_graph(base)
             if broken := broken_dispatch_rows(graph, reads):
@@ -1108,6 +1178,8 @@ def select(base, head, mode='required'):
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         labels.difference_update(guarded)
+        if removed:
+            labels.update(route_tests(head, new_tree))
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
         check_kept((ALWAYS_REQUIRED | BUILD_SERVICE_REQUIRED).intersection(KNOWN_FAILURES), new_tree.keys())
