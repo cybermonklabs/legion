@@ -1156,7 +1156,8 @@ export class Model {
 
     if (observed.open && press?.stays === true) {
       const held = retrying
-        ? observed.failedAt === "footer" && observed.retry?.busy === true
+        ? (observed.failedAt === "footer" || observed.rows.length === 0) &&
+          observed.retry?.busy === true
         : observed.more?.disabled === true;
       if (!held) {
         fail(
@@ -1207,7 +1208,11 @@ export class Model {
     }
 
     const loading =
-      observed.open && pages === undefined && pageReads(pending).length > 0 && !failure;
+      observed.open &&
+      pages === undefined &&
+      pageReads(pending).length > 0 &&
+      !failure &&
+      !retrying;
     if (observed.loading !== loading) {
       fail(
         "loading",

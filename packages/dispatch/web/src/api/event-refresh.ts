@@ -1372,6 +1372,17 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: ["issue"], matchesKey: (key) => key.length === 3 && key[2] === "steps" },
 ];
 
+const doneIsOpen: RefreshCheck = (_data, _query, client) =>
+  client
+    ?.getQueryCache()
+    .findAll({ queryKey: ["issues", "project"], type: "active" })
+    .some(({ queryKey }) => queryKey[3] === "done") === true;
+
+export const readsAfterGap: readonly RefreshTarget[] = [
+  ...accessSensitiveReads,
+  { queryKey: projectsKey, when: doneIsOpen },
+];
+
 export const accessChangeReads: readonly RefreshTarget[] = [
   ...accessSensitiveReads,
   { queryKey: ["referenced-by"], discardData: true },

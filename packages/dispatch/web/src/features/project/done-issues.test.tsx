@@ -21,7 +21,7 @@ import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { doneIssuesKey, issueCountQuery } from "../../api/done-issues";
-import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { accessSensitiveReads, eventRefreshTargets, readsAfterGap } from "../../api/event-refresh";
 import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import {
@@ -294,7 +294,7 @@ test("after a lost connection Done keeps its project's name while the list of pr
     server.hold = { projects: list.promise };
 
     pastTheRefetchInterval();
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, readsAfterGap));
     await waitFor(() => expect(server.projectReads.length).toBe(asked + 1));
     await afterFrameAndTasks();
     expect(heading.textContent).toBe("Core");
@@ -327,7 +327,7 @@ test("a read of the projects begun before the lost connection is asked for once 
 
     const after = Promise.withResolvers<void>();
     server.hold = { projects: after.promise };
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, readsAfterGap));
     await afterFrameAndTasks();
     pastTheRefetchInterval();
     await act(async () => before.resolve());
@@ -529,9 +529,10 @@ test.each([
     press: async (user: UserEvent) => user.click(await doneTab()),
   },
   {
-    before: async (user: UserEvent) => {
+    before: async (user: UserEvent, client: DispatchQueryClient) => {
       await user.click(await openTab());
       await rowShown("CORE-99");
+      await client.invalidateQueries({ queryKey: doneIssuesKey("CORE"), refetchType: "none" });
     },
     from: "/projects/CORE/issues?view=done",
     name: "the tab Done by key, for rows that were read before",
@@ -550,7 +551,10 @@ test.each([
   {
     from: "/projects/CORE/issues?view=done",
     name: "a page size",
-    press: async (user: UserEvent) => pickNamed(user, "Issues per page", "100 per page"),
+    press: async (user: UserEvent) => {
+      await user.click(screen.getByRole("button", { name: pickNamed("Rows per page") }));
+      await user.click(await screen.findByRole("option", { name: "100 per page" }));
+    },
   },
   {
     from: "/projects/CORE/issues?view=done&page=2",
@@ -563,7 +567,7 @@ test.each([
     name: "a pick in the filter Closed",
     press: async (user: UserEvent) => {
       await user.click(screen.getByRole("button", { name: "Filter Closed" }));
-      await user.click(await screen.findByRole("option", { name: /7 days/ }));
+      await user.click(await screen.findByRole("button", { name: "7 days" }));
     },
   },
   {
@@ -581,11 +585,11 @@ test.each([
     const stopFixup = emulateChromiumFocusFixup();
     const deployment = Promise.withResolvers<void>();
     const answer = Promise.withResolvers<void>();
-    openProject(from);
+    const client = openProject(from);
     const user = userEvent.setup();
     try {
       await waitFor(() => expect(keysShown()).not.toEqual([]));
-      await before?.(user);
+      await before?.(user, client);
       server.access = { status: 403 };
       server.hold = {
         builds: deployment.promise,

@@ -20,6 +20,7 @@ import {
   accessSensitiveReads,
   askThreadsIssue,
   eventRefreshTargets,
+  readsAfterGap,
   unknownEventTargets,
 } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
@@ -201,7 +202,7 @@ export function useEventFeed({
 
     const stop = live.subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
-      onGap: () => refreshQueries(queryClient, accessSensitiveReads),
+      onGap: () => refreshQueries(queryClient, readsAfterGap),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
         if (cursor === null || !replayComplete) {
@@ -218,7 +219,7 @@ export function useEventFeed({
           // or is still out is sent again, whether or not it kept its earlier answer.
           refreshQueries(
             queryClient,
-            accessSensitiveReads.map((target) => ({
+            readsAfterGap.map((target) => ({
               ...target,
               matchesKey: (key) =>
                 target.matchesKey?.(key) !== false && awaitsAnswer(queryClient.getQueryState(key)),

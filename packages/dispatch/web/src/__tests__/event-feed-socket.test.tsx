@@ -23,7 +23,13 @@ import { doneIssuesKey } from "../api/done-issues";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { legionIssueQuery } from "../api/legion-issue";
 import { liveSocketFor } from "../api/live-socket";
-import { GITHUB, inboxQuery, issueAsksQuery, issueDocumentAsksQuery } from "../api/queries";
+import {
+  GITHUB,
+  inboxQuery,
+  issueAsksQuery,
+  issueDocumentAsksQuery,
+  projectsQuery,
+} from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
@@ -484,6 +490,40 @@ test.each(["an ended subscription", "a closed socket"])(
     }
   }
 );
+
+test.each([
+  { enabled: true, name: "while Done is open", reads: 1 },
+  { enabled: false, name: "on another page", reads: 0 },
+])("a gap reads the list of projects again $name: $reads", async ({ enabled, reads }) => {
+  jest.useFakeTimers();
+  const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+  const projects = projectsQuery().queryKey;
+  const done = [...doneIssuesKey("CORE"), "page"];
+  queryClient.setQueryData(projects, "the list");
+  queryClient.setQueryData(done, "the rows");
+  const fetch = jest.fn().mockResolvedValue("the list read again");
+  const stops = [
+    new QueryObserver(queryClient, { queryFn: fetch, queryKey: projects }),
+    new QueryObserver(queryClient, {
+      enabled,
+      queryFn: () => Promise.resolve("the rows read again"),
+      queryKey: done,
+    }),
+  ].map((observer) => observer.subscribe(() => {}));
+  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+  try {
+    const { socket } = openFeed("5", true);
+    act(() => socket.drop(1006));
+    expect(queryClient.getQueryData<string>(projects)).toBe("the list");
+    await advance(MIN_REFETCH_INTERVAL_MS + 300);
+    expect(fetch).toHaveBeenCalledTimes(reads);
+  } finally {
+    hook.unmount();
+    for (const stop of stops) stop();
+    queryClient.clear();
+    realClock();
+  }
+});
 
 const PLANNING: LegionIssueResponse = planningBody;
 
