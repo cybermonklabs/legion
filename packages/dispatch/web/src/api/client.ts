@@ -99,7 +99,6 @@ import type {
   IssueAskThreadRow,
   IssueReferencesAnswer,
   IssueSummaryPage,
-  IssueTimeline,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -2132,8 +2131,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/steps", { key });
   }
 
-  getIssueTimeline(key: string): Promise<IssueTimeline> {
-    return this.json<IssueTimeline>(routeUrl("/api/v2/issues/{key}/timeline", { key }));
+  getIssueTimeline(key: string) {
+    return this.read("/api/v2/issues/{key}/timeline", { key });
   }
 
   getHandoff(id: string) {

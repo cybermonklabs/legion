@@ -67,9 +67,9 @@ export function pullRequest(
   };
 }
 
-export function timelineDocument(name: string, at: number | null): TimelineDocument {
+export function timelineDocument(name: string, at: number): TimelineDocument {
   return {
-    at: at === null ? null : hoursFromNow(at),
+    at: hoursFromNow(at),
     kind: "document",
     name,
     ref: `dispatch://${TIMELINE_KEY}/artifact/${name}`,
@@ -86,7 +86,7 @@ export function timelineRead(
     due_date: null,
     issue_key: TIMELINE_KEY,
     outputs: [],
-    tasks,
+    tasks: [...tasks],
     ...extra,
   };
 }

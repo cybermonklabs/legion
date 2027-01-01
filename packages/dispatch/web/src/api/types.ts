@@ -289,6 +289,7 @@ export type {
   CreatePriorityInput,
   DeliverySettings,
   DeliverySettingsInput,
+  IssueTimeline,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
@@ -306,11 +307,18 @@ export type {
   SearchResult,
   SearchResultsV2,
   Suggestions,
+  TimelineOutput,
+  TimelineRun,
+  TimelineTask,
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  SignedInUserV2,
+  TimelineOutput,
+  TimelineRun,
+} from "@legion/contracts/dispatch-api-v2";
 
 export type DispatchUser = Pick<SignedInUserV2, "login">;
 
@@ -325,58 +333,8 @@ export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
 
 export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";
 
-export type TimelineRole = "plan" | "implement" | "test" | "review" | "accept" | "merge";
+export type TimelineRole = TimelineRun["role"];
 
-export interface TimelineRun {
-  readonly role: TimelineRole;
-  readonly attempt: number;
-  readonly started_at: string | null;
-  readonly ended_at: string | null;
-  readonly result: string | null;
-  readonly session_id: string;
-  readonly agent: string;
-}
+export type TimelinePullRequest = Extract<TimelineOutput, { kind: "pull_request" }>;
 
-export interface TimelinePullRequest {
-  readonly kind: "pull_request";
-  readonly repo: string;
-  readonly number: number;
-  readonly title: string;
-  readonly url: string;
-  readonly state: string;
-  readonly draft: boolean;
-  readonly opened_at: string | null;
-  readonly awaits_first_review: boolean;
-  readonly first_review_at: string | null;
-  readonly merged_at: string | null;
-  readonly closed_at: string | null;
-}
-
-export interface TimelineDocument {
-  readonly kind: "document";
-  readonly name: string;
-  readonly ref: string;
-  readonly at: string | null;
-}
-
-export type TimelineOutput = TimelinePullRequest | TimelineDocument;
-
-export interface TimelineTask {
-  readonly key: string;
-  readonly label: string;
-  readonly estimate_minutes: number | null;
-  readonly needs: readonly string[];
-  readonly in_plan: boolean;
-  readonly done_at: string | null;
-  readonly runs: readonly TimelineRun[];
-  readonly outputs: readonly TimelineOutput[];
-}
-
-export interface IssueTimeline {
-  readonly issue_key: string;
-  readonly as_of: string;
-  readonly due_date: string | null;
-  readonly closed_at: string | null;
-  readonly tasks: readonly TimelineTask[];
-  readonly outputs: readonly TimelineOutput[];
-}
+export type TimelineDocument = Extract<TimelineOutput, { kind: "document" }>;

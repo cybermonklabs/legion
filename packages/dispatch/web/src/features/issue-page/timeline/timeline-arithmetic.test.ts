@@ -250,15 +250,15 @@ test("each null time of a pull request drops its mark, and one with no time at a
   ).toEqual({});
 });
 
-test("a null time is no instant, and the times of a task and its outputs leave each null out", () => {
+test("a null time is no instant, and the times of a task and of a pull request leave each null out", () => {
   const task = timelineTask("t1", {
     done_at: null,
-    outputs: [timelineDocument("notes.md", null), pullRequest(5, { opened_at: null })],
     runs: [timelineRun("implement", null, null), timelineRun("test", -2, null)],
   });
   expect([instant(null), instant("not a time")]).toEqual([undefined, undefined]);
   expect(taskTimes(task)).toEqual([at(-2)]);
-  expect(outputTimes(timelineDocument("spec.md", null))).toEqual([]);
+  expect(outputTimes(pullRequest(5, { opened_at: null }))).toEqual([]);
+  expect(outputTimes(timelineDocument("spec.md", -3))).toEqual([at(-3)]);
 });
 
 test("a task changed within the window when any of its times is at or after the cut", () => {
