@@ -24,11 +24,10 @@ MEASUREMENT = {"model": "synthetic-model", "deployment": "synthetic-deployment",
 class CandidateMeasurementTest(unittest.TestCase):
     def test_tuning_filters_before_calls_judging_sampling_and_metrics(self):
         import quality_judge
-        import score_set
         from quality_judge_test import OTHER_MODEL, publish_prompt
         from quality_rerank import measurement_hook
         from quality_run import run_set
-        from quality_score_test import answer
+        from quality_score_test import answer, run_main
         from stand_in_dispatch import V2Reads, file_path, file_row
 
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -83,25 +82,22 @@ class CandidateMeasurementTest(unittest.TestCase):
             self.assertEqual(set(per_query), {tuning})
             return summarize(query_set, per_query, *args, **kwargs)
 
-        out, err = io.StringIO(), io.StringIO()
         with (patch("score_set.ReadOnlyDispatch", return_value=client),
               patch("quality_judge._gateway_grade", side_effect=fake_grade),
               patch("quality_judge._sample_pairs", side_effect=sample),
-              patch("quality_score._summarize", side_effect=metrics),
-              redirect_stdout(out), redirect_stderr(err)):
-            status = score_set.main([
+              patch("quality_score._summarize", side_effect=metrics)):
+            out, _ = run_main(self, [
                 "score", "--set-version", "1", "--set-issue", ISSUE, "--half", "tuning",
                 "--run", f"candidate={mixed}", "--judge-model", OTHER_MODEL, "--second-judge", second,
                 "--model-under-test", "claude-opus-5-5", "--gateway-url", "http://127.0.0.1:1",
                 "--gateway-token-file", str(bearer), "--cache", str(directory / "cache"), "--no-save",
             ])
-        self.assertEqual(status, 0, err.getvalue())
         self.assertCountEqual([judge for judge, _ in graded], [OTHER_MODEL, OTHER_MODEL, second])
         self.assertNotIn(held_text, str(graded))
         self.assertNotIn("ACME-99", str(graded))
-        self.assertIn("over 1 pairs", out.getvalue())
-        self.assertIn("nDCG@10", out.getvalue())
-        self.assertNotIn("held-out", out.getvalue())
+        self.assertIn("over 1 pairs", out)
+        self.assertIn("nDCG@10", out)
+        self.assertNotIn("held-out", out)
         self.assertEqual(source.read_bytes(), payload)
 
     def _measured_run(self, cases, *, timeout_ms=1000):
