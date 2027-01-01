@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { rm, stat, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { pathGrant } from "@legion/envoy-client/test/native-modules"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -259,13 +260,25 @@ test("the session advertises its delivery modes for a mod that polls and never s
   }
 })
 
-test("a tool call while the start waits for its broker token says what the start waits on", async () => {
+test.each([
+  {
+    what: "its broker token",
+    answer: () => new Response("the broker is away", { status: 503 }),
+    reason:
+      "it waits for this session's broker token, and its stderr says what each trade came to",
+  },
+  {
+    what: "a path that it can use",
+    answer: () => Response.json(pathGrant(fixtureSecret("channel"), { envoy_path: "native" })),
+    reason: "No messages arrive now: this host has no server for Envoy's native path",
+  },
+])("a tool call while the start waits for $what says what the start waits on", async (row) => {
   const broker = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
     fetch: async (request) => {
       await request.text()
-      return new Response("the broker is away", { status: 503 })
+      return row.answer()
     },
   })
   const stateDirectory = await modSocketScratch("claude-envoy-broker-wait-")
@@ -295,18 +308,18 @@ test("a tool call while the start waits for its broker token says what the start
   const { stderr, untilServed } = observeServer(client, transport)
   try {
     await connectedBeforeTheDeadline(client, transport, stderr)
-    await untilServed("the start's wait for the token", () => stderr().includes("trading again"))
-    const said = await toolAnswer(client, "the server's answer to envoy_whoami", {
-      name: "envoy_whoami",
-      arguments: {},
-    }).then(
-      () => {
-        throw new Error("the session started though its broker answers every trade 503")
-      },
-      (error: unknown) => String(error),
-    )
-    expect(said).toContain(
-      "Envoy channel server is still starting: it waits for this session's broker token, and its stderr says what each trade came to",
+    const refusal = (): Promise<string> =>
+      toolAnswer(client, "the server's answer to envoy_whoami", {
+        name: "envoy_whoami",
+        arguments: {},
+      }).then(
+        () => {
+          throw new Error("the session started though no answer of its broker names its path")
+        },
+        (error: unknown) => String(error),
+      )
+    await untilServed("the tool to say what the start waits on", async () =>
+      (await refusal()).includes(`Envoy channel server is still starting: ${row.reason}`),
     )
   } finally {
     await client.close().catch(() => undefined)

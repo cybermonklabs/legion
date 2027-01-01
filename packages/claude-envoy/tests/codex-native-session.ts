@@ -1,5 +1,6 @@
 import { legacyAgentSubject } from "@legion/contracts"
 import type { HostWord } from "@legion/envoy-client/host/session-transport"
+import type { GivenItem } from "@legion/envoy-client/test/stand-in-library"
 import { codexSources } from "../src/codex/codex-transcript-sources"
 import { keepTranscriptSources, SOURCES_READ_MS } from "../src/transcript-sources"
 import { agentMailTo } from "./agent-mail"
@@ -30,11 +31,17 @@ export interface Given {
   wordOrRun(): Promise<HostWord | "a queue run">
 }
 
-export function give(run: NativeRun, session: string, id: string, raw: string): Given {
+export function give(
+  run: NativeRun,
+  session: string,
+  id: string,
+  raw: string,
+  item: GivenItem = {},
+): Given {
   const runs = run.queuedRuns()
   let said: HostWord | undefined
   let failure: unknown
-  void run.native.call("give", session, id, raw).then(
+  void run.native.call("give", session, id, raw, item).then(
     (word) => {
       said = word
     },

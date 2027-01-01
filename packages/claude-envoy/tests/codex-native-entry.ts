@@ -7,6 +7,7 @@ import type {
 } from "@legion/envoy-client/host/session-transport"
 import type { NatsToken } from "@legion/envoy-client/nats-credential"
 import { pathToken } from "@legion/envoy-client/test/path-token"
+import type { GivenItem } from "@legion/envoy-client/test/stand-in-library"
 import { Timeline } from "@legion/envoy-client/test/timeline"
 import { runCodexEnvoyServer, runCodexEnvoyStandby } from "../src/codex/codex-server"
 import { exitProcess } from "../src/process-exit"
@@ -89,8 +90,8 @@ const calls = {
       isClaimWatched: service.claimed !== undefined,
     }
   },
-  give: (session: string, id: string, raw: string): Promise<HostWord> =>
-    libraryOf(session).give(id, raw),
+  give: (session: string, id: string, raw: string, item?: GivenItem): Promise<HostWord> =>
+    libraryOf(session).give(id, raw, item),
   wholeList: async (session: string) => await libraryOf(session).options.host.wholeList(),
   takeOff: (session: string, topic: string): Promise<void> =>
     libraryOf(session).save({ takenOff: [{ topic, reason: "not_allowed" }] }),

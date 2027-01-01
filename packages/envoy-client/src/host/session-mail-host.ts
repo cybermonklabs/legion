@@ -148,6 +148,8 @@ export interface HostMessage {
   readonly startsTurn: boolean;
 }
 
+const QUIET_CARDS_MAX = 4;
+
 export interface HandedOn {
   readonly showsHere: boolean;
   readonly taken: Promise<string>;
@@ -322,6 +324,7 @@ interface OpenMail {
   stopped?: ConfirmedOutcome | Promise<ConfirmedOutcome>;
   isSaved: boolean;
   isOwed: boolean;
+  isQuiet: boolean;
   owing?: Promise<void>;
   ended: Promise<unknown>;
   owed?: OwedAnswer | undefined;
@@ -1050,6 +1053,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     );
     await entry.owing;
   };
+  const quietBeside = (entry: OpenMail): number =>
+    [...open].filter((other) => other !== entry && other.isQuiet).length;
+  const keepAsLine = async ({ lines, mail, rendered }: OpenMail): Promise<ConfirmedOutcome> => {
+    const text = [...lines, rendered.content].join("\n");
+    await owe({ repeats: [mail.id], notices: [{ id: `handled-elsewhere:${mail.id}`, text }] });
+    return { kind: "passed-over", shown: false, reason: "its text waits as a line for the agent" };
+  };
   const endTakenBack = async (begun: Promise<void>, identity: HandledIdentity): Promise<void> => {
     try {
       await begun;
@@ -1096,8 +1106,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         tellNotRun = () => saveAndSend(entry, person, NOT_RUN_NOW);
     }
     entry.signal.throwIfAborted();
-    const owe = tellNotRun === undefined ? () => oweCard(entry) : undefined;
-    const shown = handTo(() => harness.show(messageOf(entry), () => beginCard(entry), owe));
+    const message = messageOf(entry);
+    if (!message.startsTurn && tellNotRun === undefined) {
+      if (quietBeside(entry) >= QUIET_CARDS_MAX) return atOnce(keepAsLine(entry));
+      entry.isQuiet = true;
+    }
+    const mayOwe = message.startsTurn && tellNotRun === undefined;
+    const oweThis = mayOwe ? () => oweCard(entry) : undefined;
+    const shown = handTo(() => harness.show(message, () => beginCard(entry), oweThis));
     entry.placed = shown;
     return shownAs(shown, async (effect) => {
       await tellNotRun?.();
@@ -1538,6 +1554,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       answered: Promise.withResolvers(),
       isSaved: false,
       isOwed: false,
+      isQuiet: false,
       ended: Promise.resolve(),
     };
     open.add(entry);

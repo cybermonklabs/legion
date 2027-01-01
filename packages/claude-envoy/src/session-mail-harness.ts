@@ -51,7 +51,6 @@ export interface MailHarnessWays
     identity: HandledIdentity,
     text: () => Promise<string>,
     message?: HostMessage,
-    owe?: () => Promise<void>,
   ) => Placed<DurableEffect>
 }
 
@@ -94,7 +93,7 @@ export function createMailHarness(
       const text = () => cardText(message)
       const placed = message.startsTurn
         ? card(message, text, owe)
-        : line(message.identity, text, message, owe)
+        : line(message.identity, text, message)
       listed(message, placed)
       return placed
     },
