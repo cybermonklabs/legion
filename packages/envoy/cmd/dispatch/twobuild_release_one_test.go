@@ -1498,12 +1498,13 @@ func TestTheBaseAloneWindowsBothSidesAfterARollback(t *testing.T) {
 	})
 	for post, stem := range map[string]string{first: "novemberafter", second: "oscarafter"} {
 		for _, side := range []string{"comment", "message"} {
-			awaitReleaseOneDrained(t, roll.database, "the base to window and embed "+post, side, post)
-			for _, text := range releaseOneWindowTexts(releaseOneWindows(t, roll.database, side, post)) {
-				if !strings.Contains(text, stem) {
-					t.Errorf("a %s window of %s does not hold its text after the base's edit: %q", side, post, text)
-				}
-			}
+			awaitReleaseOneIndexed(t, roll.database, "the base to window "+post, side, post)
+			testwait.Until(t, "each "+side+" window of "+post+" to hold its text after the base's edit, with a vector", func() ([]releaseOneWindow, bool) {
+				windows := releaseOneWindows(t, roll.database, side, post)
+				return windows, len(windows) > 0 && !slices.ContainsFunc(windows, func(window releaseOneWindow) bool {
+					return !window.Vector || !strings.Contains(window.Text, stem)
+				})
+			})
 		}
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)

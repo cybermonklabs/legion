@@ -99,15 +99,6 @@ func releaseOneWindows(t *testing.T, database *store.Store, side, post string) [
 	return windows
 }
 
-func releaseOneWindowTexts(windows []releaseOneWindow) []string {
-	var texts []string
-	for _, window := range windows {
-		texts = append(texts, window.Text)
-	}
-	slices.Sort(texts)
-	return texts
-}
-
 func releaseOneOwes(t *testing.T, database *store.Store, side string, posts ...string) int {
 	t.Helper()
 	return releaseOneCount(t, database, "count the posts that owe an index or windows on the "+side+" side", `
