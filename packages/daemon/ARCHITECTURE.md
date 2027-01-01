@@ -815,7 +815,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - A repository whose installation or name reads keep failing, unanswered or answered with an error, is read again on the refresher's 30 s to 10 min ladder six times, then parks (`readStreak` in `internal/daemon/repository_parking.go`).
+  A read that another caller starts while the read that parks still waits for GitHub goes out too, so a streak of unanswered reads sends at most one read past its six re-reads.
   A parked repository is read again once an hour for 24 hours, for each new issue, spawn or follow that needs it, once on the first answer GitHub gives the daemon for another repository of its owner, and at the daemon's start; every other read on a timer, in the recovery, the follow and the issue reconcile, takes its stored answer.
+  A dropped retained listing that admission lists again wakes the issue reconcile for its issue, and that wake reads a parked repository once (`relistDroppedListings`).
   While a repository the ladder would read is parked, the ladder keeps its grown wait, so a repository that starts failing then is read again on that wait, not from 30 s (`rereadsParked`).
   An answer that a role App is not installed ends the streak and is read again on the ladder as before, since the daemon hears no installation event.
 

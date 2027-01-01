@@ -28,6 +28,7 @@ var mainRepositoryRequests = map[string]repositoryRequests{
 	"a start while GitHub fails, 1 h":                        {total: 40, charged: 0},
 	"the issue reconcile retries an unread repository 2 h":   {total: 73, charged: 3},
 	"a repository fails 30 min while another has failed 1 h": {total: 14, charged: 0},
+	"a dropped retained listing is relisted 2 h while its unread repository is parked": {total: 75, charged: 1},
 }
 
 type requestHarness struct {
@@ -110,13 +111,13 @@ func newRequestHarness(t *testing.T, before func(h *requestHarness), native bool
 	return h
 }
 
-var runIssueReconciliationFrame = frameOf((*workflowRuntime).runIssueReconciliation)
+var (
+	runIssueReconciliationFrame = frameOf((*workflowRuntime).runIssueReconciliation)
+	relistDroppedListingsFrame  = frameOf((*workflowRuntime).relistDroppedListings)
+)
 
-func (h *requestHarness) reconcileIdle() bool {
-	if len(h.w.issueReconcileWake) != 0 {
-		return false
-	}
-	frame := runIssueReconciliationFrame + fmt.Sprintf("%p", h.w)
+func (h *requestHarness) waitingIn(method string) bool {
+	frame := method + fmt.Sprintf("%p", h.w)
 	buf := make([]byte, 1<<20)
 	n := goruntime.Stack(buf, true)
 	for n == len(buf) {
@@ -134,6 +135,13 @@ func (h *requestHarness) reconcileIdle() bool {
 		}
 	}
 	return false
+}
+
+func (h *requestHarness) reconcileIdle() bool {
+	if relist := h.w.retainedRelist; relist != nil && (len(relist.moved) != 0 || !h.waitingIn(relistDroppedListingsFrame)) {
+		return false
+	}
+	return len(h.w.issueReconcileWake) == 0 && h.waitingIn(runIssueReconciliationFrame)
 }
 
 func (h *requestHarness) runReconciling(t *testing.T, span time.Duration) {
@@ -228,6 +236,32 @@ func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing
 			ancestorFails(nil)
 			h.runReconciling(t, 3*time.Hour)
 		}, served: []string{"orbit/gadgets"}, recorded: map[string]string{"LEGION-3691": "orbit/gadgets"}},
+		{name: "a dropped retained listing is relisted 2 h while its unread repository is parked", native: true, run: func(t *testing.T, h *requestHarness) {
+			relist := newRetainedRelist()
+			relist.clock = h.refresher
+			h.w.retainedRelist = relist
+			stopped := make(chan struct{})
+			go func() { h.w.relistDroppedListings(t.Context()); close(stopped) }()
+			t.Cleanup(func() { testwait.Receive(t, "the relist loop to return once the test ended", stopped) })
+			h.installs.setFailing(errors.New("GitHub answered 502"), "implement orbit/gadgets")
+			h.client.show(issue("LEGION-3695", "orbit/gadgets", "todo", true, "", 1))
+			h.w.wakeIssueReconcile("LEGION-3695")
+			h.runReconciling(t, time.Hour)
+			h.refresher.settle(t)
+			testwait.Eventually(t, "the issue reconcile and the relist idle after the first hour", h.reconcileIdle)
+			h.countFromNow()
+			before := h.installs.reads("implement orbit/gadgets")
+			for drop := range 24 {
+				relist.dropped([]string{"LEGION-3695"})
+				h.runReconciling(t, relist.after+12*time.Second)
+				if due := relist.next(); !due.IsZero() {
+					t.Fatalf("the relist of drop %d is still due at %s, want it asked of the issue reconcile %s after the drop", drop+1, due, relist.after)
+				}
+			}
+			t.Logf("reads of orbit/gadgets in the 24 relists: %d", h.installs.reads("implement orbit/gadgets")-before)
+			h.installs.setFailing(nil, "implement orbit/gadgets")
+			h.runReconciling(t, 3*time.Hour)
+		}, served: []string{"orbit/gadgets"}, recorded: map[string]string{"LEGION-3695": "orbit/gadgets"}},
 		{name: "a start while GitHub fails, 1 h", before: down, run: func(t *testing.T, h *requestHarness) {
 			h.refresher.run(t, time.Hour)
 		}},
