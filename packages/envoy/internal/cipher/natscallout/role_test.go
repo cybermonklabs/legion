@@ -381,7 +381,11 @@ func TestDispatchReceivesItsOwnRoleRepliesAlone(t *testing.T) {
 func TestADispatchWhoseMachineIDNoRoleSubjectTakesKeepsItsGrant(t *testing.T) {
 	t.Parallel()
 	entry := config.NATSService{Kind: config.NATSDispatch, MachineID: "example.dispatch", AllProjects: true}
-	require.Equal(t, withPublish(natsgrant.Dispatch("example.dispatch", natslayout.StoreAccountWords()), natsgrant.PrivateProjectsWrite()), serviceGrant(entry))
+	static, staged := natsgrant.Dispatch("example.dispatch", natslayout.StoreAccountWords()), natsgrant.DispatchStaged()
+	want := static
+	want.Publish = slices.Concat(static.Publish, natsgrant.PrivateProjectsWrite(), staged.Publish)
+	want.Subscribe = slices.Concat(static.Subscribe, staged.Subscribe)
+	require.Equal(t, want, serviceGrant(entry))
 }
 
 func TestASessionReachesItsOwnRepliesAndNoHandOver(t *testing.T) {
