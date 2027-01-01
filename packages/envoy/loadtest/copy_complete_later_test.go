@@ -2,6 +2,7 @@ package main
 
 import (
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -14,10 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+const laterParts = 4
+
 // TestAMultipliedCopyStaysCompleteThroughEachLaterMigration makes a copy at the schema of the newest build
-// that a dump may come from, runs the later migrations of this tree one by one and asks for
-// -check-complete after each, as the cluster runner does before each rollout and each hour of load. No worker
-// runs here, so a step that a migration adds to the key fill counts as ended.
+// that a dump may come from, runs the later migrations of this tree and asks for -check-complete after each, as
+// the cluster runner does before each rollout and each hour of load. Each of four copies asks after another
+// migration of four, so the first name among their failures is the migration to look at. No worker runs here, so
+// a step that a migration adds to the key fill counts as ended.
 func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 	t.Parallel()
 	ledgers, err := supportedCopyLedgers()
@@ -29,7 +33,7 @@ func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 	for _, one := range from.Migrations {
 		recorded[one.Name] = true
 	}
-	set, later := fstest.MapFS{}, map[string]*fstest.MapFile{}
+	base, later := fstest.MapFS{}, map[string]*fstest.MapFile{}
 	if err := fs.WalkDir(store.Migrations(), "migrations", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
@@ -43,46 +47,11 @@ func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 			later[name] = &fstest.MapFile{Data: data}
 			return nil
 		}
-		set[name] = &fstest.MapFile{Data: data}
+		base[name] = &fstest.MapFile{Data: data}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ctx := t.Context()
-	database := storetest.OpenFrom(t, "loadtest-copy-at-"+from.ServerCommit, func(databaseURL string) error {
-		older, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return err
-		}
-		defer older.Pool.Close()
-		if err := older.MigrateSet(ctx, set); err != nil {
-			return err
-		}
-		_, err = older.Pool.Exec(ctx, `insert into projects (key, name, next_number, default_assignee, visibility) values ('ROLL', 'A copy that is rolled', 3, 'alice', 'public');
-			insert into issues (key, project_key, number, title, status, created_by, rank) values
-				('ROLL-1', 'ROLL', 1, 'One', 'todo', '{"kind":"user","id":"alice"}', 'a'), ('ROLL-2', 'ROLL', 2, 'Two', 'todo', '{"kind":"user","id":"alice"}', 'b')`)
-		return err
-	})
-	if err := checkImageMigratedCopyLedger(ctx, database.Pool); err != nil {
-		t.Fatalf("the copy's schema is not the one of %s: %v", from.ServerCommit, err)
-	}
-	run := func(opts copyOptions) error {
-		_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
-		return err
-	}
-	if err := run(copyOptions{CopyID: "rolled", Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, StoredKeys: copyStoredKeysCarry, RecoveryPoint: time.Now().UTC()}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update public.loadtest_copy_progress set
-		record = case step when $1 then record || '{"image_migrated": true}' else record end, step = case step when $2 then $3 else step end`, copyStepCensus, copyStepSearch, copyStepSearchFill); err != nil {
-		t.Fatal(err)
-	}
-	check := func(after string) {
-		if err := run(copyOptions{CopyID: "rolled", CheckComplete: true}); err != nil {
-			t.Errorf("-check-complete after %s: %v", after, err)
-		}
-	}
-	check("the copy")
 	names := make([]string, 0, len(later))
 	for name := range later {
 		if strings.HasSuffix(name, ".up.sql") {
@@ -90,29 +59,73 @@ func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	for _, name := range names {
-		set[name] = later[name]
-		if back := strings.TrimSuffix(name, ".up.sql") + ".down.sql"; later[back] != nil {
-			set[back] = later[back]
-		}
-		if err := database.MigrateSet(ctx, set); err != nil {
-			t.Fatalf("%s: %v", path.Base(name), err)
-		}
-		var steps []string
-		if err := database.Pool.QueryRow(ctx, `with ended as (
-				update key_fills set started_at = coalesce(started_at, now()), done_at = now() where done_at is null returning table_name
-			), goes as (
-				update key_fill_control set paused = false, stopped_because = null where paused
-			) select coalesce(array_agg(table_name order by 1), '{}') from ended`).Scan(&steps); err != nil {
-			t.Fatal(err)
-		}
-		if len(steps) > 0 {
-			t.Logf("%s leaves steps of the key fill to the worker, which count as ended here: %s", path.Base(name), strings.Join(steps, ", "))
-		}
-		check(path.Base(name))
-		if t.Failed() {
-			return
-		}
-	}
 	t.Logf("%d migrations after %s", len(names), from.ServerCommit)
+	for part := range laterParts {
+		t.Run(strconv.Itoa(part), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			database := storetest.OpenFrom(t, "loadtest-copy-at-"+from.ServerCommit, func(databaseURL string) error {
+				older, err := store.Open(ctx, databaseURL)
+				if err != nil {
+					return err
+				}
+				defer older.Pool.Close()
+				if err := older.MigrateSet(ctx, base); err != nil {
+					return err
+				}
+				_, err = older.Pool.Exec(ctx, `insert into projects (key, name, next_number, default_assignee, visibility) values ('ROLL', 'A copy that is rolled', 3, 'alice', 'public');
+					insert into issues (key, project_key, number, title, status, created_by, rank) values
+						('ROLL-1', 'ROLL', 1, 'One', 'todo', '{"kind":"user","id":"alice"}', 'a'), ('ROLL-2', 'ROLL', 2, 'Two', 'todo', '{"kind":"user","id":"alice"}', 'b')`)
+				return err
+			})
+			if err := checkImageMigratedCopyLedger(ctx, database.Pool); err != nil {
+				t.Fatalf("the copy's schema is not the one of %s: %v", from.ServerCommit, err)
+			}
+			run := func(opts copyOptions) error {
+				_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+				return err
+			}
+			if err := run(copyOptions{CopyID: "rolled", Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, StoredKeys: copyStoredKeysCarry, RecoveryPoint: time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(ctx, `update public.loadtest_copy_progress set
+				record = case step when $1 then record || '{"image_migrated": true}' else record end, step = case step when $2 then $3 else step end`, copyStepCensus, copyStepSearch, copyStepSearchFill); err != nil {
+				t.Fatal(err)
+			}
+			check := func(after string) {
+				if err := run(copyOptions{CopyID: "rolled", CheckComplete: true}); err != nil {
+					t.Errorf("-check-complete after %s: %v", after, err)
+				}
+			}
+			check("the copy")
+			set := maps.Clone(base)
+			for at, name := range names {
+				set[name] = later[name]
+				if back := strings.TrimSuffix(name, ".up.sql") + ".down.sql"; later[back] != nil {
+					set[back] = later[back]
+				}
+				if at%laterParts != part && at != len(names)-1 {
+					continue
+				}
+				if err := database.MigrateSet(ctx, set); err != nil {
+					t.Fatalf("%s, or one of the %d before it: %v", path.Base(name), laterParts-1, err)
+				}
+				var steps []string
+				if err := database.Pool.QueryRow(ctx, `with ended as (
+						update key_fills set started_at = coalesce(started_at, now()), done_at = now() where done_at is null returning table_name
+					), goes as (
+						update key_fill_control set paused = false, stopped_because = null where paused
+					) select coalesce(array_agg(table_name order by 1), '{}') from ended`).Scan(&steps); err != nil {
+					t.Fatal(err)
+				}
+				if len(steps) > 0 {
+					t.Logf("%s leaves steps of the key fill to the worker, which count as ended here: %s", path.Base(name), strings.Join(steps, ", "))
+				}
+				check(path.Base(name))
+				if t.Failed() {
+					return
+				}
+			}
+		})
+	}
 }

@@ -53,15 +53,16 @@ func encrypted(config *pgx.ConnConfig) error {
 const countsUtility = "pg_stat_statements.track_utility"
 
 const (
-	sizeAtLeast   = 0.9
-	searchedStill = 2 * time.Minute
-	searchedEvery = 10 * time.Second
-	indexedStill  = 10 * time.Minute
-	indexedMost   = 4 * time.Hour
-	builtStill    = 15 * time.Minute
-	workerLooks   = time.Minute
-	settledEvery  = time.Minute
-	saidOnce      = 5 * time.Minute
+	sizeAtLeast    = 0.9
+	searchedStill  = 2 * time.Minute
+	searchedEvery  = 10 * time.Second
+	indexedStill   = 10 * time.Minute
+	indexedMost    = 4 * time.Hour
+	builtStill     = 15 * time.Minute
+	workerLooks    = time.Minute
+	settledEvery   = time.Minute
+	deliveredEvery = 5 * time.Second
+	saidOnce       = 5 * time.Minute
 )
 
 // Ready refuses a copy that holds short answers already, and one that is not Fair.

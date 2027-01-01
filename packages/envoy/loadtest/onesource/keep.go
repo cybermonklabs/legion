@@ -211,7 +211,7 @@ func (k *Keep) settle(ctx context.Context, build Build) error {
 		}
 		began := time.Now()
 		if slices.Contains(owes, owesEvents) {
-			err = Delivered(ctx, k.Log, db, builtStill, searchedEvery)
+			err = Delivered(ctx, k.Log, db, builtStill, deliveredEvery)
 		}
 		if err == nil && slices.Contains(owes, owesCopies) {
 			err = Settle(ctx, k.Log, db, k.Settled, settledEvery)

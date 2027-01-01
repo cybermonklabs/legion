@@ -21,8 +21,9 @@ const (
 
 // Deliver gives each older event its row of event_delivery_state, where the database has that table: a later migration
 // refuses a database that lacks one, and the worker takes hours for the events of a large copy. Each range of so many
-// ids has a transaction of its own, and eight run at once. The worker may copy beside it. A published event changes no
-// more, so only an open one is locked.
+// ids has a transaction of its own, and eight run at once. A published event changes no more, so only an open one is
+// locked. Each range shares the lock of the row that a page of the worker takes, so the worker leaves its pages out until
+// no range is open: a page and a range could wait for each other.
 func Deliver(ctx context.Context, log *Log, config *pgx.ConnConfig, ids int64) error {
 	return onDatabase(ctx, config, func(db *pgx.Conn) error {
 		owes, err := seeding(ctx, db)
@@ -81,7 +82,7 @@ func deliver(ctx context.Context, config *pgx.ConnConfig, through, ids int64) (i
 
 func deliverRange(ctx context.Context, db *pgx.Conn, after, last int64) (rows int64, err error) {
 	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
+		if _, err := tx.Exec(ctx, `set local enable_seqscan = off; select 1 from public.event_delivery_rollout where one for share`); err != nil {
 			return err
 		}
 		for _, statement := range []string{
@@ -101,13 +102,14 @@ func deliverRange(ctx context.Context, db *pgx.Conn, after, last int64) (rows in
 }
 
 // Delivered waits until the worker has given each older event its row of event_delivery_state, where the database has that
-// table: a later migration refuses a database that lacks one. It gives up once the worker has copied none for still.
+// table: a later migration refuses a database that lacks one. It gives up once the worker has copied none for still. It logs each
+// look, since the worker rests for a minute after each half minute of work, and its pace is asked for without the rests.
 func Delivered(ctx context.Context, log *Log, db *pgx.Conn, still, every time.Duration) error {
 	owes, err := seeding(ctx, db)
 	if err != nil || !owes {
 		return err
 	}
-	began, said := time.Now(), time.Time{}
+	began := time.Now()
 	last, moved := int64(-1), began
 	for {
 		var at, through int64
@@ -118,18 +120,14 @@ func Delivered(ctx context.Context, log *Log, db *pgx.Conn, still, every time.Du
 		if at != last {
 			last, moved = at, time.Now()
 		}
+		log.Say(deliveryStep, Yes("done", done), Count("at", at), Count("through", through), Millis("waited", time.Since(began)))
 		if done {
-			waited := time.Since(began)
 			var events int64
 			if err := db.QueryRow(ctx, `select count(*) from public.events where id <= $1`, through).Scan(&events); err != nil {
 				return Fail(deliveryStep, err)
 			}
-			log.Say(deliveryStep, Yes("done", true), Count("events", events), Millis("waited", waited))
+			log.Say("the worker has copied the delivery of the old events", Count("events", events), Millis("took", moved.Sub(began)))
 			return nil
-		}
-		if time.Since(said) >= saidOnce {
-			said = time.Now()
-			log.Say(deliveryStep, Yes("done", false), Count("at", at), Count("through", through), Millis("waited", time.Since(began)))
 		}
 		if time.Since(moved) >= still {
 			return Refuse("the worker copies the delivery of no further event, and some still lack it")

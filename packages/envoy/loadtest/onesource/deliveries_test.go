@@ -103,10 +103,48 @@ func TestTheDeliveryOfTheOldEventsIsWaitedForAsLongAsTheWorkerCopiesIt(t *testin
 	if err := <-worked; err != nil {
 		t.Fatal(err)
 	}
-	if err != nil || !strings.Contains(said, `"done":true,"events":2`) {
+	if err != nil || !strings.Contains(said, `"what":"the worker has copied the delivery of the old events","events":2,"took":`) || strings.Count(said, `"done":false`) < 7 {
 		t.Errorf("the worker goes on for longer than it may stand still: %v, %s", err, said)
 	}
 	if said, err := seeded(0, time.Millisecond); err != nil || said != "" {
 		t.Errorf("nothing is left: %v, %s", err, said)
+	}
+}
+
+func TestTheProgramCopiesNoOldEventWhileAPageOfTheWorkerIsOpen(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	looks, err := pgx.ConnectConfig(t.Context(), conn.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = looks.Close(context.Background()) })
+	oldEvents(t, conn, 10, []int64{1, 2}, nil)
+	page, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := page.Exec(t.Context(), `select from event_delivery_rollout where one for update`); err != nil {
+		t.Fatal(err)
+	}
+	copied := make(chan error, 1)
+	go func() {
+		copied <- onesource.Deliver(t.Context(), onesource.NewLog(&bytes.Buffer{}, time.Now), looks.Config(), 10)
+	}()
+	for waits := 0; waits == 0; time.Sleep(5 * time.Millisecond) {
+		select {
+		case err := <-copied:
+			t.Fatalf("the program copies beside a page of the worker: %v", err)
+		default:
+		}
+		if err := looks.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := page.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-copied; err != nil {
+		t.Error(err)
 	}
 }
