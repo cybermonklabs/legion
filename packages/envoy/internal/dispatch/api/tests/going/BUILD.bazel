@@ -82,6 +82,7 @@ go_test(
         "going_unsent_asks_test.go",
         "going_withdrawn_test.go",
         "main_test.go",
+        "record_names_walk_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/going/going_test.tsv",  # keep

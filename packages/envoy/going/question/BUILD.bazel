@@ -45,10 +45,12 @@ go_test(
     size = "small",
     srcs = [
         "calls_test.go",
+        "catalogue_partial_search_test.go",
         "catalogue_test.go",
         "claims_test.go",
         "counts_test.go",
         "emptyread_test.go",
+        "failedsearch_test.go",
         "files_test.go",
         "filters_test.go",
         "held_test.go",

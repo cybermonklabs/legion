@@ -280,7 +280,7 @@ func (s *Server) GoingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return going.Found{}, err
 		}
-		return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != "" || found.Query.WordsLeftOut > 0}, nil
+		return goingFound(found), nil
 	}
 }
 
@@ -292,6 +292,10 @@ func (s *Server) goingNamed(project string, caller model.Actor) func(context.Con
 		}
 		return goingNamedIssues(ctx, s.Deps.Store.Pool, keys, project, viewer)
 	}
+}
+
+func goingFound(found displaymodel.SearchResponse) going.Found {
+	return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != "" || found.Query.WordsLeftOut > 0}
 }
 
 func goingHits(found displaymodel.SearchResponse) []going.Hit {
