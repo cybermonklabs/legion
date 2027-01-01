@@ -251,11 +251,11 @@ A clean server shows nothing of a statement that acts on what a server or a depl
 Of the statements that neither `guards` nor `dumpedBlocks` declares, the cut therefore takes only the kinds that `carried` lists (`cmd/baseline/varying.go`), and refuses every other one, with its file, before it replays anything.
 Add a kind to `carried` where `pg_dump` writes its work, or else declare the statement in `guards`, which makes the baseline repeat it.
 In `guards`, an entry with `afterRights` runs after the dumped rights; of the others, one that names a `role` runs before the baseline's first object, and one that names none after the baseline's objects and before those rights.
-The proof refuses a baseline that does not repeat a statement which `guards` declares for one of its files.
+The proof refuses a baseline that does not repeat a statement which `guards` declares for a file that the source commit holds, or which the newest baseline before it took from a file.
 Those two blocks refuse a server where another role holds `EXECUTE` on a trigger function of schema `public`, or `PUBLIC` holds it on one of the block's own functions.
-They stand last in the baseline that the cut writes, after the dumped rights: before them these functions are still open to `PUBLIC`.
-So they judge the end state: where a later covered file opens one of their functions, or gives a role any trigger function of schema `public`, the baseline refuses every empty database, and the proof fails.
-Declare a block in `dumpedBlocks` instead where the dump holds all of its work and a repeat would do harm: the block of `20261228210345_dispatch_reader_task_workflow_columns` could give back a right that a later covered file takes.
+They stand last because these functions are open to `PUBLIC` before the dumped rights.
+They judge the end state: where a later covered file opens one of their functions, or gives a role any trigger function of schema `public`, the baseline refuses every empty database, and the proof fails.
+Declare a block in `dumpedBlocks` instead where the dump holds all of its work and a repeat could give back a right that a later covered file takes.
 A statement that the cut's parser cannot read, such as a form that PostgreSQL 18 brought, passes only where `guards` or `dumpedBlocks` declares it, or where it begins with `ALTER TABLE`, `CREATE FUNCTION` or `CREATE OR REPLACE FUNCTION`.
 An undeclared `GRANT` outside a block passes only in the forms `ON TABLE`, with or without that word, `ON SCHEMA` and `ON FUNCTION`, never on `schema_migrations` or `index_build_declarations`, and only to roles that the baseline makes: `pg_dump` writes no grant that gives an owner what it holds by default, and the role that the cut runs as owns every object that the files make, so such a grant to it would be lost.
 An undeclared `REVOKE` outside a block passes only on named tables, columns of tables or functions, from `PUBLIC` or roles that the baseline makes, and without `GRANT OPTION FOR` or `CASCADE`.
@@ -266,11 +266,11 @@ The cut therefore repeats each such `REVOKE` after the baseline's objects and be
 It leaves `PUBLIC` out of one on a function, because the dump writes that itself.
 It follows a later rename of the object or the column, and leaves out an object that a later file drops.
 Where a `DO` block holds the name of such an object, in capitals or not, and the words `DROP`, `RENAME` or `SET SCHEMA`, the cut refuses and asks for a decision: `guards` if the object still has that name after the block, else `dumpedBlocks`, with a new migration that repeats the `REVOKE` where the block only gave the object another name or schema.
-It does not follow `SET SCHEMA` or `DROP SCHEMA` outside a block, or an object that goes with another one through `CASCADE`: the first replay of the baseline then fails, or, where a later file makes an object of the same name, the baseline repeats one `REVOKE` too many.
-Three more objects can be gone in the same way: a partition that goes with its parent, the sequence of a serial column that goes with its table, and a column that an `ALTER TABLE` drops in a form that the parser cannot read.
-Where the first replay then stops with `does not exist`, declare the `REVOKE` in `dumpedBlocks` and not in `guards`, which would repeat it too, also if the command names `guards`.
+It does not follow `SET SCHEMA` or `DROP SCHEMA` outside a block, an object that goes with another one (through `CASCADE`, a partition with its parent, the sequence of a serial column with its table), or a column that an `ALTER TABLE` drops in a form that the parser cannot read: the baseline then repeats one `REVOKE` too many, which fails unless a later file makes an object of the same name.
+Where the first replay stops with `does not exist`, declare the `REVOKE` in `dumpedBlocks` and not in `guards`, which would repeat it too, also if the command names `guards`.
 Then add its file to the list in `TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt`, and to the names after `roles` in that test's call of `declaredForNothing`, because the cut does not ask for this declaration.
-The proof refuses a baseline that lacks one of these statements.
+The proof finds a lost `REVOKE` on a table or a sequence from the rights in two databases, one built by the source commit's set and one by the baseline, where new tables and sequences are open to `PUBLIC` and to each role that the baseline makes: the baseline may give no right that the set does not.
+It refuses a lost one on a function too, but where a newer file names the function, it only prints the `REVOKE` for the reviewer of the cut.
 `pg_dump` writes one `GRANT` for each column; the cut writes the columns of one table with the same right and role as one statement, in the order of the dump, because each statement costs a new database blocks.
 `pg_dump` writes nothing that a file does in `information_schema`.
 Outside a block the cut refuses each undeclared `GRANT` and `REVOKE` on this schema, or on an object that the statement names with this schema, but it can take another statement that acts on an object there, such as `CREATE TABLE` or `CREATE POLICY`, and the baseline then lacks its work.
@@ -301,17 +301,15 @@ In its looks at rights, comments and owners it passes over the objects of Postgr
 It refuses default rights that differ from those that the declared `ALTER DEFAULT PRIVILEGES` statements give on an empty database.
 It reads no right on `schema_migrations` or `index_build_declarations`: those come from the runner after each run, and from the declared grants to `dispatch_app`.
 The dump leaves out everything else on those two tables too, so the cut refuses a replay where either is not as the runner makes it: one with a constraint, a row policy, a trigger, an index or a setting of its own; it can miss a change in the order of a table's columns, in its tablespace or in its access method.
-The dump leaves out the rows of those two tables too.
+The dump leaves out their rows too.
 The proof finds a row that a covered file adds to `schema_migrations` or deletes from it.
-Neither the cut nor the proof reads the rows of `index_build_declarations`, so a baseline loses unseen each row that a covered file writes there, and each one that the runner writes for a marked index build that the baseline covers.
+Neither the cut nor the proof reads those of `index_build_declarations`, so a baseline loses unseen each row that a covered file writes there, and each one that the runner writes for a marked index build that the baseline covers.
 The proof compares the rights that `pg_dump` writes, those on `schema_migrations` and `index_build_declarations`, and the roles' settings in the database, in both of its halves.
 It does not compare a row policy, a constraint, an index or a trigger that a file which the baseline does not name puts on one of those two tables, so it can miss one that such a file makes in only one of the databases.
 On those two tables it leaves out which columns `dispatch_reader` may read, since the runner of each build that knows the role gives those itself.
 It also leaves out each right on a system column of those two tables, such as `ctid`.
-In the history half, the runner of an older source commit can make no `index_build_declarations`: the proof then compares no right on that table there, and its log says so.
-The upgrade half compares them, because this build's runner makes the table in each of its databases that lacks it; where one of them no longer has it when the proof compares, the log says that its rights are not compared.
+Where a database has no `index_build_declarations`, as one that the runner of an older source commit built, the proof compares no right on that table, and its log says so; the upgrade half compares them, as this build's runner makes the table.
 A cut replays on copies of `template0`, and a shipped cut's exact bytes come back only on a server whose `template0` has the encoding `UTF8` and the libc collation `en_US.utf8`.
-Preserve the replayed files' index-build order because PostgreSQL breaks equal-cost plan ties in index OID order.
 `baseline prove` does not compare the order of an upgraded database's indexes, because an upgraded database builds a late migration of a lower version after those of higher versions; so a plan test on a fresh database does not settle which of two equal-cost indexes an upgraded one picks.
 The runner adds the update of the extension `vector` to the end of a baseline that covers it, since an empty database can already hold an older `vector`, which `create extension if not exists` leaves as it is.
 Keep the baseline's recomputing `UPDATE`s after index creation and before triggers: a HOT-updated row can give a later index `indcheckxmin`, excluding it from plans while an older transaction ID exists anywhere on the server, and the triggers must not fire on the recomputation.
@@ -325,16 +323,16 @@ The runner makes `dispatch_reader`, where the role is absent, on a database that
 The runner does not make the role on a database that has not run `20261224052013`: that migration makes the role when it runs, and so does a baseline that covers it.
 [Running Dispatch](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) says what a restore needs.
 
-The files the baseline names stay in the set, and neither their statements nor the baseline's are edited (above, "Migration guardrails").
-`baseline cut` proves a new baseline before it writes it, and `baseline_prove_test` proves every baseline of the set again in the full suite: it compares a database built from each baseline with one that its source commit's whole set built.
+Neither the statements of the files that a baseline names nor the baseline's are edited (above, "Migration guardrails").
+`baseline cut` takes a file that the newest baseline names and the set lacks from Git history, and stops at any other migration that `main` deleted.
+It proves a new baseline before it writes it, and `baseline_prove_test` proves every baseline of the set again in the full suite: it compares a database built from each baseline with one that its source commit's set built.
 The proof compares each database's schema after a `pg_dump` and one load of its own, because PostgreSQL parses some dumped expressions back into another form of the same meaning.
 The upgrade proof first migrates database C with the newest baseline's pinned pre-baseline release, then moves C forward with this build and compares it with a fresh database of this build.
 For the Bazel proof, repository loading fetches the pinned history and verifies each pinned commit's archive and Go dependencies.
-An offline build action compiles the historical drivers.
-The test runs these binaries against its own PostgreSQL server.
+An offline build action compiles the historical drivers, which the test runs against its own PostgreSQL server.
 `baseline cut` writes the pins, `cmd/baseline/history_pins.json`, from the headers of the baselines.
 `baseline_prove_test` lists that file, `history-fixture.sh` and `history_fixture.bzl` in its `data`, so a change to one of them reaches the test.
-Each driver states its commit, and the test refuses a missing driver and one of another commit.
+The test refuses a missing driver and one of another commit.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
 
 Repeat an idempotent data repair after boot on an appropriate write or background path because an older build serving during a roll can undo a boot-time repair.

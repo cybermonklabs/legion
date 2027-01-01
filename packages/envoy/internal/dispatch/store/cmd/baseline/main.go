@@ -1,6 +1,6 @@
 // Command baseline makes, judges and proves the baseline of Dispatch's migration set: the file
-// from which an empty database builds the schema and rows of the files it covers, which stay in
-// the set (pgmigrate.Baseline).
+// from which an empty database builds the schema and rows of the files it covers
+// (pgmigrate.Baseline). The set can lack those files: cut then reads them from Git history.
 //
 //	baseline cut [--database-url <server> --recorded <name>=<file> ...] [--calibrate] [--calibration <directory>]
 //	baseline inventory --recorded <file> [--migrations <dir>] [--label <name>]
