@@ -629,17 +629,16 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 	})
 
 	t.Run("search coverage", func(t *testing.T) {
-		for _, target := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
-			if refused := apitest.DispatchRequest(t, held.Handler, http.MethodGet, target, nil, "bob"); refused.Code != http.StatusNotFound ||
-				!strings.Contains(refused.Body.String(), `"code":"NOT_FOUND"`) {
-				t.Errorf("bob reads %s: status=%d body=%s, want 404 NOT_FOUND", target, refused.Code, refused.Body.String())
-			}
-			if answered := apitest.DispatchRequest(t, held.Handler, http.MethodGet, target, nil, "alice"); answered.Code != http.StatusOK {
-				t.Errorf("alice reads %s: status=%d body=%s, want 200", target, answered.Code, answered.Body.String())
-			}
-			if answered := apitest.DispatchRequest(t, absent.Handler, http.MethodGet, target, nil, "bob"); answered.Code != http.StatusOK {
-				t.Errorf("bob reads %s where no project is private: status=%d body=%s, want 200", target, answered.Code, answered.Body.String())
-			}
+		const target = "/api/v2/search-coverage"
+		if refused := apitest.DispatchRequest(t, held.Handler, http.MethodGet, target, nil, "bob"); refused.Code != http.StatusNotFound ||
+			!strings.Contains(refused.Body.String(), `"code":"NOT_FOUND"`) {
+			t.Errorf("bob reads %s: status=%d body=%s, want 404 NOT_FOUND", target, refused.Code, refused.Body.String())
+		}
+		if answered := apitest.DispatchRequest(t, held.Handler, http.MethodGet, target, nil, "alice"); answered.Code != http.StatusOK {
+			t.Errorf("alice reads %s: status=%d body=%s, want 200", target, answered.Code, answered.Body.String())
+		}
+		if answered := apitest.DispatchRequest(t, absent.Handler, http.MethodGet, target, nil, "bob"); answered.Code != http.StatusOK {
+			t.Errorf("bob reads %s where no project is private: status=%d body=%s, want 200", target, answered.Code, answered.Body.String())
 		}
 	})
 
@@ -827,7 +826,7 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: graphstore.KindAsk, ID: reserved, Supertag: graphstore.KindAsk, State: graphstore.StateLive,
+		Type: graphstore.TypeAsk, ID: reserved, State: graphstore.StateLive,
 		MadeAt: time.Now(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("keep alice's question to herself: %v", err)

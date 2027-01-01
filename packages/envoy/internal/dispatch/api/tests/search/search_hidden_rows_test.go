@@ -806,12 +806,15 @@ func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, d
 	if err != nil {
 		t.Fatalf("%s: pick the terms of %q as %s: %v", w.side, title, login, err)
 	}
+	return hiddenTwinAnswer{exact: relatedTermsExact(picked)}
+}
+
+func relatedTermsExact(picked searchkit.RelatedTermsForTest) string {
 	terms := make([]string, len(picked.Terms))
 	for index, term := range picked.Terms {
 		terms[index] = fmt.Sprintf("%s/%s df=%d idf=%.12f score=%.12f", term.Lexeme, term.Surface, term.DF, term.IDF, term.Score)
 	}
-	return hiddenTwinAnswer{exact: fmt.Sprintf("items=%d text_lexemes=%d no_lexemes=%t terms=%v",
-		picked.Items, picked.TextLexemes, picked.NoLexemes, terms)}
+	return fmt.Sprintf("items=%d text_lexemes=%d no_lexemes=%t terms=%v", picked.Items, picked.TextLexemes, picked.NoLexemes, terms)
 }
 
 func (w *hiddenTwinWorld) gateAnswer(t *testing.T, login, title, spec string) hiddenTwinAnswer {

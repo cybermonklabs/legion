@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type RouteRoster struct {
@@ -60,6 +61,11 @@ func (r RouteRoster) SessionsOf(ids []string) []envoy.Session {
 		}
 	}
 	return sessions
+}
+
+func (r RouteRoster) Lists(sessionID string) bool {
+	_, held := r.entries[sessionID]
+	return held
 }
 
 func (r RouteRoster) state(sessionID string) string {
@@ -258,7 +264,7 @@ func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
 		ahead:         ahead,
 		answered:      make(chan struct{}),
 	}
-	if s.GoReadWorker(s.Lifetime, func() { s.fetchRouteRoster(s.Lifetime, fetch, now) }) {
+	if s.GoReadWorker(s.Lifetime, func() { s.fetchRouteRoster(store.WithSystemWork(s.Lifetime), fetch, now) }) {
 		s.Rosters.fetch = fetch
 		return fetch
 	}
