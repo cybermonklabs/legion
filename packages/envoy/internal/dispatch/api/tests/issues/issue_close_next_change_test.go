@@ -23,12 +23,14 @@ const nextChangeVerification = ":::check{#k0 when=\"before_merge\"}\nThe change 
 
 // TestAnIssueClosesOnlyAfterItsNextChangeMergesAndItsChecksPassAtThatMerge runs one issue through
 // two merges. After the first merge the after-merge check has no pass, so the issue stays open and
-// its close state names that check. A fail of that check holds the close, and the architect plans
-// the next change of the same issue while the merged work stays delivered. While the next change
-// is open, a standing pass of each check closes nothing: the open change is the one hold. Its merge
-// makes the after-merge pass at a commit before it count no more, and the issue closes once that
-// check passes at a commit that holds the second merge. A fail after the close reopens nothing and
-// stays on the closed issue as a defect, which a person's reopen then shows in the close state.
+// its close state names that check. A fail of that check holds the close and stands as a defect of
+// the open issue. The architect plans the next change of the same issue to fix that defect, while
+// the merged work stays delivered. While the next change is open, a standing pass of each check
+// closes nothing: the open change and the defect it fixes are the holds. Its merge settles the
+// defect and makes the after-merge pass at a commit before it count no more, and the issue closes
+// once that check passes at a commit that holds the second merge. A fail after the close reopens
+// nothing and stays on the closed issue as a defect, which a person's reopen then shows in the
+// close state.
 func TestAnIssueClosesOnlyAfterItsNextChangeMergesAndItsChecksPassAtThatMerge(t *testing.T) {
 	t.Parallel()
 	const (
@@ -84,11 +86,12 @@ func TestAnIssueClosesOnlyAfterItsNextChangeMergesAndItsChecksPassAtThatMerge(t 
 	rig.ProtectedMergeAt(t, 70, h1, m1)
 	wantOpen("after the first merge", blocked{apicode.CloseCheckPending, []string{"k1"}})
 
-	record("k1", "fail", c1)
-	wantOpen("after a fail of the after-merge check at a commit that holds the merge", blocked{apicode.CloseCheckFailed, []string{"k1"}})
+	failed := record("k1", "fail", c1)
+	wantOpen("after a fail of the after-merge check at a commit that holds the merge", blocked{apicode.CloseCheckFailed, []string{"k1"}},
+		blocked{apicode.CloseDefectOpen, []string{failed}})
 
 	apitest.WantStatus(t, "plan the next change of the same issue", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{
-		apitest.CloseTask("work", map[string]any{"merges": true}), apitest.CloseTask("next", map[string]any{"merges": true})}}), http.StatusOK)
+		apitest.CloseTask("work", map[string]any{"merges": true}), apitest.CloseTask("next", map[string]any{"merges": true, "fixes_defect": failed})}}), http.StatusOK)
 	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue)
 	if err != nil {
 		t.Fatalf("read the workflow of %s: %v", rig.Issue, err)
@@ -105,7 +108,7 @@ func TestAnIssueClosesOnlyAfterItsNextChangeMergesAndItsChecksPassAtThatMerge(t 
 	rig.PassStands(t, "k1", model.PassStandsYes)
 	open := fmt.Sprintf("%s#%d", apitest.CloseRepo, 71)
 	wantOpen("while the next change is open", blocked{apicode.ClosePullRequestOpen, []string{open}},
-		blocked{apicode.CloseDeliveryMissing, []string{"next"}})
+		blocked{apicode.CloseDeliveryMissing, []string{"next"}}, blocked{apicode.CloseDefectOpen, []string{failed}})
 
 	github.Carry("main", m2, c3, c4)
 	github.Hold(m2, c3, c4)
