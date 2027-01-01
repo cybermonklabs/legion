@@ -268,10 +268,28 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			add(replayKey{kind: replayCarry, name: w.carryFact(i)}, "", i)
 		}
 	}
-	addWithLenders := func(i int, skipQueued bool) {
+	queuedHead := slices.ContainsFunc(members, w.queued)
+	underCap := x.underCap && !slices.ContainsFunc(members, w.keepsItsPlace)
+	if queuedHead {
+		trackQueueWait = false
+	}
+	contestRead, contest := false, false
+	contested := func() bool {
+		if !contestRead {
+			contestRead = true
+			contest = slices.ContainsFunc(members, func(i int) bool {
+				return len(x.questions[i]) > 0 || !w.queued(i) && !passes(w.judgeRun(i, a, nil).kind)
+			})
+		}
+		return contest
+	}
+	idleLender := func(lender int) bool {
+		return w.queued(lender) && !underCap && !trackQueueWait && !contested()
+	}
+	addWithLenders := func(i int, skip func(int) bool) {
 		addPR(i)
 		for _, lender := range x.lenders[i] {
-			if skipQueued && w.queued(lender) {
+			if skip != nil && skip(lender) {
 				continue
 			}
 			addPR(lender)
@@ -285,16 +303,29 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	}
 	addRun := func(i int) {
 		addPR(i)
-		addRunRanks := func() {
+		if w.s.QueueCap > 0 && !slices.ContainsFunc(w.atHead[w.prs[i].Head], w.keepsItsPlace) {
 			for _, layer := range w.chain[i] {
-				addWithLenders(layer, false)
+				head := w.prs[layer].Head
+				if head == "" || head == w.prs[i].Head || w.queued(layer) {
+					continue
+				}
+				for _, m := range w.atHead[head] {
+					if w.queued(m) && !w.trunkKnown[m] {
+						addStackFact(m)
+					}
+				}
+			}
+		}
+		addRunRanks := func(skip func(int) bool) {
+			for _, layer := range w.chain[i] {
+				addWithLenders(layer, skip)
 				if layer != i && (w.s.QueueCap == 0 || w.strictQueueUnread[layer]) {
 					addQueue(layer)
 				}
 			}
 		}
 		if w.s.QueueCap == 0 || x.viable[i] {
-			addRunRanks()
+			addRunRanks(idleLender)
 		}
 		for _, q := range x.questions[i] {
 			answer := a[q.key]
@@ -309,30 +340,29 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 				name := fmt.Sprintf("the conflict of #%d with #%d", w.prs[q.x].Number, w.prs[q.q].Number)
 				add(replayKey{kind: replayConflict, name: name, question: q.key}, "", q.x)
 			}
-			addRunRanks()
-			addWithLenders(q.q, w.queueHolder(q.q) || w.inFlight(q.q))
+			addRunRanks(nil)
+			var held func(int) bool
+			if w.queueHolder(q.q) || w.inFlight(q.q) {
+				held = w.queued
+			}
+			addWithLenders(q.q, held)
 		}
 	}
-	asked := slices.ContainsFunc(members, func(i int) bool { return len(x.questions[i]) > 0 })
 	for _, i := range members {
-		if w.queued(i) && !asked {
-			addStack(i)
+		if w.queued(i) && !contested() {
 			continue
 		}
 		addRun(i)
 	}
-	queuedHead := slices.ContainsFunc(members, w.queued)
-	underCap := x.underCap && !slices.ContainsFunc(members, w.keepsItsPlace)
 	if queuedHead {
-		trackQueueWait = false
 		for _, i := range members {
 			if w.s.QueueCap > 0 && w.queued(i) && !w.trunkKnown[i] {
 				addStackFact(i)
 			}
 		}
-		if underCap || asked {
+		if underCap || contested() {
 			for _, i := range members {
-				addWithLenders(i, false)
+				addWithLenders(i, nil)
 			}
 		}
 	}
