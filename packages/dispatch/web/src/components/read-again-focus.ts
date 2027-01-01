@@ -33,6 +33,7 @@ export interface ReadAgainPlaces {
   readonly attribute?: string;
   readonly land?: (element: HTMLElement) => void;
   readonly places?: (row: HTMLElement) => readonly HTMLElement[];
+  readonly standIn?: (row: string) => HTMLElement | null;
 }
 
 function untilTheReaderActs(holder: HTMLElement): AbortController {
@@ -58,6 +59,7 @@ export function useReadAgainFocus({
   attribute,
   land = focusInPlace,
   places = entryControls,
+  standIn,
 }: ReadAgainPlaces): ReadAgainFocus {
   const focused = useRef<FocusPlace | undefined>(undefined);
   const held = useRef<HeldPlace | undefined>(undefined);
@@ -82,7 +84,11 @@ export function useReadAgainFocus({
     if (id === undefined || attribute === undefined) return;
     if (document.activeElement !== holder.current) return;
     const row = rows?.current?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
-    if (row == null) return;
+    if (row == null) {
+      const stand = standIn?.(id);
+      if (stand != null) land(stand);
+      return;
+    }
     const found = places(row);
     land(found[control] ?? found[0] ?? row);
   });

@@ -118,6 +118,7 @@ interface ChartPlace {
   readonly detailed: string | undefined;
   readonly finishOpen: boolean;
   readonly focused: string | undefined;
+  readonly foldOf: (key: string) => string | undefined;
   readonly height: number;
   readonly issueKey: string;
   readonly keyOpen: boolean;
@@ -149,6 +150,14 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
     places: rowPlaces,
     readingAgain,
     rows: section,
+    standIn: (key) => {
+      const fold = place.current?.foldOf(key);
+      return fold === undefined
+        ? null
+        : (section.current?.querySelector<HTMLElement>(
+            `[data-timeline-task="${CSS.escape(fold)}"]`
+          ) ?? null);
+    },
   });
   if (read.data !== undefined || readingAgain) {
     const held = place.current?.issueKey === issueKey ? place.current.height : undefined;
@@ -638,6 +647,12 @@ function TimelineChart({
       detailed,
       finishOpen,
       focused,
+      foldOf: (key) =>
+        rows.find(
+          (row) =>
+            ("tasks" in row && row.tasks.some((task) => task.key === key)) ||
+            ("children" in row && row.children.some((child) => childItem(child).key === key))
+        )?.key,
       height: section.current?.getBoundingClientRect().height ?? 0,
       issueKey: read.issue_key,
       keyOpen,

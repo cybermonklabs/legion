@@ -762,6 +762,61 @@ test("a timeline read again without the row that held the focus leaves the focus
   }
 });
 
+test("a child issue that finished while the timeline was read again gives the focus to the shut fold of the finished children", async () => {
+  const user = userEvent.setup();
+  const client = freshClient();
+  const finished = childIssue("C-1", "done", { closed_at: hoursFromNow(-5) });
+  const view = renderTimeline(
+    timelineRead([], {
+      child_issues: [
+        childIssue("A-1", "testing", { spans: [statusSpan("testing", -6, null)] }),
+        finished,
+      ],
+    }),
+    {},
+    client
+  );
+  const fetched = spyOn(api, "getIssueTimeline").mockResolvedValue(
+    timelineRead([], {
+      child_issues: [childIssue("A-1", "done", { closed_at: hoursFromNow(-1) }), finished],
+    })
+  );
+  try {
+    await user.click(rowOf(view, "#A-1"));
+    expect(focusedRow()).toBe("#A-1");
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(focusedRow()).toBe("+#finished"));
+    expect(rowOf(view, "+#finished").getAttribute("aria-expanded")).toBe("false");
+    expect(view.container.querySelector('[data-timeline-task="#A-1"]')).toBeNull();
+  } finally {
+    view.unmount();
+    fetched.mockRestore();
+  }
+});
+
+test("a task that joined a shut run of tasks not started while the timeline was read again gives the focus to that run's row", async () => {
+  const user = userEvent.setup();
+  const client = freshClient();
+  const view = renderTimeline(
+    timelineRead(READ_AGAIN.tasks.filter((task) => task.key !== "g")),
+    {},
+    client
+  );
+  const fetched = spyOn(api, "getIssueTimeline").mockResolvedValue(READ_AGAIN);
+  try {
+    await user.click(rowOf(view, "d"));
+    expect(focusedRow()).toBe("d");
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(focusedRow()).toBe("+b"));
+    expect(rowOf(view, "+b").getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    view.unmount();
+    fetched.mockRestore();
+  }
+});
+
 test("a timeline read again does not land again on the row the page asked for", async () => {
   const client = freshClient();
   const landed: string[] = [];

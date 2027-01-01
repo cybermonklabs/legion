@@ -243,13 +243,17 @@ describe.each<Kind>(["rows", "part"])("%s", (kind) => {
 function Landing({
   again,
   controls,
+  gone = false,
   land,
   places,
+  standIn,
 }: {
   again: boolean;
   controls: readonly string[];
+  gone?: boolean;
   land?: (element: HTMLElement) => void;
   places?: (row: HTMLElement) => readonly HTMLElement[];
+  standIn?: (row: string) => HTMLElement | null;
 }): ReactNode {
   const holder = useRef<HTMLHeadingElement>(null);
   const rows = useRef<HTMLUListElement>(null);
@@ -260,6 +264,7 @@ function Landing({
     rows,
     ...(land === undefined ? {} : { land }),
     ...(places === undefined ? {} : { places }),
+    ...(standIn === undefined ? {} : { standIn }),
   });
   return (
     <div>
@@ -267,7 +272,7 @@ function Landing({
         Rows
       </h2>
       <ul {...focus} ref={rows}>
-        {again ? null : (
+        {again || gone ? null : (
           <li data-row="b" tabIndex={-1}>
             Row b
             {controls.map((name) => (
@@ -275,6 +280,11 @@ function Landing({
                 {name}
               </button>
             ))}
+          </li>
+        )}
+        {standIn === undefined ? null : (
+          <li>
+            <button type="button">Fold</button>
           </li>
         )}
       </ul>
@@ -343,6 +353,26 @@ test("a caller that counts the row itself among its places gives the focus back 
     view.rerender(<Landing again={false} controls={["Open b"]} places={places} />);
     await settle();
     expect(document.activeElement?.getAttribute("data-row")).toBe("b");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row the read again no longer draws gives the focus to the caller's stand-in for it", async () => {
+  const asked: string[] = [];
+  const standIn = (row: string) => {
+    asked.push(row);
+    return button("Fold");
+  };
+  const view = render(<Landing again={false} controls={["Open b"]} standIn={standIn} />);
+  try {
+    act(() => button("Open b").focus());
+    view.rerender(<Landing again controls={[]} standIn={standIn} />);
+    await settle();
+    expect(focused()).toBe("Rows");
+    view.rerender(<Landing again={false} controls={["Open b"]} gone standIn={standIn} />);
+    await settle();
+    expect([asked, focused()]).toEqual([["b"], "Fold"]);
   } finally {
     view.unmount();
   }
