@@ -12,8 +12,8 @@ import (
 
 // NewSide reads what the native path holds of a session, each call at the leader of one store, and asks the
 // read service to end the session's list. Any error is a store that gave nothing to act on, and the run asks
-// again. Log, Entries, NextMessage and Subagents read the log; Places, Mark and Newest read fan-out's store, and
-// Session the session records.
+// again. Entries, NextMessage and Subagents read the log, and Log reads it with the value that fan-out's store adds to
+// its identity. Places, Mark and Newest read fan-out's store, and Session the session records.
 type NewSide interface {
 	Log(ctx context.Context) (LogState, error)
 	Entries(ctx context.Context, sessionID string) (ListEntries, error)
@@ -30,13 +30,15 @@ type NewSide interface {
 // LogState is the log as the numbers of the native path count in it. ID is the identity of the stream and, after
 // the last dot, the value that fan-out drew when the log last lost its end. Before is the ID until that loss,
 // Through the last number that is right in both, and Since the time at which fan-out drew the value, zero where its
-// store names none. First is the log's first message.
+// store names none. First is the log's first message. Unread says why fan-out's store did not give its value: then ID,
+// and LogID of the entries, are the identity of the stream alone, and nobody knows whether the log has lost its end.
 type LogState struct {
 	ID      string
 	Before  string
 	Through uint64
 	Since   time.Time
 	First   uint64
+	Unread  error
 }
 
 const clocksDifferBy = time.Minute
@@ -48,7 +50,12 @@ func (l LogState) nameAt(at time.Time) string {
 	return l.Before
 }
 
-func (l LogState) stream() string { return streamOf(l.ID) }
+func (l LogState) stream() string {
+	if l.Unread != nil {
+		return l.ID
+	}
+	return streamOf(l.ID)
+}
 
 func streamOf(logID string) string {
 	if at := strings.LastIndexByte(logID, '.'); at >= 0 {
@@ -61,6 +68,8 @@ func (l LogState) number(logID string, seq uint64) (uint64, bool) {
 	switch {
 	case logID == "":
 		return 0, false
+	case l.Unread != nil:
+		return seq, streamOf(logID) == l.ID
 	case logID == l.ID:
 		return seq, true
 	case logID == l.Before:
@@ -111,8 +120,22 @@ func (l ListEntries) handover() *ListEntry {
 }
 
 func (l ListEntries) listOf(stay uint64) *ListEntry {
+	var handover *ListEntry
 	for i := range slices.Backward(l.Each) {
-		if e := &l.Each[i]; e.stay() == stay && e.Kind() != listentry.Handover {
+		switch e := &l.Each[i]; {
+		case e.stay() != stay:
+		case e.Kind() != listentry.Handover:
+			return e
+		case handover == nil:
+			handover = e
+		}
+	}
+	return handover
+}
+
+func (l ListEntries) firstOf(stay uint64) *ListEntry {
+	for i := range l.Each {
+		if e := &l.Each[i]; e.stay() == stay {
 			return e
 		}
 	}

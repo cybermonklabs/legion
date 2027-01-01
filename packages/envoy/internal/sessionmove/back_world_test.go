@@ -109,11 +109,17 @@ func cameBy(stay uint64) *uint64 {
 }
 
 func (n *nativeSide) states(seq, stay uint64, topics ...string) {
-	n.entry(seq, listentry.List{Topics: topics, SignIn: true, CameBy: cameBy(stay)})
+	list := listentry.List{Topics: topics, SignIn: true, CameBy: cameBy(stay)}
+	if stay > 0 {
+		list.From = &listentry.Position{LogID: n.id, LogSeq: stayStart}
+	}
+	n.entry(seq, list)
 }
 
 func (n *nativeSide) handsOver(seq uint64) {
-	n.entry(seq, listentry.List{CameBy: n.last().List.CameBy, Handover: &listentry.HandoverTo{To: "ses_other", Since: n.stored[seq].UnixMilli(), OfList: n.last().Seq}})
+	list := n.last().List
+	list.Handover = &listentry.HandoverTo{To: "ses_other", Since: n.stored[seq].UnixMilli(), OfList: n.last().Seq}
+	n.entry(seq, list)
 }
 
 func (n *nativeSide) last() *sessionmove.ListEntry {
@@ -160,7 +166,7 @@ func (n *nativeSide) watch() {
 	}
 	n.servesFrom = n.clock.Now()
 	n.servedFrom = append(n.servedFrom, record.Change.Start.Seq)
-	if since := n.clock.Now().Sub(n.Changes[len(n.Changes)-1].At); since < n.OldLogins {
+	if since := n.clock.Now().Sub(record.Change.At); since < n.OldLogins {
 		n.t.Errorf("the old side serves %s after the change, while logins of the native side can live", since)
 	}
 	if n.handedOver() {
@@ -183,6 +189,9 @@ func (n *nativeSide) look1(name string, err *error, do func()) error {
 func (n *nativeSide) Log(context.Context) (log sessionmove.LogState, err error) {
 	err = n.look1("read the log", &n.logErr, func() {
 		log = sessionmove.LogState{ID: n.id, Before: n.before, Through: n.through, Since: n.renamed, First: n.first}
+		if n.storesErr != nil {
+			log = sessionmove.LogState{ID: n.world.log, First: n.first, Unread: n.storesErr}
+		}
 	})
 	return log, err
 }
@@ -190,6 +199,9 @@ func (n *nativeSide) Log(context.Context) (log sessionmove.LogState, err error) 
 func (n *nativeSide) Entries(context.Context, string) (entries sessionmove.ListEntries, err error) {
 	err = n.look1("read the list", &n.logErr, func() {
 		entries = sessionmove.ListEntries{LogID: n.id, Each: slices.Clone(n.entries)}
+		if n.storesErr != nil {
+			entries.LogID = n.world.log
+		}
 	})
 	return entries, err
 }
@@ -203,6 +215,7 @@ func (n *nativeSide) Places(context.Context, string) (places sessionmove.Places,
 		place := sessionmove.SlicePlace{LogID: cmp.Or(n.sliceLog, n.id), Seq: n.slice, LookSeq: n.look, LookSum: sum.String(), StoredAt: n.clock.Now()}
 		places = sessionmove.Places{Own: 3, Each: slices.Repeat([]sessionmove.SlicePlace{place}, 8)}
 		places.Each[5].StoredAt = n.written
+		places.Each[0].LookSeq, places.Each[0].LookSum = n.slice, n.NewLookSum().String()
 	})
 	return places, err
 }
@@ -382,7 +395,8 @@ func (n *nativeSide) requireNoMailLost() {
 	start := n.start()
 	missed := n.unfinished(start.Seq)
 	isTold := start.Reason != "" || len(start.Lost) > 0
-	if back := start.Back; back != nil && back.Left != nil {
+	handed := slices.ContainsFunc(n.entries, func(e sessionmove.ListEntry) bool { return e.Kind() == listentry.Handover })
+	if back := start.Back; handed && back != nil && back.Left != nil {
 		isTold = isTold || !back.Left.Known || back.Left.Messages >= uint64(len(missed))
 	}
 	if len(missed) > 0 && !isTold {

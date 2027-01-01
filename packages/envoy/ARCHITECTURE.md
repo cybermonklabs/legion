@@ -190,9 +190,11 @@ The four share one module, which pins their dependency versions, and one image; 
   It goes only forward from the change of the path on, since turning round would lead to a side that cannot deliver.
   A program that is connected on the native path stays served there until its login ends, and then nobody serves the session until the record closes.
   The old side begins after the last message that the session has finished, and never after fan-out's second look at the log: a message that the first look missed would otherwise reach nobody.
+  Two places alone can put it later, since what lies before them is not for this stay: where the stay began, and the session's last sign-in over a handover.
   Fan-out's place is read first and the session's list last, so no message that is copied between two reads is passed over.
   The log alone says where the old side may begin, so no way back starts while the log cannot be read, and an open one waits for it without limit.
   The other stores of the native path hold an open one for 15 minutes, and then the place is unknown and the agent hears of a gap.
+  A session that has stated no list on this stay needs only fan-out's store: it begins where the stay did.
   While another session gets the session's mail, the old side serves only after the end of the session's list, however long that takes, since its place is the end's own.
   In every other case an end that the read service does not write within a minute stays owed in the closed record, and the same command asks for it again.
   Once the old consumer stands, the command compares what fan-out read last with the log: from then on that consumer brings each message, so no later look can find another gap.

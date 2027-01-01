@@ -40,7 +40,9 @@ func backStories() []backStory {
 			n.handsOver(620)
 			n.copies, n.finished, n.mine = []uint64{520, 610}, 2, []uint64{520, 610, 700, 880}
 		}, ends: 1},
-		{name: "while the stores cannot be read", set: atStep(native.TransferStepRead, func(n *nativeSide) { n.storesErr = errStores }), ends: 1},
+		{name: "while the stores cannot be read", set: func(n *nativeSide) {
+			n.during(native.TransferStepRead, 20*time.Minute, func() { n.storesErr = errStores }, func() { n.storesErr = nil })
+		}, ends: 1},
 		{name: "while the read service is down", set: func(n *nativeSide) {
 			n.during(native.TransferStepEnd, 5*time.Minute, n.countIsDown, func() { n.answers = nil })
 		}, ends: 1},

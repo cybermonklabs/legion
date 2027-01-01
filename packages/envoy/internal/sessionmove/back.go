@@ -39,6 +39,20 @@ func (r reading) markOf(stay uint64) *Mark {
 	return nil
 }
 
+func (r reading) began(stay uint64, earlier *native.TransferStart) uint64 {
+	var from uint64
+	list, first := r.entries.listOf(stay), r.entries.firstOf(stay)
+	switch {
+	case list != nil && list.List.From != nil:
+		from, _ = r.log.number(list.List.From.LogID, list.List.From.LogSeq)
+	case earlier != nil && earlier.Log == r.log.stream():
+		from, _ = r.log.number(r.log.nameAt(earlier.At), earlier.Seq)
+	case first != nil && first.WriteBefore == "" && first.List.FirstWrite == "" && first.List.FirstSeq == nil && r.log.Before == "":
+		from = first.Seq
+	}
+	return from
+}
+
 func (r reading) settled(stay uint64) (seq uint64, waited bool, err error) {
 	own := r.places.Each[r.places.Own]
 	look, counts := r.log.number(own.LogID, own.LookSeq)
@@ -66,21 +80,23 @@ func (r reading) settled(stay uint64) (seq uint64, waited bool, err error) {
 		}
 		return min(max(at, copied), look), true, nil
 	}
+	if first := r.entries.firstOf(stay); first != nil {
+		if reached, _ := r.log.number(own.LogID, own.Seq); reached < first.Seq {
+			return 0, true, nil
+		}
+	}
 	return look, false, nil
 }
 
 func (r reading) start(stay uint64, earlier *native.TransferStart, opened string) (start native.TransferStart, waited bool) {
 	start = native.TransferStart{Source: native.StartSourceNewSide, Log: r.log.stream()}
-	list, floor := r.entries.listOf(stay), r.entries.signedInOver()
-	if earlier != nil {
-		start.Topics = earlier.Topics
-		if earlier.Log == start.Log {
-			seq, _ := r.log.number(r.log.nameAt(earlier.At), earlier.Seq)
-			floor = max(floor, seq)
-		}
-	}
-	if list != nil {
+	list, began := r.entries.listOf(stay), r.began(stay, earlier)
+	floor := max(began, r.entries.signedInOver())
+	switch {
+	case list != nil:
 		start.Topics = followedBy(list)
+	case earlier != nil:
+		start.Topics = earlier.Topics
 	}
 	unknown := func(reason native.FloorUnknownReason, seq uint64) {
 		start.Source, start.Reason, start.Seq = native.StartSourceNone, reason, seq
@@ -91,12 +107,12 @@ func (r reading) start(stay uint64, earlier *native.TransferStart, opened string
 		start.Source, start.Seq = native.StartSourceEnd, handover.Seq
 	case start.Log != opened, list == nil && earlier != nil && earlier.Log != start.Log:
 		unknown(native.FloorUnknownStreamReplaced, r.log.beforeOldest())
-	case list == nil && earlier != nil:
-		start.Seq, start.At, start.Source, start.Reason = earlier.Seq, earlier.At, earlier.Source, earlier.Reason
-	case list == nil:
+	case list == nil && earlier == nil:
 		unknown(native.FloorUnknownNoList, r.log.beforeOldest())
-	case r.unread != nil:
+	case r.log.Unread != nil, list != nil && r.unread != nil:
 		unknown(native.FloorUnknownUnreadable, max(r.log.beforeOldest(), floor))
+	case list == nil:
+		start.Seq, start.At, start.Source, start.Reason = began, earlier.At, earlier.Source, earlier.Reason
 	default:
 		start.Seq, waited, _ = r.settled(stay)
 		start.Seq = max(start.Seq, floor)
@@ -156,7 +172,7 @@ func milliseconds(since int64) time.Time { return time.UnixMilli(since).UTC() }
 
 func (r reading) owed(stay uint64) *native.TransferEndOwed {
 	owed := &native.TransferEndOwed{Stay: stay}
-	if last := r.entries.last(); last != nil {
+	if last := r.entries.last(); last != nil && r.log.Unread == nil {
 		owed.LogID, owed.LogSeq = r.entries.LogID, last.Seq
 	}
 	return owed
@@ -241,10 +257,15 @@ func correctedStart(record native.Transfer, found reading) (start native.Transfe
 	if list != nil {
 		start.Topics = followedBy(list)
 	}
-	if seq, counts := found.log.number(owed.LogID, start.Seq); counts {
-		start.Seq = seq
-	}
+	start.Seq = present(start.Seq, owed, found.log)
 	return start, false, false
+}
+
+func present(seq uint64, owed *native.TransferEndOwed, log LogState) uint64 {
+	if now, counts := log.number(owed.LogID, seq); counts {
+		return now
+	}
+	return seq
 }
 
 func corrected(record native.Transfer, found reading, lostSince, unreadSince time.Time) native.Transfer {

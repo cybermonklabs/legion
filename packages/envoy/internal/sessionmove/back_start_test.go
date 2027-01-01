@@ -85,9 +85,9 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 		{name: "after the last copy, while fan-out is behind for it", set: func(n *nativeSide) {
 			n.finished, n.mark = 4, &sessionmove.Mark{LogID: logID, Seq: 800, Stay: 1}
 		}, want: begins{seq: 880, unread: "02 09:16:52"}},
-		{name: "at the mark, with no later copy", set: func(n *nativeSide) {
-			n.copies, n.finished, n.mark = []uint64{520, 610}, 2, &sessionmove.Mark{LogID: logID, Seq: 650, Stay: 1}
-		}, want: begins{seq: 650, unread: "02 09:13:02"}},
+		{name: "where fan-out has looked twice, before its mark", set: func(n *nativeSide) {
+			n.finished, n.mark = 4, &sessionmove.Mark{LogID: logID, Seq: 895, Stay: 1}
+		}, want: begins{seq: 890, unread: "02 09:17:02"}},
 		{name: "with a mark that owes a gap", set: func(n *nativeSide) {
 			n.copies, n.finished = []uint64{520, 610}, 2
 			n.mark = &sessionmove.Mark{LogID: logID, Seq: 650, Stay: 1, OwesSince: morning.Add(-3 * time.Hour)}
@@ -104,10 +104,24 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 		{name: "with topics that wait for a judgement", set: func(n *nativeSide) {
 			n.last().List.Waiting = &listentry.Waiting{Since: morning.Add(-2 * time.Hour).UnixMilli(), Topics: []string{followed, waitingTopic}}
 		}, want: begins{seq: 610, unread: "02 09:12:22", topics: []string{taken, followed, waitingTopic}, lost: "02 08:02:11"}},
-		{name: "without a list on this stay", set: unstated, want: begins{seq: 480, source: native.StartSourceServer, topics: []string{taken}, at: "01 09:02:11"}},
+		{name: "where the native side began, while fan-out has not reached its list", set: func(n *nativeSide) {
+			n.copies, n.finished, n.slice, n.look, n.mine = nil, 0, 495, 490, []uint64{470, 485, 520}
+		}, want: begins{seq: 480, unread: "02 09:10:12"}},
+		{name: "after another session replaced it, and the log keeps only the handover", set: func(n *nativeSide) {
+			n.handsOver(620)
+			n.entries = n.entries[1:]
+		}, want: begins{seq: 901, source: native.StartSourceEnd}},
 		{name: "without a list on this stay, and one of an earlier stay", set: func(n *nativeSide) {
 			unstated(n)
 			n.states(470, 0, followed)
+		}, want: begins{seq: 480, source: native.StartSourceServer, topics: []string{taken}, at: "01 09:02:11"}},
+		{name: "without a list on this stay, in a log that has lost its end since", set: func(n *nativeSide) {
+			unstated(n)
+			n.before, n.through, n.id, n.renamed = logID, 300, "log-one.b2", morning.Add(-20*time.Hour)
+		}, want: begins{seq: 300, source: native.StartSourceServer, topics: []string{taken}, at: "01 09:02:11"}},
+		{name: "without a list on this stay, in a log that had lost its end before", set: func(n *nativeSide) {
+			unstated(n)
+			n.before, n.through, n.id, n.renamed = logID, 300, "log-one.b2", morning.Add(-48*time.Hour)
 		}, want: begins{seq: 480, source: native.StartSourceServer, topics: []string{taken}, at: "01 09:02:11"}},
 		{name: "without a list on this stay, in another log than the move there", set: func(n *nativeSide) {
 			unstated(n)
@@ -130,10 +144,8 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 		{name: "in a log that has lost its end since the move there", set: func(n *nativeSide) {
 			n.copies, n.finished, n.before, n.through, n.id, n.renamed = []uint64{310, 520}, 0, logID, 300, "log-one.b2", morning.Add(-20*time.Hour)
 		}, want: begins{seq: 300, unread: "02 09:07:12"}},
-		{name: "in a log that had lost its end before the move there", set: func(n *nativeSide) {
-			n.finished, n.before, n.through, n.id, n.renamed = 0, logID, 300, "log-one.b2", morning.Add(-48*time.Hour)
-		}, want: begins{seq: 480, unread: "02 09:10:12"}},
 		{name: "begun on native", begun: true, set: finishes(2), want: begins{seq: 610, unread: "02 09:12:22"}},
+		{name: "begun on native, with nothing finished", begun: true, set: finishes(0), want: begins{seq: 500, unread: "02 09:10:32"}},
 		{name: "begun on native, and it has stated no list", begun: true, set: unstated, want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownNoList, topics: []string{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

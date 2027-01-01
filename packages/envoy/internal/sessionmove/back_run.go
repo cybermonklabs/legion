@@ -1,6 +1,7 @@
 package sessionmove
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 )
 
 const (
+	loginsLast      = 12 * time.Minute
 	askForEnd       = time.Minute
 	pollSettle      = 15 * time.Second
 	comparesAtMost  = 20_000
@@ -113,12 +115,23 @@ func (b *back) before(ctx context.Context, change *native.TransferChange) (log L
 		unread = append(unread, unreadReason("stores_unread", nativeStores+" cannot be read: ", withoutTheFlag, found.unread))
 	}
 	start, _ := found.start(stay, earlier, found.log.stream())
+	names, err := b.NewSide.Subagents(ctx, b.Session, start.Seq)
+	if err != nil {
+		return LogState{}, nil, nil, []Reason{unreadReason("log_unread", noEndWithoutLog, "", err)}
+	}
+	subagents, more := named(names)
+	if found.log.Unread != nil {
+		return found.log, leftOf(nil, subagents, more), unread, nil
+	}
 	request := MoveEndRequest{RequestID: b.NewID(), Entry: entryOf(found.owed(stay)), OldSideFrom: fromOf(start, found.log), CountOnly: true}
 	result, err := b.NewSide.MoveEnd(ctx, b.Session, request)
-	if err != nil {
-		return found.log, nil, append(unread, unreadReason("count_unread", theReadService+" does not say what stays behind: ", withoutTheFlag, err)), nil
+	if err == nil && result.Status == MoveEndChanged {
+		err = errStillAnother
 	}
-	return found.log, leftOf(result.Left, nil, 0), unread, nil
+	if err != nil {
+		unread = append(unread, unreadReason("count_unread", theReadService+" does not say what stays behind: ", withoutTheFlag, err))
+	}
+	return found.log, leftOf(result.Left, subagents, more), unread, nil
 }
 
 func unreadReason(code, what, next string, err error) Reason {
@@ -134,7 +147,9 @@ func (b *back) look(ctx context.Context, stay uint64) (reading, error) {
 	if found.log, err = b.NewSide.Log(ctx); err != nil {
 		return reading{}, err
 	}
-	found.unread = b.lookAtStores(ctx, &found)
+	if found.unread = found.log.Unread; found.unread == nil {
+		found.unread = b.lookAtStores(ctx, &found)
+	}
 	if found.entries, err = b.NewSide.Entries(ctx, b.Session); err != nil {
 		return reading{}, err
 	}
@@ -259,6 +274,10 @@ func (b *back) legacyPath(ctx context.Context) (*Path, *Result) {
 	case !isOldPath(path.Path):
 		return nil, b.end(ctx, wrongPath(path.Path, native.SideLegacy))
 	case path.Path == PathNone && newest == nil:
+		if b.Clock.Now().Before(b.record.Change.At.Add(loginsLast)) {
+			b.pause(ctx, pollLogins)
+			return nil, nil
+		}
 		return path, nil
 	case newest == nil || newest.Side != native.SideLegacy:
 		return nil, b.end(ctx, contradiction(*path, native.SideLegacy))
@@ -333,7 +352,7 @@ func fromOf(start native.TransferStart, log LogState) *LogPosition {
 
 func (b *back) askEnd(ctx context.Context) (MoveEndResult, LogState, error) {
 	log, err := b.NewSide.Log(ctx)
-	if err != nil {
+	if err = cmp.Or(err, log.Unread); err != nil {
 		return MoveEndResult{}, log, err
 	}
 	start := *b.record.Change.Start
@@ -381,10 +400,18 @@ func (b *back) endList(ctx context.Context) *Result {
 		b.waits(ctx, theReadService, err, againAfter(err))
 		return nil
 	case err != nil:
-		return b.closeOwing(ctx, err)
+		return b.closeOwing(ctx, log, err)
 	case result.Status == MoveEndChanged:
-		b.waiting = time.Time{}
-		return b.correct(ctx)
+		whom, end, err := b.correct(ctx)
+		switch {
+		case err == nil:
+			b.waiting = time.Time{}
+			return end
+		case source == native.StartSourceEnd || !b.passed(&b.waiting):
+			b.waits(ctx, whom, err, retry)
+			return nil
+		}
+		return b.closeOwing(ctx, log, err)
 	case result.Status == MoveEndLaterStay:
 		return b.close(ctx, answered(b.record, result, nil, log.beforeOldest()))
 	}
@@ -402,15 +429,15 @@ func (b *back) endList(ctx context.Context) *Result {
 	return b.close(ctx, answered(b.record, result, leftOf(result.Left, subagents, more), log.beforeOldest()))
 }
 
-func (b *back) closeOwing(ctx context.Context, err error) *Result {
+func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result {
 	b.refusedIt = isForGood(err)
 	b.say("owed", fmt.Sprintf("the end of its list on native: %v", err))
 	names, unread := b.NewSide.Subagents(ctx, b.Session, b.record.Change.Start.Seq)
 	subagents, more := named(names)
 	session, err := b.NewSide.Session(ctx, b.Session)
 	counted := &MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.Alone}
-	return b.close(ctx, withStart(b.record, func(_ *native.TransferStart, back *native.TransferBack) {
-		back.Left = leftOf(counted, subagents, more)
+	return b.close(ctx, withStart(b.record, func(start *native.TransferStart, back *native.TransferBack) {
+		start.Seq, back.Left = present(start.Seq, back.EndOwed, log), leftOf(counted, subagents, more)
 	}))
 }
 
@@ -419,6 +446,7 @@ func (b *back) close(ctx context.Context, record native.Transfer) *Result {
 	if path == nil {
 		return end
 	}
+	record = b.owesComparison(ctx, record)
 	if end := b.write(ctx, closedBack(record, path.newest(), b.Clock.Now())); end != nil {
 		return end
 	}
@@ -426,14 +454,26 @@ func (b *back) close(ctx context.Context, record native.Transfer) *Result {
 	return nil
 }
 
+func (b *back) owesComparison(ctx context.Context, record native.Transfer) native.Transfer {
+	if back := record.Change.Start.Back; back != nil && back.Places != nil {
+		return record
+	}
+	places, err := b.NewSide.Places(ctx, b.Session)
+	if err != nil {
+		return record
+	}
+	return withStart(record, func(_ *native.TransferStart, back *native.TransferBack) {
+		back.Places = reading{places: &places}.comparison()
+	})
+}
+
 var errStillAnother = errors.New("it names another last entry than the log does")
 
-func (b *back) correct(ctx context.Context) *Result {
+func (b *back) correct(ctx context.Context) (whom string, end *Result, err error) {
 	owed, known := b.record.Change.Start.Back.EndOwed, b.named
 	found, err := b.look(ctx, owed.Stay)
-	if err != nil {
-		b.waits(ctx, "the log", err, retry)
-		return nil
+	if err = cmp.Or(err, found.log.Unread); err != nil {
+		return "the log", nil, err
 	}
 	var lostSince, unreadSince time.Time
 	if last := found.entries.last(); last != nil && owed.LogID == found.entries.LogID && last.Seq < owed.LogSeq {
@@ -445,17 +485,15 @@ func (b *back) correct(ctx context.Context) *Result {
 	if b.record.State == native.TransferOpen {
 		start, waited, _ := correctedStart(b.record, found)
 		if unreadSince, err = b.firstUnread(ctx, start, waited); err != nil {
-			b.waits(ctx, "the log", err, retry)
-			return nil
+			return "the log", nil, err
 		}
 	}
 	record := corrected(b.record, found, lostSince, unreadSince)
 	if reflect.DeepEqual(record, b.record) {
-		b.waits(ctx, theReadService, errStillAnother, retry)
-		return nil
+		return theReadService, nil, errStillAnother
 	}
 	b.say("place", startWords(*record.Change.Start))
-	return b.write(ctx, record)
+	return "", b.write(ctx, record), nil
 }
 
 func (b *back) settle(ctx context.Context) Result {
@@ -500,7 +538,11 @@ func (b *back) settleEnd(ctx context.Context) *Result {
 		b.waits(ctx, theReadService, err, max(againAfter(err), pollSettle))
 		return nil
 	case result.Status == MoveEndChanged:
-		return b.correct(ctx)
+		whom, end, err := b.correct(ctx)
+		if err != nil {
+			b.waits(ctx, whom, err, retry)
+		}
+		return end
 	}
 	left := b.record.Change.Start.Back.Left
 	if result.Status == MoveEndEnded {
@@ -570,7 +612,7 @@ func (b *back) compareOnce(ctx context.Context) (same bool, mark *Mark, err erro
 		return false, mark, err
 	}
 	log, err := b.NewSide.Log(ctx)
-	if err != nil {
+	if err = cmp.Or(err, log.Unread); err != nil {
 		return false, mark, err
 	}
 	first, last := uint64(math.MaxUint64), uint64(0)
@@ -583,10 +625,10 @@ func (b *back) compareOnce(ctx context.Context) (same bool, mark *Mark, err erro
 			first, last = min(first, place.LookSeq), max(last, place.Seq)
 		}
 	}
-	for at, read := first, 0; at < last; read++ {
-		if read == comparesAtMost {
-			return false, mark, errTooMany
-		}
+	if first < last && last-first > comparesAtMost {
+		return false, mark, errTooMany
+	}
+	for at := first; at < last; {
 		message, err := b.NewSide.NextMessage(ctx, at)
 		if err != nil {
 			return false, mark, err

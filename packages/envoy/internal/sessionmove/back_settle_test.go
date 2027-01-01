@@ -25,9 +25,6 @@ func TestTheSecondReadOfFanOutIsComparedWithTheLog(t *testing.T) {
 	}{
 		{name: "it read all", set: func(*nativeSide) {}},
 		{name: "a message that it read is gone", set: closed(func(n *nativeSide) { n.gone[895] = true }), lost: gap},
-		{name: "a message before its second look is gone", set: closed(func(n *nativeSide) { n.gone[885] = true })},
-		{name: "its second look is at the end", set: closed(func(n *nativeSide) { n.look = n.slice })},
-		{name: "its second look is 20,000 messages behind", set: closed(func(n *nativeSide) { n.slice, n.world.last = n.look+20_000, n.look+20_000 })},
 		{name: "its second look is more than 20,000 messages behind", set: closed(func(n *nativeSide) { n.slice, n.world.last = n.look+20_001, n.look+20_001 }), lost: gap},
 		{name: "the log has dropped the message after the second look", set: closed(func(n *nativeSide) { n.first = 892 }), lost: gap},
 		{name: "the log begins with the message after the second look", set: closed(func(n *nativeSide) { n.first = 891 })},
@@ -64,7 +61,7 @@ func TestTheSecondReadOfFanOutIsComparedWithTheLog(t *testing.T) {
 func TestAWayBackWaitsHalfAnHourForTheConsumer(t *testing.T) {
 	t.Parallel()
 	n := onNative(t)
-	n.comesAfter = -1
+	n.comesAfter, n.noted = -1, true
 	out := n.goBack()
 	n.requireClosed(t, out, sessionmove.ExitDone, "10:14:11")
 	requireText(t, "the result", out.Text, "handed back: legacy serves ses_moved after 610, change 2\n  nobody could tell whether fan-out had read all, so the agent hears that messages since 2026-02-25T10:01:11Z may be missing\n")

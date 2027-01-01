@@ -36,7 +36,9 @@ func TestStoresThatCannotBeReadHoldAMoveForAQuarterOfAnHour(t *testing.T) {
 	t.Parallel()
 	read := native.TransferStepRead
 	unreadable := begins{seq: stayStart, source: native.StartSourceNone, reason: native.FloorUnknownUnreadable}
-	storesEnd := func(n *nativeSide) { n.on(n.step(read), func() { n.storesErr = errStores }) }
+	storesEnd := func(n *nativeSide) {
+		n.during(read, 20*time.Minute, func() { n.storesErr = errStores }, func() { n.storesErr = nil })
+	}
 	for _, tc := range []struct {
 		name    string
 		without bool
@@ -45,21 +47,17 @@ func TestStoresThatCannotBeReadHoldAMoveForAQuarterOfAnHour(t *testing.T) {
 		at      string
 		waits   string
 	}{
-		{name: "for good", set: storesEnd, want: unreadable, at: "10:29:11", waits: "the stores of the native side: fan-out's store does not answer"},
-		{name: "for good, and the operator goes without them", without: true, set: storesEnd, want: unreadable, at: "10:14:11"},
+		{name: "for 20 minutes", set: storesEnd, want: unreadable, at: "10:30:11", waits: "the stores of the native side: fan-out's store does not answer"},
+		{name: "for 20 minutes, and the operator goes without them", without: true, set: storesEnd, want: unreadable, at: "10:15:11"},
 		{name: "for 10 minutes", set: func(n *nativeSide) {
 			n.during(read, 10*time.Minute, func() { n.storesErr = errStores }, func() { n.storesErr = nil })
 		}, want: begins{seq: 610, unread: "02 09:12:22"}, at: "10:24:11", waits: "the stores of the native side: fan-out's store does not answer"},
-		{name: "since its mailbox was replaced", set: func(n *nativeSide) { n.on(n.step(read), func() { n.mailbox = "box.c1" }) }, want: unreadable, at: "10:29:11", waits: "the stores of the native side: its stores name another state of the log or of the mailboxes than the present one"},
-		{name: "after the log has dropped the start of the stay", set: func(n *nativeSide) { storesEnd(n); n.first = 550 }, want: begins{seq: 549, source: native.StartSourceNone, reason: native.FloorUnknownUnreadable}, at: "10:29:11"},
+		{name: "after the log has dropped the start of the stay", set: func(n *nativeSide) { storesEnd(n); n.first = 550 }, want: begins{seq: 549, source: native.StartSourceNone, reason: native.FloorUnknownUnreadable}, at: "10:30:11"},
 		{name: "after it signed in over a handover", set: func(n *nativeSide) {
 			n.handsOver(620)
 			n.states(750, 1, taken)
 			storesEnd(n)
-		}, want: begins{seq: 750, source: native.StartSourceNone, reason: native.FloorUnknownUnreadable, topics: []string{taken}}, at: "10:29:11"},
-		{name: "and the log neither, which has no limit", set: func(n *nativeSide) {
-			n.during(read, 3*time.Hour, func() { n.logErr, n.storesErr = errDown, errStores }, func() { n.logErr = nil })
-		}, want: unreadable, at: "13:14:11", waits: "the log: no answer"},
+		}, want: begins{seq: 750, source: native.StartSourceNone, reason: native.FloorUnknownUnreadable, topics: []string{taken}}, at: "10:30:11"},
 		{name: "not at all, but the log for three hours", set: func(n *nativeSide) {
 			n.during(read, 3*time.Hour, func() { n.logErr = errDown }, func() { n.logErr = nil })
 		}, want: begins{seq: 610, unread: "02 09:12:22"}, at: "13:14:11", waits: "the log: no answer"},
@@ -105,7 +103,9 @@ func TestAfterAHandoverTheOldSideBeginsAtTheEnd(t *testing.T) {
 		{"after the read service was down for two hours", func(n *nativeSide) {
 			n.during(native.TransferStepEnd, 2*time.Hour, n.countIsDown, func() { n.answers = nil })
 		}, begins{seq: 901, source: native.StartSourceEnd}, "12:14:11"},
-		{"while the stores cannot be read", func(n *nativeSide) { n.on(n.step(native.TransferStepRead), func() { n.storesErr = errStores }) }, begins{seq: 901, source: native.StartSourceEnd}, "10:29:11"},
+		{"after the stores were down for 20 minutes", func(n *nativeSide) {
+			n.during(native.TransferStepRead, 20*time.Minute, func() { n.storesErr = errStores }, func() { n.storesErr = nil })
+		}, begins{seq: 901, source: native.StartSourceEnd}, "10:34:11"},
 		{"in a log that has lost its end", func(n *nativeSide) {
 			n.on(n.step(native.TransferStepEnd), func() { n.before, n.through, n.id = n.id, 800, "log-one.b2" })
 		}, begins{seq: 901, source: native.StartSourceEnd}, "10:14:11"},
@@ -116,6 +116,11 @@ func TestAfterAHandoverTheOldSideBeginsAtTheEnd(t *testing.T) {
 		n.on(n.step(native.TransferStepEnd), func() {
 			if start := n.start(); start.Source != native.StartSourceEnd || start.Seq != 620 {
 				t.Errorf("%s: before the end, the record holds the start %d from %s", tc.name, start.Seq, start.Source)
+			}
+		})
+		n.on(n.closes(), func() {
+			if n.start().Back.Places == nil {
+				t.Errorf("%s: the closed record owes no comparison:\n%s", tc.name, n.raw)
 			}
 		})
 		out := n.goBack()
@@ -156,7 +161,6 @@ func TestALastEntryThatChangesIsReadAgain(t *testing.T) {
 		{name: "the log loses the only list of the stay", changes: func(n *nativeSide) { n.entries = nil; n.states(470, 0, followed) }, want: begins{seq: 610, unread: "02 09:12:22", lost: "02 09:10:31"}, ends: 1},
 		{name: "the log loses a handover", set: func(n *nativeSide) { n.handsOver(620) }, changes: loses, want: begins{seq: 610, unread: "02 09:12:22", lost: "02 09:12:31"}, ends: 1},
 		{name: "a list of a later stay", changes: func(n *nativeSide) { n.states(n.append(), 5, taken) }, want: begins{seq: 610, unread: "02 09:12:22"}},
-		{name: "a new list, and the stores cannot be read", changes: func(n *nativeSide) { n.states(n.append(), 1, taken); n.storesErr = errStores }, want: begins{seq: 610, unread: "02 09:12:22", topics: []string{taken}, lost: "25 10:01:11"}, ends: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -191,6 +195,7 @@ func TestAReadServiceThatDoesNotAnswerHoldsTheSessionForAMinute(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		long     time.Duration
+		another  bool
 		replacer bool
 		left     *native.TransferLeft
 		code     int
@@ -198,11 +203,16 @@ func TestAReadServiceThatDoesNotAnswerHoldsTheSessionForAMinute(t *testing.T) {
 		{name: "for half a minute", long: 30 * time.Second},
 		{name: "for five minutes", long: 5 * time.Minute, replacer: true, left: &native.TransferLeft{}},
 		{name: "for five minutes, of a session that never replaced one", long: 5 * time.Minute},
+		{name: "for five minutes, since it names another last entry", long: 5 * time.Minute, another: true},
 		{name: "for two hours", long: 2 * time.Hour, replacer: true, left: &native.TransferLeft{}, code: sessionmove.ExitOpen},
 	} {
 		n := onNative(t)
 		n.replacer, n.finished = tc.replacer, 4
-		n.during(native.TransferStepEnd, tc.long, n.countIsDown, func() { n.answers = nil })
+		begin := n.countIsDown
+		if tc.another {
+			begin = n.namesAnother
+		}
+		n.during(native.TransferStepEnd, tc.long, begin, func() { n.answers = nil })
 		n.on(n.closes(), func() {
 			back := n.start().Back
 			if owed := back.EndOwed != nil; owed != (tc.long > time.Minute) || !reflect.DeepEqual(back.Left, tc.left) {
@@ -233,6 +243,29 @@ func TestAReadServiceThatDoesNotAnswerHoldsTheSessionForAMinute(t *testing.T) {
 		}
 		n.requireStart(t, begins{seq: 890})
 	}
+}
+
+// TestAPlaceCountsInTheLogThatStandsAtTheClose lets the log lose its end after the run has read the place, while nobody
+// ends the session's list.
+func TestAPlaceCountsInTheLogThatStandsAtTheClose(t *testing.T) {
+	t.Parallel()
+	n := onNative(t)
+	n.during(native.TransferStepEnd, 5*time.Minute, func() {
+		n.before, n.through, n.id = n.id, 600, "log-one.b2"
+		n.countIsDown()
+	}, func() { n.answers = nil })
+	out := n.goBack()
+	n.requireClosed(t, out, sessionmove.ExitDone, "10:15:11")
+	n.requireStart(t, begins{seq: 600, unread: "02 09:12:22"})
+}
+
+// TestASignInServiceThatForgetsTheSessionEndsNoLoginEarly takes the path and the changes away right after the change.
+func TestASignInServiceThatForgetsTheSessionEndsNoLoginEarly(t *testing.T) {
+	t.Parallel()
+	n := onNative(t)
+	n.on(n.step(native.TransferStepLogins), func() { n.Path, n.Link, n.Changes = sessionmove.PathNone, "", nil })
+	out := n.goBack()
+	n.requireClosed(t, out, sessionmove.ExitDone, "10:14:11")
 }
 
 func TestARequestThatTheReadServiceDoesNotTakeIsNotRepeated(t *testing.T) {

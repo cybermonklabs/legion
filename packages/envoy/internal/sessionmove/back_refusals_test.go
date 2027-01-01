@@ -20,6 +20,12 @@ func (n *nativeSide) countIsDown() {
 	}
 }
 
+func (n *nativeSide) namesAnother() {
+	n.answers = func(sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error) {
+		return sessionmove.MoveEndResult{Status: sessionmove.MoveEndChanged, Newer: &sessionmove.LogPosition{LogID: logID, LogSeq: 899}}, nil
+	}
+}
+
 // TestAWayBackThatCannotStartWritesNothing holds each refusal to its text, with and without the dry run, and to no
 // write and no request.
 func TestAWayBackThatCannotStartWritesNothing(t *testing.T) {
@@ -37,6 +43,7 @@ func TestAWayBackThatCannotStartWritesNothing(t *testing.T) {
 		{name: "the stores cannot be read", set: func(n *nativeSide) { n.storesErr = errStores }, text: onIt + "  stores_unread: the stores of the native side cannot be read: fan-out's store does not answer. To go back all the same, use --without-stores\n"},
 		{name: "the login may not read the stores", set: func(n *nativeSide) { n.storesErr = sessionmove.ErrDenied }, text: onIt + "  no_right: the stores of the native side cannot be read: the hub refused the call. To go back all the same, use --without-stores\n"},
 		{name: "nobody counts what stays behind", set: (*nativeSide).countIsDown, text: onIt + "  count_unread: the read service does not say what stays behind: the read service refused the request: unavailable. To go back all the same, use --without-stores\n"},
+		{name: "the count is of another last entry", set: (*nativeSide).namesAnother, text: onIt + "  count_unread: the read service does not say what stays behind: it names another last entry than the log does. To go back all the same, use --without-stores\n"},
 		{name: "the session's record is missing", set: func(n *nativeSide) { n.noRecord = true }, text: onIt + "  stores_unread: the stores of the native side cannot be read: the session's record is missing, and copies for it stand. To go back all the same, use --without-stores\n"},
 		{name: "the mailboxes were replaced", set: func(n *nativeSide) { n.mailbox = "box.c1" }, text: onIt + "  stores_unread: the stores of the native side cannot be read: its stores name another state of the log or of the mailboxes than the present one. To go back all the same, use --without-stores\n"},
 		{name: "its program is too old", set: func(n *nativeSide) { n.Programs = []native.Side{native.SideNative} }, text: onIt + "  program_too_old: its program has not said that it can run legacy. Start or update the program\n"},
@@ -97,10 +104,11 @@ func TestADryRunOfAWayBackSaysWhatStaysBehind(t *testing.T) {
 	n.left = sessionmove.MoveEndLeft{
 		Known: true, Messages: 12, OldestAt: morning.Add(-30 * time.Hour).UnixMilli(), Sessions: []string{"ses_a", "ses_b"}, MoreSessions: 3, Senders: []string{"ses_c"}, MoreSenders: true,
 	}
+	n.subagents = map[string]uint64{"ses_moved.a": 600, "ses_moved.b": 700}
 	revision := n.revision
 	check := sessionmove.Command{To: native.SideLegacy, Check: true}
 	out := n.run(context.Background(), check)
-	requireText(t, "the dry run", out.Text, "could go back: native serves ses_moved. Nothing was written.\n  stays behind: 12 unread messages since 2026-03-01T04:02:11Z for the replaced sessions ses_a, ses_b and 3 more from ses_c and others\n")
+	requireText(t, "the dry run", out.Text, "could go back: native serves ses_moved. Nothing was written.\n  stays behind: 12 unread messages since 2026-03-01T04:02:11Z for the replaced sessions ses_a, ses_b and 3 more from ses_c and others\n  stays behind: mail for its subagents ses_moved.b\n")
 	asked := n.asked[0]
 	if out.Code != sessionmove.ExitDone || n.revision != revision || n.Requests != 0 || n.ends != 0 || len(n.asked) != 1 || !asked.CountOnly || asked.Move != 0 || asked.Entry.LogSeq != 500 || asked.OldSideFrom.LogSeq != 610 {
 		t.Errorf("the dry run ended with %d and asked %+v", out.Code, n.asked)
@@ -109,7 +117,7 @@ func TestADryRunOfAWayBackSaysWhatStaysBehind(t *testing.T) {
 	n.storesErr = errStores
 	check.WithoutStores = true
 	out = n.run(context.Background(), check)
-	requireText(t, "the dry run without the stores", out.Text, "could go back: native serves ses_moved. Nothing was written.\n  stays behind: 12 unread messages since 2026-03-01T04:02:11Z for the replaced sessions ses_a, ses_b and 3 more from ses_c and others\n  stores_unread: the stores of the native side cannot be read: fan-out's store does not answer. To go back all the same, use --without-stores\n")
+	requireText(t, "the dry run without the stores", out.Text, "could go back: native serves ses_moved. Nothing was written.\n  stays behind: nobody could count it, so unread mail of sessions that it replaced can be there\n  stays behind: mail for its subagents ses_moved.a, ses_moved.b\n  stores_unread: the stores of the native side cannot be read: fan-out's store does not answer. To go back all the same, use --without-stores\n")
 
 	n.storesErr = nil
 	n.on(n.step(native.TransferStepRead), func() { panic(died{}) })
