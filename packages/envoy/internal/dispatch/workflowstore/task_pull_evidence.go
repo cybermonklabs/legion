@@ -71,10 +71,7 @@ var taskPullSupersededByIncomplete = `exists (
 
 const taskPullHeadFields = `
 		select h.repo, h.head_sha, h.head_ref, coalesce(h.issue_key, ''), h.event_at, h.facts_at, ` + store.PullRequestRepositoryProof + `,
-		       coalesce(h.pull_request_author, (select d.author from delivery_pull_requests d
-		         where lower(d.repo) = lower(h.repo) and d.number = h.number
-		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), ''),
-		       h.state, h.attribution_complete,
+		       coalesce(h.pull_request_author, ''), h.state, h.attribution_complete,
 		       coalesce(lower(h.verified_head_repository) = lower(h.repo)
 		         and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
 		         and h.verified_repository_pull_repository_id is null and h.verified_repository_pull_request_id is null, false)`
