@@ -609,7 +609,7 @@ func TestBuildShadowHelpGivesPurposeEvidenceRulesAndExits(t *testing.T) {
 	text := stdout.String() + stderr.String()
 	for _, want := range []string{
 		"the train's full run", "planted break", "Evidence:", "Rules:", "second run", "target set", "failure records", "named_of", "run-record.json", "artifacts",
-		"A FLAKY result counts as failed in a part that exits 1 or 3, and as passed in a part that exits 0",
+		"A FLAKY result counts as failed in a part that exits 1 or 3; in a train part that exits 0 it counts as passed, and a part of the bot's run that exits 0 beside it has no result.",
 		"comment", "INFRA-7964", "14 UTC days", "largest size", "every ready pull request", "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN",
 		"-group", "-planted", "-train-run", "-issue", "-objects", "-query-dir", "-ref-prefix", "-principal", "-cluster", "-project", "-namespace",
 	} {

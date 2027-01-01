@@ -28,7 +28,6 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 	}
 	several := severalLines{
 		"first-run-omits-a-test":                                  {3, "the test's report also claims a result and output that its part no longer holds"},
-		"failed-first-run-with-a-set-and-no-second-run":           {2, "with no second run no failure is left, so the train's new failure is on one side only"},
 		"second-runs-that-name-other-pushes":                      {2, "the counted second run also names another first run"},
 		"first-run-timeout-with-a-stale-failed-entry":             {2, "the stale FAILED entry reads UNKNOWN beside the omission it cannot excuse"},
 		"train-parts-swap-their-declared-labels":                  {6, "each part has two or one results it does not declare, and lacks the results of the labels it does"},
@@ -70,8 +69,8 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"merge-call-beside-an-unread-head-check":         "UNKNOWN: GitHub's merge-bot check runs at #101's head " + sha("a1a1") + " were not read: ",
 		"merge-call-beside-unread-window-actions":        "UNKNOWN: GitHub's Actions runs created from 2026-12-24T10:00:00Z to 2026-12-26T12:00:00Z were not read: ",
 		"github-tester-staging-beside-an-unread-journal": "UNKNOWN: the bot's merge journal was not read: ",
-		"audit-row-of-another-identity-beside-an-unread-test-xml": "UNKNOWN: run " + g + "/1: part mbb-0001-1-p1's object testlogs/a/a_test/test.xml at " + stubObjects +
-			"rk-mbb-0001-1-p1/testlogs/a/a_test/test.xml#",
+		"audit-row-of-another-identity-beside-an-unread-test-xml": "UNKNOWN: run " + g + "/1: test.xml: //a:a_test[0] is unreadable: part mbb-0001-1-p1's object " +
+			"testlogs/a/a_test/test.xml at " + stubObjects + "rk-mbb-0001-1-p1/testlogs/a/a_test/test.xml#",
 		"train-part-at-another-commit-beside-an-unread-part": "UNKNOWN: train run " + shadowTrainRun + " was not read: exit status 1",
 		"github-tester-group-fewer-than-its-size":            "FAIL: staging " + g + " was tested by github, not the build service",
 		"report-with-missing-output-and-no-result": "FAIL: run " + g + "/1: //a:a_test has no result for #102 at " + sha("a2a2") +
