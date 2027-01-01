@@ -53,9 +53,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   An unknown frame would end the connection, and with it each stop and start that waits for the launcher's answer.
 
 - The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
-  `launcher_admission` names only the generation: it closes or opens the runner's turn admission, or reads it, before and after a suspend of the actor.
+  `launcher_admission` names only the generation: it closes or opens the runner's turn admission, reads it, or releases the agent's roles and registration, before and after a suspend of the actor.
   While admission is closed no turn starts and a client's new message gets the hub's own error `admission_closed` and is sent again later; a turn that runs goes on, a stop still ends it, and a message that went in before the close gets its usual answer.
-  The answer gives `closed`, `turnOpen` (a turn of the runner or of the program runs or waits for the journal), `jobsRunning` (a background job of the program runs), `resultWaiting` (the end of a job waits to go into the conversation; the jobs that a person's stop ended do not count, since they wait for the next prompt, and a result that only the program has stops counting when a turn that the model completed came after what the runner told of it), `workOwed` (a new try or interrupted work waits) and `inputSinceClose`.
+  A release takes a closed gate (`malformed` on an open one): the programs beside the agent give back its roles and registration and leave, and no agent program stops; a release that they do not confirm within 30 seconds answers `not-known`. The next open starts them again with `AGENT_ACP_RESUMED=1`, so that they claim the roles and register at once.
+  The answer gives `closed`, `turnOpen` (a turn of the runner or of the program runs or waits for the journal), `jobsRunning` (a background job of the program runs, also one of a program that died, until it is an item of work), `resultWaiting` (the end of a job waits to go into the conversation; the jobs that a person's stop ended do not count, since they wait for the next prompt, and a result that only the program has stops counting when a turn that the model completed came after what the runner told of it), `workOwed` (a new try or interrupted work waits, or a message that the model did not read once no turn runs), `inputSinceClose`, `endsUnsent` (the end of a turn is not yet confirmed by the daemon), `waitsUnsent` (a declared wait is not yet sent), `reportsUnsent` (a saved report is not yet sent) and `released`.
   The launcher answers the admission orders of a connection one at a time and in their order, beside its other commands, so a stop never waits for them.
   A launcher without an agent run for the generation answers `unsupported`; an order that breaks the protocol gets `malformed`, an agent that has not opened its conversation yet `not-known`, and a generation that does not run or has ended `stale`.
   A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
@@ -811,6 +812,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The references name every blob that the content names, also one that the blob table does not hold.
   Oh My Pi can store that blob after the write, and a `gc` that reads the references in place of the transcripts can delete a stored blob that none of them names.
   The write locks the stored blobs that the session names or named before, since a `gc` locks a blob before it reads whether a reference names it.
+
+- The quiet decision (`internal/quiet`) puts the pod or actor of a quiet issue to sleep after 10 quiet minutes and wakes it, where the runtime implements `runtime.IssueSleeper` and its launchers take admission orders (`quietConfig` in `internal/daemon/quiet_issues.go`).
+  The actor runtime implements it; the Agent Sandbox runtime does not, since it deletes a pod at a suspend, so a Legion v2 pod on it never sleeps.
+  It keeps no scan and reads no actor state: each issue has at most one timer, which an agent's state report of the run that the daemon ordered, a change of the daemon's one own-job read (`ownJobPods.onChange`), a wake, or one new try after a called-off suspend arms or stops.
+  An agent in a turn or a compaction, with an end of a turn still to send, or whose launcher takes no admission order, keeps the issue awake; so does an agent that waits for its own job.
+  When the timer fires, the decision records the transition in the actor's owner record, closes each agent's admission, releases each agent's roles and registration, reads each admission again, and only then suspends; each launcher hold (`turnOpen`, `jobsRunning`, `resultWaiting`, `workOwed`, `endsUnsent`, `waitsUnsent`, `reportsUnsent`, `inputSinceClose`) calls the suspend off and opens the gates again.
+  `SuspendActor` with the actor's UID that gets no response goes again until one comes (`substrate.Answered`).
+  A listener wake for the issue goes to the decision before it is acknowledged: it resumes the same actor and opens each gate; during a transition it answers `intake.RetryLater`, so the wake comes again, and a wake before the suspend calls it off.
+  A daemon that starts again calls off a transition that did not end and wakes its issue, and keeps an issue recorded asleep asleep until a wake; the launchers' next reports arm the timers again.
 
 ### Credentials, the controller and prompts
 
