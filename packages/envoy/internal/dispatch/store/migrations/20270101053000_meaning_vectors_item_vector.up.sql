@@ -2,7 +2,7 @@
 -- and a fill that copies these three kinds first and then stops.
 --
 -- A search by meaning at a past time compares every text of the three kinds. item_vector is the
--- vector that it reads: a stored copy of embedding with PLAIN storage, so that it stays in the row,
+-- vector that a later release reads for it: a stored copy of embedding with PLAIN storage, so that it stays in the row,
 -- two rows to a page, and a scan reads the vectors with the pages. embedding itself stands outside the row
 -- and costs three or more pages for each vector. item_vector is null on a document or comment window, whose
 -- searches read bits of 136 bytes in the row: with the vector beside them two rows would fill a page
@@ -20,6 +20,15 @@
 -- the start. Never run means not done, at an empty position. Where the fill has begun, the rows stay
 -- and the rewrite copies them.
 --
+-- Where graphs stand, the rewrite builds them again in the same statement, under the same lock, and
+-- searches wait for it too. The runner gives a statement 5 minutes. So drop large graphs before this migration:
+-- the worker builds a missing graph by itself, with CREATE INDEX CONCURRENTLY.
+--
+-- A project's own table stands outside meaning_vectors while the server moves the project's vectors into it. The
+-- change of meaning_vectors does not reach it, and PostgreSQL attaches no table that lacks the column, so it gets
+-- the same change by its name. The server makes such a table under a lock on meaning_vectors, so none
+-- appears meanwhile.
+--
 -- A save that is open at that moment loses its copy with the others, and the fill makes it. The rows of
 -- meaning_vectors_repeat_queue stay: each names an owner and no copy, and a mark is worked out from the copies that the
 -- pass finds. Each document and comment copy that the fill makes queues its owner again.
@@ -27,7 +36,12 @@
 -- The lock on meaning_vectors_fill comes first. A fill batch locks the fill's row and then writes vectors,
 -- so this waits for an open batch, reads the position that it leaves, and keeps the next batch off
 -- with nothing in its hands. With a lock on the row alone the next batch would hold the table's ROW SHARE lock while it
--- waits for the row, and the change of that table below would wait for the batch.
+-- waits for the row, and the change of that table below would wait for the batch. A save takes no lock on
+-- meaning_vectors_fill, and the lock timeout ends this migration's wait for meaning_vectors before PostgreSQL looks for
+-- a deadlock, so the second lock ends nobody's save.
+--
+-- A batch that waits for that lock goes on with the function of the release before, in the order before. So a
+-- fill that is not done is paused here: the batch reads that and ends. Somebody resumes the fill after the deployment.
 --
 -- meaning_vectors_fill_order() is the order in which the fill takes the kinds, in this one place: the
 -- fill and meaning_vectors_kind_filled read it. A fill that began in the order before, which took comments and
@@ -36,8 +50,8 @@
 --
 -- pause_before names a kind before which the fill pauses itself, once: the batch that would go on to
 -- that kind sets paused and clears pause_before with the new position. Here it is comment_block where the fill is
--- not done, so the three kinds, one in fifty of production's vectors, can be copied by themselves and searches
--- read them at once (meaning_vectors_kind_filled), and the other two wait for the next resume.
+-- not done, so the three kinds, one in fifty of production's vectors, can be copied by themselves and a later
+-- release reads them at once (meaning_vectors_kind_filled), and the other two wait for the next resume.
 --
 -- The release before names its columns in each write of both tables and calls
 -- meaning_vectors_fill_batch by its name, so it runs beside this migration: a generated column and a
@@ -70,10 +84,32 @@ alter table public.meaning_vectors
   add column item_vector public.halfvec(1536) storage plain generated always as (
     case when kind in ('issue', 'ask_part', 'message_block') and public.l2_norm(embedding) between 0.1 and 1000 then embedding end) stored;
 
+do $$
+declare
+  v_table regclass;
+begin
+  for v_table in
+    select c.oid from pg_catalog.pg_class c
+     where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and not c.relispartition
+       and c.relname ~ '^meaning_vectors_p_[a-z0-9]+$'
+  loop
+    execute format($change$
+      alter table %s
+        alter column id set storage main,
+        alter column owner_id set storage main,
+        alter column model set storage main,
+        add column item_vector public.halfvec(1536) storage plain generated always as (
+          case when kind in ('issue', 'ask_part', 'message_block') and public.l2_norm(embedding) between 0.1 and 1000 then embedding end) stored
+    $change$, v_table);
+  end loop;
+end;
+$$;
+
 alter table public.meaning_vectors_fill add column pause_before text;
 
 update public.meaning_vectors_fill
-   set pause_before = 'comment_block',
+   set paused = true,
+       pause_before = 'comment_block',
        kind = case when kind in ('comment_block', 'document_block') then 'issue' else kind end,
        id = case when kind in ('comment_block', 'document_block') then '' else id end
  where not done;
