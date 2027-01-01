@@ -424,6 +424,29 @@ test("Save sends the typed owner/name to the project's default repository, and t
   }
 });
 
+test("the cell reads what the answer to Save stored while the list of projects is still being read again", async () => {
+  const user = userEvent.setup();
+  const server = projectServer(withDefault);
+  const patch = spyOn(api, "patchProject").mockImplementation(server.patch);
+  const { done, listProjects } = renderOverServer(server);
+  const readAgain = Promise.withResolvers<ProjectV2[]>();
+  try {
+    const opsBox = await repositoryBox("OPS");
+    await user.click(opsBox);
+    await user.paste("Acme/Gadgets");
+    listProjects.mockReturnValue(readAgain.promise);
+    await user.click(screen.getByRole("button", { name: "Save the default repository of OPS" }));
+    await waitFor(() => expect(opsBox.value).toBe("acme/gadgets"));
+    expect(
+      screen.getByRole("button", { name: "Clear the default repository of OPS" })
+    ).toBeInTheDocument();
+  } finally {
+    readAgain.resolve([]);
+    done();
+    patch.mockRestore();
+  }
+});
+
 test("Clear sends null, and the cell reads None", async () => {
   const user = userEvent.setup();
   const server = projectServer(withDefault);
