@@ -51,6 +51,14 @@ const KINDS: readonly KindValue[] = [
   { kind: "image", word: "image" },
   { kind: "issue", word: "issue" },
 ];
+const BADGE_NAMES = [
+  "Mirror Watcher",
+  "Window Warden",
+  "Lease index",
+  "Mona Reyes",
+  "W\u030Aide W\u030Aater",
+  "e\u0301ric ada",
+] as const;
 const STATES = [
   ["Idle", "idle"],
   ["Pending", "pending"],
@@ -388,6 +396,15 @@ export function Page() {
           <PersonAvatar value={{ kind: "agent" }} />
           <PersonAvatar size="medium" value={{ kind: "agent", name: "Planner" }} />
           <PersonAvatar size="large" value={{ kind: "person", name: "Ada Kim-Williams" }} />
+        </div>
+        <div className="flex flex-wrap items-center gap-4" data-testid="badge-letters">
+          {BADGE_NAMES.flatMap((name) =>
+            (["agent", "person"] as const).flatMap((kind) =>
+              (["small", "medium"] as const).map((size) => (
+                <PersonAvatar key={`${name}-${kind}-${size}`} size={size} value={{ kind, name }} />
+              ))
+            )
+          )}
         </div>
         {/* design-allow handHeader: a gallery of the forms side by side, not a card's byline */}
         <div className="flex flex-wrap items-center gap-4 text-xs text-text-muted">
