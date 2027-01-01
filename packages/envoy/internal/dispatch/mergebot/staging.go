@@ -166,6 +166,12 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if err != nil || !ok || group.Mode != mode {
 		return false, err
 	}
+	if stale, err := b.Stagings.BaseBeforeLanding(ctx, repo, group.BaseSHA); err != nil || stale {
+		if stale {
+			b.noticeStaleBase(repo, group.BaseSHA)
+		}
+		return false, err
+	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
 	openDrops := func(drops []StagingDrop) []StagingDrop {
 		facts := make([]StagingPullFact, 0, len(drops))

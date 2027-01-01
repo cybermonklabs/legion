@@ -200,6 +200,12 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
 		return false, nil
 	}
+	if stale, err := baseBeforeLanding(ctx, tx, staging.Repo, staging.BaseSHA); err != nil || stale {
+		return false, err
+	}
+	if landed, err := landedHeads(ctx, tx, staging.Repo, staging.Members); err != nil || len(landed) > 0 {
+		return false, err
+	}
 	var deadline any
 	if at, ok := ctx.Deadline(); ok {
 		deadline = at
