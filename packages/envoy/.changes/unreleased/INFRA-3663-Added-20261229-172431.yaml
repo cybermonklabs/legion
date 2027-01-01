@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    The Envoy listener serves an authenticated wait for the checks settlement of a named pull request head.
+    The wait reads the existing GitHub event stream and distinguishes a deadline from loss of delivery.
+time: 2026-12-29T17:24:31Z
+custom:
+    Issue: INFRA-3663

@@ -3,15 +3,15 @@ import type { GitHubAccountStatus } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { disarm } from "../../__tests__/armed-press";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
+import { lateEndings } from "../../__tests__/late-endings";
 import { ApiError, api } from "../../api/client";
 import type { AuthenticatedUser } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { SendStoppedError } from "../writes/keyed-write";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 
 const alice: AuthenticatedUser = {
@@ -151,41 +151,49 @@ test("the account that the page reads after a disconnect stands over the disconn
   }
 });
 
-test("a disconnect that nobody confirmed says so, and what pressing again does", async () => {
-  const disconnect = spyOn(api, "disconnectGitHubAccount").mockRejectedValue(
-    new SendStoppedError()
-  );
-  const page = renderSection(Promise.resolve(connected));
-  try {
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Disconnect GitHub" }));
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Dispatch has not confirmed the disconnect: it may have been made. Pressing Disconnect " +
-        "GitHub again sends a new disconnect, so check first which account is connected now."
-    );
-  } finally {
-    page.done();
-    disconnect.mockRestore();
+test.each(lateEndings)(
+  "a disconnect %s says so, and what pressing again does",
+  async (_ending, { stopped }) => {
+    const disconnect = spyOn(api, "disconnectGitHubAccount").mockRejectedValue(stopped);
+    const page = renderSection(Promise.resolve(connected));
+    try {
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "Disconnect GitHub" }));
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        stoppedWriteNote("the disconnect", "made", {
+          anew: "Pressing Disconnect GitHub again sends a new disconnect, so check first which account is connected now.",
+          stopped,
+        })
+      );
+    } finally {
+      page.done();
+      disconnect.mockRestore();
+    }
   }
-});
+);
 
-test("Disconnect GitHub that may have been made reads the account again and hands the focus on once that read lands", async () => {
-  const user = userEvent.setup();
-  const stopFocusFixup = emulateChromiumFocusFixup();
-  const answer = Promise.withResolvers<GitHubAccountStatus>();
-  const disconnect = spyOn(api, "disconnectGitHubAccount").mockReturnValue(answer.promise);
-  const page = renderSection(Promise.resolve(unlinked));
-  try {
-    const pressed = await screen.findByRole("button", { name: "Disconnect GitHub" });
-    act(() => pressed.focus());
-    await user.keyboard("{Enter}");
-    expect(disconnect).toHaveBeenCalledTimes(1);
-    await act(async () => answer.reject(new SendStoppedError()));
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Connect GitHub" }));
-  } finally {
-    page.done();
-    stopFocusFixup();
-    disconnect.mockRestore();
+test.each(lateEndings)(
+  "Disconnect GitHub %s reads the account again and hands the focus on once that read lands",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const answer = Promise.withResolvers<GitHubAccountStatus>();
+    const disconnect = spyOn(api, "disconnectGitHubAccount").mockReturnValue(answer.promise);
+    const page = renderSection(Promise.resolve(unlinked));
+    try {
+      const pressed = await screen.findByRole("button", { name: "Disconnect GitHub" });
+      act(() => pressed.focus());
+      await user.keyboard("{Enter}");
+      expect(disconnect).toHaveBeenCalledTimes(1);
+      await act(async () => answer.reject(stopped));
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Connect GitHub" }));
+    } finally {
+      page.done();
+      stopFocusFixup();
+      disconnect.mockRestore();
+    }
   }
-});
+);
