@@ -389,7 +389,7 @@ type bm25CountsFillBatchResult struct {
 // search_items_bm25_terms_of, and the fingerprint again, and their errors do not pass through it: a
 // missing search_items_bm25_min_bytes or search_items_bm25_terms_of, or a function dropped after
 // the reopen, fails the batch, which the fill logs and tries again at its next look, about a
-// minute later (api.RunSearchCounts). A fingerprint already missing at the reopen fails the reopen,
+// minute later (search.RunSearchCounts). A fingerprint already missing at the reopen fails the reopen,
 // which stops the fill.
 var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
 
@@ -431,7 +431,7 @@ const reopenStaleBM25CountsFillQuery = `
 // ReopenStaleBM25CountsFill reopens a finished fill when the stored counts were computed under
 // another fingerprint: a server major version, a pg_textsearch version, a collation version or a
 // text-search configuration that changed since they were written. The boot of a process that runs the
-// BM25 counts fill calls it before it reads whether the fill is done (api.RunSearchCounts), so a
+// BM25 counts fill calls it before it reads whether the fill is done (search.RunSearchCounts), so a
 // fingerprint change repairs itself on the next such boot rather than waiting for an operator to reset
 // the record. The ordinary fill
 // then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was. A
@@ -506,11 +506,10 @@ func nextBM25CountsFillBatch(size int, batch bm25CountsFillBatchResult) int {
 const bm25CountsFillScanQuery = `
 	select s.kind, s.id,
 	       case when octet_length(s.text) > search_items_bm25_min_bytes()
-	            then $3 or c.kind is null
-	              or c.stamp is distinct from (select search_items_bm25_fingerprint(search_items_bm25_config()))
-	            else c.kind is not null end
+	            then $3 or counted.stamp is distinct from (select search_items_bm25_fingerprint(search_items_bm25_config()))
+	            else counted.stamp is not null end
 	  from search_items s
-	  left join search_items_bm25_terms c on (c.kind, c.id) = (s.kind, s.id)
+	 cross join lateral (select (select c.stamp from search_items_bm25_terms c where (c.kind, c.id) = (s.kind, s.id)) as stamp) counted
 	 where (s.kind, s.id) > ($1, $2)
 	 order by s.kind, s.id
 	 limit $4`

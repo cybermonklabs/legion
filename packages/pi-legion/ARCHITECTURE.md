@@ -33,8 +33,11 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The vendor base prompt trial is off unless `LEGION_VENDOR_BASE_TRIAL` names a trial file, and its prompt text lives only in the module that file names, which the operator mounts: this public repository holds none of it.
   Its arm is the issue key's, so every role of an issue and every subagent share one arm.
-  A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get.
+  A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get until their process restarts.
   It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
+  Once a turn of a session ran on it or on an instruction trial, each later run without a trial returns the host's own prompt with `replaceSystemPromptPrefix`, since Oh My Pi otherwise keeps the prompt that a GPT-6.2 session first sent, also over a restart (`hasPreparedTrialPolicy`, `ranOnVendorBase`).
+  A run that cannot tell whether the vendor base trial still applies, since it knows no issue or cannot read the assignee, the trial file or the module, returns nothing.
+  Oh My Pi then uses its own prompt: a Claude session gets it in place of the vendor base, and a GPT-6.2 session keeps the vendor base in front and gets a notice to use Oh My Pi's own sections instead.
 
 - A Task child's live instruction-trial lookup waits at most 1 s to choose its prompt.
   Only its root's authenticated roster can supply an arm.

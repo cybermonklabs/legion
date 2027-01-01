@@ -14,8 +14,9 @@ test("a segmented control names its group, says which part is chosen and reports
   render(<SegmentedControl label="Section" onChange={change} parts={PARTS} value="all" />);
   expect(screen.getByRole("group", { name: "Section" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "All", pressed: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "All" }));
   fireEvent.click(screen.getByRole("button", { name: "Blocked on you 3", pressed: false }));
-  expect(change.mock.calls).toEqual([["needs-you"]]);
+  expect(change.mock.calls).toEqual([["all"], ["needs-you"]]);
 });
 
 test("a narrow control draws a part's short words and keeps its full name and its count", () => {
@@ -38,19 +39,27 @@ test("a count of 1000 has no separator where it is drawn or in the part's name",
   expect(part.textContent).toBe("You · 1000");
 });
 
-test("a part with a title is named by it, wide and narrow, and a count of zero is not drawn", () => {
-  const [all, blocked] = PARTS;
-  const parts = [all, { ...blocked, count: 0, title: "Blocked on you: nothing waits" }] as const;
-  const { rerender } = render(
-    <SegmentedControl label="Section" onChange={press} parts={parts} value="all" />
-  );
-  const part = screen.getByRole("button", { name: "Blocked on you: nothing waits" });
-  expect(part.getAttribute("title")).toBe("Blocked on you: nothing waits");
-  expect(part.textContent).toBe("Blocked on you");
-  rerender(<SegmentedControl label="Section" narrow onChange={press} parts={parts} value="all" />);
-  expect(screen.getByRole("button", { name: "Blocked on you: nothing waits" })).toBe(part);
-  expect(part.textContent).toBe("You");
-});
+test.each([
+  [0, "Blocked on you: nothing waits", "Blocked on you", "You"],
+  [3, "Blocked on you: 3 items wait", "Blocked on you 3", "You · 3"],
+])(
+  "a part with a title is named by it, wide and narrow, and draws a count of %d only above zero",
+  (count, title, wide, narrow) => {
+    const [all, blocked] = PARTS;
+    const parts = [all, { ...blocked, count, title }] as const;
+    const { rerender } = render(
+      <SegmentedControl label="Section" onChange={press} parts={parts} value="all" />
+    );
+    const part = screen.getByRole("button", { name: title });
+    expect(part.getAttribute("title")).toBe(title);
+    expect(part.textContent).toBe(wide);
+    rerender(
+      <SegmentedControl label="Section" narrow onChange={press} parts={parts} value="all" />
+    );
+    expect(screen.getByRole("button", { name: title })).toBe(part);
+    expect(part.textContent).toBe(narrow);
+  }
+);
 
 test("a segmented control hands its caller the values of its own parts, by type", () => {
   type Kind = "ask" | "comment";
@@ -65,7 +74,7 @@ test("a segmented control hands its caller the values of its own parts, by type"
   expect(chosen).toEqual(["ask"]);
   const wrong = { label: "Kind", onChange: choose, parts, value: "table" } as const;
   // @ts-expect-error a value that no part has cannot be the chosen one
-  render(<SegmentedControl {...wrong} />);
+  expect((<SegmentedControl {...wrong} />).props).toEqual(wrong);
 });
 
 test("a segmented control passes its caller's marks to the group", () => {
@@ -84,13 +93,13 @@ test("a segmented control passes its caller's marks to the group", () => {
 test("a segmented control takes no refusal, because its parts would still act", () => {
   const given = { label: "Kind", onChange: press, parts: PARTS, value: "all" } as const;
   // @ts-expect-error a refused group would be announced, and a press would still choose
-  render(<SegmentedControl {...given} aria-disabled />);
-  expect(screen.getByRole("group", { name: "Kind" })).toBeTruthy();
+  const refused = <SegmentedControl {...given} aria-disabled />;
+  expect(refused.props).toEqual({ ...given, "aria-disabled": true });
 });
 
 test("a segmented control takes no second name, because its label names the group", () => {
   const given = { label: "Kind", onChange: press, parts: PARTS, value: "all" } as const;
   // @ts-expect-error a name from another element would be announced in place of the label
-  render(<SegmentedControl {...given} aria-labelledby="heading" />);
-  expect(screen.getByRole("group", { name: "Kind" })).toBeTruthy();
+  const named = <SegmentedControl {...given} aria-labelledby="heading" />;
+  expect(named.props).toEqual({ ...given, "aria-labelledby": "heading" });
 });

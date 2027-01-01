@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -126,9 +125,7 @@ func TestGraphQLWaitersOnOneInstallationDoNotFillItsLanePool(t *testing.T) {
 	}
 	testwait.Until(t, "the second A reader to wait at this process's guard, or to queue in Postgres", func() (int, bool) {
 		waiting := queuedInPostgres()
-		return waiting, waiting == 2 || slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-			return goroutinetest.ParkedAt(trace, "select", takeSlotFrame)
-		})
+		return waiting, waiting == 2 || len(goroutinetest.AllParkedAt("select", takeSlotFrame)) > 0
 	})
 	waiting := queuedInPostgres()
 	bCtx, stopB := context.WithTimeout(gate.ctx, 2*time.Second)
