@@ -19,6 +19,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/text",

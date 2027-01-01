@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -74,6 +76,47 @@ func TestTheLedgerDoesNotWrapTheLargestWait(t *testing.T) {
 	}
 	if got := limit.Wait; got < largest-time.Microsecond {
 		t.Errorf("the recorded wait is %s, want %s within the database's precision", got, largest)
+	}
+}
+
+// A limit is recorded for the request whose GitHub call met it, so the Legion fence's step can
+// refuse it, and it is none of that request's own work, so it leaves the request's key uncommitted.
+// No route that the fence covers sends a GraphQL query, so no request of a Legion daemon strikes.
+func TestEachRecordOfALimitTakesTheFencesStepAlone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	limits := New(database.Pool)
+	refusal := errors.New("the fence refuses this transaction")
+	for name, record := range map[string]func(ctx context.Context, scope string) (Limit, error){
+		"record": func(ctx context.Context, scope string) (Limit, error) {
+			return limits.Record(ctx, scope, time.Minute, githubrate.CauseSecondaryLimit)
+		},
+		"REST primary": func(ctx context.Context, scope string) (Limit, error) {
+			return limits.RecordRESTPrimary(ctx, scope, time.Minute, githubrate.CausePrimaryLimit)
+		},
+		"strike": func(ctx context.Context, scope string) (Limit, error) {
+			return limits.Strike(ctx, scope, time.Minute, githubrate.CauseSecondaryLimit)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var answer error
+			fenced, marked := 0, 0
+			ctx := store.WithFenceStep(t.Context(), func(context.Context, pgx.Tx) error { fenced++; return answer })
+			ctx = store.WithBeforeRequestWriteCommit(ctx, func(context.Context, pgx.Tx) error { marked++; return nil })
+			for _, answer = range []error{refusal, nil} {
+				_, err := record(ctx, name)
+				if !errors.Is(err, answer) {
+					t.Errorf("where the fence answers %v the write answers %v", answer, err)
+				}
+				if _, found, err := limits.Get(t.Context(), name); err != nil || found != (answer == nil) {
+					t.Errorf("where the fence answers %v a row is stored: %t (%v)", answer, found, err)
+				}
+			}
+			if fenced != 2 || marked != 0 {
+				t.Errorf("two writes ran the fence's step %d times and the request's own %d times, want 2 and 0", fenced, marked)
+			}
+		})
 	}
 }
 

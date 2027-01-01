@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The history of the new issue page lists every event that the issue's Activity tab lists, with the
+  same words, person, time and links. It left out 24 kinds of events, for example a child added, a
+  follower removed or a question handed on. It now leaves out only a question asked and its newest
+  answer, which the conversation shows. On an issue with no events, it says "No activity yet.". When
+  a refresh fails, it says "Could not refresh the activity." above the entries, with Retry. The
+  Activity tab now names the agent that a mention or a message went to, not its address.
+time: 2027-01-01T04:40:44Z
+custom:
+    Issue: INFRA-9221

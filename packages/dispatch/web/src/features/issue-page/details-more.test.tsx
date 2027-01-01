@@ -4033,7 +4033,11 @@ function fullPageOfFewEntries(entries: number): DispatchEvent[] {
   const left = Array.from(
     { length: 199 - entries },
     (_, index) =>
-      ({ ...claimMade(1000 + index, 1), payload: {}, type: "child.status" }) as DispatchEvent
+      ({
+        ...claimMade(1000 + index, 1),
+        payload: { id: "c" },
+        type: "comment.edited",
+      }) as DispatchEvent
   );
   return [...left, ...claimsNewestFirst(entries), claimMade(0, (entries + 1) * 9)];
 }

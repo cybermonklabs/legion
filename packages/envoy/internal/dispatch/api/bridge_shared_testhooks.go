@@ -535,6 +535,8 @@ var ServerSettleRequestKeyForTest = func(s *server, ctx apicontext.Context, r *a
 	apirequestkit.Of(s.Server).SettleRequestKey(ctx, r, claim, answer, settlement)
 }
 
+func ServerLargeBodiesForTest(v *server) *core.LargeBodies { return &v.LargeBodies }
+
 var ServerSinceHorizonForTest = (*server).SinceHorizon
 
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }

@@ -184,6 +184,7 @@ const tables = [
   "delivery_run_warnings",
   "github_rate_limits",
   "github_read_attempts",
+  "github_send_allowances",
   "github_connections",
   "github_pending_links",
   "github_repository_generations",

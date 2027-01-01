@@ -8,6 +8,7 @@ const HELD = new Set([
   "LiveMoveRegistration",
   "SessionSuccessors",
   "StoppedMoveOwner",
+  "StoppedMoveRegistration",
 ]);
 
 const { StoredEnvelopeSchema, ...exported } = endpoints;
@@ -182,7 +183,8 @@ import "regexp"
 
 // Why an endpoint for Dispatch answers unavailable: its bound of requests in flight is full, a store
 // or the message bus failed it, the copy it reads is refilling, or the answer is past the message
-// size that NATS takes. Generated from DISPATCH_ENDPOINT_UNAVAILABLE_REASONS.
+// size that NATS takes. A request to act gets maybe_stored where the stream may hold its hand-off.
+// Generated from DISPATCH_ENDPOINT_UNAVAILABLE_REASONS.
 const (
 ${goNamedValues("DispatchUnavailable", endpoints.DISPATCH_ENDPOINT_UNAVAILABLE_REASONS)}
 )

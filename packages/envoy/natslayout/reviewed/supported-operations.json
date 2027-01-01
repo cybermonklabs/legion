@@ -1643,6 +1643,12 @@
   {
     "kind": "dispatch-listener",
     "operation": "stored-publish",
+    "subject": "notifications.dispatch.agent.p1.s1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "stored-publish",
     "subject": "notifications.team.t1",
     "crosses": true
   },
