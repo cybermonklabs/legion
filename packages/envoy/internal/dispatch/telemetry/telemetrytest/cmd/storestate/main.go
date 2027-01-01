@@ -453,7 +453,7 @@ func withoutInsertSyncs(ctx context.Context, admin *eventstoreaccess.Client) err
 		return fmt.Errorf("list the store's tables: %w", err)
 	}
 	for _, table := range strings.Fields(tables) {
-		statement := "ALTER TABLE events.`" + table + "` MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
+		statement := "ALTER TABLE events.`" + table + "` MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0, old_parts_lifetime = 481"
 		if err := admin.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("turn off the store's insert syncs: %s: %w", statement, err)
 		}
