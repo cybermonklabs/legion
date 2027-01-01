@@ -4441,10 +4441,12 @@ func (c *campaign) releaseCopies(ctx context.Context) ([]*campaignJob, error) {
 }
 
 // served is whether no run can be cloned any more from a copy made from the prepared one while its dump
-// goes on, since none of its shapes needs one. After a void run its shape does, so the copy stays.
+// goes on, since none of its shapes needs one. After a void run its shape does, and a run whose Job fails
+// after its verdict is made again, so the copy stays until then. It stays too while its recall check has
+// no record, since a further run would host that check.
 func (c *campaign) served(d *campaignDump, cp *campaignCopy, rep *campaignReport) bool {
-	if cp.Role != campaignRoleDerive || rep == nil || c.st.ReportDue || slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
-		return j.Role == campaignRoleShape && j.Dump == d.Index && slices.Contains(cp.Shapes, j.Shape) && !j.Decided
+	if cp.Role != campaignRoleDerive || rep == nil || c.st.ReportDue || c.pausesForCheck(d, cp, shapeKindFirst) || slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
+		return j.Role == campaignRoleShape && j.Dump == d.Index && slices.Contains(cp.Shapes, j.Shape) && (!j.Decided || !j.Fetched)
 	}) {
 		return false
 	}

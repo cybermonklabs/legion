@@ -81,7 +81,7 @@ func TestCampaignKeepsAStoppedShapesPostedResolution(t *testing.T) {
 func TestAFinishedCampaignListsItsInstancesAgainUntilNoneIsLeft(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)
-	if err := tc.run(testDryRunStart(tc.start)...); err != nil {
+	if err := tc.run(append(testDryRunStart(tc.start), "-leave-instance", "shared-64")...); err != nil {
 		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
 	}
 	reports := tc.stateNow().Reports
@@ -108,18 +108,12 @@ func TestAFinishedCampaignListsItsInstancesAgainUntilNoneIsLeft(t *testing.T) {
 		return listing()
 	}
 	first := listing()
-	derived := 0
-	for _, cp := range tc.stateNow().Dumps[0].Copies {
-		if cp.Role == campaignRoleDerive {
-			derived++
-		}
-	}
-	if first.Completed || derived == 0 || len(first.CampaignInstances) != derived || first.CampaignInstances[0].DeleteAfter == "" {
-		t.Fatalf("the listing at the dry run's end is %+v, want the %d copies made from its prepared one left, each with its delete time, and not completed", first, derived)
+	if first.Completed || len(first.CampaignInstances) != 1 || first.CampaignInstances[0].DeleteAfter == "" {
+		t.Fatalf("the listing at the dry run's end is %+v, want the instance that -leave-instance names left, with its delete time, and not completed", first)
 	}
 	gone := resume(campaignDeleteAfter)
 	if !gone.Completed || len(gone.CampaignInstances) != 0 || !gone.ListedAt.After(first.ListedAt) {
-		t.Fatalf("the listing after the copies' delete time is %+v, want a new one, completed, with none left", gone)
+		t.Fatalf("the listing after the instance's delete time is %+v, want a new one, completed, with none left", gone)
 	}
 	if again := resume(time.Hour); !again.ListedAt.Equal(gone.ListedAt) {
 		t.Errorf("a completed listing was taken again at %s, want the one of %s kept", again.ListedAt, gone.ListedAt)
