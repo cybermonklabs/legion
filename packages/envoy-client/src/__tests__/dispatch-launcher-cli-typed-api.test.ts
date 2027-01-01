@@ -285,7 +285,7 @@ describe("declare-wait creates wait atomically and declares", () => {
     let declareWaitKeySent = "";
     const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
       if (kind === "declare-wait") {
-        declareWaitKeySent = (fields as Record<string, unknown>).key as string;
+        declareWaitKeySent = (fields as Record<string, unknown>)["key"] as string;
         return { id: "", state: "saved" };
       }
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
@@ -412,7 +412,7 @@ describe("declare-wait creates wait atomically and declares", () => {
     let key: unknown;
     const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
       if (kind === "declare-wait") {
-        key = fields.key;
+        key = fields["key"];
         return { id: "", state: "answered", status: 200, body: '{"ok":true}' };
       }
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
@@ -443,7 +443,7 @@ describe("declare-wait creates wait atomically and declares", () => {
     let key: unknown;
     const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
       if (kind === "declare-wait") {
-        key = fields.key;
+        key = fields["key"];
         return { id: "", state: "answered", status: 200, body: { ok: true } };
       }
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
@@ -474,7 +474,7 @@ describe("declare-wait creates wait atomically and declares", () => {
     let key: unknown;
     const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
       if (kind === "declare-wait") {
-        key = fields.key;
+        key = fields["key"];
         return { id: "", state: "answered", body: '{"ok":true}' };
       }
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };

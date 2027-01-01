@@ -87,7 +87,7 @@ describe("report sends once, launcher files after", () => {
     let capturedRedirect: string | undefined;
     const { io } = collectIo();
     io.fetchImpl = async (_input, init) => {
-      capturedRedirect = (init as Record<string, unknown>)?.redirect as string | undefined;
+      capturedRedirect = (init as Record<string, unknown>)?.["redirect"] as string | undefined;
       return echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200);
     };
 
@@ -631,7 +631,7 @@ describe("saved request size limit (983040 bytes)", () => {
     const paddingNeeded = targetSize - overhead;
     if (paddingNeeded < 0)
       throw new Error(`target ${targetSize} too small, overhead is ${overhead}`);
-    bodyObj.p = "x".repeat(paddingNeeded);
+    bodyObj["p"] = "x".repeat(paddingNeeded);
     baseFields.body = JSON.stringify(bodyObj);
     const check = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
     if (check !== targetSize) {
@@ -677,13 +677,13 @@ describe("saved request size limit (983040 bytes)", () => {
     const paddingNeeded = targetSize - overhead;
     if (paddingNeeded < 0)
       throw new Error(`target ${targetSize} too small, overhead is ${overhead}`);
-    (waitObj.task_wait as Record<string, unknown>).waiting_on = "x".repeat(paddingNeeded);
+    (waitObj["task_wait"] as Record<string, unknown>)["waiting_on"] = "x".repeat(paddingNeeded);
     baseFields.body = JSON.stringify(waitObj);
     const check = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
     if (check !== targetSize) {
       throw new Error(`wait size mismatch: got ${check}, wanted ${targetSize}`);
     }
-    return (waitObj.task_wait as Record<string, unknown>).waiting_on as string;
+    return (waitObj["task_wait"] as Record<string, unknown>)["waiting_on"] as string;
   }
 
   test("report at exactly 983040 bytes is accepted", async () => {

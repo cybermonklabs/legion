@@ -28,8 +28,8 @@ describe("pre-save commit push check", () => {
     return execFileSync("git", args, {
       cwd,
       env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
+        PATH: process.env["PATH"],
+        HOME: process.env["HOME"],
         GIT_TERMINAL_PROMPT: "0",
         GIT_AUTHOR_NAME: "test",
         GIT_AUTHOR_EMAIL: "test@test",
@@ -162,8 +162,8 @@ describe("pre-save commit push check", () => {
         echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
       { preconnect(): void {} }
     );
-    (io as Record<string, unknown>).resolveGitRemote = () => bare;
-    (io as Record<string, unknown>).queryPullRequest = stubPull("not_found");
+    (io as Record<string, unknown>)["resolveGitRemote"] = () => bare;
+    (io as Record<string, unknown>)["queryPullRequest"] = stubPull("not_found");
 
     const code = await runReportCommand(
       [
@@ -199,8 +199,8 @@ describe("pre-save commit push check", () => {
     io.fetchImpl = Object.assign(async () => new Response("{}", { status: 200 }), {
       preconnect(): void {},
     });
-    (io as Record<string, unknown>).resolveGitRemote = () => bare;
-    (io as Record<string, unknown>).queryPullRequest = stubPull("not_found");
+    (io as Record<string, unknown>)["resolveGitRemote"] = () => bare;
+    (io as Record<string, unknown>)["queryPullRequest"] = stubPull("not_found");
 
     const code = await runReportCommand(
       [
@@ -293,8 +293,8 @@ describe("ghQueryPull via offline gh stubs", () => {
     return execFileSync("git", args, {
       cwd,
       env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
+        PATH: process.env["PATH"],
+        HOME: process.env["HOME"],
         GIT_TERMINAL_PROMPT: "0",
         GIT_AUTHOR_NAME: "test",
         GIT_AUTHOR_EMAIL: "test@test",
@@ -342,12 +342,12 @@ describe("ghQueryPull via offline gh stubs", () => {
     commit: string,
     binDir: string
   ): Promise<"pushed" | "merged_head" | "unreachable" | "not_found"> {
-    const origPath = process.env.PATH;
+    const origPath = process.env["PATH"];
     try {
-      process.env.PATH = `${binDir}:${origPath}`;
+      process.env["PATH"] = `${binDir}:${origPath}`;
       return await checkCommitPushed(bare, repository, pullNumber, commit);
     } finally {
-      process.env.PATH = origPath;
+      process.env["PATH"] = origPath;
     }
   }
 
@@ -533,7 +533,7 @@ describe("push check argument shape boundaries", () => {
   test("64-char SHA-256 commit is accepted by the pattern", async () => {
     const bare = join(tempDir(), "origin.git");
     execFileSync("git", ["init", "--bare", bare], {
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_TERMINAL_PROMPT: "0" },
+      env: { PATH: process.env["PATH"], HOME: process.env["HOME"], GIT_TERMINAL_PROMPT: "0" },
     });
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
@@ -544,8 +544,8 @@ describe("push check argument shape boundaries", () => {
         echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
       { preconnect(): void {} }
     );
-    (io as Record<string, unknown>).resolveGitRemote = () => bare;
-    (io as Record<string, unknown>).queryPullRequest = async () => "not_found" as const;
+    (io as Record<string, unknown>)["resolveGitRemote"] = () => bare;
+    (io as Record<string, unknown>)["queryPullRequest"] = async () => "not_found" as const;
     const sha256 = "a".repeat(64);
     const code = await runReportCommand(
       [

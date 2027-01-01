@@ -402,7 +402,7 @@ describe("task start reads task from Dispatch", () => {
     let receivedAuth = "";
     const { io } = collectIo();
     io.fetchImpl = async (_input, init) => {
-      receivedAuth = (init?.headers as Record<string, string>)?.Authorization ?? "";
+      receivedAuth = (init?.headers as Record<string, string>)?.["Authorization"] ?? "";
       return new Response(
         JSON.stringify({ ...TASK_IDENTITY, text: "t", read_at: "2026-12-29T10:00:00Z" }),
         {

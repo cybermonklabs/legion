@@ -181,9 +181,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 			if askAuthors == nil {
 				askAuthors = make(map[string]model.Actor)
 			}
-			if _, named := askAuthors[block]; !named {
-				askAuthors[block] = actor
-			}
+			askAuthors[block] = actor
 		}
 	}
 	last := versions[len(versions)-1]
@@ -224,7 +222,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
 			return appendPlan{}, err
 		}
-		if err := queueAskAuthors(ctx, tx, &plan, askAuthorsStatement, room, askAuthors); err != nil {
+		if err := queueAskAuthors(ctx, tx, &plan, room, askAuthors, true); err != nil {
 			return appendPlan{}, err
 		}
 	}

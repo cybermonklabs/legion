@@ -79,7 +79,7 @@ describe("requestStop", () => {
     socket.connect();
     const p = requestStop(socket, "c1", "t1");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "stopped" });
+    env.answerTo(req["id"] as string, { state: "stopped" });
     expect((await p).state).toBe("stopped");
     socket.destroy();
   });
@@ -90,7 +90,7 @@ describe("requestStop", () => {
     socket.connect();
     const p = requestStop(socket, "c1", "t2");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "nothing" });
+    env.answerTo(req["id"] as string, { state: "nothing" });
     expect((await p).state).toBe("nothing");
     socket.destroy();
   });
@@ -101,7 +101,7 @@ describe("requestStop", () => {
     socket.connect();
     const p = requestStop(socket, "c1", "t3");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "not-known" });
+    env.answerTo(req["id"] as string, { state: "not-known" });
     expect((await p).state).toBe("not-known");
     socket.destroy();
   });
@@ -120,7 +120,7 @@ describe("requestStop", () => {
     socket.connect();
     const p = requestStop(socket, "c1", "t4");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "maybe" });
+    env.answerTo(req["id"] as string, { state: "maybe" });
     await expect(p).rejects.toThrow();
     socket.destroy();
   });
@@ -139,7 +139,7 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       issue: "LEGION-208",
       role: "implementer",
@@ -164,7 +164,7 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       issue: "LEGION-208",
       role: "implementer",
@@ -184,7 +184,7 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       role: "controller",
       session: "0c7d5f0e-9b7a-4f43-9a55-bb1d5d7a9e02",
@@ -202,7 +202,7 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "version", supported: [1] });
+    env.answerTo(req["id"] as string, { state: "refused", code: "version", supported: [1] });
     await expect(p).rejects.toThrow("agent request refused");
     socket.destroy();
   });
@@ -213,7 +213,7 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       role: "tester",
       session: "s",
@@ -232,7 +232,7 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       role: "tester",
       session: "s",
@@ -252,7 +252,7 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       role: "tester",
       session: "s",
@@ -271,7 +271,7 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       issue: "LEGION-100",
       role: "implementer",
@@ -295,7 +295,7 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       issue: "LEGION-100",
       role: "implementer",
@@ -318,7 +318,7 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       issue: "LEGION-100",
       role: "implementer",
@@ -338,7 +338,7 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       issue: "LEGION-100",
       role: "implementer",
@@ -367,8 +367,8 @@ describe("requestDeclareWait", () => {
     socket.connect();
     const p = requestDeclareWait(socket, "wk-1");
     const req = await env.received();
-    expect(req.key).toBe("wk-1");
-    env.answerTo(req.id as string, {
+    expect(req["key"]).toBe("wk-1");
+    env.answerTo(req["id"] as string, {
       state: "answered",
       status: 200,
       body: '{"id":"0b9f3c0e","current":true}\n',
@@ -383,8 +383,8 @@ describe("requestDeclareWait", () => {
     socket.connect();
     const p = requestDeclareWait(socket, "wk-2");
     const req = await env.received();
-    expect(req.key).toBe("wk-2");
-    env.answerTo(req.id as string, { state: "saved" });
+    expect(req["key"]).toBe("wk-2");
+    env.answerTo(req["id"] as string, { state: "saved" });
     expect((await p).state).toBe("saved");
     socket.destroy();
   });
@@ -395,7 +395,7 @@ describe("requestDeclareWait", () => {
     socket.connect();
     const p = requestDeclareWait(socket, "wk-3");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "version", supported: [1] });
+    env.answerTo(req["id"] as string, { state: "refused", code: "version", supported: [1] });
     await expect(p).rejects.toThrow("declare-wait refused");
     socket.destroy();
   });
@@ -406,7 +406,7 @@ describe("requestDeclareWait", () => {
     socket.connect();
     const p = requestDeclareWait(socket, "wk-obj");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "answered", status: 200, body: { ok: true } });
+    env.answerTo(req["id"] as string, { state: "answered", status: 200, body: { ok: true } });
     await expect(p).rejects.toThrow();
     socket.destroy();
   });
@@ -418,7 +418,7 @@ describe("requestDeclareWait", () => {
     const p = requestDeclareWait(socket, "wk-big");
     const req = await env.received();
     const bigBody = `${"x".repeat(70_000)}\u03bb`;
-    env.answerTo(req.id as string, { state: "answered", status: 200, body: bigBody });
+    env.answerTo(req["id"] as string, { state: "answered", status: 200, body: bigBody });
     await expect(p).rejects.toThrow("declare-wait refused: answered");
     socket.destroy();
   });
@@ -445,7 +445,7 @@ describe("unknown optional fields and mixed case", () => {
       future_field: 42,
     });
     const answer = await p;
-    expect(answer.future_field).toBe(42);
+    expect(answer["future_field"]).toBe(42);
     socket.destroy();
   });
 
@@ -466,7 +466,7 @@ describe("unknown optional fields and mixed case", () => {
     });
     void d.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "busy", turn: "turn-6", Turn: "turn-5" });
+    env.answerTo(req["id"] as string, { state: "busy", turn: "turn-6", Turn: "turn-5" });
     expect(await busy.promise).toBe("turn-6");
     d.cancel();
     socket.destroy();
@@ -493,8 +493,8 @@ describe("unknown optional fields and mixed case", () => {
     await got.promise;
     const first = lines[0];
     if (first === undefined) throw new Error("missing line");
-    expect(first.later).toBeNull();
-    expect((first.ended as Record<string, unknown>).cost).toBe(0.25);
+    expect(first["later"]).toBeNull();
+    expect((first["ended"] as Record<string, unknown>)["cost"]).toBe(0.25);
     socket.destroy();
   });
 });
@@ -511,7 +511,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.deliver("c1", "m1", [{ type: "text", text: "hello" }]);
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "started", turn: "t-1", proof: "turn" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "t-1", proof: "turn" });
     expect(await p).toEqual({ outcome: "confirmed", turn: "t-1", proof: "turn" });
     c.destroy();
   });
@@ -521,7 +521,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.deliver("c1", "m1", [{ type: "text", text: "hi" }]);
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "busy", turn: "other" });
+    env.answerTo(req["id"] as string, { state: "busy", turn: "other" });
     expect(await p).toEqual({ outcome: "busy", turn: "other" });
     c.destroy();
   });
@@ -531,7 +531,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.deliver("c1", "m1", [{ type: "text", text: "hi" }]);
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "closing" });
+    env.answerTo(req["id"] as string, { state: "refused", code: "closing" });
     expect(await p).toEqual({ outcome: "closing" });
     c.destroy();
   });
@@ -541,7 +541,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.deliver("c1", "m-stop", [{ type: "text", text: "hi" }]);
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "stopped" });
+    env.answerTo(req["id"] as string, { state: "refused", code: "stopped" });
     expect(await p).toEqual({ outcome: "stopped" });
     c.destroy();
   });
@@ -551,7 +551,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.deliver("c1", "m1", [{ type: "text", text: "hi" }]);
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "other-conversation" });
+    env.answerTo(req["id"] as string, { state: "refused", code: "other-conversation" });
     expect(await p).toEqual({ outcome: "refused", code: "other-conversation" });
     c.destroy();
   });
@@ -561,8 +561,8 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.deliver("c1", "m1", [{ type: "text", text: "hi" }], { turn: "prev", row: "r1" });
     const req = await env.received();
-    expect(req.existing).toEqual({ turn: "prev", row: "r1" });
-    env.answerTo(req.id as string, { state: "started", turn: "t-2", proof: "turn" });
+    expect(req["existing"]).toEqual({ turn: "prev", row: "r1" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "t-2", proof: "turn" });
     expect((await p).outcome).toBe("confirmed");
     c.destroy();
   });
@@ -572,7 +572,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.stop("c1", "t-1");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "stopped" });
+    env.answerTo(req["id"] as string, { state: "stopped" });
     expect((await p).state).toBe("stopped");
     c.destroy();
   });
@@ -582,7 +582,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.agent();
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       issue: "X-1",
       role: "impl",
@@ -602,8 +602,8 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.declareWait("wk-1");
     const req = await env.received();
-    expect(req.key).toBe("wk-1");
-    env.answerTo(req.id as string, { state: "saved" });
+    expect(req["key"]).toBe("wk-1");
+    env.answerTo(req["id"] as string, { state: "saved" });
     expect((await p).state).toBe("saved");
     c.destroy();
   });
@@ -622,9 +622,9 @@ describe("createLauncherClient", () => {
     const p2 = c.deliver("c1", "m2", [{ type: "text", text: "b" }]);
     const r1 = await env.received();
     const r2 = await env.received();
-    expect(r1.id).not.toBe(r2.id);
-    env.answerTo(r1.id as string, { state: "started", turn: "t-1", proof: "turn" });
-    env.answerTo(r2.id as string, { state: "started", turn: "t-2", proof: "turn" });
+    expect(r1["id"]).not.toBe(r2["id"]);
+    env.answerTo(r1["id"] as string, { state: "started", turn: "t-1", proof: "turn" });
+    env.answerTo(r2["id"] as string, { state: "started", turn: "t-2", proof: "turn" });
     await p1;
     await p2;
     c.destroy();
@@ -639,15 +639,15 @@ describe("createLauncherClient", () => {
     });
     const probeP = c.deliver("c1", "probe-m", [{ type: "text", text: "hi" }]);
     const probeReq = await env.received();
-    env.answerTo(probeReq.id as string, { state: "started", turn: "t-1", proof: "turn" });
+    env.answerTo(probeReq["id"] as string, { state: "started", turn: "t-1", proof: "turn" });
     await probeP;
     for (const conn of [...env.connections]) conn.destroy();
     await disconnected.promise;
     await env.waitForReconnect(c.socket);
     const p = c.deliver("c1", "after-reconnect", [{ type: "text", text: "again" }]);
     const req = await env.received();
-    expect(req.message).toBe("after-reconnect");
-    env.answerTo(req.id as string, { state: "started", turn: "t-2", proof: "turn" });
+    expect(req["message"]).toBe("after-reconnect");
+    env.answerTo(req["id"] as string, { state: "started", turn: "t-2", proof: "turn" });
     expect((await p).outcome).toBe("confirmed");
     c.destroy();
   });
@@ -657,14 +657,14 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p1 = c.deliver("c1", "stable-id", [{ type: "text", text: "hi" }]);
     const req1 = await env.received();
-    expect(req1.message).toBe("stable-id");
-    env.answerTo(req1.id as string, { state: "started", turn: "t-1", proof: "turn" });
+    expect(req1["message"]).toBe("stable-id");
+    env.answerTo(req1["id"] as string, { state: "started", turn: "t-1", proof: "turn" });
     await p1;
     const p2 = c.deliver("c1", "stable-id", [{ type: "text", text: "hi" }]);
     const req2 = await env.received();
-    expect(req2.message).toBe("stable-id");
-    expect(req2.id).not.toBe(req1.id);
-    env.answerTo(req2.id as string, { state: "started", turn: "t-2", proof: "turn" });
+    expect(req2["message"]).toBe("stable-id");
+    expect(req2["id"]).not.toBe(req1["id"]);
+    env.answerTo(req2["id"] as string, { state: "started", turn: "t-2", proof: "turn" });
     await p2;
     c.destroy();
   });

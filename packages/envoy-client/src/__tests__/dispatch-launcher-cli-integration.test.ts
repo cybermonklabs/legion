@@ -110,7 +110,7 @@ describe("spawned dispatch command integration", () => {
         DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
         DISPATCH_TOKEN: "tok",
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
 
@@ -132,7 +132,7 @@ describe("spawned dispatch command integration", () => {
         DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
         DISPATCH_TOKEN: "tok",
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
     expect(badResult.code).not.toBe(0);
@@ -169,7 +169,7 @@ describe("spawned dispatch command integration", () => {
         DISPATCH_TOKEN: "secret-credential-do-not-save",
         DISPATCH_URL: "http://127.0.0.1:1",
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
 
@@ -225,7 +225,7 @@ describe("spawned dispatch command integration", () => {
       DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
       DISPATCH_TOKEN: "tok",
       HOME: dir,
-      PATH: process.env.PATH ?? "",
+      PATH: process.env["PATH"] ?? "",
     });
 
     expect(result.code).toBe(0);
@@ -256,7 +256,7 @@ describe("spawned dispatch command integration", () => {
       DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
       DISPATCH_TOKEN: "tok",
       HOME: dir,
-      PATH: process.env.PATH ?? "",
+      PATH: process.env["PATH"] ?? "",
     });
 
     expect(result.code).toBe(1);
@@ -291,7 +291,7 @@ describe("spawned dispatch command integration", () => {
       DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
       DISPATCH_TOKEN: "tok",
       HOME: dir,
-      PATH: process.env.PATH ?? "",
+      PATH: process.env["PATH"] ?? "",
     });
 
     expect(result.code).not.toBe(0);
@@ -341,7 +341,7 @@ describe("spawned dispatch command integration", () => {
         DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
         DISPATCH_TOKEN: "test-token",
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
 
@@ -382,7 +382,7 @@ describe("spawned dispatch command integration", () => {
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
 
@@ -411,7 +411,7 @@ describe("spawned dispatch command integration", () => {
       DISPATCH_TOKEN: "tok",
       DISPATCH_URL: "http://127.0.0.1:1",
       HOME: dir,
-      PATH: process.env.PATH ?? "",
+      PATH: process.env["PATH"] ?? "",
     });
 
     expect(result.code).toBe(0);
@@ -456,7 +456,7 @@ describe("spawned dispatch command integration", () => {
       DISPATCH_TOKEN: "tok",
       DISPATCH_URL: "http://127.0.0.1:1",
       HOME: dir,
-      PATH: process.env.PATH ?? "",
+      PATH: process.env["PATH"] ?? "",
     });
     expect(result2.code).toBe(0);
 
