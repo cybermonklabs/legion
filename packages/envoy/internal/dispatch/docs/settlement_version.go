@@ -133,7 +133,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
 		return false, err
 	}
-	if err := st.reconciliation.nameVersion(ctx, tx, st.owner.lock, settledVersion); err != nil {
+	if err := st.reconciliation.nameVersion(ctx, tx, st.owner.lock, settledVersion, st.credit.settlementActor()); err != nil {
 		return false, err
 	}
 	at := time.Now().UTC()

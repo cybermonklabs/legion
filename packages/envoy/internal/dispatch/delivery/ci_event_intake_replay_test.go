@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -225,11 +226,11 @@ func TestAReplayMessageIsAppliedOnceAtItsParkedPosition(t *testing.T) {
 	repairs.metrics = copies.metrics
 	r.run(repairs, client)
 	r.awaitRepairDurable()
-	replay := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-		Kind: ciTestKind, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: "parked-7",
-		ReplayOf: &contracts.ReplayOf{PublishedAt: parkedPublished(7), StreamEpoch: epoch, StreamSeq: 7},
-		Body:     json.RawMessage(`{}`),
-	})
+	replay := contractstest.Replay{
+		Kind: ciTestKind, Repo: "octo-org/octo-repo", Delivery: "parked-7",
+		Of:   contracts.ReplayOf{PublishedAt: parkedPublished(7), StreamEpoch: epoch, StreamSeq: 7},
+		Body: json.RawMessage(`{}`),
+	}.Envelope()
 	r.publish(replay)
 	last := r.republish(replay)
 	r.awaitRepairFloor(last)

@@ -51,9 +51,9 @@ type GiveAgainDecision struct {
 // NextGivenAt dates a showing or a late copy after the highest one that the record holds, so a receipt for one never moves another.
 func NextGivenAt(now, last int64) int64 { return max(now, last+1) }
 
-// SelectGiveAgain marks an interval without enumerating or counting its copies.
-// A new showing is dated after every earlier showing, so an old receipt cannot end it.
-func SelectGiveAgain(f GiveAgainFacts, r GiveAgainRequest) GiveAgainDecision {
+// RefuseGiveAgain is the answer where no mailbox can be given again from, whatever its record holds. Its Status is empty
+// where one can.
+func RefuseGiveAgain(f GiveAgainFacts) GiveAgainDecision {
 	if !f.Known {
 		return GiveAgainDecision{Status: "unavailable"}
 	}
@@ -69,6 +69,15 @@ func SelectGiveAgain(f GiveAgainFacts, r GiveAgainRequest) GiveAgainDecision {
 	if f.NotReplaced {
 		return GiveAgainDecision{Status: "not_replaced"}
 	}
+	return GiveAgainDecision{}
+}
+
+// SelectGiveAgain marks an interval without enumerating or counting its copies.
+// A new showing is dated after every earlier showing, so an old receipt cannot end it.
+func SelectGiveAgain(f GiveAgainFacts, r GiveAgainRequest) GiveAgainDecision {
+	if refused := RefuseGiveAgain(f); refused.Status != "" {
+		return refused
+	}
 	from := uint64(1)
 	if f.ReplacedMailbox {
 		from = f.OwnPlace + 1
@@ -83,6 +92,9 @@ func SelectGiveAgain(f GiveAgainFacts, r GiveAgainRequest) GiveAgainDecision {
 	stretch := ReplayStretch{Session: f.Session, MailboxID: f.MailboxID, Next: from, To: f.Place, Since: max(r.Since, f.Now-mailKeptMS), GivenAt: givenAt}
 	return GiveAgainDecision{Status: "marked", Stretch: &stretch, EndsOpen: f.Open != nil}
 }
+
+// EndedBy says that the stretch was marked 72 hours ago. Each copy that it names stood by then, so none is left.
+func (s ReplayStretch) EndedBy(now int64) bool { return now-s.GivenAt >= mailKeptMS }
 
 // AdvanceReplay accepts cumulative receipts only for the current showing.
 // A named copy confirms all lower copies the library got, not every integer in the interval.
@@ -114,7 +126,7 @@ type ReplayCopyFacts struct {
 }
 
 // JudgeReplayCopy never gives old daemon instructions or project-removal commands again.
-// An absent copy is skipped; an unanswered copy waits regardless of its age.
+// An absent copy is skipped; an unanswered copy waits regardless of its age, until the stretch ends.
 func JudgeReplayCopy(stretch ReplayStretch, copy ReplayCopyFacts) string {
 	if copy.Seq < stretch.Next || copy.Seq > stretch.To {
 		return "outside"
