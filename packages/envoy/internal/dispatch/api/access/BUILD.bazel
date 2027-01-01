@@ -21,7 +21,6 @@ go_library(
         "bridge_shared_testhooks.go",
         "broker_token.go",
         "credential_requests.go",
-        "document_project.go",
         "document_socket_caller.go",
         "envoy_resolve.go",
         "events.go",
