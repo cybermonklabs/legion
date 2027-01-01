@@ -66,6 +66,10 @@ var upgradeRepository = ghrepo.MustParse("legion-e2e/automatic-upgrade")
 
 const upgradePlanDocument = "5d0f3c8e-2b7a-4c91-8e46-a13f9b0d7c25"
 
+// TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive changes the worker image in the daemon's
+// configuration and restarts the same linked daemon in the test process. An upgrade to a
+// different daemon binary and pod replacement when it becomes due are separate checks.
+//
 //nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
 	fixtureenv.Live(t)
