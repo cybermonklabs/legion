@@ -438,6 +438,7 @@ go_library(
         "workflow_task_fixture.go",
         "workflow_task_forward_delivery.go",
         "workflow_task_lifecycle.go",
+        "workflow_task_return.go",
         "workflow_task_review_regressions.go",
         "workflow_task_settlement.go",
         "workflow_task_spec_approval.go",
