@@ -84,7 +84,7 @@ func TestFinalWorkerReportRefusalOwesOneNoticeToTheArchitect(t *testing.T) {
 		return f.RequestWithRepositoryID(t, key, repositoryID+1)
 	}
 	first := f.Serve(request())
-	apitest.RequireRefused(t, first, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	reason := apitest.RequireRefused(t, first, http.StatusConflict, "RUN_REPORT_CONFLICT").Error
 	f.CheckKeptRefusals(t, key, 1)
 	retry := f.Serve(request())
 	if retry.Code != first.Code || !apitest.Replayed(retry) || !bytes.Equal(retry.Body.Bytes(), first.Body.Bytes()) {
@@ -93,7 +93,6 @@ func TestFinalWorkerReportRefusalOwesOneNoticeToTheArchitect(t *testing.T) {
 	if err := api.ServerSettleOwedDeliveriesForTest(f.Served, t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	reason := apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error
 	if reason == "" {
 		t.Fatal("the final refusal gave no reason")
 	}
@@ -113,7 +112,7 @@ func TestFinalWorkerReportWithAnIncompletePullIdentityKeepsItsReason(t *testing.
 	key := uuid.NewString()
 	request := func() *http.Request { return f.RequestWithRepositoryID(t, key, 0) }
 	first := f.Serve(request())
-	apitest.RequireRefused(t, first, http.StatusBadRequest, "RUN_REPORT_INPUT")
+	refusal := apitest.RequireRefused(t, first, http.StatusBadRequest, "RUN_REPORT_INPUT")
 	if got := first.Header().Get(contracts.IdempotencyKeyHeader); got != key {
 		t.Fatalf("the refused report named key %q, want its original key %q", got, key)
 	}
@@ -126,7 +125,7 @@ func TestFinalWorkerReportWithAnIncompletePullIdentityKeepsItsReason(t *testing.
 		t.Fatal(err)
 	}
 	const reason = "the result pull request's repository_id and pull_id must be positive and supplied together"
-	if got := apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error; got != reason {
+	if got := refusal.Error; got != reason {
 		t.Fatalf("refusal reason = %q, want %q", got, reason)
 	}
 	got := apitest.CountRows(t, f.Database, `select count(*) from messages
@@ -174,9 +173,9 @@ func TestFinalWorkerReportWithAnInvalidPredecessorOwesOneNotice(t *testing.T) {
 	}
 
 	first := f.Serve(withBody(f.Request(t, key)))
-	apitest.RequireRefused(t, first, http.StatusBadRequest, "RUN_REPORT_INPUT")
+	refusal := apitest.RequireRefused(t, first, http.StatusBadRequest, "RUN_REPORT_INPUT")
 	const reason = "after_receipt must be a nonzero UUID"
-	if got := apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error; got != reason {
+	if got := refusal.Error; got != reason {
 		t.Fatalf("refusal reason = %q, want %q", got, reason)
 	}
 	retry := f.Serve(withBody(f.Request(t, key)))
@@ -369,7 +368,7 @@ func TestRunReportAcceptsTheRecordedPullOnce(t *testing.T) {
 				first := f.Serve(f.Request(t, key))
 				apitest.RequireRefused(t, first, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 				if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key ||
-					!strings.Contains(apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error, "pull_request webhook") {
+					!strings.Contains(apitest.DecodeBody[apitest.RefusalAnswer](t, first).Error, "pull_request webhook") {
 					t.Fatalf("pending report returned %s with headers %v", first.Body, first.Header())
 				}
 				f.CheckEffects(t, "before the event", 0)
