@@ -308,7 +308,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		wakePacer = supervise.NewPacer(limiter, wakeClock)
 	}
-	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
+	refreshGate := supervise.NewRefreshGate(0)
 	planRole := planRoleOf(st)
 	workflow, err = openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota, plan.beginStop)
 	if err != nil {
