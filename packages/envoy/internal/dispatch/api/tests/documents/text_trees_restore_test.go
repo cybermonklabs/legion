@@ -76,7 +76,7 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 		{"the restore", "its source", restored, source, restoreFirst},
 	} {
 		for _, old := range side.texts {
-			want := apitest.SameShape(t, pmdoc.DisplayTreeToStore(old.text, old.mode))
+			want := apitest.SameShape(t, pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(old.text), old.text, old.mode))
 			builds := pmdoc.DisplayTreeBuilds()
 			first := apitest.TreesRequest(t, side.firstRead, old.target, true)
 			if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {

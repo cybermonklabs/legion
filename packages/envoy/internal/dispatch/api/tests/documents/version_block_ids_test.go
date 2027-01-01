@@ -409,7 +409,7 @@ func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
 		t.Fatalf("the version answers no markdown")
 	}
 	var tree map[string]any
-	if err := json.Unmarshal(pmdoc.DisplayTreeToStore(stored, pmdoc.DisplayVersion), &tree); err != nil {
+	if err := json.Unmarshal(pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(stored), stored, pmdoc.DisplayVersion), &tree); err != nil {
 		t.Fatalf("decode the version's own tree: %v", err)
 	}
 	content, _ := tree["content"].([]any)
@@ -434,7 +434,7 @@ func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
 		t.Fatalf("encode the tree another build stored: %v", err)
 	}
 	if err := texttrees.For(database).StoreModeTrees(t.Context(), []texttrees.ModeTree{{
-		Key: texttrees.Key{Sum: pmdoc.TextSum(stored), Mode: pmdoc.DisplayVersion}, Tree: encoded,
+		Key: texttrees.Key{Sum: pmdoc.TextSum(stored), Mode: pmdoc.DisplayVersion}, Schema: pmdoc.ServedSchema(), Tree: encoded,
 	}}); err != nil {
 		t.Fatalf("store the tree another build wrote: %v", err)
 	}
