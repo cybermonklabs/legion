@@ -239,8 +239,8 @@ test("a rebuild of supplied markdown carries its count of deletes, and one from 
   );
   await api.rebuildArtifact("artifact-1", undefined, { key: "rebuild-2" });
   expect(stub.requests.map(({ init, path }) => [path, JSON.parse(String(init?.body))])).toEqual([
-    ["/api/v1/artifacts/artifact-1/rebuild", { delete_count: 2, markdown: "# Notes\n" }],
-    ["/api/v1/artifacts/artifact-1/rebuild", {}],
+    ["/api/v2/artifacts/artifact-1/rebuilds", { delete_count: 2, markdown: "# Notes\n" }],
+    ["/api/v2/artifacts/artifact-1/rebuilds", {}],
   ]);
 });
 
@@ -359,7 +359,7 @@ test("a media reread can bypass the browser's immutable response cache", async (
     () => new Response("synthetic", { headers: { "Content-Disposition": "attachment" } }),
   ]);
   const api = createApiClient(stub.fetch);
-  await api.getArtifactVersion("artifact-1", 1, { cache: "no-store" });
+  await api.getArtifactVersionBytes("artifact-1", 1, { cache: "no-store" });
   expect(stub.requests).toHaveLength(1);
   expect(stub.requests[0]?.init?.cache).toBe("no-store");
 });
@@ -387,8 +387,7 @@ test("a hidden Inbox tab downloads an attachment without waiting for timers", as
   };
   Object.defineProperty(window, "setTimeout", { configurable: true, value: schedule });
   try {
-    const answer = await api.getArtifactVersion("artifact-1", 1);
-    if (!("blob" in answer)) throw new Error("expected an attachment");
+    const answer = await api.getArtifactVersionBytes("artifact-1", 1);
     expect(new Uint8Array(await answer.blob.arrayBuffer())).toEqual(bytes);
   } finally {
     if (timer === undefined) Reflect.deleteProperty(window, "setTimeout");
@@ -422,7 +421,7 @@ test("an attachment download resumes when its tab hides during a yield", async (
     return -1;
   };
   Object.defineProperty(window, "setTimeout", { configurable: true, value: schedule });
-  const download = api.getArtifactVersion("artifact-1", 1).then((answer) => {
+  const download = api.getArtifactVersionBytes("artifact-1", 1).then((answer) => {
     completed = true;
     return answer;
   });
@@ -435,7 +434,6 @@ test("an attachment download resumes when its tab hides during a yield", async (
     await nextTask();
     expect(completed).toBe(true);
     const answer = await download;
-    if (!("blob" in answer)) throw new Error("expected an attachment");
     expect(new Uint8Array(await answer.blob.arrayBuffer())).toEqual(bytes);
   } finally {
     if (timer === undefined) Reflect.deleteProperty(window, "setTimeout");
