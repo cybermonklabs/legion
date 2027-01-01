@@ -12,6 +12,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { EmptyState } from "@legion/design/compositions";
 import { Chip, ChipText } from "@legion/design/ui";
 import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
@@ -32,7 +33,6 @@ import { projectLabelsQuery, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { CONTROL } from "../../components/control-names";
-import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";

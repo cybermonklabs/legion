@@ -1,4 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { EmptyState } from "@legion/design/compositions";
 import {
   Button,
   Checkbox,
@@ -35,7 +36,6 @@ import type {
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
-import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
 import {
   ARM_ON_PRESS,
