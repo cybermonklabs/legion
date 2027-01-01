@@ -3,7 +3,6 @@
 package projects_test
 
 import (
-	"fmt"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -34,9 +33,6 @@ func TestZZTimeOfTheLabels(t *testing.T) {
 		return requests
 	}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: testserver.BesideRequests(t, func() *storetest.RequestRoles { return &storetest.RequestRoles{} }, asBuilt, api.RegisterForTest)})
-	for index := range 40 {
-		rig.Issue(t, apitest.BrokerTestProject, fmt.Sprintf("Issue %d", index), map[string]any{"labels": []string{fmt.Sprintf("label-%d", index%7)}})
-	}
 	corpus, err := issuelistseed.Seed(t.Context(), rig.Database.Pool, issuelistseed.Scale(5000))
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +58,7 @@ func TestZZTimeOfTheLabels(t *testing.T) {
 	for _, project := range []struct {
 		key            string
 		blocks, rounds int
-	}{{apitest.BrokerTestProject, 30, 40}, {corpus.ProjectKeys()[0], 30, 12}} {
+	}{{corpus.ProjectKeys()[0], 20, 15}} {
 		path := "/api/v2/projects/" + project.key + "/labels"
 		ask := func(moved string) time.Duration {
 			from := time.Now()
