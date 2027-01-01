@@ -55,7 +55,7 @@ func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
 			started := time.Now()
 			answered := make(chan error, 1)
 			go func() {
-				answered <- countsTransaction(ctx, clock.Real(), started.Add(tc.bound), counts, true, func(pgx.Tx) error { return nil })
+				answered <- countsTransaction(ctx, clock.Real(), started.Add(tc.bound), counts, func(tx pgx.Tx) error { return lockCounts(ctx, tx) })
 			}()
 			if err, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
 				t.Fatalf("the counts transaction answered %v before it queued behind the held counts lock", err)

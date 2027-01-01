@@ -56,13 +56,9 @@ func TestOneVersionOfAVectorRowForEachChangeOfText(t *testing.T) {
 				}
 				before, updates = after, got
 			}
-			var changedByEdit int64
-			if schema == "expand" {
-				changedByEdit = 1
-			}
-			assertChanges("the first store", changedByEdit)
+			assertChanges("the first store", 0)
 			queueTestWindow(t, db, id, "Another text")
-			assertChanges("changing the current text", changedByEdit)
+			assertChanges("changing the current text", 0)
 			storeOne()
 			assertChanges("storing the changed text", 1)
 
@@ -76,7 +72,7 @@ func TestOneVersionOfAVectorRowForEachChangeOfText(t *testing.T) {
 			}
 			assertChanges("clearing it a second time", 0)
 			queueTestWindow(t, db, id, " \t")
-			assertChanges("writing blank text", changedByEdit)
+			assertChanges("writing blank text", 0)
 			storeOne()
 			assertChanges("settling blank text", 1)
 			var blank bool
@@ -85,7 +81,7 @@ func TestOneVersionOfAVectorRowForEachChangeOfText(t *testing.T) {
 			}
 			for _, text := range []string{"After the blank", "Final text"} {
 				queueTestWindow(t, db, id, text)
-				assertChanges("editing to "+text, changedByEdit)
+				assertChanges("editing to "+text, 0)
 				storeOne()
 				assertChanges("storing "+text, 1)
 			}

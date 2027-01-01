@@ -56,6 +56,13 @@ func openFixture(t *testing.T, dropped bool) *fixture {
 	return f
 }
 
+const upkeepSwitch = 20261230232000
+
+func openBeforeUpkeepSwitch(t *testing.T) *fixture {
+	t.Helper()
+	return &fixture{Store: storetest.OpenWithout(t, upkeepSwitch)}
+}
+
 func (f *fixture) api(t *testing.T, configure ...func(*api.DepsInput)) {
 	t.Helper()
 	f.registerAPI(t, configure...)
