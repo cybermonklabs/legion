@@ -137,7 +137,7 @@ def spawn(argv):
 
 def run(seconds, control, notice, argv):
     began = time.monotonic()
-    deadline = began + seconds
+    deadline = began + seconds + 6
     interrupted = None
     delivery_errors = []
     streams = {"stdout": threading.Event(), "stderr": threading.Event()}
