@@ -2825,6 +2825,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
   A pass whose transaction rolled back writes no line.
 - **`admission: the owed pass failed; the pass stays owed`** (a warning with `error` and `failures`).
   The daemon could not apply its owed admission pass: `error` says why. The daemon writes this line once, at the first failure in a row.
+  A try that fails after another pass has paid the count it was for writes no line and starts no failures: nothing stays owed.
   The pass stays owed. Each try comes the rest after the failure, doubled for each failure in a row before it, and never more than five minutes after the failure, even where the rest is longer. The daemon sets that wait when the try fails, from the rest at that moment, so a pass of another fact that pays nothing it failed on moves no try, even where it makes the rest longer. The rest counts the time the failed apply took as it counts a committed pass's `duration`; a pass owed with no failure before it waits the whole rest.
   While the owed pass fails no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
 - **`admission: the owed pass keeps failing; it tries again at its longest wait until a try applies`** (an error with `error`, `failures` and `every`).

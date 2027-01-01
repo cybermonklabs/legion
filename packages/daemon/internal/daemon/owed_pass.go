@@ -259,22 +259,30 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						if ctx.Err() != nil {
 							return
 						}
-						if after, _ := o.due(); failures > 0 && after.paidByOther >= failedOn {
+						after, _ := o.due()
+						if failures > 0 && after.paidByOther >= failedOn {
 							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "another pass")
 							failures, capped = 0, false
 						}
-						failures, failedOn = failures+1, due.count
 						failed = o.clock.Now()
 						if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 							o.failedApply(began, failed)
 						}
+						if after.paid >= due.count {
+							if failures > 0 {
+								w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "the owed pass")
+								failures, capped = 0, false
+							}
+							continue
+						}
+						failures, failedOn = failures+1, due.count
 						if failures == 1 {
 							w.log.Warn(owedPassFailedLine, "error", err, "failures", failures)
 						}
 						wait := owedPassBackoffCap
 						if !capped {
-							after, _ := o.due()
-							wait = owedPassBackoff(after.rest, failures)
+							rested, _ := o.due()
+							wait = owedPassBackoff(rested.rest, failures)
 						}
 						if wait >= owedPassBackoffCap && !capped {
 							capped = true
