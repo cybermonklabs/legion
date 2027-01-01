@@ -353,7 +353,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 		if w.strictQueueUnread[i] {
 			addQueue(i)
 		}
-		if r := w.unreadLayer[i]; r.Unread != "" && r.Fact != UnreadQueue && !w.readinessNeedsStack(i) {
+		if r := w.unreadLayer[i]; r.Unread != "" && r.Fact != UnreadQueue && !(w.readinessNeedsStack(i) && w.stackFact(i)) {
 			kind := replayReady
 			if r.Fact == UnreadState && w.s.QueueCap > 0 && !p.Draft {
 				kind = replayState
@@ -458,7 +458,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 		if contends || x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.firstSeats[i] }) {
 			for i := range w.prs {
 				if !slices.Contains(members, i) && !w.recorded(w.prs[i].Number) && !(skipUnplaced && slices.Contains(x.unplaced, i)) {
-					if w.subject(i) && w.onItsWayIn(i) && !w.strictQueueUnread[i] && w.queueFact(i) {
+					if !w.prs[i].Draft && w.subject(i) && w.onItsWayIn(i) && !w.strictQueueUnread[i] && w.queueFact(i) {
 						entering = append(entering, i)
 					} else {
 						addQueue(i)
@@ -532,7 +532,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 			pr(i).Rank = ranks[i]
 		}
 	}
-	var copiedQueue, copiedOffers, copiedAnswers bool
+	var copiedQueue, copiedOffers, copiedAnswers, copiedReads bool
 	var byHeadRef map[string]int
 	var entered []int
 	for k, fact := range facts {
@@ -626,7 +626,11 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				v.trunk[i], v.trunkKnown[i] = trunkOf(*p, v.s.DefaultBranch)
 				v.chain[i], v.reach[i] = v.walk(i, byHeadRef)
 				if w.readinessNeedsStack(i) && !v.queued(i) {
-					v.readiness[i] = WindowReadiness(*p, v.bases[p.BaseRef], v.s.Producer, v.s.Admission)
+					if !copiedReads {
+						v.unreadLayer, v.strictQueueUnread, v.running = slices.Clone(w.unreadLayer), slices.Clone(w.strictQueueUnread), slices.Clone(w.running)
+						copiedReads = true
+					}
+					v.readFacts(i)
 				}
 			}
 		}

@@ -290,37 +290,44 @@ func newWindow(s Snapshot) *window {
 	byHeadRef := layersByHeadRef(prs)
 	w.bases = indexedBaseHeads(prs, byHeadRef, s.DefaultBranch, s.BaseSHA)
 	for i, p := range prs {
-		w.readiness[i] = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
-		layer := w.readiness[i]
-		if s.Admission == RequireHeadCIOK && layer.Fact == UnreadQueue {
-			w.readiness[i] = GitHubAdmission(p, w.bases[p.BaseRef], s.Producer, s.Admission)
-		}
-		if p.Draft && slices.Contains(p.Unread, UnreadState) {
-			p.Draft = false
-			layer = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
-		}
-		if awaitsAnswer(layer) {
-			best, base := p.withBestAnswers(layer), w.bases[p.BaseRef]
-			if r := GitHubAdmission(best, base, s.Producer, s.Admission); r.Reason != "" && !runningHoldOf(s, best, base).ok {
-				layer = r
-				if QueuePlaceUnread(p) {
-					layer = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
-				}
-			}
-		}
-		if layer.Unread != "" && (!p.Draft || p.Queued || QueuePlaceUnread(p)) {
-			w.unreadLayer[i] = layer
-		}
-		w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
-			(s.Admission == RequireHeadCIOK || awaitsAnswer(w.readiness[i]))
+		w.readFacts(i)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
 		w.flying[i] = s.Bot != nil && p.Head != "" && slices.Contains(s.Bot.InFlight, HeadRef{Number: p.Number, Head: p.Head})
-		w.running[i] = runningHoldOf(s, p, w.bases[p.BaseRef])
 	}
 	w.refreshRanks()
 	return w
+}
+
+func (w *window) readFacts(i int) {
+	s, p := w.s, w.prs[i]
+	base := w.bases[p.BaseRef]
+	w.readiness[i] = WindowReadiness(p, base, s.Producer, s.Admission)
+	layer := w.readiness[i]
+	if s.Admission == RequireHeadCIOK && layer.Fact == UnreadQueue {
+		w.readiness[i] = GitHubAdmission(p, base, s.Producer, s.Admission)
+	}
+	if p.Draft && slices.Contains(p.Unread, UnreadState) {
+		p.Draft = false
+		layer = WindowReadiness(p, base, s.Producer, s.Admission)
+	}
+	if awaitsAnswer(layer) {
+		best := p.withBestAnswers(layer)
+		if r := GitHubAdmission(best, base, s.Producer, s.Admission); r.Reason != "" && !runningHoldOf(s, best, base).ok {
+			layer = r
+			if QueuePlaceUnread(p) {
+				layer = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
+			}
+		}
+	}
+	w.unreadLayer[i] = Readiness{}
+	if layer.Unread != "" && (!p.Draft || p.Queued || QueuePlaceUnread(p)) {
+		w.unreadLayer[i] = layer
+	}
+	w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
+		(s.Admission == RequireHeadCIOK || awaitsAnswer(w.readiness[i]))
+	w.running[i] = runningHoldOf(s, p, base)
 }
 
 func (w *window) refreshRanks() {
@@ -603,8 +610,12 @@ func (w *window) readyOnDefault(i int) bool {
 // mayLendRank is whether pull request i's own facts let its rank count: it is ready, only required
 // checks that still run keep it from ready (runningHoldOf), or its readiness waits on a read.
 func (w *window) mayLendRank(i int) bool {
-	return (!w.prs[i].IssueBacklog || w.queued(i)) && (w.readiness[i].Ready || w.running[i].ok ||
-		w.readiness[i].Unread != "" && (!awaitsAnswer(w.readiness[i]) || w.unreadLayer[i].Unread != ""))
+	r := w.readiness[i]
+	if p := &w.prs[i]; p.Draft && p.stateUnread() {
+		r = w.unreadLayer[i]
+	}
+	return (!w.prs[i].IssueBacklog || w.queued(i)) && (r.Ready || w.running[i].ok ||
+		r.Unread != "" && (!awaitsAnswer(r) || w.unreadLayer[i].Unread != ""))
 }
 
 func (w *window) rankReady(i int) bool {
