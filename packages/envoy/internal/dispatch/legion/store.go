@@ -412,7 +412,7 @@ func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
 //
 // The `null` row is what makes the newest row of every field the newest good read's own: the
 // board's cards (ReadCurrent) read a field the read no longer carries as absent, and the record
-// keeps when it left, which is where the metrics' observed timeline ends the issue's phase.
+// keeps when it left.
 //
 // The newest rows it compares against are legion_current's: the trigger of migration
 // 20261117022936 keeps that table in the same transaction as every insert here, so the comparison
@@ -421,15 +421,13 @@ func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
 //
 // Every row is observed at one moment: the read's time, or 1 µs after the project's newest row
 // where that is later, the `null` rows included. So a read's rows are always their fields' newest,
-// and legion_current, which moves only forward, holds them; and every row of the read shares its
-// moment, which is how the metrics tell an issue the read dropped (a `null` phase and a `null`
-// slot at one moment) from a slot released (metrics' slotSpans). A row an event wrote (the
-// intake's recordEvents) is observed at the daemon's commit time, which can be past Dispatch's
-// clock when the daemon's runs ahead, and a whole read made after it is the newer state all the
-// same; the events follow the same rule the other way round, field by field, so whichever of the
-// two Dispatch writes last is the newest. The read's own legion_reads row keeps the read's time,
-// and each row it writes carries that time as its changed_at, the moment the read saw the value
-// change, whatever moment the row's order took.
+// and legion_current, which moves only forward, holds them. A row an event wrote (the intake's
+// recordEvents) is observed at the daemon's commit time, which can be past Dispatch's clock when
+// the daemon's runs ahead, and a whole read made after it is the newer state all the same; the
+// events follow the same rule the other way round, field by field, so whichever of the two Dispatch
+// writes last is the newest. The read's own legion_reads row keeps the read's time, and each row it
+// writes carries that time as its changed_at, the moment the read saw the value change, whatever
+// moment the row's order took.
 //
 // One statement, run under the observations' lock in the same round trip (insertObservations), so a
 // read of some hundreds of fields is one round trip, and Postgres's own jsonb comparison decides
@@ -479,11 +477,11 @@ func observationColumns(observations []Observation) (issueKeys, fields, values [
 
 // Newest is one field's newest value, never `null`, when Dispatch recorded it, and when the field
 // took that value. ObservedAt is the newest row's moment, which the intake stamps its next rows
-// after and the metrics order their observations by. ChangedAt is legion_current.changed_at: the
-// moment the intake saw the field take its value, the state message's `at` for a change an event
-// carried (recordEvents) and the read's own time for one a whole read found, a field's first value
-// included, which Dispatch saw at its first sight; ObservedAt where the row holds none, a row of the
-// build before this one. It is the moment a card's phase began (IssueState.Observe takes it).
+// after. ChangedAt is legion_current.changed_at: the moment the intake saw the field take its
+// value, the state message's `at` for a change an event carried (recordEvents) and the read's own
+// time for one a whole read found, a field's first value included, which Dispatch saw at its first
+// sight; ObservedAt where the row holds none, a row of the build before this one. It is the moment a
+// card's phase began (IssueState.Observe takes it).
 type Newest struct {
 	Observation
 	ObservedAt time.Time
@@ -492,7 +490,7 @@ type Newest struct {
 
 // Queryer is what ReadCurrent needs of its connection: the pool, or a transaction a reader holds
 // open on it so its other reads of what the intake writes answer the same moment — the Legion
-// board's header (api/legion_board.go's readRecorded) and the metrics' observations (theirs).
+// board's header (api/core/legion_board.go's readRecorded).
 type Queryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
@@ -556,42 +554,22 @@ type Current struct {
 // row (recordObservations), and so has a field a state event set to none (recordEvents), so it is
 // in no Newest.
 //
-// Reported is the daemon's half of what makes an issue a Legion issue (TreeNode), which the Legion
-// board and the metrics both read here, so the two place an issue in one tree. The daemon reports
+// Reported is the daemon's half of what makes an issue a Legion issue (TreeNode). The daemon reports
 // an issue that is in its state, or that Dispatch observed a phase of: an issue with a field whose
 // newest row holds a value, which is the newest good read carrying it or a state event giving it
-// one, or with a `phase` row at all.
-// Neither a whole read nor a state event writes a first `null`, so a field that has a row was once
-// given a value, and an issue that left the daemon's state keeps its `phase` row, written `null`
-// when it left: it stays a Legion issue, so a child of it climbs through it to the tree above,
-// while it carries no card and no tree, since its `tree` was written `null` with the rest. The
+// one, or with a `phase` row at all. Neither a whole read nor a state event writes a first `null`,
+// so a field that has a row was once given a value, and an issue that left the daemon's state keeps
+// its `phase` row, written `null` when it left: it stays a Legion issue, so a child of it climbs
+// through it to the tree above, while it carries no card and no tree, since its `tree` was written
+// `null` with the rest. The
 // rows under AdmissionKey belong to no issue — the admission block and the daemon's settings —
 // so they report nothing.
 func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, error) {
-	return readCurrent(ctx, db, project, `
+	rows, err := db.Query(ctx, `
 		select issue_key, field, nullif(value, 'null'::jsonb), observed_at, coalesce(changed_at, observed_at)
 		from legion_current
 		where project = $1 and (value <> 'null'::jsonb or field = $2)
 	`, project, FieldPhase)
-}
-
-// ReadCurrentOf is ReadCurrent of the named issues of project alone, with the project's own rows
-// under AdmissionKey: the same rule over the same rows of each issue it names, read through the
-// primary key one issue at a time, so a reader that needs a few trees of a large project reads
-// their rows and none of the rest (metrics.ReadIssues). Reported holds no issue it was not given,
-// whatever the daemon reports of the rest.
-func ReadCurrentOf(ctx context.Context, db Queryer, project string, keys []string) (Current, error) {
-	return readCurrent(ctx, db, project, `
-		select issue_key, field, nullif(value, 'null'::jsonb), observed_at, coalesce(changed_at, observed_at)
-		from legion_current
-		where project = $1 and issue_key = any($3::text[]) and (value <> 'null'::jsonb or field = $2)
-	`, project, FieldPhase, append(slices.Clip(keys), AdmissionKey))
-}
-
-// readCurrent runs one of the two reads of legion_current, statement with args, each row an
-// issue's field as ReadCurrent states it, and answers what those rows report.
-func readCurrent(ctx context.Context, db Queryer, project, statement string, args ...any) (Current, error) {
-	rows, err := db.Query(ctx, statement, args...)
 	if err != nil {
 		return Current{}, fmt.Errorf("read the current Legion state of %s: %w", project, err)
 	}

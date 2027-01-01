@@ -859,9 +859,8 @@ type IssuePlans struct {
 // tuples of the issue's plan nodes. One run keeps one plan node, whose made_at is its first
 // write's, and a later version replaces the node's tasks whole (planFact); every write of the
 // tasks appends a value tuple of them, stamped with the write's moment (putNode). So each version
-// is read from its tuple, with its document version from the tuple the same write appended, and
-// the metrics' fallback timeline reads each mark by the version in force at that mark, not the
-// whole run by the newest. An issue Legion never ran answers none.
+// is read from its tuple, with its document version from the tuple the same write appended. An
+// issue Legion never ran answers none.
 //
 // It is one statement of two arms, so the count sees the snapshot the versions are read in: a
 // plan write that commits while the statement runs is in both or in neither. The first answers
