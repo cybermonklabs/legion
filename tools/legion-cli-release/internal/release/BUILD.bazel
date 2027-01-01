@@ -28,12 +28,16 @@ go_test(
         "build_test.go",
         "carry_test.go",
         "image_install_test.go",
+        "list_test.go",
         "notes_test.go",
         "packed_test.go",
         "release_test.go",
         "ship_test.go",
     ],
     data = [
+        "//:.github/workflows/dispatch-grant-backfill.yaml",  # keep
+        "//:.github/workflows/release.yaml",  # keep
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//tools/legion-cli-release/internal/shipfixture",  # keep
     ],
     embed = [":release"],

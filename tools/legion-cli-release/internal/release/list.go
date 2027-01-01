@@ -51,6 +51,12 @@ type releaseList struct {
 
 var safeName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 
+// carriers are the plugins that carry the Legion CLI: the names that the planner's plan_plugin
+// calls (dispatch-grant-backfill.yaml), release.yaml's release-carry steps and worker.Dockerfile's
+// carry steps pass. No step carries a plugin outside them, so a list that names one would release
+// nothing that carries its binary. TestCarriersAreTheCallers holds this set equal to each caller.
+var carriers = []string{"claude-envoy", "codex-envoy", "pi-envoy"}
+
 func parseTarget(raw string) (target, bool) {
 	osName, arch, found := strings.Cut(raw, "/")
 	return target{osName, arch}, found && safeName.MatchString(osName) && safeName.MatchString(arch)
@@ -83,6 +89,11 @@ func (a *application) loadList() (releaseList, error) {
 		if err := decodeJSON(raw.Binaries[name], &entry); err != nil || !entry.valid() {
 			malformed = append(malformed, name)
 			continue
+		}
+		for _, plugin := range entry.Plugins {
+			if !slices.Contains(carriers, *plugin) {
+				return list, usage("%s: %s lists the plugin %q, which no release step carries; the carriers are %s", listFile, name, *plugin, strings.Join(carriers, ", "))
+			}
 		}
 		list.binaries[name] = entry
 	}
