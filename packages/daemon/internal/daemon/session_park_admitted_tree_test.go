@@ -653,7 +653,7 @@ func (p *admittedParkRig) openGate(t *testing.T, r *idleWakeRig, key string) (id
 		architect = r.agents.role(key, string(claim.RoleArchitect))
 		return architect.Registered > 0 && architect.Secret != "" && architect.Session != ""
 	})
-	grant := sessionGrants(t, r.api, architect.Session, architect.Secret, key)
+	grant := p.grantIn(t, r, key, key)
 	document := dispatchPrimaryArtifact(t, p.board.base, key)
 	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPost, "/api/v1/artifacts/"+document+"/reviews",
 		map[string]any{"state": "approved"}, signedInAsThePerson)
@@ -675,13 +675,13 @@ func (p *admittedParkRig) openGate(t *testing.T, r *idleWakeRig, key string) (id
 		GrantID: grant(), Issue: key, ArtifactID: document, Version: review.Version, Step: record.DesignStepSpec,
 	}, false); status != http.StatusOK {
 		t.Fatalf("the design-gate registration of %s's spec at its approved version %d by its architect session %s = %d %s, want 200",
-			key, review.Version, architect.Session, status, answerNote(answer))
+			key, review.Version, r.agents.role(key, string(claim.RoleArchitect)).Session, status, answerNote(answer))
 	}
 	settled(t, r.api, "open the design gate of "+key, func(s api.State) bool {
 		gate := s.Issues[key].DesignGate
 		return gate != nil && gate.ApprovedVersion != nil && *gate.ApprovedVersion == review.Version
 	})
-	return architect, grant
+	return r.agents.role(key, string(claim.RoleArchitect)), grant
 }
 
 func admittedParkHeldTask(role claim.Role) string {
@@ -894,11 +894,37 @@ func (p *admittedParkRig) currentArchitect(t *testing.T, key string) idleRigRole
 }
 
 func (p *admittedParkRig) currentGrant(t *testing.T, key, tree string) func() string {
+	return p.grantIn(t, p.idleWakeRig, key, tree)
+}
+
+// grantIn mints a grant on tree for the current architect session of key on r each time it is called. An
+// update round can replace the architect's pod after the rig read its session: the relaunched architect
+// registers a new session and secret, and the daemon refuses a grant asked with the old secret, 403
+// INVALID_SESSION_SECRET. So each ask reads the session the daemon's claim holds now, and a refusal of a stale
+// secret makes the rig read the session again and ask again.
+func (p *admittedParkRig) grantIn(t *testing.T, r *idleWakeRig, key, tree string) func() string {
 	return func() string {
 		t.Helper()
-		architect := p.currentArchitect(t, key)
-		status, body := p.api.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
-			SessionID: architect.Session, Secret: architect.Secret, Tree: tree, Issue: key}, false)
+		var architect idleRigRole
+		var status int
+		var body []byte
+		stale := 0
+		idleRigEventually(t, "a grant on "+tree+" for the current architect session of "+key, func() bool {
+			architect = r.agents.role(key, string(claim.RoleArchitect))
+			if architect.Registered == 0 || architect.Secret == "" || architect.Session == "" || p.architectClaim(key).Session != architect.Session {
+				return false
+			}
+			status, body = r.api.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
+				SessionID: architect.Session, Secret: architect.Secret, Tree: tree, Issue: key}, false)
+			if status == http.StatusForbidden && refusalCode(body) == "INVALID_SESSION_SECRET" {
+				stale++
+				return false
+			}
+			return true
+		})
+		if stale > 0 {
+			t.Logf("the daemon refused %d grants on %s for %s's architect session as a stale secret before it granted one to session %s", stale, tree, key, architect.Session)
+		}
 		var minted api.GrantResponse
 		if status != http.StatusOK || json.Unmarshal(body, &minted) != nil || minted.GrantID == "" {
 			t.Fatalf("the grant of %s's architect session %s on %s in tree %s = %d %s", key, architect.Session, key, tree, status, body)
