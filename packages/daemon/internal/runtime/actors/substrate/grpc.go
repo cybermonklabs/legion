@@ -29,7 +29,11 @@ const previewHeader = "Ate-Preview-Allowed"
 const lifecycleTimeout = 20 * time.Minute
 
 func lifecycleContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), lifecycleTimeout)
+	deadline := time.Now().Add(lifecycleTimeout)
+	if until, ok := ctx.Value(untilKey{}).(time.Time); ok && until.Before(deadline) {
+		deadline = until
+	}
+	return context.WithDeadline(context.WithoutCancel(ctx), deadline)
 }
 
 var _ Workers = (*grpcClient)(nil)

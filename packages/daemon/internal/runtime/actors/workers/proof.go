@@ -106,6 +106,34 @@ func (p Proof) Stopped(ctx context.Context, worker actors.Worker) (actors.StopSo
 	return "", errors.Join(kubeErr, computeErr, epochErr)
 }
 
+// DrainEnds reads when the drain of the worker ends. The kubelet sends the worker SIGTERM once the
+// pod's deletion starts, at its deletion time less its grace period, and the worker's drain ends
+// actors.DrainBudget after that, or at the deletion time when that comes first. It is zero when the
+// pod with the worker's pod UID shows no deletion.
+func (p Proof) DrainEnds(ctx context.Context, worker actors.Worker) (time.Time, error) {
+	if worker.Namespace == "" || worker.Pod == "" || worker.PodUID == "" {
+		return time.Time{}, nil
+	}
+	pod, err := p.Kube.CoreV1().Pods(worker.Namespace).Get(ctx, worker.Pod, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return time.Time{}, nil
+	case err != nil:
+		return time.Time{}, fmt.Errorf("read worker pod %s/%s: %w", worker.Namespace, worker.Pod, err)
+	case string(pod.UID) != worker.PodUID || pod.DeletionTimestamp == nil:
+		return time.Time{}, nil
+	}
+	deleted := pod.DeletionTimestamp.Time
+	var grace time.Duration
+	if pod.DeletionGracePeriodSeconds != nil {
+		grace = time.Duration(*pod.DeletionGracePeriodSeconds) * time.Second
+	}
+	if ends := deleted.Add(actors.DrainBudget - grace); ends.Before(deleted) {
+		return ends, nil
+	}
+	return deleted, nil
+}
+
 func (p Proof) workerRestarted(ctx context.Context, worker actors.Worker) (bool, error) {
 	if p.Workers == nil || worker.Worker == "" || worker.PodUID == "" || worker.Epoch <= 0 {
 		return false, nil

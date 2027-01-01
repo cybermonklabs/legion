@@ -356,6 +356,44 @@ func TestLifecycleCallsRunUnderTwentyMinutesOfTheirOwn(t *testing.T) {
 	}
 }
 
+func TestUntilEndsALifecycleCallAtAnEarlierDeadline(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var left []time.Duration
+	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if method(info) == "SuspendActor" {
+			remaining := time.Duration(-1)
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining = time.Until(deadline)
+			}
+			mu.Lock()
+			left = append(left, remaining)
+			mu.Unlock()
+		}
+		return handler(ctx, req)
+	}))
+	ctx := t.Context()
+	created, err := r.c.CreateActor(ctx, space, "infra-3-abcdefgh", issue)
+	must(t, err)
+	for _, until := range []time.Duration{2 * time.Minute, time.Hour} {
+		_, err = r.c.ResumeActor(ctx, created.Ref)
+		must(t, err)
+		_, err = r.c.SuspendActor(Until(ctx, time.Now().Add(until)), created.Ref)
+		must(t, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(left) != 2 {
+		t.Fatalf("%d SuspendActor calls reached Agent Substrate, want 2", len(left))
+	}
+	if got := left[0]; got <= time.Minute || got > 2*time.Minute {
+		t.Errorf("SuspendActor under a deadline 2 minutes out reached Agent Substrate with %v left, want at most 2 minutes", got)
+	}
+	if got, want := left[1], 20*time.Minute; got <= want-time.Minute || got > want {
+		t.Errorf("SuspendActor under a deadline an hour out reached Agent Substrate with %v left, want its own %v", got, want)
+	}
+}
+
 func TestAnotherUIDIsErrChanged(t *testing.T) {
 	t.Parallel()
 	c := fake(t).c

@@ -82,6 +82,7 @@ type stopProofSpy struct {
 	finished  time.Time
 	heartbeat bool
 	reads     int
+	drainEnds time.Time
 }
 
 func (p *stopProofSpy) Locate(_ context.Context, activation string, placement substrate.Placement) (Worker, error) {
@@ -96,6 +97,12 @@ func (p *stopProofSpy) Stopped(_ context.Context, worker Worker) (StopSource, er
 		return StopKubelet, nil
 	}
 	return p.stopped, nil
+}
+
+func (p *stopProofSpy) DrainEnds(context.Context, Worker) (time.Time, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.drainEnds, nil
 }
 
 func (p *stopProofSpy) readCount() int {
@@ -473,6 +480,86 @@ func TestACrashInALiveWorkerRecoversOncePIDOneEndsTheActivationsProcesses(t *tes
 	if restart := lastRestart(t, owners.recoveryOf(actor.UID)); restart.Cause != CauseCrashed || !restart.Cold {
 		t.Fatalf("the restart record is %+v, want a cold restart caused by %q", restart, CauseCrashed)
 	}
+}
+
+// A drain's suspend ends when the worker's drain ends, as the worker pod's deletion gives it, not
+// 30 minutes after PID 1's notice. An actor not saved by then goes to recovery and starts cold
+// once its old worker is confirmed stopped.
+func TestADrainsSuspendEndsWithTheWorkersDrainAndTheActorRecovers(t *testing.T) {
+	g, owners, proof := newRecoveryRig(t)
+	actor := spawnTester(t, g, owners)
+	activation := owners.recoveryOf(actor.UID).Worker.Activation
+	drainBy := time.Now().Add(time.Second)
+	proof.mu.Lock()
+	proof.drainEnds = drainBy
+	proof.mu.Unlock()
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) })
+	g.mu.Lock()
+	g.holdSuspend = hold
+	pid1 := g.pid1[actor.UID]
+	g.mu.Unlock()
+	if err := pid1.WriteFrame(shimwire.LauncherDrain{ID: "drain-1", Reason: shimwire.LauncherDrainSIGTERM, ActivationUID: activation}); err != nil {
+		t.Fatal(err)
+	}
+	untilTrue(t, "the actor in recovery after the drain's end", func() bool { return owners.sleepOf(actor.UID).Phase == PhaseConfirming })
+	if got := owners.recoveryOf(actor.UID).Worker.DrainBy; !got.Equal(drainBy) {
+		t.Fatalf("the owner recorded the drain's end as %v, not %v from the worker pod's deletion", got, drainBy)
+	}
+	g.mu.Lock()
+	deadlines := slices.Clone(g.suspendDeadlines)
+	g.mu.Unlock()
+	if len(deadlines) == 0 {
+		t.Fatal("the drain called no SuspendActor")
+	}
+	for _, deadline := range deadlines {
+		if !deadline.Equal(drainBy) {
+			t.Fatalf("SuspendActor ran under the deadline %v, not the drain's end %v", deadline, drainBy)
+		}
+	}
+	if !slices.ContainsFunc(g.alerts.all(), func(alert string) bool { return strings.HasPrefix(alert, "actor-drain-unsaved ") }) {
+		t.Fatalf("no actor-drain-unsaved alert; alerts: %q", g.alerts.all())
+	}
+	crashAt(t, g, actor)
+	from := len(g.callLog())
+	proof.confirm(StopKubelet)
+	untilRecovered(t, g, owners, actor, from)
+	if restart := lastRestart(t, owners.recoveryOf(actor.UID)); restart.Cause != CauseDrain || !restart.Cold {
+		t.Fatalf("the restart record is %+v, want a cold restart caused by %q", restart, CauseDrain)
+	}
+}
+
+// A daemon that starts while a record holds a drain's suspend finishes the suspend inside the
+// drain, and after the drain's end calls no suspend and recovers the actor.
+func TestADaemonThatStartsMidDrainSuspendsInsideTheDrainAndRecoversAfterIt(t *testing.T) {
+	midDrain := func(t *testing.T, drainBy time.Time) (*rig, *recoveryOwners, Owner, int) {
+		g, owners, _ := newRecoveryRig(t)
+		actor := spawnTester(t, g, owners)
+		from := len(g.callLog())
+		owners.put(actor.UID, Sleep{Transition: newTransition("drain", CauseDrain, actor.UID, time.Now()), Phase: PhaseDrainSuspending},
+			func(rec *Recovery) { rec.Worker.DrainBy = drainBy })
+		if err := g.r.SweepWorkers(g.ctx, func(Worker) (WorkerLoss, bool) { return WorkerLoss{}, false }); err != nil {
+			t.Fatal(err)
+		}
+		return g, owners, actor, from
+	}
+	t.Run("inside the drain", func(t *testing.T) {
+		g, owners, actor, from := midDrain(t, time.Now().Add(time.Minute))
+		untilTrue(t, "the drain's suspend finished", func() bool {
+			sleep := owners.sleepOf(actor.UID)
+			return sleep.Suspended && sleep.Transition == ""
+		})
+		if !slices.Contains(g.callLog()[from:], "SuspendActor") || !owners.recoveryOf(actor.UID).Saved {
+			t.Fatalf("the drain did not save the actor: calls %q, record %+v", g.callLog()[from:], owners.recoveryOf(actor.UID))
+		}
+	})
+	t.Run("after the drain", func(t *testing.T) {
+		g, owners, actor, from := midDrain(t, time.Now().Add(-time.Minute))
+		untilTrue(t, "the actor in recovery", func() bool { return owners.sleepOf(actor.UID).Phase == PhaseConfirming })
+		if slices.Contains(g.callLog()[from:], "SuspendActor") {
+			t.Fatalf("the owner called SuspendActor after the drain's end: %q", g.callLog()[from:])
+		}
+	})
 }
 
 func crashAt(t *testing.T, g *rig, actor Owner) {

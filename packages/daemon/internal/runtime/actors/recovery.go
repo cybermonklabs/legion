@@ -60,7 +60,8 @@ const failedStartsAlertAfter = 15 * time.Minute
 // showed it. After a crash the owner confirms that this exact worker stopped. It never takes a
 // worker from a later read: after a node loss Agent Substrate releases the assignment while the old
 // execution may still run. A crash event that Agent Substrate wrote before Started is of an earlier
-// activation, and starts no recovery.
+// activation, and starts no recovery. DrainBy is, once the worker drains, when its drain ends: the
+// worker kills each actor left on it then, so the owner's suspend of the actor ends by that time.
 type Worker struct {
 	Activation string `json:"activation,omitempty"`
 	Template   string `json:"template,omitempty"`
@@ -72,6 +73,7 @@ type Worker struct {
 	InstanceID uint64    `json:"instanceId,omitempty"`
 	Started    time.Time `json:"started,omitzero"`
 	Finished   time.Time `json:"finished,omitzero"`
+	DrainBy    time.Time `json:"drainBy,omitzero"`
 }
 
 // Restart is one restart that the owner recorded: of the actor (Role empty), warm or cold, or of
@@ -142,9 +144,12 @@ const childrenEndWait = 30 * time.Second
 // completes a worker from a ResumeActor answer with its node's UID and instance, before the owner
 // lets the activation run. Stopped names the source that confirms that the worker stopped, or is
 // empty: a CRASHED actor, a missing pod object, a refused read and a timeout confirm nothing.
+// DrainEnds reads, from the deletion of the recorded worker pod, when the drain of a worker that
+// goes ends; it is zero when the pod shows no deletion.
 type StopProof interface {
 	Locate(ctx context.Context, activation string, placement substrate.Placement) (Worker, error)
 	Stopped(ctx context.Context, worker Worker) (StopSource, error)
+	DrainEnds(ctx context.Context, worker Worker) (time.Time, error)
 }
 
 // ErrStopUnconfirmed: the owner could not confirm that the actor's recorded worker stopped, so the
@@ -280,7 +285,7 @@ func (r *Runtime) bringUp(ctx context.Context, owner Owner) (substrate.Actor, er
 			return substrate.Actor{}, fmt.Errorf("read the record of actor %s: %w", owner.Name, err)
 		}
 	case PhaseDrainSuspending:
-		if owner, rec, err = r.drainSuspend(ctx, records, owner, sleep, rec); err != nil {
+		if owner, rec, err = r.finishDrain(records, owner, sleep, rec); err != nil {
 			return substrate.Actor{}, err
 		}
 		sleep = Sleep{Suspended: true}

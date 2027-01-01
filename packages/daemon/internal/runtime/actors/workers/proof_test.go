@@ -148,6 +148,45 @@ func TestStoppedConfirmsOnlyTheKubeletOrComputeEndOfTheRecordedWorker(t *testing
 // Locate records the node's UID and its Compute Engine project, zone, instance name and id, which
 // the node's provider ID and annotation give; a node outside Compute Engine gives no instance, and
 // a missing node is an error.
+// The drain of a worker ends 30 minutes after the kubelet's SIGTERM, at the pod's deletion time
+// less its grace period, or at the deletion time when that comes first. A pod that shows no
+// deletion, a pod of another UID and a missing pod give no end.
+func TestDrainEndsComesFromTheWorkerPodsDeletion(t *testing.T) {
+	t.Parallel()
+	deleting := func(uid string, grace int64) *corev1.Pod {
+		pod := workerPod(uid)
+		pod.DeletionTimestamp = &metav1.Time{Time: finishedAt}
+		pod.DeletionGracePeriodSeconds = &grace
+		return pod
+	}
+	for _, tc := range []struct {
+		name string
+		pod  *corev1.Pod
+		want time.Time
+	}{
+		{"the worker pod's grace of an hour", deleting("pod-uid", 3600), finishedAt.Add(-time.Hour + actors.DrainBudget)},
+		{"a grace shorter than the drain", deleting("pod-uid", 60), finishedAt},
+		{"no deletion", workerPod("pod-uid"), time.Time{}},
+		{"another pod", deleting("other-uid", 3600), time.Time{}},
+		{"no pod", nil, time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			kube := fake.NewClientset()
+			if tc.pod != nil {
+				kube = fake.NewClientset(tc.pod)
+			}
+			got, err := Proof{Kube: kube}.DrainEnds(t.Context(), recordedWorker())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.Equal(tc.want) {
+				t.Fatalf("DrainEnds = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLocateRecordsTheNodesUIDAndInstance(t *testing.T) {
 	t.Parallel()
 	placement := substrate.Placement{Namespace: "ate-workers", Pod: "worker-a", PodUID: "pod-uid", Node: "node-a"}

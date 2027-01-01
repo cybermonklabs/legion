@@ -174,7 +174,7 @@ func (r *Runtime) SweepWorkers(ctx context.Context, look func(Worker) (WorkerLos
 			continue
 		}
 		switch sleep.Phase {
-		case PhaseConfirming, PhaseReverting, PhaseUpdating, PhaseColdResuming:
+		case PhaseDrainSuspending, PhaseConfirming, PhaseReverting, PhaseUpdating, PhaseColdResuming:
 			r.pursue(listed.UID)
 			continue
 		}
@@ -341,6 +341,8 @@ func (r *Runtime) pursueOnce(uid string) bool {
 		return true
 	}
 	switch sleep.Phase {
+	case PhaseDrainSuspending:
+		_, _, err = r.finishDrain(records, owner, sleep, rec)
 	case PhaseConfirming:
 		_, err = r.confirm(ctx, records, owner, sleep, rec)
 	case PhaseReverting, PhaseUpdating, PhaseColdResuming:

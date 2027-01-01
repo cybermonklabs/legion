@@ -181,7 +181,7 @@ type FormEntry struct{ Key, Value string }
 // came again; gRPC passes a client's cancel on to the server, so a call the caller gives up on
 // would leave the actor half done. The server ends each call after 10 minutes, whatever the client
 // allows (maxRPCDeadline, cmd/ateapi/internal/server/server.go:56), so the server's limit comes
-// first.
+// first. A deadline that Until sets on the caller's context ends them too, when it comes first.
 //
 // When Agent Substrate refuses one of them with NOT_FOUND or ABORTED, the client reads the actor
 // again before it answers ErrGone or ErrChanged, because neither code always means the actor. At
@@ -222,4 +222,14 @@ type Client interface {
 	UpdateActor(ctx context.Context, ref Ref, version, template string) (Actor, error)
 	EgressPolicy(ctx context.Context, ref Ref) (rules []Rule, ok bool, err error)
 	PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule) error
+}
+
+type untilKey struct{}
+
+// Until returns ctx with a deadline that the calls which change an actor keep: each of them ends
+// at deadline when that comes before its own 20 minutes. The owner of an actor on a worker that
+// drains sets the end of the drain, after which the worker kills the actor and no call of the
+// owner can save it.
+func Until(ctx context.Context, deadline time.Time) context.Context {
+	return context.WithValue(ctx, untilKey{}, deadline)
 }

@@ -166,15 +166,17 @@ type rig struct {
 	loseDelete atomic.Bool
 	// rolesUp holds, for each actor since its last launch, a channel closed once each role of
 	// its first adoption has said hello.
-	rolesUp      map[string]chan struct{}
-	boots        string
-	calls        []string
-	pid1         map[string]*shimwire.Writer
-	holdStop     chan struct{}
-	holdRevert   map[string]chan struct{}
-	refuseStart  atomic.Bool
-	endChildren  map[string][]string
-	keepChildren bool
+	rolesUp          map[string]chan struct{}
+	boots            string
+	calls            []string
+	pid1             map[string]*shimwire.Writer
+	holdStop         chan struct{}
+	holdRevert       map[string]chan struct{}
+	refuseStart      atomic.Bool
+	endChildren      map[string][]string
+	keepChildren     bool
+	holdSuspend      chan struct{}
+	suspendDeadlines []time.Time
 }
 
 func (g *rig) called(call string) {
@@ -216,6 +218,18 @@ type spyClient struct {
 
 func (c spyClient) SuspendActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
 	c.g.called("SuspendActor")
+	c.g.mu.Lock()
+	hold := c.g.holdSuspend
+	deadline, _ := ctx.Deadline()
+	c.g.suspendDeadlines = append(c.g.suspendDeadlines, deadline)
+	c.g.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return substrate.Actor{}, ctx.Err()
+		}
+	}
 	return c.Client.SuspendActor(ctx, ref)
 }
 
