@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -26,9 +27,10 @@ type heldSeedDocs struct {
 }
 
 func (held heldSeedDocs) SeedText(ctx context.Context, artifact, markdown string, actor model.Actor) (docs.Stored, error) {
+	stored, err := held.API.SeedText(ctx, artifact, markdown, actor)
 	held.reached <- struct{}{}
 	<-held.resume
-	return held.API.SeedText(ctx, artifact, markdown, actor)
+	return stored, err
 }
 
 func takeFreeProjectRow(t *testing.T, tx pgx.Tx, project, when string) {
@@ -57,6 +59,8 @@ func TestANewIssueKeepsItsProjectsRowFreeWhileItWorksOnItsSpec(t *testing.T) {
 	deps := api.ServerDepsForTest(served)
 	held := heldSeedDocs{API: deps.Docs, reached: make(chan struct{}, 1), resume: make(chan struct{})}
 	deps.Docs = held
+	resume := sync.OnceFunc(func() { close(held.resume) })
+	defer resume()
 
 	answered := apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "TEAM", "title": "A new issue", "spec": "# Plan\n\nThe work.\n"}, "alice")
@@ -74,7 +78,7 @@ func TestANewIssueKeepsItsProjectsRowFreeWhileItWorksOnItsSpec(t *testing.T) {
 	if err := other.Rollback(t.Context()); err != nil {
 		t.Fatalf("end the other write: %v", err)
 	}
-	close(held.resume)
+	resume()
 	apitest.RequireTaken(t, "the new issue", apitest.AwaitResponse(t, answered), http.StatusCreated)
 	if feeds := feedsSince(t, database, since)["TEAM"]; len(feeds) == 0 {
 		t.Error("the new issue told TEAM's controller nothing, so it never needed the project's row")
@@ -86,23 +90,18 @@ func TestANewIssueWaitsForItsBlockersProjectWithoutItsOwnProjectsRow(t *testing.
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "ABOVE", "TEAM")
 	apitest.PublishControllers(t, database, "ABOVE", "TEAM")
-	for _, title := range []string{"An issue", "The blocker"} {
+	for _, title := range []string{"An issue", "Another issue", "The blocker"} {
 		apitest.RequireTaken(t, "create an issue of ABOVE", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": "ABOVE", "title": title, "priority": 2}, "alice"), http.StatusCreated)
+			map[string]any{"project": "ABOVE", "title": title}, "alice"), http.StatusCreated)
 	}
+	apitest.SeedExec(t, database, "put the issues of ABOVE in its order", `update issues set status = 'todo' where project_key = 'ABOVE'`)
 	since := newestEventID(t, database)
 	other := beginFeed(t, database)
 	takeFreeProjectRow(t, other, "ABOVE", "before the new issue")
 
 	var answered <-chan *httptest.ResponseRecorder = apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "TEAM", "title": "A new issue", "priority": 1, "blocked_by": []string{"ABOVE-2"}}, "alice")
-	testwait.Until(t, "the new issue to wait for the row of ABOVE", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(t.Context(), database, "%")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting == 1
-	})
+		map[string]any{"project": "TEAM", "title": "A new issue", "blocked_by": []string{"ABOVE-3"}}, "alice")
+	storetest.WaitForLockWaiters(t, other, 1)
 	takeFreeProjectRow(t, other, "TEAM", "while the new issue waits for the row of ABOVE")
 	if err := other.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the other write: %v", err)
@@ -110,5 +109,12 @@ func TestANewIssueWaitsForItsBlockersProjectWithoutItsOwnProjectsRow(t *testing.
 	apitest.RequireTaken(t, "the new issue", apitest.AwaitResponse(t, answered), http.StatusCreated)
 	if feeds := feedsSince(t, database, since)["TEAM"]; len(feeds) == 0 {
 		t.Error("the new issue told TEAM's controller nothing, so it never needed the row of TEAM")
+	}
+	var moved int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where id > $1 and type = 'project.updated' and project_key = 'ABOVE'`, since).Scan(&moved); err != nil {
+		t.Fatalf("count ABOVE's events: %v", err)
+	}
+	if moved == 0 {
+		t.Error("the new issue moved nothing in ABOVE's order, so it never needed the row of ABOVE")
 	}
 }

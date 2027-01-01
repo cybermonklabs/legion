@@ -118,9 +118,6 @@ func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrde
 	return orders, nil
 }
 
-// lockProjectRows takes the rows of the projects that the events of a write number, in the order of
-// their keys, as the trigger events_controller_feed_lock does. A row's lock gives the transaction an
-// id, so it stands directly before the write's first write, after the work on its documents.
 func lockProjectRows(ctx context.Context, tx pgx.Tx, projects []string) error {
 	return store.ExecLockWait(ctx, tx, `select 1 from projects where key = any($1) order by key for no key update`, projects)
 }
