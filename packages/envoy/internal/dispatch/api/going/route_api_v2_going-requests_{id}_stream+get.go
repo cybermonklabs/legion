@@ -15,9 +15,9 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/going-requests/{id}/stream", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Going: goingapi.Declared{LeftOut: "it is the command bar's own route"},
 		Sight: routing.SightOwn,
 		Read: routing.Read{Writes: routing.ReadWritesState, AsOf: routing.AsOfNoHistory,
-			Going:     goingapi.Declared{LeftOut: "it is the command bar's own route"},
 			WriteNote: "When a run is a second past its ends_at without a terminal frame, the reader attempts to insert the deadline error frame into going_events; the write does nothing if another writer ended the run first."},
 		Description: fmt.Sprintf("One run's answer as server-sent events: each frame is "+
 			"`id:` its sequence, `event:` its name (%s, %s, %s, %s, %s, %s, %s, %s, %s) and `data:` the JSON that "+
