@@ -118,6 +118,56 @@ test("a link in the answer opens its item in the page, and the conversation stay
   await expect(panel(page), "the conversation after its link was followed").toBeVisible();
 });
 
+for (const height of [520, 900]) {
+  test(`the docked conversation stays in the window while the page beside it scrolls to its end, ${height} px high`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height, width: 1440 });
+    await createProject({ key: "CORE", name: "Core" });
+    const watches = Array.from(
+      { length: 60 },
+      (_, at) => `Watch ${at + 1}: the ferry kept its lamps lit.`
+    );
+    const quasar = (
+      await createIssue({ project: "CORE", spec: watches.join("\n\n"), title: "Quasar log" })
+    ).key;
+    await fixedRun(page, `${quasar} is open.`, [quasar]);
+    await page.goto(`/issues/${quasar}`);
+    await expect(page.getByText(watches.at(-1) ?? ""), "the end of the long spec").toBeAttached();
+    await askInTheBar(page, "what is open in Core");
+    const side = panel(page);
+    await expect(side.getByTestId("plan-run")).toContainText(`${quasar} is open`);
+    await expect(side, "the docked conversation").toHaveAttribute("data-width", "side");
+
+    const column = await page.getByRole("main").boundingBox();
+    expect(column, "the page beside the conversation").not.toBeNull();
+    await page.mouse.move((column?.x ?? 0) + 40, Math.round(height / 2));
+    await expect
+      .poll(
+        async () => {
+          await page.mouse.wheel(0, 2000);
+          return page.evaluate(
+            () => window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1
+          );
+        },
+        { message: "the wheel scrolled the page to its end" }
+      )
+      .toBe(true);
+    expect(await page.evaluate(() => window.scrollY), "the page scrolled").toBeGreaterThan(200);
+
+    await expect(side.getByRole("heading", { level: 2 }), "the panel's title").toBeInViewport();
+    await expect(
+      side.getByRole("button", { name: "Close the panel" }),
+      "the panel's header"
+    ).toBeInViewport();
+    await expect(
+      side.getByRole("textbox", { name: "Ask the command bar" }),
+      "the panel's box"
+    ).toBeInViewport();
+    await expect(side.getByTestId("plan-run"), "the answer").toBeInViewport({ ratio: 0.5 });
+  });
+}
+
 async function fixedChange(page: Page, issue: string): Promise<string[]> {
   const asked: string[] = [];
   const plan: GoingPlan = {
