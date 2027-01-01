@@ -20,6 +20,7 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { PagePalette, usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { FOOT_DIALOG_FRAME_BOUND } from "../../hooks/useFootInset";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
@@ -192,7 +193,7 @@ export function ReviewsDialog({
         <div
           aria-label="Reviews"
           aria-modal="true"
-          className={`pointer-events-auto w-full max-w-md space-y-3 rounded-lg border p-4 shadow-xl in-data-dialog-foot:max-h-[calc(100%+1rem-var(--dialog-foot))] in-data-dialog-foot:overflow-y-auto ${page === null ? card : ON_PAGE.dialog}`}
+          className={`pointer-events-auto w-full max-w-md space-y-3 rounded-lg border p-4 shadow-xl ${FOOT_DIALOG_FRAME_BOUND} ${page === null ? card : ON_PAGE.dialog}`}
           ref={dialog.containerRef}
           role="dialog"
         >
@@ -299,7 +300,7 @@ function RequestChangesDialog({
         <div
           aria-label="Request changes"
           aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl in-data-dialog-foot:max-h-[calc(100%+1rem-var(--dialog-foot))] in-data-dialog-foot:overflow-y-auto ${page === null ? card : ON_PAGE.dialog}`}
+          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${FOOT_DIALOG_FRAME_BOUND} ${page === null ? card : ON_PAGE.dialog}`}
           ref={dialog.containerRef}
           role="dialog"
         >
@@ -401,7 +402,7 @@ function ActionsGroup({
 }
 
 export interface ApprovalChipProps {
-  pageVersion?: number | undefined;
+  pageVersion?: number | "failed" | "loading" | undefined;
   actionsDocument?: string;
   approve?: boolean;
   artifact: Pick<Artifact, "approval" | "id" | "issue_key" | "name" | "project" | "slug">;
@@ -599,7 +600,11 @@ export function ApprovalChip({
   const oldVersion =
     pageVersion === undefined || pageVersion === shownVersion
       ? undefined
-      : `This page shows version ${pageVersion}. Open the current version to review it.`;
+      : pageVersion === "loading"
+        ? "Wait for the text of this version to load, then review it."
+        : pageVersion === "failed"
+          ? "The text of this version did not load. Load the page again to review it."
+          : `This page shows version ${pageVersion}. Open the current version to review it.`;
   const refused = oldVersion === undefined ? undefined : { id: oldVersionId, words: oldVersion };
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";

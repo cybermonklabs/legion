@@ -3094,7 +3094,7 @@ daemon_request() {
   *) fail "SKILL_SCENARIOS_PATH_CONTROL is '$SKILL_SCENARIOS_PATH_CONTROL': it is intercept, or unset" ;;
   esac
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
-  jq -n --slurpfile w "$1/world.json" --arg world "$1" --arg dispatch "http://127.0.0.1:$dispatch_port" \
+  jq -n --slurpfile w "$1/world.json" --arg world "$1" --arg dispatch "${2:-http://127.0.0.1:$dispatch_port}" \
     --arg dispatchToken "$work/services/dispatch-token" --arg broker "http://127.0.0.1:$broker_port" --arg envoy "$(service_value ENVOY_URL)" \
     --arg ghLog "$R/calls.jsonl" \
     --arg omp "$omp" --arg home "$R/home" --arg profile "$profile" --arg paneLogs "$R/panes" \
@@ -3262,7 +3262,14 @@ fetch_case_repository() {
 run_forward() {
   local scenario=$2 dir=$R/case-world why head bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
   local case_repository=$R/tmp/case-repository.git case_id kind
+  local daemon_dir dispatch_endpoint='' classification_fixture=''
   local -a delivery=()
+  case $3 in
+    merge-conflict-approved | merge-conflict-unknown)
+      dir=$evidence/case-world
+      classification_fixture=$evidence/forward-merge.json
+      ;;
+  esac
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then
     case_repository=$co
     "$bun_bin" "$here/case-world.ts" path-check "$(git -C "$co" rev-parse HEAD)" "$dir" ||
@@ -3280,8 +3287,18 @@ run_forward() {
   [ "$kind" = "$scenario/$3" ] || fail "case $case_id belongs to $kind, not $scenario/$3"
   require_label_texts "$co" "$4"
   why=$("$bun_bin" "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
-  cp "$dir/world.json" "$dir/anchors.json" "$dir/fixtures.json" "$R/"
-  jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$R/world.json" >>"$maps/built-from/$1"
+  daemon_dir=$dir
+  cp "$dir/fixtures.json" "$R/"
+  if [ -z "$classification_fixture" ]; then
+    cp "$dir/world.json" "$dir/anchors.json" "$R/"
+  else
+    (umask 077 && "$bun_bin" "$here/case-world.ts" classification "$SKILL_SCENARIOS_CASE_BUNDLE" >"$classification_fixture") ||
+      fail "could not load the classification response for the recorded merge"
+    daemon_dir=$evidence/daemon-world
+    mkdir -m 700 "$daemon_dir"
+    jq '.world = "merging" | .case.id = "" | del(.scenario, .case.source)' "$dir/world.json" >"$daemon_dir/world.json"
+  fi
+  jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$dir/world.json" >>"$maps/built-from/$1"
   if jq -e '.case.input.kind == "comment" or .child or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
     delivery=(with-comments)
   fi
@@ -3296,6 +3313,11 @@ run_forward() {
     SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE=$(service_value ENVOY_TOKEN_FILE)
     pg_url_run "$pg_url" seed_forward_tree "$database" "$dir" || fail "cannot seed the forward tree"
   )
+  if [ -n "$classification_fixture" ]; then
+    start_listening proxy "$bound" "the Dispatch proxy to listen" '^listening on (.+)$' dispatch_endpoint \
+      "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
+      --forward-merge "$classification_fixture" "$evidence/forward-merge-reads.jsonl"
+  fi
   printf 'seed\n' >>"$R/forward-stages"
   base_env
   if [ -z "${SKILL_SCENARIOS_MODEL:-}" ]; then
@@ -3311,7 +3333,7 @@ run_forward() {
   pod_standins
   mkdir -p "$R/panes"
   route_scored_model "$1" "$bound"
-  daemon_request "$dir" >"$R/daemon-request.json"
+  daemon_request "$daemon_dir" "$dispatch_endpoint" >"$R/daemon-request.json"
   RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url \
     start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
@@ -3329,6 +3351,9 @@ run_forward() {
     echo exit=bound >>"$R/out.txt"
   fi
   forward_end
+  if [ -n "$classification_fixture" ]; then
+    cp "$dir/world.json" "$dir/anchors.json" "$R/"
+  fi
   seed_ts capture-forward "$R/fixture.json" "$R"
 }
 

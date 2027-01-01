@@ -7,7 +7,7 @@ import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { draftFrame, END_FRAME, holdStreams } from "../../__tests__/held-streams";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
 import { inboxKey } from "../../api/queries";
 import type { Ask, AskRead, TextRewrite } from "../../api/types";
@@ -705,36 +705,54 @@ async function onABrokenRewrite(
   }
 }
 
-for (const [refusal, error] of [
-  ["a route that is gone", new ApiError(410, { code: "GONE", error: "Reload the page." })],
-  ["a route that is not there", new ApiError(404, { code: "NOT_FOUND", error: "not found" })],
-  ["no connection", new NetworkError("/api/v2/asks", new TypeError("Failed to fetch"))],
-] as const) {
-  test(`a rewrite whose stream breaks and then meets ${refusal} leaves "Rewriting…" once the server counts the run as stopped`, async () => {
-    await onABrokenRewrite(async ({ ask, getAsk, rewriteAsk, streams, user }) => {
-      streams.readStream.mockRejectedValue(error);
-      act(() => streams.reads[0]?.drop());
-      await tick(14_000);
-      expect(card().getByRole("status").textContent).toBe("Rewriting…");
+test('a rewrite whose stream breaks and then meets a route that is gone leaves "Rewriting…" once the server counts the run as stopped', async () => {
+  await onABrokenRewrite(async ({ ask, getAsk, rewriteAsk, streams, user }) => {
+    streams.readStream.mockRejectedValue(
+      new ApiError(410, { code: "GONE", error: "Reload the page." })
+    );
+    act(() => streams.reads[0]?.drop());
+    await tick(14_000);
+    expect(card().getByRole("status").textContent).toBe("Rewriting…");
 
-      getAsk.mockResolvedValue(
-        thread({
-          ...ask,
-          rewrite: {
-            at: "2026-10-08T00:05:20Z",
-            by: "person",
-            original: agentWording,
-            reason: "the rewrite did not finish",
-            state: "failed",
-          },
-        })
-      );
-      await tick(5_000);
-      await user.click(card().getByRole("button", { name: "Rewrite failed" }));
-      await waitFor(() => expect(rewriteAsk).toHaveBeenCalledTimes(2));
-    });
+    getAsk.mockResolvedValue(
+      thread({
+        ...ask,
+        rewrite: {
+          at: "2026-10-08T00:05:20Z",
+          by: "person",
+          original: agentWording,
+          reason: "the rewrite did not finish",
+          state: "failed",
+        },
+      })
+    );
+    await tick(5_000);
+    await user.click(card().getByRole("button", { name: "Rewrite failed" }));
+    await waitFor(() => expect(rewriteAsk).toHaveBeenCalledTimes(2));
   });
-}
+});
+
+test('a rewrite whose stream opens again and then says nothing leaves "Rewriting…" once the server counts the run as stopped', async () => {
+  await onABrokenRewrite(async ({ ask, getAsk, streams }) => {
+    act(() => streams.reads[0]?.drop());
+    await tick(5_000);
+    expect(streams.reads).toHaveLength(2);
+    getAsk.mockResolvedValue(
+      thread({
+        ...ask,
+        rewrite: {
+          at: "2026-10-08T00:05:20Z",
+          by: "person",
+          original: agentWording,
+          reason: "the rewrite did not finish",
+          state: "failed",
+        },
+      })
+    );
+    await tick(15_000);
+    expect(card().getByRole("button", { name: "Rewrite failed" })).toBeTruthy();
+  });
+});
 
 test("a rewrite whose stream breaks while the run goes on draws the draft again, then the words", async () => {
   await onABrokenRewrite(async ({ ask, getAsk, streams }) => {

@@ -240,8 +240,9 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 			seed:  "# Checks\n\n" + ciCheckOf("c1", heldCheck),
 			edit: func(t *testing.T, document string) bool {
 				t.Helper()
+				precondition := liveDocumentToken(t, service, document)
 				if err := joinedWrite(service, func(ctx context.Context) error {
-					_, err := WriteDocumentText(ctx, service, document, "# Checks\n\n"+ciCheckOf("c1", ciCheckKept), bob, nil, false, nil)
+					_, err := WriteDocumentText(ctx, service, document, "# Checks\n\n"+ciCheckOf("c1", ciCheckKept), bob, nil, false, precondition)
 					return err
 				}); err != nil {
 					t.Fatalf("upload the check carrying ci_check: %v", err)

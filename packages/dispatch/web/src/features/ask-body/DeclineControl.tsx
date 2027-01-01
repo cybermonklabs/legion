@@ -15,6 +15,7 @@ import {
 } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { FOOT_DIALOG_FRAME_BOUND } from "../../hooks/useFootInset";
 import {
   backdrop40,
   overPageBoxLimit,
@@ -200,7 +201,7 @@ function DeclineDialog({
         <div
           aria-label={ASK_DECLINE_WORDS.decline}
           aria-modal="true"
-          className={`pointer-events-auto relative flex max-h-[calc(100%+1rem-max(1rem,var(--dialog-foot,0px)))] w-full max-w-sm flex-col gap-3 rounded-lg border p-4 shadow-xl short:-top-16 short:max-h-[calc(100%+5rem-max(1rem,var(--dialog-foot,0px)))] ${tones.dialog}`}
+          className={`pointer-events-auto flex max-h-full w-full max-w-sm flex-col gap-3 rounded-lg border p-4 shadow-xl short:-top-16 short:max-h-[calc(100%+4rem)] ${FOOT_DIALOG_FRAME_BOUND} ${tones.dialog}`}
           ref={dialog.containerRef}
           role="dialog"
           {...marks?.authorText}
@@ -208,7 +209,7 @@ function DeclineDialog({
           <h2 className={`text-sm font-semibold ${tones.heading}`} {...marks?.pageChrome}>
             {ASK_DECLINE_WORDS.decline}
           </h2>
-          <div className="-m-1 min-h-0 scroll-p-1 space-y-3 overflow-y-auto p-1">
+          <div className="-m-1 min-h-0 scroll-p-1 space-y-3 overflow-y-auto p-1 in-data-dialog-foot:shrink-0">
             <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
               {ASK_DECLINE_WORDS.explained}
             </p>

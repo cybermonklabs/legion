@@ -17,7 +17,7 @@ go_test(
             "test_membership/sight_walk_*/*",
         ],
         allow_empty = True,
-    ) + API_DATA,  # keep
+    ) + API_DATA + ["//packages/envoy/cmd/listener:testdata/dispatch-frames.json"],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
@@ -114,7 +114,6 @@ go_test(
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -140,6 +139,8 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleresolution",
+        "//packages/envoy/roundtrip",
+        "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",

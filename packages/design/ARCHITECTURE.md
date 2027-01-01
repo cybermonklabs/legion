@@ -22,7 +22,7 @@ This package has no `AGENTS.md`.
   The three take their edge, face, corners and chosen colours from `src/ui/choice-look.ts`, which also makes the browser print a chosen mark, and a switch that is on, in its colours.
   An empty mark stays without that rule, so that the dark theme does not print it as a filled one.
 
-- `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
+- `@legion/design/dom` builds a button, a menu list and its items, a popup's frame, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
   They take their classes from the modules the React controls use (`src/ui/button-look.ts`, `src/ui/field-look.ts` and `src/ui/list-row.ts`) and import neither React nor a component file, and a unit test compares their markup with the React controls'.
   They draw the look alone, in the theme's colours: they have no pending, refused or error state and carry no `PaletteScope` name.
   A button stops a repeated Enter itself, as the React `Button` does, so Enter held down presses it once.
@@ -30,6 +30,15 @@ This package has no `AGENTS.md`.
 
 - `@legion/design/forms` renders typed values of an issue, including its kind, a person, its priority and urgency, its status, a timestamp, and a link to an issue or pull request.
   The person, priority and time displays use the shared tooltip from `@legion/design/ui`.
+  Inside `TooltipsOff` a `Person` has no tooltip and its plain name takes no Tab stop; a `Time` whose value has no `full` date has neither anywhere.
+  `Kind`, `Person` with `mark="sign"` and `Time` with the words of `shortDay` are the labels of an issue page's row: a 12 px sign with its word in the kind's colour, the author behind a sign that says who wrote, and the day.
+  A `Person` and a `Time` take the size and the colour of the line they stand in.
+  `Sign` draws the outlined signs of the kinds and the authors, each from its one path in `src/forms/kind-signs.ts`.
+  Other sets stand beside them: the filled signs of `KindGlyph`, and in Dispatch the icons of `refs/kind-icons.tsx` in the search and the reference picker and those of `ArtifactsTab.tsx`.
+  `KindGlyph` of `@legion/design/ui` is the filled mark of the Inbox's rows and cards and of an agent without a name.
+  `PersonAvatar` draws the badge with the initials of a person or an agent, a photo or the agent's mark.
+  The letters are a name's leading icon alone, or the first letters of its first two words, and stay out of a selection.
+  The badge draws only the letters that fit: a second one that would be cut wraps below the badge and is not seen.
 
 - `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
   Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.
@@ -37,7 +46,7 @@ This package has no `AGENTS.md`.
   `CardHeader` draws the parts of the Dispatch Inbox card's head in the card's order, on one line from 768 px.
   The theme names each width at which a part of that head gives way as a `--container-card-head-*` size.
   `CardHeader` reads these sizes against its `cardhead` container and the Dispatch card's own head against its `askhead` container, so the two heads give way at the same widths.
-  The Dispatch app renders the few it needs: `Status` from the forms, and `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone, from the compositions.
+  The Dispatch app renders the few it needs: `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone.
 
 - `@legion/design/checks` exports functions that read source and built CSS so consumers can test their own code against the design rules.
   The checks flag text whose contrast against its background is too low, and classes or theme tokens missing from the build.
@@ -69,6 +78,8 @@ This package has no `AGENTS.md`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
   A part of the page that can leave while its popup is open gives `PopupContainer` an element of its own, and its popups outside a modal are drawn there and leave with it.
   A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
+  An app whose notice stands over the foot of an open dialog writes the height that the dialog must leave free there as `--dialog-foot` on the root element, as Dispatch does in `packages/dispatch/web/src/hooks/useFootInset.ts`.
+  The frames of the placements `center`, `top` and `top-card` end above that height, and those of `left`, `right` and `bottom` do not read it.
 
 - A popover draws nothing until the button that its `anchor` names is drawn, so it takes no focus from a page that lacks the button.
   It looks again for two frames and then says that it closes, with `anchorGone` in the details of that change.

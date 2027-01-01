@@ -37,6 +37,17 @@ async function holdSessionCheck(page: Page): Promise<() => Promise<void>> {
   return () => page.evaluate(() => (Reflect.get(window, "answerSessionCheck") as () => void)());
 }
 
+function plays(page: Page, address: string): Promise<boolean> {
+  return page.evaluate((url) => {
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    const player = new Audio();
+    player.onloadedmetadata = () => resolve(true);
+    player.onerror = () => resolve(false);
+    player.src = url;
+    return promise;
+  }, address);
+}
+
 // SLOW(>=2s): plays identical synthetic bytes in a stock element and the uploaded file view.
 test("the stock audio element and the uploaded file play the same waveform @firefox @webkit", async ({
   browser,
@@ -596,6 +607,8 @@ for (const number of [1, 2]) {
         Reflect.set(window, "signedOutMedia", element);
       });
       const address = await audio.getAttribute("src");
+      if (address === null) throw new Error("the player had no object URL");
+      expect(await plays(page, address)).toBe(true);
       const answerSessionCheck = await holdSessionCheck(page);
       const logout = await page.context().request.post(new URL("/auth/logout", baseUrl).href, {
         headers: { Origin: dispatch.origin },
@@ -615,17 +628,7 @@ for (const number of [1, 2]) {
           page.evaluate(() => (Reflect.get(window, "signedOutMedia") as HTMLMediaElement).paused)
         )
         .toBe(true);
-      expect(
-        await page.evaluate(async (url) => {
-          if (url === null) throw new Error("the player had no object URL");
-          try {
-            await fetch(url);
-            return true;
-          } catch {
-            return false;
-          }
-        }, address)
-      ).toBe(false);
+      expect(await plays(page, address)).toBe(false);
     });
   });
 }

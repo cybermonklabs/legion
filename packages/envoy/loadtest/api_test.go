@@ -18,11 +18,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type apiTestTransport func(*http.Request) (*http.Response, error)
-
-func (fn apiTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 func refusedTestDial() *api {
 	return &api{base: "http://dispatch.example", client: &http.Client{Transport: &http.Transport{
@@ -111,7 +109,7 @@ func TestCallReadsTheRefusalCodeAndClassifiesConnectionFailures(t *testing.T) {
 	}
 	t.Run("timeout after receiving a connection", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			client := &api{base: "http://dispatch.example", client: &http.Client{Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+			client := &api{base: "http://dispatch.example", client: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				httptrace.ContextClientTrace(r.Context()).GotConn(httptrace.GotConnInfo{})
 				<-r.Context().Done()
 				return nil, r.Context().Err()
@@ -147,7 +145,7 @@ func TestEachRequestRecordsTheConnectionItRode(t *testing.T) {
 		t.Fatalf("the second request's connection = %+v (%s), want the first's, taken out of the idle pool", second.conn, second.conn)
 	}
 	const idle = 87 * time.Millisecond
-	traced := &api{base: "http://dispatch.example", client: &http.Client{Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+	traced := &api{base: "http://dispatch.example", client: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		httptrace.ContextClientTrace(r.Context()).GotConn(httptrace.GotConnInfo{Reused: true, WasIdle: true, IdleTime: idle})
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})}}
@@ -272,7 +270,7 @@ func TestCallRetryAsksAgainAfterAnOutage(t *testing.T) {
 		t.Run(fmt.Sprint(tc.first), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				attempts := 0
-				client := &api{base: "http://dispatch.example", client: &http.Client{Transport: apiTestTransport(func(*http.Request) (*http.Response, error) {
+				client := &api{base: "http://dispatch.example", client: &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 					attempts++
 					status := http.StatusCreated
 					if attempts == 1 {
@@ -304,7 +302,7 @@ func TestRouteRequestsKeepWindowCostAndTreeHeaders(t *testing.T) {
 				t.Fatal(err)
 			}
 			rt := mix.Routes[0]
-			client := &api{base: "http://dispatch.example", token: "synthetic-token", client: &http.Client{Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+			client := &api{base: "http://dispatch.example", token: "synthetic-token", client: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if r.Method != http.MethodGet || r.URL.RequestURI() != tc.path || r.UserAgent() != tc.agent || r.Header.Get("X-Dispatch-User") != tc.person {
 					t.Errorf("request %s %s: headers %v", r.Method, r.URL, r.Header)
 				}

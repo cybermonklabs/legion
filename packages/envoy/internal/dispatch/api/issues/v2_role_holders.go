@@ -23,7 +23,7 @@ func (s *Server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := core.V2Body[issueRoleHoldersInput](r)
-	putIssueRoleHoldersFrom(s.Server, w, r, body.asSetInput(), body.ExpectedRevision, v1RoleHolderShape, true)
+	putIssueRoleHoldersFrom(s.Server, w, r, body.asSetInput(), body.ExpectedRevision, v1RoleHolderShape)
 }
 
 func (s *Server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
@@ -31,7 +31,7 @@ func (s *Server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 		return
 	}
 	body := core.V2Body[legionkit.IssueRoleHolderSetInput](r)
-	putIssueRoleHoldersFrom(s.Server, w, r, body, nil, sessionRoleHolderShape, true)
+	putIssueRoleHoldersFrom(s.Server, w, r, body, nil, sessionRoleHolderShape)
 }
 
 func roleHolderSetUnchanged[A any](ctx context.Context, s *core.Server, key string, sent legionkit.IssueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
@@ -53,13 +53,5 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *core.Server, key stri
 	}) {
 		return false, zero, nil
 	}
-	copied, err := readLegacyRoleHolders(ctx, tx, key)
-	if err != nil {
-		return false, zero, err
-	}
-	fold := foldRoleHolders(storedSession.Holders)
-	if !sameRoleHolders(copied, fold) {
-		return false, zero, nil
-	}
-	return true, shape.answer(storedSession.Issue, revision, fold, storedSession.Holders), nil
+	return true, shape.answer(storedSession, revision), nil
 }
