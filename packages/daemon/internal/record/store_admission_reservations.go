@@ -40,7 +40,7 @@ func (s *Postgres) HasReservedAdmissionMove(ctx context.Context, tx pgx.Tx, issu
 	var pending bool
 	err := tx.QueryRow(ctx, `select exists (
 		select 1 from admission_slot_reservations
-		where issue = $1 and tree = $2 and generation = $3 and move_to_active and dispatch_revision < $4
+		where issue = $1 and tree = $2 and generation <= $3 and move_to_active and dispatch_revision < $4
 			and not exists (select 1 from slots where issue = $1)
 	)`, issue.Key, issue.Tree, int64(issue.Generation), issue.LastDispatchSeq).Scan(&pending)
 	if err != nil {
