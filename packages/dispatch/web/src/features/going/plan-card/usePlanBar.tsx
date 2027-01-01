@@ -398,6 +398,11 @@ function newestOffset(view: HTMLElement): number | undefined {
   return turn.getBoundingClientRect().top - view.getBoundingClientRect().top;
 }
 
+function viewSize(view: HTMLElement): string {
+  const { height, width } = view.getBoundingClientRect();
+  return `${width}x${height}`;
+}
+
 function showNewest(view: HTMLElement): void {
   view.scrollTop += newestOffset(view) ?? 0;
 }
@@ -806,26 +811,33 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const following = useRef(false);
   const placedAt = useRef<number | undefined>(undefined);
   const placedTop = useRef(0);
+  const placedSize = useRef("");
   const followNewest = useCallback(() => {
     const view = viewRef.current;
     if (view === null || !following.current) return;
     showNewest(view);
     placedAt.current = newestOffset(view);
     placedTop.current = view.scrollTop;
+    placedSize.current = viewSize(view);
   }, []);
   // The person scrolled away when both the view and the newest question moved from where the view
   // put them. The browser also scrolls the view when the content above the question grows, but it
   // keeps the question where it was; and the content above can settle by a pixel while the view
-  // stays where it was put. Neither is a move of the person's, and the view still follows.
+  // stays where it was put. Neither is a move of the person's, and the view still follows. Nor is
+  // a scroll that comes with a new size of the view, when the window or the panel is resized.
   const onViewScroll = useCallback(() => {
     const view = viewRef.current;
     if (view === null || placedAt.current === undefined) return;
+    if (viewSize(view) !== placedSize.current) {
+      followNewest();
+      return;
+    }
     const now = newestOffset(view);
     const top = view.scrollTop;
     if (now !== undefined && Math.abs(now - placedAt.current) <= 1) placedTop.current = top;
     else if (now !== undefined && Math.abs(top - placedTop.current) <= 1) placedAt.current = now;
     else following.current = false;
-  }, []);
+  }, [followNewest]);
   useLayoutEffect(() => {
     if (turnKey === undefined) return;
     following.current = true;

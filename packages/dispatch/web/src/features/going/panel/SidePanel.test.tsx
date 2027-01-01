@@ -679,6 +679,110 @@ test("an answer that grows with no new words, as its chips fill in, is still fol
   }
 });
 
+interface Resizable {
+  above: number;
+  high: number;
+  reach: number;
+  wide: number;
+}
+
+function resizableView(shape: Resizable): () => void {
+  const scrolled = new WeakMap<Element, number>();
+  Object.defineProperty(HTMLDivElement.prototype, "scrollTop", {
+    configurable: true,
+    get(this: HTMLDivElement) {
+      return scrolled.get(this) ?? 0;
+    },
+    set(this: HTMLDivElement, value: number) {
+      scrolled.set(this, Math.max(0, Math.min(value, shape.reach)));
+    },
+  });
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
+    if (this.getAttribute("data-testid") === "plan-run") {
+      return { ...rect(0, shape.high), right: shape.wide, width: shape.wide };
+    }
+    if (this.hasAttribute("data-plan-turn")) return rect(shape.above - (view?.scrollTop ?? 0), 40);
+    return rect(0, 0);
+  });
+  return () => {
+    place.mockRestore();
+    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
+  };
+}
+
+async function resize(view: HTMLElement, shape: Resizable, resizes: { grow: () => void }) {
+  shape.wide = 700;
+  shape.high = 900;
+  shape.above = 700;
+  shape.reach = 650;
+  view.scrollTop = Math.min(view.scrollTop, shape.reach);
+  await act(async () => {
+    view.dispatchEvent(new Event("scroll"));
+  });
+  await act(async () => {
+    resizes.grow();
+  });
+}
+
+test("a resize of the view while an answer streams is no scroll of the person's, so the view goes on following the new turn", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const shape: Resizable = { above: 800, high: 600, reach: 2000, wide: 400 };
+  const restore = resizableView(shape);
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    expect(view.scrollTop).toBe(800);
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest" });
+    await resize(view, shape, resizes);
+    shape.reach = 2000;
+    await give(shell, "run-2", "text", { text: ": it has waited since May." });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(700);
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
+test("a resize after the person scrolled up does not start the follow again", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const shape: Resizable = { above: 800, high: 600, reach: 2000, wide: 400 };
+  const restore = resizableView(shape);
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await resize(view, shape, resizes);
+    shape.reach = 2000;
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest." });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(200);
+    expect(screen.getByRole("button", { name: "New reply" })).toBeTruthy();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
 test("a turn above that settles by a pixel or two as the follow-up starts does not stop the view following", async () => {
   const shell = openShell();
   const resizes = holdResizes();
