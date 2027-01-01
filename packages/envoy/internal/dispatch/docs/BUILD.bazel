@@ -167,7 +167,6 @@ go_library(
         "socket_admission.go",
         "socket_caller.go",
         "socket_end.go",
-        "state_content.go",
         "still_working.go",
         "stored_head.go",
         "stored_places.go",
@@ -309,7 +308,7 @@ _LIMIT_PEAK = ["TestTheOpenDocumentsOfThreePeaksFitTheLimit"]
 
 # keep
 _FOLD_HEAP = [
-    "TestTheChargeCoversDeletionsThatSplitALoadedText",
+    "TestTheChargeCoversDeletionsThatSplitALoadedPiece",
     "TestTheChargeOfAFoldedDocumentCoversItsHeap",
 ]
 
@@ -989,7 +988,6 @@ go_test(
         "spec_issue_test.go",
         "splice_schema_hooks_test.go",
         "stale_write_page_test.go",
-        "state_content_test.go",
         "statement_bounds_test.go",
         "status_frame_page_test.go",
         "store_before_delivery_hooks_test.go",

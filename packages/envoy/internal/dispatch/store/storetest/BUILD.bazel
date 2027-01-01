@@ -40,6 +40,7 @@ go_library(
         "owable_indexes_nohooks.go",
         "owable_indexes_testhooks.go",
         "pipeline.go",
+        "places.go",
         "plans.go",
         "race_disabled.go",
         "race_enabled.go",
