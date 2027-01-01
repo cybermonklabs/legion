@@ -280,6 +280,7 @@ func TestAPartOfTheMailWithoutALeaderStopsItsOwnRolesAlone(t *testing.T) {
 	if got := send("stopped"); got.EventID != "" {
 		t.Errorf("a send into the part that is away = %+v", got)
 	}
+	s.claims("stopped", "ses_a", native.RoleClaimModeSoft)
 	s.world.Mail.StopLeader(false, away)
 	s.pass()
 	if s.waiting("stopped") != 0 || s.stored(senderNotice, "stopped") != 1 {
