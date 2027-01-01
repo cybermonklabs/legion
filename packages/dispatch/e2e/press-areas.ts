@@ -12,12 +12,24 @@ export async function expectClearPresses(controls: Locator, where: string): Prom
   }
 }
 
+interface Size {
+  readonly height: number;
+  readonly width: number;
+}
+
 export interface PressRead {
-  readonly face: { readonly height: number; readonly width: number };
+  readonly face: Size;
   readonly faults: readonly string[];
-  readonly free?: { readonly height: number; readonly width: number };
   readonly name: string;
-  readonly press: { readonly height: number; readonly width: number };
+  readonly press: Size;
+}
+
+export interface FreePressRead extends PressRead {
+  readonly free: Size;
+}
+
+interface AskedOfPresses {
+  readonly cover?: string | undefined;
 }
 
 export const TOUCH_PRESS = { height: 44, width: 44 } as const;
@@ -28,11 +40,13 @@ export function faultsBesideOwnCorners({ faults, name }: PressRead): string[] {
 
 export function readPresses(
   controls: Locator,
-  asked: {
-    readonly cover?: string | undefined;
-    readonly least?: { readonly height: number; readonly width: number };
-  } = {}
-): Promise<PressRead[]> {
+  asked: AskedOfPresses & { readonly least: Size }
+): Promise<FreePressRead[]>;
+export function readPresses(controls: Locator, asked?: AskedOfPresses): Promise<PressRead[]>;
+export function readPresses(
+  controls: Locator,
+  asked: AskedOfPresses & { readonly least?: Size } = {}
+): Promise<(PressRead & Partial<FreePressRead>)[]> {
   return controls.evaluateAll((all, { cover, least }) => {
     interface Area {
       readonly bottom: number;
@@ -100,8 +114,8 @@ export function readPresses(
     };
     const drawn = (element: Element) =>
       element.getClientRects().length > 0 && element.checkVisibility({ visibilityProperty: true });
-    const freeOf = (control: Element, area: Area, room: PressRead["press"]) => {
-      const fits = ({ height, width }: PressRead["press"]) =>
+    const freeOf = (control: Element, area: Area, room: Size) => {
+      const fits = ({ height, width }: Size) =>
         Math.min(1, height / room.height, width / room.width);
       const [left, top] = [Math.floor(area.left) - 1, Math.floor(area.top) - 1];
       const across = Math.ceil(area.right) + 1 - left;
