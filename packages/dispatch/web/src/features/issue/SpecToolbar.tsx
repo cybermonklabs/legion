@@ -47,7 +47,7 @@ export function SpecToolbar({
     ])
   );
   return (
-    <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
+    <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto xl:any-pointer-coarse:gap-y-4">
       {}
       <MultiSelect
         afterOptions={afterOptions}

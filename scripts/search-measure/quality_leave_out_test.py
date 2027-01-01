@@ -10,7 +10,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from dispatch_read import DispatchRefused, DispatchUnanswered
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
@@ -410,6 +410,10 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertGreater(grade.call_count, 0)
         self.assertEqual([pace for pace, _ in made], [3.0])
         self.assertIn("/api/v2/issues/ACME-50", made[0][1].reads)
+        issue_reads = [parts for parts in map(urlsplit, made[0][1].targets)
+                       if parts.path.startswith("/api/v2/issues/") and "/" not in parts.path[len("/api/v2/issues/"):]]
+        self.assertGreaterEqual(len(issue_reads), 3)
+        self.assertTrue(all(("exclude", "artifacts") in parse_qsl(parts.query) for parts in issue_reads), issue_reads)
 
     def test_v3_gate_judges_the_first_matched_block_from_a_digest(self):
         self.version_three()

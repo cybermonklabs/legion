@@ -16,7 +16,7 @@ routes, so no URL and no token is ever written into this repository:
   standard error, which this client raises as DispatchRefused with the status the command names.
   A session whose Dispatch credential is neither a bearer nor a broker token reaches Dispatch
   this way and no other. Of the paths with a query it takes only those whose query names an
-  include or a page.
+  include, an exclude or a page.
 - With a bearer, in every other case: the token the caller names, else the trimmed contents of
   the file DISPATCH_TOKEN_FILE names (DISPATCH_TOKEN is read when the file is not set). A server
   other than DISPATCH_URL is always read this way, since the proxy sends to the session's
@@ -215,8 +215,8 @@ class ReadOnlyDispatch:
             # `dispatch api` records each path it sends in the session's own results.jsonl, so a
             # query that can hold a person's or an agent's search words does not go this way.
             # This refusal names no path, so the query reaches no message of this client either.
-            raise DispatchRefused(None, "a path whose query names more than an include or a page does "
-                                        "not go through the dispatch command; name a token for this read")
+            raise DispatchRefused(None, "a path whose query names more than an include, an exclude or a page "
+                                        "does not go through the dispatch command; name a token for this read")
         done = subprocess.run(["dispatch", "api", "--path", path], capture_output=True,
                               timeout=self.timeout, check=False)
         if done.returncode == 0:
@@ -271,7 +271,7 @@ class ReadOnlyDispatch:
                                      io.BytesIO(body))
 
 
-_CLI_QUERY_KEYS = frozenset({"include", "limit", "offset"})
+_CLI_QUERY_KEYS = frozenset({"include", "exclude", "limit", "offset"})
 
 # What `dispatch api` prints for each answer it refuses: its first word is Dispatch's own code,
 # and the command exposes no status of its own, so the code word is the only machine-readable

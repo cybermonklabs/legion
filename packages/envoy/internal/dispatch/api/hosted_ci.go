@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/hostedci"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -46,21 +47,21 @@ func (s *server) decideHostedCIToken(handler http.HandlerFunc) http.HandlerFunc 
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, _ := auth.BearerToken(r)
 		if !oidc.LooksLikeJWT(token) {
-			NameCredential(&s.Deps, r)
+			requestkit.NameCredential(&s.Deps, r)
 			s.WriteHandlerError(w, r, core.Errorf(apicode.Unauthorized,
 				"this route takes a GitHub-hosted job's Actions OIDC token as an Authorization: Bearer token, and the request presents none"))
 			return
 		}
 		admission := s.Deps.HostedCI
 		if !admission.Configured() {
-			NameCredential(&s.Deps, r)
+			requestkit.NameCredential(&s.Deps, r)
 			s.WriteHandlerError(w, r, hostedCIRuleRefusal(hostedci.RuleConfigured, (&hostedci.RuleRefusal{Rule: hostedci.RuleConfigured}).Error()))
 			return
 		}
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
 		timed.Name(core.CredentialHostedCIToken, nil, r)
-		// A write's held credential (trackWriteCredential) dates from before this admission, as a
+		// A write's held credential (TrackWriteCredential) dates from before this admission, as a
 		// service token's dates from before its verification: a check inside CredentialCheck of it
 		// asks nothing again.
 		var caller hostedci.Caller

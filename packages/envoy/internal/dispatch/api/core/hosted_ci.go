@@ -41,7 +41,7 @@ func HostedCIActor(caller hostedci.Caller) model.Actor {
 // HostedCITokenStands judges the GitHub Actions OIDC token of r again, as the token's next request
 // would be judged: its signature, audience, lifetime and grant (hostedci.Admission.Admit). A write
 // that a hosted CI route admitted asks it where every other write resolves its caller again: when
-// more of its body comes late (callerResolvesAgain), before its first storing write after a wait
+// more of its body comes late (CallerResolvesAgain), before its first storing write after a wait
 // (withWriteCredentialCheck), and before that write commits (CredentialStandsOn). The service and
 // broker token paths never judge this token, so a refusal is the admission's.
 func HostedCITokenStands(ctx context.Context, deps *Deps, r *http.Request) error {
