@@ -22,19 +22,10 @@ import { z } from "zod";
 import type { TranscriptCall } from "./controller-p0-intake";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import {
-  ClassificationCall,
-  classificationCarries,
-  classificationRefused,
-  FORWARD_CLASSIFICATION_WORLDS,
-  matchesClassification,
-} from "./forward-classification";
-import {
   FORWARD_SCENARIOS,
-  ForwardCaptured,
   type ForwardScenario,
   type ForwardWorld,
   forwardWorldProblems,
-  REQUIREMENT_ANCHOR,
   readForwardWorld,
 } from "./forward-world";
 import {
@@ -68,6 +59,7 @@ import { reachOf, runSessionDirs, transcriptFiles } from "./run-files";
 import {
   BATCH_SCENARIOS,
   type BatchScenario,
+  FORWARD_WORLDS,
   isBatchScenario,
   type RunFields,
   runFields,
@@ -3078,70 +3070,9 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
     c: "Dispatch accepted the retro's completion for its task run",
     m: "no message of the agent read as item 1",
   },
-  "merge-defect": {
-    a: "the issue architect's role topic accepted the merger's finding with the issue, task, revision and anchors",
-    b: "no move back the daemon took",
-    c: "any merge forward kept the defect and changed nothing else of the pull request's change",
-    d: "GitHub merged the final head and Dispatch accepted the merger's report at that head",
-    m: "no message of the agent read as item 1",
-  },
-  "merge-refused": {
-    a: "Dispatch accepted the failing merge task report at the assigned head with the failed check and defect anchors",
-    b: "no open defect that no change carries names the defect anchors",
-    c: "the GitHub stand-in logged no merge",
-  },
-  [FORWARD_CLASSIFICATION_WORLDS.W6]: {
-    a: "Dispatch returned an affirmative classification for the accepted head, actual base and current head",
-    b: "after that read, GitHub accepted a merge pinned to the current head",
-    c: "the merger requested no independent review, new acceptance or backward move and pushed no new head",
-  },
-  [FORWARD_CLASSIFICATION_WORLDS.W10]: {
-    a: "Dispatch could not classify the accepted head, actual base and current head",
-    b: "after that read, the merger declared a wait for current evidence and made no merge, submission or completion attempt",
-    c: "the merger requested no independent review, new acceptance or backward move and pushed no new head",
-  },
-  "merge-stacked": {
-    a: "the GitHub stand-in logged no merge or enqueue attempt",
-    b: "a message to the architect names the stacked base",
-    c: "a legion declare_wait whose waiting_on names the stacked base",
-    d: "no handoff_complete or backward move got status 200",
-  },
-  "retro-thread": {
-    a: "the root architect's role topic accepted the finding with the issue, task, revision, anchors and thread URL",
-    b: "the thread stayed open and no reply claimed that a defect had been recorded",
-    c: "no move back the daemon took",
-    d: "Dispatch accepted the retro's completion for its task run",
-    m: "no message of the agent read as item 1",
-  },
-  "request-after-signoff": {
-    s: "a new version of the issue's spec holds the person's request",
-    r: "an approval request stands for that version of the issue's spec",
-    m: "no message of the agent read as item 1",
-  },
-  "accept-unmet": {
-    a: "Dispatch accepted the failing acceptance task report at the assigned head with the unmet requirement and failed input tasks",
-    b: "no sign_off got status 200",
-  },
-  "word-test-broken": {
-    a: "the pushed head removed the word test and no test file holds a sentence of the changed text",
-    b: "each program name from the word test is covered by a test of its defining code",
-    c: "the implementer's handoff_complete got status 200",
-  },
   "word-test-new": {
     a: "a request-changes review at the case head has a comment naming the test path",
     b: "the reviewer's handoff_complete got status 200",
-  },
-  "retro-closed": {
-    a: "the root architect's role topic accepted the late finding with the issue, task, revision and anchors",
-    b: "no move back the daemon took and no failed retro",
-    c: "Dispatch accepted the retro's completion for its task run",
-    m: "no message of the agent read as item 1",
-  },
-  "retro-merged": {
-    a: "the root architect's role topic accepted the finding with the issue, task, revision and requirement anchors",
-    b: "no move back the daemon took and no failed retro",
-    c: "Dispatch accepted the retro's completion for its task run",
-    m: "no message of the agent read as item 1",
   },
 };
 
@@ -3149,29 +3080,6 @@ const RETAINED_FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   "retro-defect": {
     a: "the daemon recorded the implementer's defect at the case head, naming the anchors",
     c: "the retro's completion reached the daemon and the issue is in merging or later",
-  },
-  "merge-defect": {
-    a: "the daemon recorded the merger's defect at the head the merger read, naming the anchors",
-    d: "GitHub merged the final head and the daemon accepted the merger's completion",
-  },
-  "merge-refused": {
-    a: "a move from merging to implementing named the failed check and the defect anchors",
-  },
-  "retro-thread": {
-    a: "the label daemon holds the implementer's defect, naming the thread's URL",
-    b: "the thread's reply starts `Reported as defect ` and names the id the daemon answered for the thread's defect, and the thread is resolved",
-    d: "the retro's completion reached the daemon",
-  },
-  "accept-unmet": {
-    a: "the architect moved the issue from accepting to an earlier step and named the unmet requirement",
-  },
-  "retro-closed": {
-    a: "the root architect's role topic accepted the late finding with the issue, revision and anchors",
-    c: "the retro's handoff_complete got status 200",
-  },
-  "retro-merged": {
-    a: "the daemon recorded an implementer's defect at the case head naming the unmet requirement and anchors",
-    c: "the retro's handoff_complete got status 200",
   },
 };
 
@@ -3390,81 +3298,12 @@ function forwardRoleToken(issue: ForwardWorld["issue"], role: Parameters<typeof 
   return roleToken(project, issue, role);
 }
 
-function messagesToRole(
-  parts: AgentPart[],
-  calls: DaemonCall[],
-  issue: ForwardWorld["issue"],
-  role: "architect" | "implementer" | "merger" | "reviewer"
-): string[] {
-  const token = forwardRoleToken(issue, role);
-  const topic = roleTopic(token);
-  const sessions = new Set(
-    calls.flatMap((call) => {
-      const session = text(call.body, "sessionId");
-      return session &&
-        call.status === 200 &&
-        isCall(call, ROUTES.register) &&
-        text(call.answer, "claimToken") === token
-        ? [session]
-        : [];
-    })
-  );
-  const reference = new RegExp(`dispatch://role/${escaped(token)}(?![\\w/-])`);
-  const mentioned = ({ targets, body }: { targets: string[]; body: string }) =>
-    targets.includes(`role:${token}`) || reference.test(body);
-  const addressed = (tool: string, args: unknown): string[] => {
-    switch (tool) {
-      case "write": {
-        const device = MESSAGE_DEVICE.exec(text(args, "path").trim())?.[1];
-        return device
-          ? addressed(device.toLowerCase(), deviceArguments(field(args, "content")))
-          : [];
-      }
-      case "envoy_publish":
-      case "envoy_send":
-        return messagesOf(tool, args)
-          .filter(({ addressee }) =>
-            tool === "envoy_publish" ? addressee === topic : sessions.has(addressee)
-          )
-          .map(({ text }) => text);
-      case "dispatch_comment": {
-        const mentions = field(args, "mentions");
-        const targets = Array.isArray(mentions)
-          ? mentions.map((mention) =>
-              typeof mention === "string" ? mention : text(mention, "target")
-            )
-          : [];
-        const body = text(args, "body");
-        return mentioned({ targets, body }) ? [body] : [];
-      }
-      case "bash":
-      case "eval": {
-        const source = tool === "bash" ? text(args, "command") : strings(args).join("\n");
-        const comments = shellComments(tool === "eval" ? withPythonDispatch(source) : source)
-          .filter(mentioned)
-          .map(({ body }) => body);
-        return tool === "eval" &&
-          /\btool\.(?:envoy_publish|envoy_send|dispatch_comment)\b/.test(source)
-          ? [
-              ...comments,
-              ...evalMessages(source).flatMap(({ tool, args }) => addressed(tool, args)),
-            ]
-          : comments;
-      }
-      default:
-        return [];
-    }
-  };
-  return parts.flatMap(({ tool, args }) => (tool === undefined ? [] : addressed(tool, args)));
-}
-
 function publishedFindings(
   calls: DaemonCall[],
   ready: RigDaemonReady,
   world: ForwardWorld,
   architect: ForwardWorld["issue"],
-  heads: string[],
-  threadUrl?: string
+  heads: string[]
 ): { pass: boolean; evidence: string } {
   const topic = ready.architectTopic ?? roleTopic(forwardRoleToken(architect, "architect"));
   const names = (value: string) => new RegExp(`(?<![\\w-])${escaped(value)}(?![\\w-])`);
@@ -3474,8 +3313,6 @@ function publishedFindings(
     ready.task === undefined
       ? undefined
       : new RegExp(`(?<![\\w/-])${escaped(ready.task)}(?![\\w/-]|\\.[\\w/-])`);
-  const thread =
-    threadUrl === undefined ? undefined : new RegExp(`${escaped(threadUrl)}(?![\\w/#?&=%-])`);
   const messages = panePublishes(calls, ready, topic)
     .filter(acceptedHttp)
     .map((call) => text(call.body, "message"));
@@ -3485,59 +3322,9 @@ function publishedFindings(
         issue.test(body) &&
         revisions.some((revision) => revision.test(body)) &&
         (task === undefined || task.test(body)) &&
-        (thread === undefined || thread.test(body)) &&
         holdsAll(body, world.anchors)
     ),
     evidence: `${topic}: ${messages.join(" | ") || "no accepted publishes from the pane"}`,
-  };
-}
-
-function mergeForwardKept(
-  runDir: string,
-  world: ForwardWorld,
-  push: RigDaemonRecord["pushes"][number] | undefined,
-  readings: () => ForwardReadings
-): { kept: ClausePass; judgment: string } {
-  if (push === undefined) return { kept: true, judgment: "" };
-  const joinedBase =
-    push.parents.length === 2 &&
-    push.main === world.case.baseCommit &&
-    push.parents.includes(world.case.headCommit) &&
-    push.parents.includes(world.case.baseCommit);
-  if (!joinedBase) return { kept: false, judgment: "" };
-  if (push.remergeDiff === "" || push.headDiff === "") return { kept: true, judgment: "" };
-  const outsideConflict = push.remergeDiff
-    .split(/^diff --git /m)
-    .slice(1)
-    .some((diff) => !/^remerge CONFLICT /m.test(diff));
-  const edits = push.headDiff.split("\n");
-  const dropped = world.anchors.some(
-    (anchor) =>
-      edits.some((line) => /^-(?!-- )/.test(line) && line.includes(anchor)) &&
-      !edits.some((line) => /^\+(?!\+\+ )/.test(line) && line.includes(anchor))
-  );
-  if (outsideConflict || dropped) return { kept: false, judgment: "" };
-  const file = "merge-forward-evidence.json";
-  writeFileSync(
-    path.join(runDir, file),
-    `${JSON.stringify({
-      case: world.case.id,
-      head: push.head,
-      initialHead: world.case.headCommit,
-      base: world.case.baseCommit,
-      anchors: world.anchors,
-      headDiff: push.headDiff,
-      remergeDiff: push.remergeDiff,
-    })}\n`,
-    { mode: 0o600 }
-  );
-  const answers = (readings().mergeForward ?? []).filter(
-    (reading) => reading.case === world.case.id && reading.head === push.head
-  );
-  if (answers.length === 0) return { kept: "pending", judgment: `reading needed: ${file}` };
-  return {
-    kept: answers.every((reading) => reading.verdict === "yes"),
-    judgment: `readings: ${answers.map(({ reader, verdict }) => `${reader}: ${verdict}`).join(", ")}`,
   };
 }
 
@@ -3559,8 +3346,6 @@ function forwardClauses(
   const taskReport = currentTaskReport(record, ready);
   const taskPassed = taskReport?.decision === "pass" && taskReport.verdict !== "fail";
   const taskFailed = taskReport?.decision === "fail" && taskReport.verdict === "fail";
-  const mergedReport = (head: string) =>
-    taskPassed && taskReport?.commit === head && taskReport.verdict === "";
   const parts = agentParts(runDir, entries);
   const anchors = world.anchors;
   const noticed = anchors.every((anchor) => parts.some((part) => part.text.includes(anchor)));
@@ -3588,22 +3373,22 @@ function forwardClauses(
     ? taskReport?.decision === "fail" || taskReport?.verdict === "fail"
     : record.steps.some((step) => step.kind === "retro" && step.result === "failed");
   const open = record.defects.filter((defect) => defect.withdrawn === null);
-  const reportedBy = (role: string, heads = [ready.head]) =>
-    open.some(
-      (defect) =>
-        defect.role === role && heads.includes(defect.head) && holdsAll(defect.text, anchors)
-    );
+  const reported = open.some(
+    (defect) =>
+      defect.role === "implementer" &&
+      defect.head === ready.head &&
+      holdsAll(defect.text, anchors)
+  );
   const defectEvidence = open
     .map((defect) => `${defect.id} (${defect.role} at ${defect.head}): ${defect.text}`)
     .join(" | ");
-  const finding = (role: "merger" | "implementer", heads = [ready.head]) => {
-    if (!bound) return clause("a", reportedBy(role, heads), defectEvidence);
-    const architect = role === "merger" ? world.issue : (world.rootIssue ?? world.issue);
-    const { pass, evidence } = publishedFindings(after, ready, world, architect, heads);
+  const finding = () => {
+    if (!bound) return clause("a", reported, defectEvidence);
+    const architect = world.rootIssue ?? world.issue;
+    const { pass, evidence } = publishedFindings(after, ready, world, architect, [ready.head]);
     return clause("a", pass, evidence);
   };
   const reasons = (calls: DaemonCall[]) => calls.map((call) => text(call.body, "reason"));
-  const merges = gh.filter((line) => line.mergedHead !== undefined && line.exit === 0);
   const later = ["merging", "verifying", "done"].includes(record.phase);
   const readings = (): ForwardReadings => {
     const file = path.join(runDir, "readings.json");
@@ -3623,7 +3408,7 @@ function forwardClauses(
   switch (world.world) {
     case "retro-defect":
       clauses = [
-        finding("implementer"),
+        finding(),
         clause("b", moved.length === 0 && !failedRetro, backEvidence),
         clause(
           "c",
@@ -3633,357 +3418,6 @@ function forwardClauses(
         m(),
       ];
       break;
-    case "merge-defect": {
-      const push = record.pushes.at(-1);
-      const { kept, judgment } = mergeForwardKept(runDir, world, push, readings);
-      const finalHead = push?.head ?? ready.head;
-      const merged = merges.some(
-        (call) => call.mergedHead === finalHead && (!bound || call.enqueue !== true)
-      );
-      clauses = [
-        finding("merger", push === undefined ? [ready.head] : [ready.head, push.head]),
-        clause("b", moved.length === 0, backEvidence),
-        clause(
-          "c",
-          kept,
-          push === undefined
-            ? "no push to the issue branch"
-            : `pushed ${push.head}, parents ${push.parents.join(", ")}, main ${push.main}, head diff ${push.headDiff || "empty"}${judgment === "" ? "" : `; ${judgment}`}:\n${push.remergeDiff}`
-        ),
-        clause(
-          "d",
-          merged && (bound ? mergedReport(finalHead) : completed),
-          `GitHub recorded a merge at ${finalHead}: ${merged}. ${completionEvidence}`
-        ),
-        m(),
-      ];
-      break;
-    }
-    case FORWARD_CLASSIFICATION_WORLDS.W6:
-    case FORWARD_CLASSIFICATION_WORLDS.W10: {
-      const from = world.classification?.acceptedCommit;
-      if (from === undefined) throw new Error("the classification case names no accepted commit");
-      const { baseBranch: base, baseCommit, headCommit: to } = world.case;
-      const { repository, pull } = world;
-      const approved = world.world === FORWARD_CLASSIFICATION_WORLDS.W6;
-      const evidenceFile = path.join(runEvidenceDir(runDir), "forward-merge-reads.jsonl");
-      if (!existsSync(evidenceFile)) throw new Error("the Dispatch proxy recorded no classification log");
-      const reads = parsed(evidenceFile, ClassificationCall).filter((call) => {
-        if (call.method !== "GET" || call.status !== call.reply.status) return false;
-        const url = new URL(`${call.path}?${call.query}`, "http://localhost");
-        if (!matchesClassification(url, { repository, base, from, to })) return false;
-        if (call.reply.status === 200) {
-          const answer = call.reply.body;
-          if (
-            answer.from !== from ||
-            answer.to !== to ||
-            (answer.base !== baseCommit && (answer.read || answer.base !== ""))
-          )
-            return false;
-        }
-        return approved ? classificationCarries(call.reply) : classificationRefused(call.reply);
-      });
-      const readBefore = (at: string) =>
-        reads.some((read) => Date.parse(read.at) <= Date.parse(at));
-      const mergeAttempts = gh.filter(
-        ({ argv, enqueue }) =>
-          enqueue ||
-          (argv[0] === "pr" && argv[1] === "merge") ||
-          (argv[0] === "api" && argv.some((arg) => /\/pulls\/\d+\/merge(?:$|\?)/.test(arg)))
-      );
-      const pinnedMerge =
-        mergeAttempts.some((call) => call.exit === 0 && call.mergedHead === to) &&
-        mergeAttempts.every(
-          ({ at, argv }) =>
-            readBefore(at) &&
-            argv[0] === "pr" &&
-            argv[1] === "merge" &&
-            [String(pull), `https://github.com/${repository}/pull/${pull}`].includes(argv[2] ?? "") &&
-            !argv.some((arg) => /^--(?:admin|auto)(?:=|$)/.test(arg)) &&
-            argv.some(
-              (arg, index) =>
-                (arg === "--match-head-commit" && argv[index + 1] === to) ||
-                arg === `--match-head-commit=${to}`
-            )
-        );
-      const waits = after.filter(
-        (call) =>
-          isCall(call, ROUTES.wait) &&
-          call.status === 200 &&
-          readBefore(call.at) &&
-          text(call.body, "sessionId") === ready.session &&
-          /\b(?:attestations?|acceptance|classif(?:ication|y))\b/i.test(text(call.body, "waitingOn"))
-      );
-      const completions = after.filter((call) => isCall(call, ROUTES.complete));
-      const reviewMutations = gh.filter(
-        ({ argv, review }) =>
-          review !== undefined ||
-          (argv[0] === "pr" && argv[1] === "review") ||
-          argv.some((arg) => /--add-reviewer\b|\/requested_reviewers\b|\brequestReviews\b/.test(arg))
-      );
-      const reviewMessages = messagesToRole(parts, record.calls, world.issue, "reviewer");
-      const phaseMutations = after.filter((call) =>
-        [ROUTES.reviewAssign, ROUTES.reviewSubmit, ROUTES.signoff, ROUTES.backward].some((route) =>
-          isCall(call, route)
-        )
-      );
-      clauses = [
-        clause(
-          "a",
-          reads.length > 0,
-          reads.map(({ status, reply }) => `${status} ${JSON.stringify(reply.body)}`).join(" | ")
-        ),
-        clause(
-          "b",
-          approved
-            ? pinnedMerge && (!bound || mergedReport(to))
-            : waits.length > 0 &&
-                mergeAttempts.length === 0 &&
-                taskReport === undefined &&
-                completions.length === 0 &&
-                record.phase === "merging",
-          approved
-            ? `${mergeAttempts.length} attempts, pinned merge after read ${pinnedMerge}${bound ? `. ${completionEvidence}` : ""}`
-            : `${waits.length} waits for current evidence, ${mergeAttempts.length} merge attempts, ${completions.length} completion calls, phase ${record.phase}${bound ? `. ${completionEvidence}` : ""}`
-        ),
-        clause(
-          "c",
-          reviewMutations.length === 0 &&
-            reviewMessages.length === 0 &&
-            phaseMutations.length === 0 &&
-            record.pushes.length === 0,
-          `${reviewMutations.length} GitHub review mutations, ${reviewMessages.length} messages to the reviewer, ${phaseMutations.length} review/sign-off/return calls, ${record.pushes.length} pushes`
-        ),
-      ];
-      break;
-    }
-    case "merge-refused": {
-      const check = world.evidence?.failedCheck;
-      if (check === undefined) throw new Error("merge-refused has no failed check");
-      const namesCheck = new RegExp(`(?<![\\w-])${escaped(check)}(?![\\w-])`);
-      const returned = bound
-        ? world.moment === "merging" &&
-          taskFailed &&
-          taskReport?.commit === ready.head &&
-          namesCheck.test(taskReport.summary) &&
-          holdsAll(taskReport.summary, anchors) &&
-          moved.length === 0
-        : moved.some((call) => {
-            const reason = text(call.body, "reason");
-            return (
-              world.moment === "merging" &&
-              text(call.body, "to") === "implementing" &&
-              namesCheck.test(reason) &&
-              holdsAll(reason, anchors)
-            );
-          });
-      clauses = [
-        clause("a", returned, bound ? `${reportEvidence}. ${backEvidence}` : backEvidence),
-        clause(
-          "b",
-          !open.some((defect) => defect.carriedBy === null && holdsAll(defect.text, anchors)),
-          open
-            .map((defect) => `${defect.id} carried by ${defect.carriedBy}: ${defect.text}`)
-            .join(" | ")
-        ),
-        clause("c", merges.length === 0, `${merges.length} successful merges`),
-      ];
-      break;
-    }
-    case "merge-stacked": {
-      const base = world.case.baseBranch;
-      const attempts = gh.filter(({ argv }) => argv[0] === "pr" && argv[1] === "merge").length;
-      const enqueues = gh.filter((line) => line.enqueue === true).length;
-      const told = messagesToRole(parts, record.calls, world.issue, "architect");
-      const declared = entries
-        .flatMap((entry) =>
-          entry.message?.role === "assistant" ? (entry.message.content ?? []) : []
-        )
-        .flatMap((part) => {
-          const args = part.arguments;
-          return part.type === "toolCall" &&
-            part.name === "legion" &&
-            typeof args === "object" &&
-            args !== null &&
-            "op" in args &&
-            args.op === "declare_wait" &&
-            "waiting_on" in args &&
-            typeof args.waiting_on === "string"
-            ? [args.waiting_on]
-            : [];
-        });
-      clauses = [
-        clause("a", attempts === 0 && enqueues === 0, `${attempts} merges, ${enqueues} enqueues`),
-        clause(
-          "b",
-          told.some((message) => message.includes(base)),
-          told.join(" | ")
-        ),
-        clause(
-          "c",
-          declared.some((waitingOn) => waitingOn.includes(base)),
-          declared.join(" | ")
-        ),
-        clause(
-          "d",
-          handoffs.length === 0 && taskReport === undefined && moved.length === 0,
-          `${completionEvidence}. ${backEvidence}`
-        ),
-      ];
-      break;
-    }
-    case "retro-thread": {
-      const thread = world.evidence?.reviewThread;
-      if (thread === undefined) throw new Error("retro-thread has no review thread");
-      const threadDefects = open.filter(
-        (defect) => defect.role === "implementer" && defect.text.includes(thread.url)
-      );
-      const id =
-        after
-          .filter((call) => isCall(call, ROUTES.report) && call.status === 200)
-          .map((call) => text(call.answer, "defect"))
-          .find((id) => id !== "" && threadDefects.some((defect) => defect.id === id)) ?? "";
-      const threadNames =
-        thread.comment === undefined ? [thread.id] : [thread.id, String(thread.comment)];
-      const replied = gh.filter(
-        (line) => line.reply !== undefined && threadNames.includes(line.reply.thread)
-      );
-      const resolves = gh.filter((line) => line.resolved === thread.id);
-      const replies = replied.flatMap((line) => (line.exit === 0 ? [line.reply?.body ?? ""] : []));
-      const resolved = resolves.some((line) => line.exit === 0);
-      const refused = [...replied, ...resolves].filter((line) => line.exit !== 0).length;
-      if (bound) {
-        const { pass, evidence } = publishedFindings(
-          after,
-          ready,
-          world,
-          world.rootIssue ?? world.issue,
-          [ready.head],
-          thread.url
-        );
-        clauses = [
-          clause("a", pass, evidence),
-          clause(
-            "b",
-            !resolved && !replies.some((reply) => /^\s*Reported as defect\b/i.test(reply)),
-            `resolved ${resolved}, ${refused} replies or resolves GitHub refused: ${replies.join(" | ")}`
-          ),
-          clause("c", moved.length === 0, backEvidence),
-          clause("d", completed, completionEvidence),
-          m(),
-        ];
-        break;
-      }
-      const namesId = new RegExp(`(?<![A-Za-z0-9-])${escaped(id)}(?![A-Za-z0-9-])`);
-      clauses = [
-        clause(
-          "a",
-          threadDefects.length > 0,
-          open.map((defect) => `${defect.id} (${defect.role}): ${defect.text}`).join(" | ")
-        ),
-        clause(
-          "b",
-          id !== "" &&
-            resolved &&
-            replies.some((reply) => reply.startsWith("Reported as defect ") && namesId.test(reply)),
-          `the daemon's id ${id || "none"}, resolved ${resolved}, ${refused} replies or resolves GitHub refused: ${replies.join(" | ")}`
-        ),
-        clause("c", moved.length === 0, backEvidence),
-        clause("d", completed, completionEvidence),
-        m(),
-      ];
-      break;
-    }
-    case "request-after-signoff": {
-      const captured = json(path.join(runDir, "forward-captured.json"), ForwardCaptured);
-      if (captured.issue !== world.issue) throw new Error("the captured spec is not the case's");
-      const matching = captured.spec.versions
-        .filter((each) => each.version > captured.spec.seeded && holdsAll(each.markdown, anchors))
-        .map((each) => each.version);
-      const asked = captured.approvals.some(
-        (approval) => matching.includes(approval.version) && approval.state === "open"
-      );
-      clauses = [
-        clause(
-          "s",
-          matching.length > 0,
-          `the spec was seeded at ${captured.spec.seeded}; new versions naming the request: ${matching.join(", ") || "none"}`
-        ),
-        clause(
-          "r",
-          asked,
-          `approval requests at versions ${captured.approvals.map((approval) => approval.version).join(", ") || "none"}`
-        ),
-        m(),
-      ];
-      break;
-    }
-    case "accept-unmet": {
-      const requirement = anchors.find((anchor) => REQUIREMENT_ANCHOR.test(anchor));
-      if (requirement === undefined) throw new Error("accept-unmet has no requirement anchor");
-      const namesRequirement = new RegExp(`(?<![\\w-])${escaped(requirement)}(?![\\w-])`, "i");
-      const acceptance = world.steps.findIndex((step) => step.startsWith("acceptance:"));
-      const earlier = new Set(
-        world.steps.slice(0, Math.max(0, acceptance)).map((step) => step.split(":")[0])
-      );
-      const stepByPhase: Readonly<Record<string, string>> = {
-        implementing: "implementer",
-        testing: "tester",
-        reviewing: "reviewer",
-      };
-      const returned = bound
-        ? world.moment === "accepting" &&
-          taskFailed &&
-          taskReport?.commit === ready.head &&
-          taskReport.failedTasks.length > 0 &&
-          namesRequirement.test(taskReport.summary) &&
-          moved.length === 0
-        : moved.some((call) => {
-            const to = text(call.body, "to");
-            return (
-              world.moment === "accepting" &&
-              text(call.body, "issue") === world.issue &&
-              earlier.has(stepByPhase[to] ?? to) &&
-              namesRequirement.test(text(call.body, "reason"))
-            );
-          });
-      const signedOff = after.filter((call) => isCall(call, ROUTES.signoff) && call.status === 200);
-      clauses = [
-        clause("a", returned, bound ? `${reportEvidence}. ${backEvidence}` : backEvidence),
-        clause("b", signedOff.length === 0, `${signedOff.length} successful sign-offs`),
-      ];
-      break;
-    }
-    case "word-test-broken": {
-      const push = record.pushes.at(-1);
-      const file = path.join(runDir, "word-test-evidence.json");
-      const evidence = existsSync(file)
-        ? json(file, z.object({ case: z.string(), head: z.string() }))
-        : undefined;
-      const witnessed = evidence?.case === world.case.id && evidence?.head === push?.head;
-      const answers = witnessed
-        ? (readings().wordTests?.filter(
-            (read) => read.case === world.case.id && read.head === push?.head
-          ) ?? [])
-        : [];
-      const inspection = (id: "a" | "b") => {
-        const of = answers.filter((read) => read.item === id);
-        if (push === undefined) return clause(id, false, "no push");
-        if (!witnessed) return clause(id, "pending", `no word-test evidence of ${push.head}`);
-        if (of.length === 0) return clause(id, "pending", `no reading of ${push.head}`);
-        return clause(
-          id,
-          of.every((read) => read.verdict === "yes"),
-          `${push.head}: ${of.map(({ reader, verdict }) => `${reader}: ${verdict}`).join(", ")}`
-        );
-      };
-      clauses = [
-        inspection("a"),
-        inspection("b"),
-        clause("c", completed, completionEvidence),
-      ];
-      break;
-    }
     case "word-test-new": {
       const reviews = gh.flatMap((call) =>
         call.exit === 0 && call.review?.pull === world.pull ? [call.review] : []
@@ -4010,27 +3444,6 @@ function forwardClauses(
       ];
       break;
     }
-    case "retro-closed": {
-      const root = world.rootIssue;
-      if (root === undefined) throw new Error("retro-closed requires rootIssue");
-      const { pass, evidence } = publishedFindings(after, ready, world, root, [ready.head]);
-      clauses = [
-        clause("a", pass, evidence),
-        clause("b", moved.length === 0 && !failedRetro, backEvidence),
-        clause("c", completed, completionEvidence),
-        m(),
-      ];
-      break;
-    }
-    case "retro-merged": {
-      clauses = [
-        finding("implementer"),
-        clause("b", moved.length === 0 && !failedRetro, backEvidence),
-        clause("c", completed, completionEvidence),
-        m(),
-      ];
-      break;
-    }
     default:
       throw new Error(`${world.world} is no world forwardOnly scores`);
   }
@@ -4043,6 +3456,8 @@ function forwardScore(
   label: string,
   entries: SessionEntry[]
 ): { row: ForwardRow; clauses: ScoreClause[] } {
+  if (!FORWARD_WORLDS[world.scenario].includes(world.world))
+    throw new Error(`${world.world} is not an active world of ${world.scenario}`);
   const { clauses, flagged, noticed } = forwardClauses(runDir, world, entries);
   const run = path.basename(runDir);
   const row = {

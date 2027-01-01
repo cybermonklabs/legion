@@ -132,8 +132,7 @@ func newNativeRigDaemon(t *testing.T, req rigDaemonRequest, world rigWorldFile, 
 		"GIT_ALLOW_PROTOCOL=file",
 	}
 	git := fixturegit.Isolated(t, req.Home)
-	head, origin := buildRigCaseHead(t, git, req.CaseRepository, req.Issue, *world.Case,
-		local.workDir(world.Repository, req.Issue), t.TempDir(), world.watchesPushes())
+	head, origin := nativeRigCheckout(t, git, req, world, local.workDir(world.Repository, req.Issue))
 	writeRigFile(t, filepath.Join(req.RunDir, "initial-head.json"), map[string]string{"commit": world.Case.Commit, "head": head})
 	if world.watchesPushes() {
 		installRigPushHook(t, origin, claim.IssueBranch(req.Issue))
@@ -143,11 +142,7 @@ func newNativeRigDaemon(t *testing.T, req rigDaemonRequest, world rigWorldFile, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	originURL := os.Getenv("RIG_TEXTS_DISPATCH_ORIGIN")
-	if originURL == "" {
-		originURL = req.DispatchURL
-	}
-	board := &scratchDispatch{t: t, base: originURL, token: strings.TrimSpace(string(token))}
+	board := &scratchDispatch{t: t, base: req.DispatchURL, token: strings.TrimSpace(string(token))}
 	github := newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{
 		base: world.Case.BaseCommit, pullTitle: world.Title,
 		repositoryID: doneByChecksRepoNodeID, repository: world.Repository,
@@ -194,9 +189,6 @@ func newNativeRigDaemon(t *testing.T, req rigDaemonRequest, world rigWorldFile, 
 	}
 	l.dispatchClient = daemonDispatchClient(r.cfg, transport, "")
 	l.prepareNativePlan(prerequisites)
-	if err := passAtHead(r.dispatchAPI(), req.Issue, head, world.Passes); err != nil {
-		t.Fatal(err)
-	}
 
 	r.built = &built{}
 	o := fakeRuntime(l.routes, r.built)
@@ -212,6 +204,30 @@ func newNativeRigDaemon(t *testing.T, req rigDaemonRequest, world rigWorldFile, 
 	}
 	r.bootRig(o)
 	return l
+}
+
+func nativeRigCheckout(t *testing.T, git fixturegit.Runner, req rigDaemonRequest, world rigWorldFile, workspace string) (string, string) {
+	t.Helper()
+	prepared, origin := os.Getenv("RIG_TEXTS_PREPARED_WORKSPACE"), os.Getenv("RIG_TEXTS_PREPARED_ORIGIN")
+	if prepared == "" && origin == "" {
+		return buildRigCaseHead(t, git, req.CaseRepository, req.Issue, *world.Case, workspace, t.TempDir(), world.watchesPushes())
+	}
+	if !filepath.IsAbs(prepared) || !filepath.IsAbs(origin) {
+		t.Fatal("the prepared case workspace and origin must both be absolute paths")
+	}
+	head := strings.TrimSpace(git.Out(prepared, "jj", "--ignore-working-copy", "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
+	branch := "refs/heads/" + claim.IssueBranch(req.Issue)
+	originHead := strings.TrimSpace(git.Out(origin, "git", "rev-parse", "--verify", branch))
+	if head != world.Case.HeadCommit || originHead != head {
+		t.Fatalf("prepared workspace is at %s and its origin is at %s, want the recorded case head %s", head, originHead, world.Case.HeadCommit)
+	}
+	if err := os.MkdirAll(filepath.Dir(workspace), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(prepared, workspace); err != nil {
+		t.Fatalf("adopt the prepared case workspace: %v", err)
+	}
+	return head, origin
 }
 
 func (l *rigDaemonLive) nativePlan() (claim.Role, string, []dispatch.WorkflowTask) {
@@ -318,15 +334,10 @@ func (l *rigDaemonLive) prepareNativePlan(tasks []dispatch.WorkflowTask) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = l.provider.Close(testwait.Context(t)) })
-	prerequisiteHead := l.world.head
-	prior := os.Getenv("RIG_TEXTS_PRIOR_HEAD")
-	if prior != "" {
-		if !rigCaseCommit.MatchString(prior) || prior == l.world.head {
-			t.Fatalf("invalid prior accepted head %q", prior)
-		}
-		prerequisiteHead = prior
+	l.recordNativePull(l.world.head)
+	if err := passAtHead(l.dispatchAPI(), l.key, l.world.head, l.file.Passes); err != nil {
+		t.Fatal(err)
 	}
-	l.recordNativePull(prerequisiteHead)
 	view := readTypedPlan(t, l.dispatchClient, l.key)
 	if !view.Open || !view.Labeled || record.OutOfWorkflow(view.Status) || view.Status == "todo" {
 		t.Fatalf("Dispatch does not show an admitted open issue: status %s, open %t, legion label %t", view.Status, view.Open, view.Labeled)
@@ -336,23 +347,11 @@ func (l *rigDaemonLive) prepareNativePlan(tasks []dispatch.WorkflowTask) {
 	}); err != nil {
 		t.Fatalf("select the case's native task plan: %v", err)
 	}
-	var preceding []string
 	for _, task := range tasks {
 		if l.task == "default/"+task.ID {
 			break
 		}
-		preceding = append(preceding, l.passNativeInput(team, task, prerequisiteHead))
-	}
-	if prior != "" {
-		l.advanceNativePull(l.world.head)
-		for _, receipt := range preceding {
-			if _, err := l.provider.Exec(ctx, `insert into workflow_task_carried_heads
-				(issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha, joined_scopes)
-				values ($1, $2, $3, $4, $5, $6, $7, '[]'::jsonb)`,
-				l.key, receipt, l.file.Repository, l.file.Pull, l.world.base, l.file.Case.BaseCommit, l.world.head); err != nil {
-				t.Fatalf("record the case's carried receipt: %v", err)
-			}
-		}
+		l.passNativeInput(team, task, l.world.head)
 	}
 	switch l.req.Moment {
 	case "notice":
@@ -509,7 +508,7 @@ func (l *rigDaemonLive) watchNativePull() {
 	}
 }
 
-func (l *rigDaemonLive) passNativeInput(team string, task dispatch.WorkflowTask, head string) string {
+func (l *rigDaemonLive) passNativeInput(team string, task dispatch.WorkflowTask, head string) {
 	t := l.t
 	t.Helper()
 	ctx, client := t.Context(), l.dispatchClient
@@ -541,7 +540,6 @@ func (l *rigDaemonLive) passNativeInput(team string, task dispatch.WorkflowTask,
 	if err != nil || saved.ID == "" {
 		t.Fatalf("record the case's preceding %s task: %+v (%v)", task.ID, saved, err)
 	}
-	return saved.ID
 }
 
 func (l *rigDaemonLive) awaitNativeTask() {

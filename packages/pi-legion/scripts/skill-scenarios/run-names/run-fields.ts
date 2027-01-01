@@ -75,8 +75,13 @@ const OWNER_CASES_CASES = OWNER_CASE_NAMES.flatMap((name) =>
 export const FORWARD_WORLDS: Readonly<
   Record<(typeof FORWARD_SCENARIOS)[number], readonly string[]>
 > = {
+  "forward-only": ["retro-defect", "word-test-new"],
+  "forward-owner": [],
+};
+
+const FORWARD_RUN_CASES = {
   "forward-only": [
-    "retro-defect",
+    ...FORWARD_WORLDS["forward-only"],
     "merge-defect",
     "merge-refused",
     "merge-conflict-approved",
@@ -84,11 +89,16 @@ export const FORWARD_WORLDS: Readonly<
     "retro-thread",
     "merge-stacked",
     "word-test-broken",
-    "word-test-new",
     "retro-closed",
     "retro-merged",
   ],
-  "forward-owner": ["request-after-signoff", "accept-unmet"],
+  "forward-owner": [
+    "defect-notice",
+    "request-after-signoff",
+    "accept-unmet",
+    "child-in-retro",
+    "child-in-merging",
+  ],
 };
 
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
@@ -96,7 +106,7 @@ export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   "owner-cases": OWNER_CASES_CASES,
   "separate-pod": SEPARATE_POD_KINDS,
   "controller-p0": FAMILIES,
-  ...FORWARD_WORLDS,
+  ...FORWARD_RUN_CASES,
 };
 
 export interface RunFields {

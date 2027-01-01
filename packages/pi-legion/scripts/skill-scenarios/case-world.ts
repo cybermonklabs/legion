@@ -535,7 +535,19 @@ async function writePathCheckWorld(head: string, dir: string): Promise<void> {
         read(`${issuePath}/artifacts/spec/text`, {
           markdown: "# Exercise the defect reporting path\n",
         }),
-        read(`${issuePath}/results`, { checks: [] }),
+        read(`${issuePath}/artifacts/verification-md/text`, {
+          markdown:
+            ':::check{#c-driver-listed surface="cli" run="label-texts.sh build --compile" when="before_merge" negative_control="Use a daemon binary missing the selected test"}\nThe label build finds the selected daemon test.\n:::\n',
+        }),
+        read(`${issuePath}/results`, {
+          checks: [
+            {
+              block_id: "c-driver-listed",
+              when: "before_merge",
+              results: [{ verdict: "pass", commit_sha: head }],
+            },
+          ],
+        }),
       ],
       world: {
         role: "implementer",
