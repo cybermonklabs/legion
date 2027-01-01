@@ -112,8 +112,8 @@ func (load *roomLoad) takeLoaded() (size int, rendered admissionRendering) {
 }
 
 func (s *Service) takeLoadedState(room string) []byte {
-	if loading, ok := s.roomLoads.Load(room); ok {
-		return loading.(*roomLoad).takeState()
+	if load := s.currentLoad(room); load != nil {
+		return load.takeState()
 	}
 	return nil
 }
@@ -184,8 +184,7 @@ func (s *Service) tookResidentVersions(room string, generation int64, versions [
 		return nil
 	}
 	var runs []inFlightRun
-	if loading, ok := s.roomLoads.Load(room); ok {
-		load := loading.(*roomLoad)
+	if load := s.currentLoad(room); load != nil {
 		runs = load.took(runs, generation, versions)
 	}
 	if live := s.srv.GetDoc(room); live != nil && s.roomAtGeneration(room, live, generation) {
@@ -195,11 +194,10 @@ func (s *Service) tookResidentVersions(room string, generation int64, versions [
 }
 
 func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, clients *roomClients, deletes int64) *roomInstance {
-	value, ok := s.roomLoads.Load(room)
-	if !ok {
-		value = s.beginRoomLoad(nil, room)
+	load := s.currentLoad(room)
+	if load == nil {
+		load = s.beginRoomLoad(nil, room)
 	}
-	load := value.(*roomLoad)
 	instance, refused := load.start(counted, clients, deletes)
 	instance.resyncs.resync = s.srv.ResyncPeer
 	listResident(&s.clients, live, clients)

@@ -1553,7 +1553,7 @@ checks.putArchitectureSourceInput actor.project none
 checks.putArchitectureSourceInput actor.proven none
 checks.putArchitectureSourceInput actor.service none
 checks.putArchitectureSourceInput branch none
-api.putLegionFenceInput epoch none
+core.PutLegionFenceInput epoch none
 legion.putLegionSettingInput actor.act.agent none
 legion.putLegionSettingInput actor.act.run none
 legion.putLegionSettingInput actor.act.scopes[] none
@@ -1709,6 +1709,8 @@ issues.riskInput prevented_by issue
 issues.riskInput prevention none
 issues.riskInput visibility none
 documents.roomLimitInput full none
+api.roomRecoveryHoldInput artifact_id none
+api.roomRecoveryHoldInput delay_ms none
 issues.runReportReturnInput reason none
 documents.safeDeleteSwitchesInput capability_check_off none
 documents.safeDeleteSwitchesInput delete_count_fence_off none
@@ -2025,6 +2027,13 @@ legion.workflowWaitRequest task_wait.task_key none
 legion.workflowWaitRequest task_wait.team_run none
 legion.workflowWaitRequest task_wait.waiting_on none
 legion.workflowWaitRequest task_wait.wake_at none
+api.writeConflictInput attempts none
+api.writeConflictInput method none
+api.writeConflictInput path none
+api.writeConflictInput place none
+api.writeConflictInput sqlstate none
+api.writeConflictInput statement none
+api.writeConflictInput transaction none
 issues.StateInput actor.act.agent none
 issues.StateInput actor.act.run none
 issues.StateInput actor.act.scopes[] none
@@ -2066,6 +2075,7 @@ path attestations/{task} none
 path blocks/{block_id} none
 path comments/{id} none
 path compaction-pauses/{point} none
+path conflicts/{id} none
 path credential-grants/{id} none
 path credential-requests/{id} none
 path decisions/{block_id} none

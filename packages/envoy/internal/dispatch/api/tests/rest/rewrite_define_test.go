@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -1145,7 +1146,7 @@ type pendingRewriteStore struct {
 	queued   chan string
 	release  chan struct{}
 	finished chan struct{}
-	refuse   bool
+	refusal  error
 }
 
 func (s *pendingRewriteStore) AppendRoomFlush(ctx context.Context, room string, flush *docs.RoomFlush, through uint64, credit *docs.UpdateCredit) (persistence.Version, error) {
@@ -1156,122 +1157,183 @@ func (s *pendingRewriteStore) AppendRoomFlush(ctx context.Context, room string, 
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
-	if s.refuse {
-		return 0, docs.ErrIssueClosed
+	if s.refusal != nil {
+		return 0, s.refusal
 	}
 	return s.PgVersioned.AppendRoomFlush(ctx, room, flush, through, credit)
 }
 
 func (s *pendingRewriteStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, []docs.BrowserUpdate, error) {
-	if s.refuse && len(updates) > 0 {
-		return 0, nil, docs.ErrIssueClosed
+	if s.refusal != nil && len(updates) > 0 {
+		return 0, nil, s.refusal
 	}
 	return s.PgVersioned.AppendRoomUpdatesTx(ctx, tx, room, flush, updates)
 }
 
+const plainPendingQuestion, markedPendingQuestion = "Check flag before moving it.", "Check **flag** before moving it."
+
+type pendingRewrite struct {
+	*testserver.RewriteRig
+	service      *docs.Service
+	peer         *apitest.SyncedPeer
+	store        *pendingRewriteStore
+	release      func()
+	id, artifact string
+	block        string
+}
+
+func newPendingRewrite(t *testing.T, question string, refusal error) *pendingRewrite {
+	t.Helper()
+	pending := &pendingRewriteStore{queued: make(chan string, 1), release: make(chan struct{}), finished: make(chan struct{}), refusal: refusal}
+	release := sync.OnceFunc(func() { close(pending.release) })
+	testcleanup.Add(t, release)
+	rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{
+		Settle: time.Hour,
+		DocsTestOptions: apitest.DocsTestOptions{
+			BrowserPeers: true,
+			Persistence: func(database *store.Store) docs.VersionedStore {
+				pending.PgVersioned = docs.NewPgVersioned(database)
+				return pending
+			},
+		},
+		Rules: []modeltest.Rule{{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, question, false,
+			apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait."))}}},
+	})
+	markdown := strings.Replace(apitest.RewriteDocument("Wait."), apitest.RewriteQuestion, plainPendingQuestion, 1)
+	upload := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts", map[string]any{
+		"name": "rollout.md", "content": markdown, "actor": map[string]any{"kind": "session", "id": apitest.AskWriter},
+	}, "agent-token")
+	if upload.Code != http.StatusCreated {
+		t.Fatalf("the document with a decision block: %d %s", upload.Code, upload.Body.String())
+	}
+	service := testserver.RoutedDocuments(t, rig.Served)
+	apitest.SettleIssue(t, service, rig.Issue)
+	p := &pendingRewrite{RewriteRig: rig, service: service, store: pending, release: release}
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text, block_artifact_id::text, block_id
+		from asks where issue_key = $1 and block_id is not null`, rig.Issue).Scan(&p.id, &p.artifact, &p.block); err != nil {
+		t.Fatal(err)
+	}
+	p.peer = apitest.ConnectBrowserPeer(t, service, p.artifact)
+	testcleanup.Add(t, p.peer.Close)
+	typed, err := pmdoc.Parse(question)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.peer.Edit(t, func(tree *pmdoc.Node) error {
+		for _, node := range tree.Children {
+			if node.Type == "ask" && node.ID() == p.block {
+				node.Children[0].Children = typed.Children[0].Children
+				return nil
+			}
+		}
+		return errors.New("the decision block is missing")
+	})
+	if room := testwait.Receive(t, "the browser edit to reach persistence", pending.queued); room != p.artifact {
+		t.Fatalf("queued the edit in %s, want %s", room, p.artifact)
+	}
+	apitest.WaitForLiveText(t, service, p.artifact, question)
+	if got := p.stored(t); got != plainPendingQuestion {
+		t.Fatalf("before Rewrite, stored %q while the live room held %q", got, question)
+	}
+	return p
+}
+
+func (p *pendingRewrite) stored(t *testing.T) string {
+	t.Helper()
+	loaded, err := p.store.LoadDocument(t.Context(), p.artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	question, err := docs.AskBlockQuestionMarkdown(apitest.RenderDocument(t, loaded.Doc), p.block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return question
+}
+
+func (p *pendingRewrite) finish(t *testing.T) string {
+	t.Helper()
+	return testwait.Until(t, "the pending edit's Rewrite to finish", func() (string, bool) {
+		state := p.RunRow(p.id).State
+		return state, state == model.RewriteFailed || state == model.RewriteRewritten
+	})
+}
+
 func TestRewriteAtAPendingBrowserEdit(t *testing.T) {
 	t.Parallel()
-	const plain, marked = "Check flag before moving it.", "Check **flag** before moving it."
-	for _, refuse := range []bool{false, true} {
+	for _, refusal := range []error{nil, docs.ErrIssueClosed} {
+		refuse := refusal != nil
 		t.Run(fmt.Sprintf("refuse=%v", refuse), func(t *testing.T) {
 			t.Parallel()
-			pending := &pendingRewriteStore{queued: make(chan string, 1), release: make(chan struct{}), finished: make(chan struct{}), refuse: refuse}
-			release := sync.OnceFunc(func() { close(pending.release) })
-			defer release()
-			rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{
-				Settle: time.Hour,
-				DocsTestOptions: apitest.DocsTestOptions{
-					BrowserPeers: true,
-					Persistence: func(database *store.Store) docs.VersionedStore {
-						pending.PgVersioned = docs.NewPgVersioned(database)
-						return pending
-					},
-				},
-				Rules: []modeltest.Rule{{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, marked, false,
-					apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait."))}}},
-			})
-			markdown := strings.Replace(apitest.RewriteDocument("Wait."), apitest.RewriteQuestion, plain, 1)
-			upload := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts", map[string]any{
-				"name": "rollout.md", "content": markdown, "actor": map[string]any{"kind": "session", "id": apitest.AskWriter},
-			}, "agent-token")
-			if upload.Code != http.StatusCreated {
-				t.Fatalf("the document with a decision block: %d %s", upload.Code, upload.Body.String())
-			}
-			service := testserver.RoutedDocuments(t, rig.Served)
-			apitest.SettleIssue(t, service, rig.Issue)
-			ctx := t.Context()
-			var id, artifact, block string
-			if err := rig.Database.Pool.QueryRow(ctx, `select id::text, block_artifact_id::text, block_id
-				from asks where issue_key = $1 and block_id is not null`, rig.Issue).Scan(&id, &artifact, &block); err != nil {
-				t.Fatal(err)
-			}
-			peer := apitest.ConnectBrowserPeer(t, service, artifact)
-			testcleanup.Add(t, peer.Close)
-			typed, err := pmdoc.Parse(marked)
-			if err != nil {
-				t.Fatal(err)
-			}
-			peer.Edit(t, func(tree *pmdoc.Node) error {
-				for _, node := range tree.Children {
-					if node.Type == "ask" && node.ID() == block {
-						node.Children[0].Children = typed.Children[0].Children
-						return nil
-					}
-				}
-				return errors.New("the decision block is missing")
-			})
-			if room := testwait.Receive(t, "the browser edit to reach persistence", pending.queued); room != artifact {
-				t.Fatalf("queued the edit in %s, want %s", room, artifact)
-			}
-			apitest.WaitForLiveText(t, service, artifact, marked)
-			before := rewriteDocumentHead(t, rig.Database, id)
-			stored := func() string {
-				t.Helper()
-				loaded, err := pending.LoadDocument(ctx, artifact)
-				if err != nil {
-					t.Fatal(err)
-				}
-				question, err := docs.AskBlockQuestionMarkdown(apitest.RenderDocument(t, loaded.Doc), block)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return question
-			}
-			if got := stored(); got != plain {
-				t.Fatalf("before Rewrite, stored %q while the live room held %q", got, marked)
-			}
-			rig.Rewrite(id)
-			state := testwait.Until(t, "the pending edit's Rewrite to finish", func() (string, bool) {
-				state := rig.RunRow(id).State
-				return state, state == model.RewriteFailed || state == model.RewriteRewritten
-			})
-			beforeRelease := stored()
-			committed := rewriteDocumentHead(t, rig.Database, id)
-			release()
-			testwait.Receive(t, "the browser append to finish", pending.finished)
-			after := stored()
+			rig := newPendingRewrite(t, markedPendingQuestion, refusal)
+			before := rewriteDocumentHead(t, rig.Database, rig.id)
+			rig.Rewrite(rig.id)
+			state := rig.finish(t)
+			beforeRelease := rig.stored(t)
+			committed := rewriteDocumentHead(t, rig.Database, rig.id)
+			rig.release()
+			testwait.Receive(t, "the browser append to finish", rig.store.finished)
+			after := rig.stored(t)
 			if refuse {
-				peer.AwaitLetGo(t)
+				rig.peer.AwaitLetGo(t)
 			}
-			reader := apitest.ConnectBrowserPeer(t, service, artifact)
+			reader := apitest.ConnectBrowserPeer(t, rig.service, rig.artifact)
 			testcleanup.Add(t, reader.Close)
-			visible, err := docs.AskBlockQuestionMarkdown(apitest.RenderDocument(t, reader.Doc), block)
+			visible, err := docs.AskBlockQuestionMarkdown(apitest.RenderDocument(t, reader.Doc), rig.block)
 			if err != nil {
 				t.Fatal(err)
 			}
-			end := rewriteDocumentHead(t, rig.Database, id)
+			end := rewriteDocumentHead(t, rig.Database, rig.id)
 			t.Logf("state %s, stored before and after release %q / %q, new reader %q, document head %d / %d / %d", state, beforeRelease, after, visible, before, committed, end)
 			if visible != after || end != committed {
 				t.Fatal("a new browser reader and the committed document disagreed, or release advanced the head")
 			}
 			if refuse {
-				if state != model.RewriteFailed || committed != before || beforeRelease != plain || after != plain || len(rig.Edits(id)) != 0 {
+				if state != model.RewriteFailed || committed != before || beforeRelease != plainPendingQuestion || after != plainPendingQuestion || len(rig.Edits(rig.id)) != 0 {
 					t.Fatal("the refused browser edit became a saved Rewrite")
 				}
-			} else if state != model.RewriteRewritten || committed != before+1 || beforeRelease != marked || after != marked || len(rig.Edits(id)) != 1 {
+			} else if state != model.RewriteRewritten || committed != before+1 || beforeRelease != markedPendingQuestion || after != markedPendingQuestion || len(rig.Edits(rig.id)) != 1 {
 				t.Fatal("Rewrite did not commit the pending mark with the ask edit")
 			}
 		})
+	}
+}
+
+// A Rewrite reads the words that it would write from the open document, where a browser typed them.
+// The browser's save then fails, so the document's room fails and the words are lost, before the
+// Rewrite stores what it read. The ask keeps the words that its document holds.
+func TestARewriteWhoseWordsWereLostWithABrowsersSaveStoresNoneOfThem(t *testing.T) {
+	t.Parallel()
+	rig := newPendingRewrite(t, "Check the flag before moving it.", errors.New("the test fails this save"))
+	hold := func() (hook func(string), reached <-chan struct{}, release func()) {
+		at, held := make(chan struct{}), make(chan struct{})
+		release = sync.OnceFunc(func() { close(held) })
+		var once sync.Once
+		return func(room string) {
+			if room == rig.artifact {
+				once.Do(func() { close(at); <-held })
+			}
+		}, at, release
+	}
+	evicting, failed, evict := hold()
+	defer evict()
+	rig.service.BeforeFailedEvictionForTest(evicting)
+	reading, read, resume := hold()
+	defer resume()
+	rig.service.OnReadPointDrainForTest(reading)
+	question := rig.Question(rig.id)
+	rig.Rewrite(rig.id)
+	testwait.Receive(t, "the Rewrite to read the open document", read)
+	rig.service.OnReadPointDrainForTest(nil)
+	rig.release()
+	testwait.Receive(t, "the document's room to fail with the browser's save", failed)
+	resume()
+	state := rig.finish(t)
+	if stored := rig.stored(t); stored != plainPendingQuestion {
+		t.Fatalf("the document holds %q, so the browser's save did not fail", stored)
+	}
+	if after := rig.Question(rig.id); state != model.RewriteFailed || after != question || len(rig.Edits(rig.id)) != 0 {
+		t.Errorf("the Rewrite ended %s, and the ask reads %q with %d edits, while its document holds %q", state, after, len(rig.Edits(rig.id)), plainPendingQuestion)
 	}
 }
 
@@ -1316,7 +1378,7 @@ func TestARefineOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"}, apitest.RefineRule(t))
 	id := rig.UploadBlock(apitest.RewriteDocument("Wait."))
-	rig.Rewrite(id)
+	start := rig.Rewrite(id)
 	rig.WaitRewrite(id, model.RewriteRewritten)
 	rig.AnswerSideQuestion(rig.SideQuestionOf(id), apitest.AgentAnswer)
 	apitest.WaitUntil(t, "a new version of the document holding the refine", func() bool {
@@ -1328,6 +1390,66 @@ func TestARefineOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 	})
 	if got := rig.Question(id); got != strings.ReplaceAll(apitest.RefinedBody, "\n", " ") {
 		t.Fatalf("the refined block asks %q, want the refine %q", got, apitest.RefinedBody)
+	}
+	var previous, original string
+	var accepted time.Time
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select payload->'previous'->>'question', payload->'rewrite'->'original'->>'body',
+			(payload->'rewrite'->'block_receipt'->>'run_at')::timestamptz
+		from events where type = 'ask.edited' and payload->>'id' = $1 order by id desc limit 1`,
+		id).Scan(&previous, &original, &accepted); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(strings.Fields(previous), " ") != "Ship the reviewer? The held ask's test fails on its first call; ship it today or wait for a fix." ||
+		strings.Join(strings.Fields(original), " ") != "Ship the reviewer? We spin up the node." ||
+		!accepted.Equal(start.Rewrite.At) {
+		t.Fatalf("refine replaced %q, original %q, run %s; want the first saved wording and accepted start %s", previous, original, accepted, start.Rewrite.At)
+	}
+}
+
+func TestARefineKeepsTheRichOriginalOfADecisionBlock(t *testing.T) {
+	t.Parallel()
+	const (
+		rich     = "See [the run](https://ci.test/runs/7), **the reviewer**, and `go test`. ![the wait](https://ci.test/chart.png)"
+		plain    = "See the run, the reviewer, and go test."
+		original = "Ship the reviewer? " + rich
+		first    = "Ship it today or wait for a fix? " + rich
+		refined  = "Wait for the store before shipping? " + rich
+	)
+	options := []map[string]string{apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait.")}
+	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"},
+		modeltest.Rule{Contains: "<writer_answer>", Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, refined, false, options...)}},
+		modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, first, false, options...)}},
+	)
+	id := rig.UploadBlock("# Rollout\n\nThe plan for the rollout.\n\n:::ask{#rewrite-review urgency=\"med\"}\n" + original +
+		"\n\n- Ship it: Release it today.\n- Do not file: Wait.\n:::\n")
+	started := rig.Rewrite(id).Rewrite.At
+	rig.WaitRewrite(id, model.RewriteRewritten)
+	rig.AnswerSideQuestion(rig.SideQuestionOf(id), apitest.AgentAnswer)
+	apitest.WaitUntil(t, "the refined document wording to be committed", func() bool {
+		return len(rig.Edits(id)) == 2 && rig.Question(id) == "Wait for the store before shipping? "+plain
+	})
+	for i, edit := range rig.Edits(id) {
+		wantQuestion := []string{"Ship the reviewer? " + plain, "Ship it today or wait for a fix? " + plain}[i]
+		wantSaved := []string{first, refined}[i]
+		previous := edit.Previous
+		if previous.Question != wantQuestion || previous.Multiple || previous.Urgency != "med" || len(previous.Options) != 2 ||
+			previous.Options[0].Label != "Ship it" || previous.Options[0].Description != "Release it today." ||
+			previous.Options[1].Label != "Do not file" || previous.Options[1].Description != "Wait." {
+			t.Errorf("write %d stored history %+v, want %q with the original options and urgency", i+1, previous, wantQuestion)
+		}
+		if edit.Rewrite == nil || edit.Rewrite.Original == nil || edit.Rewrite.Original.Body != original {
+			t.Errorf("write %d stored Original %+v, want exact Markdown %q", i+1, edit.Rewrite, original)
+		}
+		if edit.Rewrite == nil || edit.Rewrite.BlockReceipt == nil || edit.Rewrite.BlockReceipt.BlockID != "rewrite-review" ||
+			!edit.Rewrite.BlockReceipt.RunAt.Equal(started) || edit.Rewrite.BlockReceipt.Saved != wantSaved ||
+			edit.Rewrite.BlockReceipt.Snapshot == "" || edit.Rewrite.BlockReceipt.Unchanged {
+			t.Errorf("write %d did not record the accepted run's receipt for %q: %+v", i+1, wantSaved, edit.Rewrite)
+		}
+	}
+	settled := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id)
+	if settled == nil || settled.State != model.RewriteRewritten || settled.Original.Body != original {
+		t.Errorf("settled API Original = %+v, want exact Markdown %q", settled, original)
 	}
 }
 
@@ -1345,6 +1467,59 @@ func TestARewriteOfADecisionBlockKeepsItsOptionLines(t *testing.T) {
 	}
 }
 
+func TestRewritePreservesTheHistoricalDecisionBlock(t *testing.T) {
+	t.Parallel()
+	options := []map[string]string{apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait.")}
+	for name, test := range map[string]struct{ markdown, question string }{
+		"plain": {"Ship the reviewer? We spin up the node.", "Ship the reviewer? We spin up the node."},
+		"link":  {"Ship the reviewer? See [the run](https://ci.test/runs/7)", "Ship the reviewer? See the run"},
+		"bold":  {"Ship the **reviewer** today?", "Ship the reviewer today?"},
+		"code":  {"Ship the `reviewer` today?", "Ship the reviewer today?"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			body := "Ship it today or wait for a fix?"
+			if name == "link" {
+				body += " See [the run](https://ci.test/runs/7)"
+			}
+			rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{
+				Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, body, false, options...)},
+			})
+			id := rig.UploadBlock("# Rollout\n\nThe plan for the rollout.\n\n:::ask{#rewrite-review urgency=\"med\"}\n" + test.markdown +
+				"\n\n- Ship it: Release it today.\n- Do not file: Wait.\n:::\n")
+			var cut time.Time
+			if err := rig.Database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&cut); err != nil {
+				t.Fatal(err)
+			}
+			read := func(when string) {
+				t.Helper()
+				response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/asks/"+id+"?as_of="+url.QueryEscape(cut.UTC().Format(time.RFC3339Nano)), nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s: historical GET returned %d: %s", when, response.Code, response.Body)
+				}
+				absent := strings.Split(response.Header().Get("Dispatch-As-Of-Absent"), ",")
+				for _, field := range []string{"/ask/question", "/ask/options", "/ask/multiple", "/ask/urgency"} {
+					if slices.Contains(absent, field) {
+						t.Errorf("%s: historical GET marked %s absent", when, field)
+					}
+				}
+				ask := apitest.DecodeBody[struct {
+					Ask model.AskEditPrevious `json:"ask"`
+				}](t, response).Ask
+				if ask.Question != test.question || ask.Multiple || ask.Urgency != "med" || len(ask.Options) != 2 ||
+					ask.Options[0].Label != "Ship it" || ask.Options[0].Description != "Release it today." ||
+					ask.Options[1].Label != "Do not file" || ask.Options[1].Description != "Wait." {
+					t.Errorf("%s: historical GET read %+v, want the original question %q, options and urgency", when, ask, test.question)
+				}
+			}
+			read("before the Rewrite")
+			rig.Rewrite(id)
+			rig.WaitRewrite(id, model.RewriteRewritten)
+			read("after the Rewrite")
+		})
+	}
+}
+
 // A person's Rewrite of a decision block whose question holds a link and a picture reads the
 // question as the document holds it, in markdown, and writes the rewrite back as markdown: the
 // document's new version keeps the picture and the link, and the row takes the plain text. A
@@ -1356,7 +1531,7 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 		picture = "![the wait](https://ci.test/chart.png)"
 		asked   = "Ship the reviewer? See " + link + " " + picture
 	)
-	document := "# Rollout\n\nThe plan for the rollout.\n\n:::ask{urgency=\"med\"}\n" + asked +
+	document := "# Rollout\n\nThe plan for the rollout.\n\n:::ask{#rewrite-review urgency=\"med\"}\n" + asked +
 		"\n\n- Ship it: Release it today.\n- Do not file: Wait.\n:::\n"
 	options := []map[string]string{apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait.")}
 	for name, test := range map[string]struct {
@@ -1366,6 +1541,7 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 		"dropped": {
 			body: "Ship it today or wait for a fix? See " + link + " https://ci.test/chart.png", state: model.RewriteFailed,
 		},
+		"unchanged": {body: asked, state: model.RewriteRewritten},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1374,11 +1550,52 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 			})
 			id := rig.UploadBlock(document)
 			original := rig.Question(id)
-			rig.Rewrite(id)
+			artifact, _ := rig.BlockDocument(id)
+			head, err := docs.ReadRoomHead(t.Context(), rig.Database.Pool, artifact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := rig.Rewrite(id)
 			rig.WaitRewrite(id, test.state)
 			if test.state == model.RewriteFailed {
 				if got := rig.Question(id); got != original {
 					t.Fatalf("the block asks %q after a rewrite that was not applied", got)
+				}
+				if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); read == nil || read.BlockReceipt != nil {
+					t.Fatalf("refused Rewrite has a saved receipt: %+v", read)
+				}
+				return
+			}
+			var receipt struct {
+				RunAt     time.Time `json:"run_at"`
+				BlockID   string    `json:"block_id"`
+				Saved     string    `json:"saved"`
+				Snapshot  string    `json:"snapshot"`
+				Unchanged bool      `json:"unchanged"`
+			}
+			var raw []byte
+			var previous string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `
+				select payload->'rewrite'->'block_receipt', payload->'previous'->>'question'
+				from events where type = 'ask.edited' and payload->>'id' = $1 order by id desc limit 1`,
+				id).Scan(&raw, &previous); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &receipt); err != nil {
+				t.Fatalf("read saved block receipt: %v", err)
+			}
+			if previous != "Ship the reviewer? See the run" || receipt.Saved != test.body || receipt.BlockID != "rewrite-review" ||
+				!receipt.RunAt.Equal(start.Rewrite.At) || receipt.Snapshot == "" || receipt.Unchanged != (name == "unchanged") {
+				t.Fatalf("edit previous %q, receipt %+v, accepted start %s", previous, receipt, start.Rewrite.At)
+			}
+			read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id)
+			if read == nil || read.Original.Body != asked {
+				t.Fatalf("settled read has Original %+v, want %q", read, asked)
+			}
+			if name == "unchanged" {
+				after, err := docs.ReadRoomHead(t.Context(), rig.Database.Pool, artifact)
+				if err != nil || after != head {
+					t.Fatalf("unchanged Rewrite advanced document head: before %+v after %+v, error %v", head, after, err)
 				}
 				return
 			}
@@ -1701,8 +1918,8 @@ func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 // A run that ends before its model call keeps none of the calls of the run before it: the row a
 // new run takes reads calls [] from the run's start. The first run calls the model and keeps that
 // call, and fails on the rewrite it gets, which drops an option, so no rewrite's edit stands
-// between the two runs; the process then stops right after the second press commits, so the
-// second run makes no model call, and once its heartbeat lapsed a read gives it as failed.
+// between the two runs; the server's lifetime ends before the second press, so the second run
+// makes no model call, and once its heartbeat lapsed a read gives it as failed.
 // If this test fails because it is brittle, delete it.
 func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	t.Parallel()
@@ -1714,10 +1931,7 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	if kept := rig.RunRow(id).Calls; kept == "[]" {
 		t.Fatal("the first run kept no model call")
 	}
-	api.ServerDetachedForTest(rig.Served).Stop()
-	if again := rig.Rewrite(id); !again.Started {
-		t.Fatalf("the second press answered %+v, want a new run started", again)
-	}
+	rig.PressStopped(id)
 	if kept := rig.RunRow(id).Calls; kept != "[]" {
 		t.Fatalf("the second run, before its model call, reads calls %s, want [] and not the first run's", kept)
 	}

@@ -39,16 +39,6 @@ func NewIssueStreamForTest(f IssueStreamFieldsForTest) *apiissues.IssueStream {
 	return &apiissues.IssueStream{Reader: f.Reader, S: f.S.Server}
 }
 
-var RunParentStatusRepairAtBootForTest = func(arg0 apiMoveContext.Context, arg1 apiMoveCore.Deps) (*server, error) {
-	result0, result1 := usecases.RunParentStatusRepairAtBootForAPI(arg0, arg1)
-	return func(state *apiMoveCore.Server) *server {
-		if state == nil {
-			return nil
-		}
-		return &server{Server: state}
-	}(result0), result1
-}
-
 var ServerAskUsesForTest = (*server).AskUses
 
 func ServerConfiguredNewIssueForTest(v *server, r *http.Request) (core.NewIssueSettings, error) {

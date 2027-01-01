@@ -33,7 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -433,20 +433,60 @@ func DetachedFrom(ctx context.Context) context.Context {
 	return store.WithoutAttempt(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
 }
 
-func (s *Server) GoDetached(ctx context.Context, work func()) {
-	store.AttemptFrom(ctx).RecordDurable("work that outlives the request started")
-	s.Detached.Go(work)
+// GoDetached starts work that goes on after ctx's request, and ends the request's attempts (GoReserved). It
+// reports false, and runs nothing, once a stop began.
+func (s *Server) GoDetached(ctx context.Context, work func()) bool {
+	worker, admitted := s.Detached.Reserve()
+	if !admitted {
+		return false
+	}
+	GoReserved(ctx, worker, work)
+	return true
 }
 
-// GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts. Only tests wait on
-// that counter: a shutdown does not. Nothing may stop it, since Go drops the work given to a
-// stopped counter.
-func (s *Server) GoReadWorker(ctx context.Context, work func()) {
+// GoReserved starts work on worker's place, and ends the attempts of ctx's request: work goes on after them,
+// so a further run would start it again.
+func GoReserved(ctx context.Context, worker *duty.Reservation, work func()) {
+	store.AttemptFrom(ctx).RecordDurable("work that outlives the request started")
+	worker.Go(work)
+}
+
+func OnContextEnd(ctx context.Context, callback func()) func() {
+	return joinedCallback(func(run func()) func() bool { return context.AfterFunc(ctx, run) }, callback)
+}
+
+func joinedCallback(schedule func(run func()) (stop func() bool), callback func()) func() {
+	var running duty.Work
+	running.Begin(1)
+	stop := schedule(func() {
+		defer running.Done()
+		callback()
+	})
+	return func() {
+		running.Stop()
+		if stop() {
+			running.Done()
+		}
+		running.Wait()
+	}
+}
+
+// GoReadWorker runs work on ReadWork, which a shutdown joins, and no new attempt of ctx's request starts
+// before work ends. ReadWorkers counts it too, for the tests that wait for the read workers alone: ReadWork
+// also holds work that lasts as long as the server. It reports false, and runs nothing, once a stop began.
+func (s *Server) GoReadWorker(ctx context.Context, work func()) bool {
 	ended := store.RoomAttemptFrom(ctx).StartRead()
-	s.ReadWorkers.Go(func() {
+	s.ReadWorkers.Begin(1)
+	if !s.ReadWork.Go(func() {
+		defer s.ReadWorkers.Done()
 		defer ended()
 		work()
-	})
+	}) {
+		s.ReadWorkers.Done()
+		ended()
+		return false
+	}
+	return true
 }
 
 // DefaultMeaningSlots is how many meaning slots a process has where SearchDepsInput.MeaningSlots
@@ -665,6 +705,8 @@ func (s *Server) SignInLogin(r *http.Request) (string, error) {
 func Errorf(code apicode.Code, format string, args ...any) *apicode.Refused {
 	return apicode.Refuse(code, format, args...)
 }
+
+var ErrShuttingDown = Errorf(apicode.ShuttingDown, "the server is shutting down")
 
 func InputErrorf(input string, code apicode.Code, format string, args ...any) *apicode.Refused {
 	return apicode.RefuseInput(input, code, format, args...)
@@ -1688,8 +1730,12 @@ type ErrorBody = apirefusal.ErrorBody
 // with the site that wrote it logged (apirefusal.RenderCode). So a v2-only code written on a
 // /api/v1 route answers 500: a handler or helper both versions share must never return or write a
 // v2-only code (one /api/v1 alone answers likewise on /api/v2); a refusal only /api/v2 gives is
-// decided on a path only /api/v2 takes.
+// decided on a path only /api/v2 takes. Where the Legion fence refused a transaction of the
+// request's write (FenceRefusal), it answers that refusal in place of any other code.
 func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.Write(w, r, RequestRefusalForm(r), code, message)
 }
 
@@ -1697,10 +1743,16 @@ func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.WriteAt(w, r, RequestRefusalForm(r), code, status, message)
 }
 
 func WriteBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.WriteBody(w, r, RequestRefusalForm(r), code, callStatus, build)
 }
 

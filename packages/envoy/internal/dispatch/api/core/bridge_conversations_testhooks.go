@@ -126,10 +126,6 @@ func LiveSocketOverflowedFuncForTest(v *LiveSocket) func() bool { return v.overf
 
 const LiveSocketQueueForTest2 = LiveSocketQueue
 
-var LiveSocketSetWaitForTest = (*LiveSocketSet).Wait
-
-func LiveSocketSetWaitFuncForTest(v *LiveSocketSet) func() { return v.Wait }
-
 func LiveSocketStopReadDeadlineFuncForTest(v *LiveSocket) func() { return v.StopReadDeadline }
 
 const LiveSocketWriteWaitForTest = liveSocketWriteWait

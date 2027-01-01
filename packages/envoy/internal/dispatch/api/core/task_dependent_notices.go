@@ -194,7 +194,7 @@ func (s *Server) settleCheckDefectsOf(ctx context.Context, issue string, checks 
 // leaves the notice owed, and the next settlement sends it.
 const checkDefectSettleBound = 2 * time.Second
 
-// settleCheckDefects tells the issue architect once of each defect that OpenCheckDefectIDs judges
+// settleCheckDefects tells the issue architect once of each defect that OpenCheckDefects judges
 // from checks. The comparison behind checks reads the pool and GitHub, so it cannot run in the
 // transaction that records a result. This transaction reads under the issue's owner lock which
 // defects are still owed a notice, so a repeated or concurrent settlement sends each notice once.
@@ -266,15 +266,19 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
 }
 
 func owedCheckDefectNotices(ctx context.Context, q Queryer, issue string, checks []displaymodel.CheckBlock) ([]string, error) {
-	defects, err := OpenCheckDefectIDs(ctx, q, issue, checks, nil, false)
+	defects, err := OpenCheckDefects(ctx, q, issue, checks, nil, false)
 	if err != nil || len(defects) == 0 {
 		return nil, err
+	}
+	results := make([]string, 0, len(defects))
+	for _, defect := range defects {
+		results = append(results, defect.Key)
 	}
 	var owed []string
 	if err := q.QueryRow(ctx, `select coalesce(array_agg(defect order by position), '{}')
 		from unnest($1::text[]) with ordinality as owed(defect, position)
 		where not exists (select 1 from delivery_intents notice where notice.dedupe_id = $2 || defect)`,
-		defects, CheckDefectNoticeKeyPrefix).Scan(&owed); err != nil {
+		results, CheckDefectNoticeKeyPrefix).Scan(&owed); err != nil {
 		return nil, fmt.Errorf("read the check defects of %s owed a notice: %w", issue, err)
 	}
 	return owed, nil

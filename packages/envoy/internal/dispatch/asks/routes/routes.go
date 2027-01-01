@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -83,10 +84,12 @@ type Kit interface {
 	// RewriteModel is the model that a request rewords an ask with, and false where the deployment
 	// has none.
 	RewriteModel(r *http.Request) (reviewer.Model, bool, error)
+	ReserveRewrite() (*duty.Reservation, error)
+
 	// RunRewrite records that a person asked for a rewording on a route, and starts the model where
 	// a run began. refused is why none could begin, or nil: a request that the server runs again after
 	// refused is recorded by its next run.
-	RunRewrite(ctx context.Context, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model, refused error)
+	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model, refused error)
 
 	// Stream is the request and the source that answer r with a stream of what read finds. The time
 	// that r spent on who its caller is ends there, and the source fails once r's credential has ended.

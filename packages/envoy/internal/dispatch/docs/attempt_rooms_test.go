@@ -6,13 +6,14 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -20,25 +21,31 @@ import (
 
 func TestARoomThatAWriteFailedHoldsTheNextAttemptUntilItIsBack(t *testing.T) {
 	t.Parallel()
+	itself := func(ctx context.Context) context.Context { return ctx }
 	for _, place := range []struct {
-		name  string
-		under func(context.Context) context.Context
-		holds bool
+		name     string
+		under    func(context.Context) context.Context
+		replaced bool
+		holds    bool
 	}{
-		{"by the attempt itself", func(ctx context.Context) context.Context { return ctx }, true},
-		{"beside the attempt", store.AsideFromRequest, true},
-		{"by work that outlives the attempt", store.WithoutAttempt, false},
+		{name: "by the attempt itself", under: itself, holds: true},
+		{name: "by the attempt itself, in a room that has another state since", under: itself, replaced: true, holds: true},
+		{name: "beside the attempt", under: store.AsideFromRequest, holds: true},
+		{name: "by work that outlives the attempt", under: store.WithoutAttempt},
 	} {
 		t.Run(place.name, func(t *testing.T) {
 			t.Parallel()
 			service, room := newTestService(t)
-			evicting, release := make(chan struct{}), make(chan struct{})
-			letGo := sync.OnceFunc(func() { close(release) })
-			defer letGo()
-			service.beforeFailedEviction = func(string) {
-				close(evicting)
-				<-release
+			service.settle = time.Hour
+			if err := service.warmLiveDocument(t.Context(), room); err != nil {
+				t.Fatalf("load the room: %v", err)
 			}
+			state := service.lockState(room)
+			service.unlockState(room, state)
+			if place.replaced {
+				state = &roomState{released: true}
+			}
+			evicting, letGo := holdFailedEviction(t, service, room)
 			waiting := testwait.Context(t)
 			attemptCtx, attempt := store.WithAttempt(waiting)
 			ctx := place.under(attemptCtx)
@@ -50,36 +57,76 @@ func TestARoomThatAWriteFailedHoldsTheNextAttemptUntilItIsBack(t *testing.T) {
 			_, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			ledger.flushes = []*RoomFlush{
-				{room: room, versions: []persistence.Version{1}},
-				{room: room, versions: []persistence.Version{2}},
+				{room: room, state: state, versions: []persistence.Version{1}},
+				{room: room, state: state, versions: []persistence.Version{2}},
 			}
-			ledger.fail(errors.New("the test's commit was refused"))
+			if err := ledger.commitConsuming(ctx, func(context.Context) error { return errors.New("the test's commit was refused") }); err == nil {
+				t.Fatal("the test's refused commit answered no error")
+			}
 			testwait.Receive(t, "the failed room's eviction to begin", evicting)
 
-			rooms := attempt.Rooms()
 			if !place.holds {
-				if len(rooms) != 0 {
+				if rooms := attempt.Rooms(); len(rooms) != 0 {
 					t.Fatalf("the next attempt waits for %+v, want no wait", rooms)
 				}
 				return
 			}
-			if len(rooms) != 1 || rooms[0].ArtifactID != room || rooms[0].FailedAt.IsZero() || rooms[0].RecoveredAt != nil {
-				t.Fatalf("the next attempt waits for %+v, want the one failed room %s", rooms, room)
-			}
-			short, cancel := context.WithTimeout(waiting, 20*time.Millisecond)
-			defer cancel()
-			if err := attempt.RoomsRecovered(short); !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("the wait for a room that is not back yet ended with %v, want its deadline", err)
-			}
-			letGo()
-			if err := attempt.RoomsRecovered(waiting); err != nil {
-				t.Fatalf("the wait for the room once it was let go: %v", err)
-			}
-			if back := attempt.Rooms()[0]; back.RecoveredAt == nil || back.RecoveredAt.Before(back.FailedAt) {
-				t.Fatalf("the room failed at %v and came back at %v", back.FailedAt, back.RecoveredAt)
-			}
+			requireHeldUntilBack(waiting, t, attempt, room, letGo)
 		})
 	}
+}
+
+func requireHeldUntilBack(ctx context.Context, t *testing.T, attempt *store.Attempt, room string, letGo func()) {
+	t.Helper()
+	rooms := attempt.Rooms()
+	if len(rooms) != 1 || rooms[0].ArtifactID != room || rooms[0].FailedAt.IsZero() || rooms[0].RecoveredAt != nil {
+		t.Fatalf("the next attempt waits for %+v, want the one failed room %s", rooms, room)
+	}
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if err := attempt.RoomsRecovered(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the wait for a room that is not back yet ended with %v, want its deadline", err)
+	}
+	letGo()
+	if err := attempt.RoomsRecovered(ctx); err != nil {
+		t.Fatalf("the wait for the room once it was let go: %v", err)
+	}
+	if back := attempt.Rooms()[0]; back.RecoveredAt == nil || back.RecoveredAt.Before(back.FailedAt) {
+		t.Fatalf("the room failed at %v and came back at %v", back.FailedAt, back.RecoveredAt)
+	}
+}
+
+// A settlement puts its repair into the open room before its COMMIT. Where Postgres ends that COMMIT
+// for another write, nothing is stored and the room holds what the store does not: the room fails, and
+// the next attempt waits until it is back.
+func TestASettlementWhoseCommitMeetsAConflictHoldsTheNextAttempt(t *testing.T) {
+	t.Parallel()
+	service, room := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, room, "First.\n\nSecond.\n")
+	if err := service.warmLiveDocument(t.Context(), room); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	waitForLandedAppends(t, service, room)
+	typeMarkedParagraph(t, service, room, pmdoc.Attr[string]{})
+	waitForLandedAppends(t, service, room)
+	if pmdoc.BlockIDRepairCount(storedProofTree(t, service, room)) == 0 {
+		t.Fatal("the browser's paragraph has a block id, so the settlement repairs nothing and nothing here is tested")
+	}
+	evicting, letGo := holdFailedEviction(t, service, room)
+	state := service.lockState(room)
+	generation := state.roomGeneration
+	service.unlockState(room, state)
+	waiting := testwait.Context(t)
+	ctx, attempt := store.WithAttempt(waiting)
+	if err := attempt.ArmConflict(store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.settleRoomWithin(ctx, room, generation, false).err; !attempt.ConflictFired() || !attempt.RefusedWith(err) {
+		t.Fatalf("the settlement ended with %v, want the conflict of its commit", err)
+	}
+	testwait.Receive(t, "the failed room's eviction to begin", evicting)
+	requireHeldUntilBack(waiting, t, attempt, room, letGo)
 }
 
 func TestARoomThatFailsToLoadOrToCatchUpHoldsTheNextAttempt(t *testing.T) {
