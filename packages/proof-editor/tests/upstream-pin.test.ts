@@ -12,6 +12,7 @@ import {
   applyRemoteMarks,
   comment,
   deleteMark,
+  getMarks,
   marksPlugin,
   marksPluginKey,
   reject,
@@ -261,6 +262,7 @@ test("the pinned dependency reads the document as often for many authored texts 
     let reads = 0;
     await withMarksEditor(ydoc, ({ view }) => {
       expect(view.state.doc.childCount).toBe(paragraphs);
+      expect(getMarks(view.state)).toHaveLength(paragraphs);
       const textBetween = spyOn(Object.getPrototypeOf(view.state.doc), "textBetween");
       try {
         typeText(view, "x");

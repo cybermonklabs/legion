@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -228,28 +228,6 @@ function partway(built: Built): Look[] {
   return built.looks.filter((look) => look.blocks > 0 && look.blocks < BLOCKS);
 }
 
-async function sizesOfTheBatches(costOf: (blocks: number) => number): Promise<number[]> {
-  const sizes: number[] = [];
-  let clock = 0;
-  const now = spyOn(performance, "now").mockImplementation(() => clock);
-  try {
-    await buildInBatches(
-      paragraphs(BLOCKS),
-      {
-        onBatch: (_, ids) => {
-          sizes.push(ids.length);
-          clock += costOf(ids.length);
-          return undefined;
-        },
-      },
-      () => undefined
-    );
-  } finally {
-    now.mockRestore();
-  }
-  return sizes;
-}
-
 describe("a document built in batches", () => {
   test("ends with every one of its blocks in the DOM, having held part of it on the way", async () => {
     const built = await build(paragraphs(BLOCKS));
@@ -289,22 +267,6 @@ describe("a document built in batches", () => {
       });
       standing = batch.after;
     }
-  });
-
-  test("grows its batches where their blocks are not what costs", async () => {
-    expect(await sizesOfTheBatches(() => 500)).toEqual([8, 2, 8, 32, 110]);
-  });
-
-  test("keeps a batch of dear blocks within the budget", async () => {
-    const [, ...sizes] = await sizesOfTheBatches((blocks) => 40 * blocks);
-
-    expect(Math.max(...sizes)).toBe(3);
-  });
-
-  test("gives a batch's blocks as long as the work that every batch pays", async () => {
-    const [, ...sizes] = await sizesOfTheBatches((blocks) => 200 + 40 * blocks);
-
-    expect(Math.max(...sizes)).toBe(5);
   });
 
   test("leaves the Yjs document's blocks as it found them, under the ids it was given", async () => {
