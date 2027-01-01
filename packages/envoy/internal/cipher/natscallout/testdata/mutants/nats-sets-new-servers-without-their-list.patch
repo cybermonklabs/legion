@@ -1,0 +1,23 @@
+# nats-sets-new-servers-without-their-list: the list of paths is left out at the new servers.
+# package: ./cmd/cipherd/
+# must fail: TestEachSetLetsInItsOwnPaths/a_session_on_legacy
+# must fail: TestEachSetLetsInItsOwnPaths/a_session_whose_name_the_new_servers_cannot_have
+--- a/packages/envoy/cmd/cipherd/nats_sets.go
++++ b/packages/envoy/cmd/cipherd/nats_sets.go
+@@ -11,7 +11,6 @@
+ 	"github.com/sjawhar/envoy/internal/cipher/api"
+ 	"github.com/sjawhar/envoy/internal/cipher/config"
+ 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+ )
+ 
+ // natsSets are the auth services of this process, one for each set of servers: today's, and the new ones where
+@@ -67,7 +66,7 @@
+ func onNewServers(deps natscallout.Deps, hold func(*natscallout.Metrics) *natscallout.HoldView) natscallout.Deps {
+ 	deps.Log, deps.Metrics = deps.Log.With("hub", "native"), deps.Metrics.On("native")
+ 	deps.Hold = hold(deps.Metrics)
+-	deps.LetsIn, deps.NeedsLayout, deps.StreamsOperatorMade = []sessionpath.Path{sessionpath.Native}, true, true
++	deps.LetsIn, deps.NeedsLayout, deps.StreamsOperatorMade = nil, true, true
+ 	return deps
+ }
+ 

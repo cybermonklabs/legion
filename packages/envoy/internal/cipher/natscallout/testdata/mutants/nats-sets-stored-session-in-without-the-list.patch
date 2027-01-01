@@ -1,0 +1,44 @@
+# nats-sets-stored-session-in-without-the-list: a session whose stored path is the one that its token was told gets in without a look at the list of the servers.
+# package: ./cmd/cipherd/
+# must fail: TestASessionThatWasInIsRefusedOnceTheListChanges
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -35,14 +35,14 @@
+ }
+ 
+ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision Decision) (Decision, error) {
+-	if told := pathTold(valid.answer); deps.LetsIn != nil && !slices.Contains(deps.LetsIn, told) {
+-		return Decision{}, pathNotHere(valid.answer.Session, told)
+-	}
+ 	var admission sessionpath.Admission
+ 	if deps.Paths != nil {
+ 		var err error
+ 		if admission, err = admitPath(ctx, deps, valid.answer); err != nil {
+ 			return Decision{}, err
++		}
++		if told := pathTold(valid.answer); deps.LetsIn != nil && !admission.Stored && !slices.Contains(deps.LetsIn, told) {
++			return Decision{}, pathNotHere(valid.answer.Session, told)
+ 		}
+ 		if decision.Grant, err = pathGrant(deps, valid, admission, decision.Account, decision.Grant); err != nil {
+ 			return Decision{}, err
+--- a/packages/envoy/internal/cipher/sessionpath/sessionpath.go
++++ b/packages/envoy/internal/cipher/sessionpath/sessionpath.go
+@@ -197,6 +197,7 @@
+ 	Path          Path
+ 	Link          string
+ 	TwoSubscribes bool
++	Stored bool
+ }
+ 
+ // Refused is a login that the stored path refuses.
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -396,7 +396,7 @@
+ 			return Admission{}, nil, err
+ 		}
+ 		if kept {
+-			return Admission{Path: path, Link: link, TwoSubscribes: judged.problem == ProgramTooOld}, nil, nil
++			return Admission{Path: path, Link: link, TwoSubscribes: judged.problem == ProgramTooOld, Stored: found}, nil, nil
+ 		}
+ 	}
+ }

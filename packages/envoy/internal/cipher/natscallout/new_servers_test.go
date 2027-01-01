@@ -81,6 +81,57 @@ func TestAServerThatHasToNameItsLayoutLetsNobodyInWithoutIt(t *testing.T) {
 	require.Equal(t, "CLIENTS", r.account(t, operatorService, nativeTag))
 }
 
+// rightsOn are the subjects of pattern that allow gives, in a queue or outside one, and deny does not take back.
+// An empty allow gives all.
+func rightsOn(allow, deny []string, pattern string) []string {
+	if len(allow) == 0 {
+		allow = []string{">"}
+	}
+	var rights []string
+	for _, entry := range allow {
+		subject, _, _ := strings.Cut(entry, " ")
+		if meet, ok := natsgrant.SubjectsMeet(subject, pattern); ok && !matchesAny(deny, meet, false) {
+			rights = append(rights, meet)
+		}
+	}
+	return rights
+}
+
+// TestASessionsCallIsItsServicesAlone holds every login that stands in CLIENTS on the new servers, where the two
+// services answer the calls of the sessions. None sends such a call, and only the service that answers it hears
+// it or sends to the address of its answer.
+func TestASessionsCallIsItsServicesAlone(t *testing.T) {
+	t.Parallel()
+	r := newPlacementRig(t, config.NATSServiceKinds()...)
+	r.deps.NeedsLayout, r.deps.StreamsOperatorMade = true, true
+	stood := map[string]bool{}
+	for _, phase := range operatorPhases {
+		r.setPhase(t, phase)
+		for _, occupant := range everyOccupant() {
+			_, user, refused := r.placed(t, occupant, nativeTag)
+			if refused != nil || user.Audience != "CLIENTS" {
+				continue
+			}
+			stood[occupant.Kind] = true
+			for _, side := range []struct{ service, calls, answers string }{
+				{natsgrant.KindRoleService, "envoy.roles.v1.*.session.>", "_INBOX_envoy.session.*.*.roles.>"},
+				{natsgrant.KindCatchupAnswer, "envoy.catchup.v1.*.session.>", "_INBOX_envoy.session.*.*.catchup.>"},
+			} {
+				require.Empty(t, rightsOn(user.Pub.Allow, user.Pub.Deny, side.calls), "%+v sends a session's call under %s", occupant, phase)
+				hears, answers := rightsOn(user.Sub.Allow, user.Sub.Deny, side.calls), rightsOn(user.Pub.Allow, user.Pub.Deny, side.answers)
+				if occupant.Kind == side.service {
+					require.NotEmpty(t, hears, "%+v hears no session's call", occupant)
+					require.NotEmpty(t, answers, "%+v answers no session", occupant)
+					continue
+				}
+				require.Empty(t, hears, "%+v hears a session's call under %s", occupant, phase)
+				require.Empty(t, answers, "%+v sends to the address of a session's answer under %s", occupant, phase)
+			}
+		}
+	}
+	require.Equal(t, map[string]bool{"role-service": true, "catchup-answer": true, "dispatch": true, "operator": true, "audit-read": true}, stood)
+}
+
 // TestTheOperatorInAStoresAccount holds the login of each store account on the new servers, outside a hold, to
 // a right that is written by hand: the state of its account's stores, and the delete of those that are the role
 // service's while the hold's row can be read.

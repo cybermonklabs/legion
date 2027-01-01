@@ -1,0 +1,14 @@
+# nats-settings-list-without-legacy: BROKER_NATS_PATHS_LET_IN can leave out legacy.
+# package: ./internal/cipher/config/
+# must fail: TestThePathsThatTodaysServersLetIn/without_legacy
+--- a/packages/envoy/internal/cipher/config/nats_session_path.go
++++ b/packages/envoy/internal/cipher/config/nats_session_path.go
+@@ -74,6 +74,8 @@
+ 		return nil, nil
+ 	case "legacy":
+ 		return []sessionpath.Path{sessionpath.Legacy}, nil
++	case "native":
++		return []sessionpath.Path{sessionpath.Native}, nil
+ 	default:
+ 		return nil, fmt.Errorf("%s must be legacy or legacy,native, and never without legacy, since no other servers let it in; got %q", NATSPathsLetInVariable, paths)
+ 	}
