@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -254,11 +253,6 @@ func TestTheListsMixPagesTheAgentsAtFullPagesOfTheRosterFront(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const registered = 1000
-	synthetic := make([]string, listSeedSizes().Sessions-registered)
-	for i := range synthetic {
-		synthetic[i] = listseed.SessionID(i)
-	}
 	pages := 0
 	for _, rt := range mix.Routes {
 		target, err := url.Parse(rt.render(seedIssue{}, "", nil, ""))
@@ -266,7 +260,7 @@ func TestTheListsMixPagesTheAgentsAtFullPagesOfTheRosterFront(t *testing.T) {
 			t.Fatal(err)
 		}
 		query := target.Query()
-		if target.Path != "/api/v2/agents" || !query.Has("after") {
+		if target.Path != "/api/v2/agents" || query.Get("sort") != "session_id" || !query.Has("offset") {
 			continue
 		}
 		pages++
@@ -274,9 +268,12 @@ func TestTheListsMixPagesTheAgentsAtFullPagesOfTheRosterFront(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		at := slices.Index(synthetic, query.Get("after"))
-		if query.Get("sort") != "session_id" || at < 0 || len(synthetic)-at-1 < limit {
-			t.Errorf("%s does not read a full page after a session of the roster front in the order of session_id", rt.Name)
+		offset, err := strconv.Atoi(query.Get("offset"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if offset == 0 || offset+limit > listSeedSizes().Sessions {
+			t.Errorf("%s does not read a full page of the roster front behind the first", rt.Name)
 		}
 	}
 	if pages != 2 {

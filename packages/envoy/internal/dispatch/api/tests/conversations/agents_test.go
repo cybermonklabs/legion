@@ -231,9 +231,9 @@ func TestAPageOfAgentsReadsTheValuesOfItsOwnSessionsAlone(t *testing.T) {
 		{"the first page", "sort=-last_seen&limit=2", []string{"a", "d"}},
 		{"the second page", "sort=-last_seen&limit=2&offset=2", []string{"c", "b"}},
 		{"the oldest heartbeats", "sort=last_seen&limit=2", []string{"e", "b"}},
-		{"the page after b", "sort=session_id&limit=2&after=b", []string{"c", "d"}},
+		{"the second page of ids", "sort=session_id&limit=2&offset=2", []string{"c", "d"}},
 		{"the last ids", "sort=-session_id&limit=2", []string{"e", "d"}},
-		{"the page after the last id", "sort=session_id&limit=2&after=e", nil},
+		{"the page behind the last id", "sort=session_id&limit=2&offset=5", nil},
 		{"the first page, once the shared list was read in other orders", "sort=-last_seen&limit=2", []string{"a", "d"}},
 		{"the first ids, once the shared list was read reversed and cut", "sort=session_id&limit=2", []string{"a", "b"}},
 	} {
@@ -460,7 +460,7 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 		query string
 		want  []string
 	}{
-		{"sort=session_id&after=a", []string{"b", "c"}},
+		{"sort=session_id&offset=1", []string{"b", "c"}},
 		{"sort=session_id&limit=2", []string{"a", "b"}},
 		{"sort=-session_id&limit=1", []string{"c"}},
 		{"sort=last_seen&limit=2", []string{"a", "b"}},

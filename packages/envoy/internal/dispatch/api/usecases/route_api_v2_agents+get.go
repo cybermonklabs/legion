@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -22,13 +23,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: agentsV2Description,
 		Handler:     (&Server{Server: s}).listAgentsV2,
 		Resource:    "agents", Kind: routing.KindCollection, Key: "{session_id}",
-		Query: agentsV2Query{},
-		List:  routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: agentsPage{}},
+		Query:  agentsV2Query{},
+		List:   routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true},
+		Orders: []keyset.Order{agentsBySessionID, agentsByLastSeen},
+		Shape:  core.RouteShape{Status: http.StatusOK, Response: agentsPage{}},
 		Authorities: []routing.AuthorityRule{{
 			Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "include"}, Value: agentsIncludeAsks, Scopes: routing.Scopes{model.ScopePerson},
 		}},
-		Refusals: core.ListRefusals(core.EnvoyListenerRefusals(
+		Refusals: core.PagedListRefusals(core.EnvoyListenerRefusals(
 			core.ValuePastBoundRefusal,
 			apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			apicode.Refusal{Condition: apicode.AgentPodsReadOnly, Code: apicode.ReadOnlyToken},
@@ -59,13 +61,13 @@ var agentsV2Description = fmt.Sprintf("The agent sessions that the caller may re
 	"has no item, though it may run. Where it names role, the listener has not answered, and the sessions that hold the "+
 	"named roles are missing. "+
 	"sort=session_id (the default) lists by session_id in byte order; sort=-last_seen lists the newest heartbeat first, "+
-	"then by session_id; sort=-session_id and sort=last_seen reverse every term of those. A heartbeat moves a session in "+
-	"the order of last_seen, and with offset a session that leaves moves those behind it, so a reader of several pages in "+
-	"that order or with offset can miss a session. In the order of session_id, "+
-	"after=<the last session_id of a page> starts the next page: it keeps the sessions whose session_id is above it, and "+
-	"it may name a session that has left or never was. after with another sort, or with an offset above 0, is 400 "+
-	"INVALID_INPUT. limit 0 to 200 (default 50, also with ids and role, so a request that names more sends a higher limit) "+
-	"and offset; limit=0 answers the count alone. total is the number of sessions in the list, also with after. More than "+
+	"then by session_id; sort=-session_id and sort=last_seen reverse every term of those. next is the address of the next "+
+	"page, to be sent as it stands, and null on the last page. In the order of session_id, a reader that follows next gets "+
+	"each session that is in the list from the first page to the last once, whatever joins or leaves. A heartbeat moves a "+
+	"session in the order of last_seen, and with offset a session that leaves moves those behind it, so a reader of "+
+	"several pages in that order or with offset can miss a session. "+
+	"limit 0 to 200 (default 50, also with ids and role, so a request that names more sends a higher limit) "+
+	"and offset; limit=0 answers the count alone. total is the number of sessions in the list, on each page. More than "+
 	"%[1]d values and one longer than %[2]d bytes are 400 CAP_EXCEEDED, an empty value and include=pod without ids are 400 "+
 	"INVALID_INPUT, and an unknown name in include is 400 INVALID_QUERY. With no ids: 503 ENVOY_UNAVAILABLE where Dispatch has no listener configured, 503 ENVOY_REFILLING "+
 	"with a Retry-After while the listener refills its list, and 503 for as long as the listener has not answered.", contracts.KnownSessionsMax, core.KnownSessionIDMax)

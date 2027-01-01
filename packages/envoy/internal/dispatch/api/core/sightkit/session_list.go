@@ -32,13 +32,13 @@ type SessionPosition struct {
 	query SessionListQuery
 }
 
-// Position refuses with the code conflict a read whose after does not go with its order or its offset.
-func (query SessionListQuery) Position(conflict apicode.Code) (SessionPosition, error) {
+// Position refuses a read whose after does not go with its order or its offset.
+func (query SessionListQuery) Position() (SessionPosition, error) {
 	if query.After != nil && query.Sort != (routing.QuerySort{Field: "session_id"}) {
-		return SessionPosition{}, wirekit.Errorf(conflict, "after reads the order of sort=session_id alone: send sort=session_id beside it")
+		return SessionPosition{}, wirekit.Errorf(SessionPositionRefusal.Code, "after reads the order of sort=session_id alone: send sort=session_id beside it")
 	}
 	if query.After != nil && query.Offset > 0 {
-		return SessionPosition{}, wirekit.Errorf(conflict, "after and offset each say where the page starts: send one of them")
+		return SessionPosition{}, wirekit.Errorf(SessionPositionRefusal.Code, "after and offset each say where the page starts: send one of them")
 	}
 	return SessionPosition{query}, nil
 }
@@ -55,11 +55,6 @@ func SessionPage[T any](newestFirst []T, position SessionPosition, sessionID fun
 	case routing.QuerySort{Field: "last_seen"}:
 		slices.Reverse(rows)
 	}
-	return OrderedSessionPage(rows, position, sessionID)
-}
-
-// OrderedSessionPage answers the page at the position of rows that are in its order. It drops rows in place.
-func OrderedSessionPage[T any](rows []T, position SessionPosition, sessionID func(T) string) wirekit.Page[T] {
 	query, total := position.query, len(rows)
 	if query.After != nil {
 		rows = slices.DeleteFunc(rows, func(row T) bool { return sessionID(row) <= *query.After })

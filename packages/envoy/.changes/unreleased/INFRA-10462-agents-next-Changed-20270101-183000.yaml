@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `GET /api/v2/agents` names its next page: `next` is the address to send as it stands, and null on the last page. In the order of `session_id`, a reader that follows `next` misses no session. `after` is gone and is now `400 QUERY_KEY_UNKNOWN`: send `next` instead. `offset` still works.
+time: 2027-01-01T18:30:00Z
+custom:
+  Issue: INFRA-10462
