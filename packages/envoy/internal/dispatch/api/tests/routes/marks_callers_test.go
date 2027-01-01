@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
 type marksMove struct {
@@ -27,7 +28,7 @@ type marksMove struct {
 	gone, wrong, holds          string
 	agent, alices, swept, named bool
 	target                      func() string
-	was, is                     func(id string) callerSend
+	was, is                     func(id string) callerfixture.CallerSend
 }
 
 type marksSent struct {
@@ -51,6 +52,9 @@ var (
 )
 
 const (
+	marksRestrictedLogin = "restricted@example.com"
+	marksOutsiderLogin   = "outsider@example.com"
+
 	marksNaming    = " of the project that names them"
 	marksNoLimited = "R3: a member who sees only the projects that name them marks nothing at /me/marks"
 	marksNamesKind = "the code names the kind of the thing that is missing"
@@ -77,41 +81,50 @@ var marksDifferences = []marksDifference{
 	{"pin an agent", "taken", "403 SESSION_SCOPE", marksInEach, []string{"session-other"}, "R3: an item of the kind agent is refused to an agent's own token for another session, as in /api/v2 today"},
 }
 
-func marksMoves(t *testing.T, w *callerWorld, placed string) []marksMove {
+func marksCookie() callerfixture.CapturedCaller {
+	callers := callerfixture.CapturedCallers()
+	return callers[slices.IndexFunc(callers, func(caller callerfixture.CapturedCaller) bool { return caller.Id == "cookie" })]
+}
+
+func marksMoves(t *testing.T, w *callerfixture.CallerWorld, placed string) []marksMove {
 	t.Helper()
-	now := func() string { return testserver.DatabaseNow(t, w.database.Pool).Format(time.RFC3339Nano) }
-	patch := func(body map[string]any) callerSend {
-		return callerSend{method: http.MethodPatch, target: "/api/v2/me/marks", body: body, header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
+	now := func() string { return testserver.DatabaseNow(t, w.Database.Pool).Format(time.RFC3339Nano) }
+	patch := func(body map[string]any) callerfixture.CallerSend {
+		return callerfixture.CallerSend{Method: http.MethodPatch, Target: "/api/v2/me/marks", Body: body, Header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
 	}
-	mark := func(kind string, fields map[string]any) func(string) callerSend {
-		return func(id string) callerSend {
+	mark := func(kind string, fields map[string]any) func(string) callerfixture.CallerSend {
+		return func(id string) callerfixture.CallerSend {
 			item := maps.Clone(fields)
 			item["kind"], item["id"] = kind, id
 			return patch(map[string]any{"items": []map[string]any{item}})
 		}
 	}
-	put := func(before, after string, body map[string]any) func(string) callerSend {
-		return func(id string) callerSend {
-			return callerSend{method: http.MethodPut, target: before + id + after, body: body}
+	put := func(before, after string, body map[string]any) func(string) callerfixture.CallerSend {
+		return func(id string) callerfixture.CallerSend {
+			return callerfixture.CallerSend{Method: http.MethodPut, Target: before + id + after, Body: body}
 		}
 	}
-	get := func(target string) func(string) callerSend {
-		return func(id string) callerSend { return callerSend{method: http.MethodGet, target: target + id} }
+	get := func(target string) func(string) callerfixture.CallerSend {
+		return func(id string) callerfixture.CallerSend {
+			return callerfixture.CallerSend{Method: http.MethodGet, Target: target + id}
+		}
 	}
-	post := func(path string, body map[string]any) callerSend {
-		return callerSend{method: http.MethodPost, target: path, body: body, header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
+	post := func(path string, body map[string]any) callerfixture.CallerSend {
+		return callerfixture.CallerSend{Method: http.MethodPost, Target: path, Body: body, Header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
 	}
-	set := func(path, through, kinds string) func(string) callerSend {
-		return func(string) callerSend { return post(path, map[string]any{kinds: []string{"agent"}, through: now()}) }
+	set := func(path, through, kinds string) func(string) callerfixture.CallerSend {
+		return func(string) callerfixture.CallerSend {
+			return post(path, map[string]any{kinds: []string{"agent"}, through: now()})
+		}
 	}
-	filter := func(query, through string, named map[string]any) func(string) callerSend {
-		return func(string) callerSend {
+	filter := func(query, through string, named map[string]any) func(string) callerfixture.CallerSend {
+		return func(string) callerfixture.CallerSend {
 			body := map[string]any{"set": map[string]any{through: now()}}
 			if named != nil {
 				body["filter"] = named
 			}
 			send := patch(body)
-			send.target += query
+			send.Target += query
 			return send
 		}
 	}
@@ -119,55 +132,55 @@ func marksMoves(t *testing.T, w *callerWorld, placed string) []marksMove {
 	none := func() string { return "" }
 
 	issue := func() string {
-		created := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v2/issues",
+		created := apitest.DispatchRequest(t, w.Handler, http.MethodPost, "/api/v2/issues",
 			map[string]any{"project": placed, "title": "A marked issue", "spec": "# Spec\n\nA passage.", "force": true}, "alice")
 		apitest.RequireTaken(t, "create an issue of "+placed, created, http.StatusCreated)
 		made := apitest.DecodeBody[apitest.TourIssue](t, created)
-		testserver.AwaitSettled(t, w.database, made.Document)
+		testserver.AwaitSettled(t, w.Database, made.Document)
 		return made.Key
 	}
 	document := func() string {
-		id := testserver.CreateProjectDocument(t, w.handler, placed, "notes-"+uuid.NewString()[:8]+".md", "# Notes\n\nA passage.").ID
-		testserver.AwaitSettled(t, w.database, id)
+		id := testserver.CreateProjectDocument(t, w.Handler, placed, "notes-"+uuid.NewString()[:8]+".md", "# Notes\n\nA passage.").ID
+		testserver.AwaitSettled(t, w.Database, id)
 		return id
 	}
 	home := issue()
 	thread := func() string {
-		id := w.tour.Comment(t, apitest.TourIssue{Key: home})
-		apitest.SeedExec(t, w.database, "reply as bob", `insert into comments (issue_key, author, body, reply_to) values ($1, '{"kind":"user","id":"bob"}', 'Seen.', $2)`, home, id)
+		id := w.Tour.Comment(t, apitest.TourIssue{Key: home})
+		apitest.SeedExec(t, w.Database, "reply as bob", `insert into comments (issue_key, author, body, reply_to) values ($1, '{"kind":"user","id":"bob"}', 'Seen.', $2)`, home, id)
 		return id
 	}
 	version := func(id string) json.RawMessage {
-		return json.RawMessage(w.strings(t, `select coalesce(max(version), 1)::text from user_threads where login = 'alice' and thread_id::text = $1`, id)[0])
+		return json.RawMessage(w.Strings(t, `select coalesce(max(version), 1)::text from user_threads where login = 'alice' and thread_id::text = $1`, id)[0])
 	}
 	asks := map[string]string{"999999999": uuid.NewString()}
 	eventOf := func(ask, kind string) string {
-		event := w.strings(t, `select id::text from events where type = $2 and payload->>'id' = $1`, ask, kind)[0]
+		event := w.Strings(t, `select id::text from events where type = $2 and payload->>'id' = $1`, ask, kind)[0]
 		asks[event] = ask
 		return event
 	}
 	read := func() string {
 		id := document()
-		for _, login := range []string{"alice", callerRestricted, callerOutsider} {
-			w.storeMarks(t, login, marksOnProject{document: id})
+		for _, login := range []string{"alice", marksRestrictedLogin, marksOutsiderLogin} {
+			storeMarks(t, w, login, marksOnProject{document: id})
 		}
 		return id
 	}
 	answered := func() string {
-		return w.answeredByAlice(t, home, "Which way does alice go?")
+		return answeredByAlice(t, w, home, "Which way does alice go?")
 	}
 	answer := func() string { return eventOf(answered(), "ask.answered") }
 	session := func() string {
 		name := "ses_marked_" + uuid.NewString()[:8]
-		w.placeSession(t, name, placed)
+		w.PlaceSession(t, name, placed)
 		return name
 	}
 	conversation := func() string {
 		name := session()
-		root := w.strings(t, `insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Which way?', 'session:' || $1::text) returning id::text`, name)[0]
-		apitest.SeedExec(t, w.database, "reply as the agent", `insert into messages (author, body, in_reply_to, target)
+		root := w.Strings(t, `insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Which way?', 'session:' || $1::text) returning id::text`, name)[0]
+		apitest.SeedExec(t, w.Database, "reply as the agent", `insert into messages (author, body, in_reply_to, target)
 			values (jsonb_build_object('kind', 'session', 'id', $1::text), 'Left.', $2, 'session:' || $1::text)`, name, root)
-		apitest.SeedExec(t, w.database, "the conversation's nodes", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+		apitest.SeedExec(t, w.Database, "the conversation's nodes", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
 			select 'message', id::text, 'message', 'project', 'live', created_at, author, 0, array['person:alice', target] from messages where target = 'session:' || $1::text`, name)
 		return name
 	}
@@ -180,20 +193,22 @@ func marksMoves(t *testing.T, w *callerWorld, placed string) []marksMove {
 		{name: "read a document", old: "PUT /api/v1/me/documents/{id}/read", gone: uuid.NewString(), wrong: thread(), target: document,
 			was: put("/api/v1/me/documents/", "/read", map[string]any{"version": 1}), is: mark("artifact", map[string]any{"read_version": 1})},
 		{name: "read a thread", old: "PUT /api/v1/me/threads/{id}/read", gone: uuid.NewString(), wrong: document(), alices: true, target: thread,
-			was: func(id string) callerSend {
+			was: func(id string) callerfixture.CallerSend {
 				return put("/api/v1/me/threads/", "/read", map[string]any{"read_through": now()})(id)
-			}, is: func(id string) callerSend { return mark("thread", map[string]any{"read_through": now()})(id) }},
+			}, is: func(id string) callerfixture.CallerSend {
+				return mark("thread", map[string]any{"read_through": now()})(id)
+			}},
 		{name: "put a thread away", old: "POST /api/v1/me/inbox/dismiss", gone: uuid.NewString(), wrong: document(), alices: true, target: thread,
-			was: func(id string) callerSend {
+			was: func(id string) callerfixture.CallerSend {
 				return post("/api/v1/me/inbox/dismiss", map[string]any{"threads": []string{"reply:" + id},
 					"seen_replies": map[string]any{"reply:" + id: map[string]any{"version": version(id)}}})
-			}, is: func(id string) callerSend {
+			}, is: func(id string) callerfixture.CallerSend {
 				return mark("thread", map[string]any{"dismissed": true, "version": version(id)})(id)
 			}},
 		{name: "agree with an answer", old: "PUT /api/v1/asks/{id}/agreement", gone: "999999999", wrong: eventOf(answered(), "ask.opened"), target: answer,
-			was: func(event string) callerSend {
-				return callerSend{method: http.MethodPut, target: "/api/v1/asks/" + asks[event] + "/agreement",
-					raw: []byte(`{"answer_event_id":` + event + `,"agreed":true}`), contentType: "application/json"}
+			was: func(event string) callerfixture.CallerSend {
+				return callerfixture.CallerSend{Method: http.MethodPut, Target: "/api/v1/asks/" + asks[event] + "/agreement",
+					Raw: []byte(`{"answer_event_id":` + event + `,"agreed":true}`), ContentType: "application/json"}
 			}, is: mark("answer", map[string]any{"agreed": true})},
 		{name: "mark every agent thread read", old: "POST /api/v1/me/inbox/read", gone: "ses_marked_gone", alices: true, swept: true, target: conversation,
 			was: set("/api/v1/me/inbox/read", "read_through", "kind"), is: filter("", "read_through", agents)},
@@ -207,8 +222,8 @@ func marksMoves(t *testing.T, w *callerWorld, placed string) []marksMove {
 		{name: "list the agent marks", old: "GET /api/v1/me/agents/state", target: none, was: get("/api/v1/me/agents/state"), is: get("/api/v2/me/marks?kind=agent")},
 		{name: "list the agreements", old: "GET /api/v1/me/agreements", target: none, was: get("/api/v1/me/agreements"), is: get("/api/v2/me/marks?kind=answer")},
 		{name: "ask what was read of a document", old: "GET /api/v1/me/documents/{id}/read", gone: uuid.NewString(), holds: `"version":1`, target: read,
-			was: func(id string) callerSend {
-				return callerSend{method: http.MethodGet, target: "/api/v1/me/documents/" + id + "/read"}
+			was: func(id string) callerfixture.CallerSend {
+				return callerfixture.CallerSend{Method: http.MethodGet, Target: "/api/v1/me/documents/" + id + "/read"}
 			}, is: get("/api/v2/me/marks?kind=artifact&ids=")},
 	}
 }
@@ -219,33 +234,33 @@ var (
 		"user_agent_read", "user_agent_reply_read", "user_agent_pin", "answer_agreements"}
 )
 
-func (w *callerWorld) marksStored(t *testing.T, id string) []string {
+func marksStored(t *testing.T, w *callerfixture.CallerWorld, id string) []string {
 	t.Helper()
 	tables := make([]string, 0, len(marksTables))
 	for _, table := range marksTables {
 		tables = append(tables, `select '`+table+`' as place, m.login, to_jsonb(m)::text as held from `+table+` m
 			where exists (select from jsonb_each_text(to_jsonb(m)) field where field.value in (select id from named))`)
 	}
-	return w.strings(t, `with named as (select $1::text as id union select id::text from messages where target = 'session:' || $1::text)
+	return w.Strings(t, `with named as (select $1::text as id union select id::text from messages where target = 'session:' || $1::text)
 		select place || ' ' || held from (`+strings.Join(tables, " union all ")+`) marks order by place, login, held`, id)
 }
 
-func (w *callerWorld) marksWrittenBy(t *testing.T, id string, send func() *httptest.ResponseRecorder) marksSent {
+func marksWrittenBy(t *testing.T, w *callerfixture.CallerWorld, id string, send func() *httptest.ResponseRecorder) marksSent {
 	t.Helper()
-	after, before := w.strings(t, `select coalesce(max(id), 0)::text from events`)[0], w.marksStored(t, id)
+	after, before := w.Strings(t, `select coalesce(max(id), 0)::text from events`)[0], marksStored(t, w, id)
 	sent := marksSent{answer: send(), said: "taken"}
 	if sent.answer.Code >= http.StatusBadRequest {
 		sent.said = fmt.Sprint(sent.answer.Code, " ", apitest.GateRefusalOf(sent.answer).Code)
 	}
-	stored := w.marksStored(t, id)
+	stored := marksStored(t, w, id)
 	sent.changed = !slices.Equal(stored, before)
-	left := append(stored, w.strings(t, `select jsonb_build_array(type, actor, payload, notify, issue_key)::text from events
+	left := append(stored, w.Strings(t, `select jsonb_build_array(type, actor, payload, notify, issue_key)::text from events
 		where id > $2::bigint and (issue_key = $1 or payload::text like '%"' || $1 || '"%') order by id`, id, after)...)
 	sent.left = strings.ReplaceAll(marksVolatile.ReplaceAllString(strings.Join(left, "\n"), "$1"), `"`+id+`"`, `"the target"`)
 	return sent
 }
 
-// TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace sends each kind of caller (capturedCallers) to each old route of a
+// TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace sends each of callerfixture.CapturedCallers to each old route of a
 // person's marks, and the request that takes its place to /me/marks, in a world whose projects are private and in one whose
 // projects are public. Both are taken, or both are refused with one status and one code, and what both wrote is the same row
 // and the same events. marksDifferences are the ones that are wanted, and each of them occurs. A caller that is answered 404 at
@@ -256,42 +271,42 @@ func (w *callerWorld) marksWrittenBy(t *testing.T, id string, send func() *httpt
 // else, or who does not read the thread.
 func TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace(t *testing.T) {
 	t.Parallel()
-	headed := func(name, header, value string) capturedCaller {
-		return capturedCaller{id: name, present: func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request {
-			request := callerCookie("alice")(t, w, send, target)
+	headed := func(name, header, value string) callerfixture.CapturedCaller {
+		return callerfixture.CapturedCaller{Id: name, Present: func(t *testing.T, w *callerfixture.CallerWorld, send callerfixture.CallerSend, target callerfixture.CallerTarget) *http.Request {
+			request := marksCookie().Present(t, w, send, target)
 			request.Header.Set(header, value)
 			return request
 		}}
 	}
-	callers := append(slices.Clone(capturedCallers), headed("cookie-if-match", "If-Match", `"another"`), headed("cookie-run", contracts.GoingRunHeader, uuid.NewString()))
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
-	for projects, server := range map[string]callerServer{"private": {}, "public": {public: true}} {
+	callers := append(slices.Clone(callerfixture.CapturedCallers()), headed("cookie-if-match", "If-Match", `"another"`), headed("cookie-run", contracts.GoingRunHeader, uuid.NewString()))
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	for projects, server := range map[string]callerfixture.CallerServer{"private": {}, "public": {Public: true}} {
 		t.Run(projects, func(t *testing.T) {
 			t.Parallel()
 			logged, logs := apitest.ServerLog()
-			w := newCallerWrites(t, server, service, iap, logs)
-			moves := marksMoves(t, w, w.tour.Project(t))
-			for _, move := range marksMoves(t, w, callerOtherProject) {
+			w := callerfixture.NewCallerWrites(t, server, service, iap, logs)
+			moves := marksMoves(t, w, w.Tour.Project(t))
+			for _, move := range marksMoves(t, w, callerfixture.CallerOtherProject) {
 				if slices.Contains([]string{"pin an issue", "read a document", "agree with an answer", "ask what was read of a document"}, move.name) {
 					move.name, move.wrong, move.named = move.name+marksNaming, "", true
 					moves = append(moves, move)
 				}
 			}
-			w.privatize(t)
-			made := w.strings(t, `select key from projects where key <> $1 order by key`, callerOtherProject)
+			w.Privatize(t)
+			made := w.Strings(t, `select key from projects where key <> $1 order by key`, callerfixture.CallerOtherProject)
 			wanted, sent := map[string]bool{}, map[string]int{}
 			for _, move := range moves {
-				hold := func(caller capturedCaller, olds, next string) (took bool) {
+				hold := func(caller callerfixture.CapturedCaller, olds, next string) (took bool) {
 					t.Helper()
-					send := func(send callerSend, session string) *httptest.ResponseRecorder {
+					send := func(send callerfixture.CallerSend, session string) *httptest.ResponseRecorder {
 						response := httptest.NewRecorder()
-						request := caller.present(t, w, send, callerTarget{project: made[0], projects: made, session: session, person: true})
+						request := caller.Present(t, w, send, callerfixture.CallerTarget{Project: made[0], Projects: made, Session: session, Person: true})
 						sent[request.Method+" "+request.URL.Path]++
-						w.handler.ServeHTTP(response, request)
+						w.Handler.ServeHTTP(response, request)
 						return response
 					}
-					write := func(build func(string) callerSend, id string) marksSent {
-						return w.marksWrittenBy(t, id, func() *httptest.ResponseRecorder {
+					write := func(build func(string) callerfixture.CallerSend, id string) marksSent {
+						return marksWrittenBy(t, w, id, func() *httptest.ResponseRecorder {
 							if move.agent {
 								return send(build(id), id)
 							}
@@ -305,21 +320,21 @@ func TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace(t *testing.T) {
 					marked := write(move.is, next)
 					was, is, answer := old.said, marked.said, marked.answer
 					if was == "taken" && !strings.Contains(old.answer.Body.String(), move.holds) {
-						t.Errorf("%s as %s is answered %s at %s, want %s in it", move.name, caller.id, old.answer.Body, move.old, move.holds)
+						t.Errorf("%s as %s is answered %s at %s, want %s in it", move.name, caller.Id, old.answer.Body, move.old, move.holds)
 					}
-					writes := !strings.HasPrefix(move.old, http.MethodGet) && !slices.Contains(marksWrong, caller.id) &&
-						!(move.alices && (slices.Contains([]string{"outsider", "restricted"}, caller.id) || projects == "private" && slices.Contains(marksUnseen, caller.id)))
+					writes := !strings.HasPrefix(move.old, http.MethodGet) && !slices.Contains(marksWrong, caller.Id) &&
+						!(move.alices && (slices.Contains([]string{"outsider", "restricted"}, caller.Id) || projects == "private" && slices.Contains(marksUnseen, caller.Id)))
 					for address, sent := range map[string]marksSent{move.old: old, "/me/marks": marked} {
 						if want := writes && sent.said == "taken"; sent.changed != want {
-							t.Errorf("%s as %s is answered %s at %s, and what is stored of its target changed: %t, want %t; it is\n%s", move.name, caller.id, sent.said, address, sent.changed, want, sent.left)
+							t.Errorf("%s as %s is answered %s at %s, and what is stored of its target changed: %t, want %t; it is\n%s", move.name, caller.Id, sent.said, address, sent.changed, want, sent.left)
 						}
 					}
 					if was == "taken" && is == "taken" && old.left != marked.left {
-						t.Errorf("%s as %s left\n%s\nthrough %s, and through /me/marks\n%s", move.name, caller.id, old.left, move.old, marked.left)
+						t.Errorf("%s as %s left\n%s\nthrough %s, and through /me/marks\n%s", move.name, caller.Id, old.left, move.old, marked.left)
 					}
 					listed := is == "taken" && was != "taken"
 					if listed && !strings.HasPrefix(answer.Body.String(), `{"items":[],"total":0,`) {
-						t.Errorf("%s as %s is refused with %s at %s and gets %s at /me/marks, want an empty list", move.name, caller.id, was, move.old, answer.Body)
+						t.Errorf("%s as %s is refused with %s at %s and gets %s at /me/marks, want an empty list", move.name, caller.Id, was, move.old, answer.Body)
 					}
 					if listed || answer.Code == http.StatusNotFound {
 						missing := send(move.is(move.gone), "")
@@ -329,7 +344,7 @@ func TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace(t *testing.T) {
 						}
 						if got, want := strings.ReplaceAll(answer.Body.String(), next, "the id"), strings.ReplaceAll(missing.Body.String(), move.gone, "the id"); got != want ||
 							!maps.EqualFunc(answer.Header(), missing.Header(), slices.Equal) {
-							t.Errorf("%s as %s is answered %v %s, and of a thing that does not exist %v %s, want the same", move.name, caller.id, answer.Header(), got, missing.Header(), want)
+							t.Errorf("%s as %s is answered %v %s, and of a thing that does not exist %v %s, want the same", move.name, caller.Id, answer.Header(), got, missing.Header(), want)
 						}
 					}
 					took = was == "taken" || is == "taken"
@@ -337,20 +352,20 @@ func TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace(t *testing.T) {
 						return took
 					}
 					at := slices.IndexFunc(marksDifferences, func(d marksDifference) bool {
-						return slices.Contains(d.projects, projects) && d.move == move.name && slices.Contains(d.callers, caller.id) && d.was == was && d.is == is
+						return slices.Contains(d.projects, projects) && d.move == move.name && slices.Contains(d.callers, caller.Id) && d.was == was && d.is == is
 					})
 					if at >= 0 {
-						t.Logf("%s as %s is answered %s at %s and %s at /me/marks: %s", move.name, caller.id, was, move.old, is, marksDifferences[at].reason)
+						t.Logf("%s as %s is answered %s at %s and %s at /me/marks: %s", move.name, caller.Id, was, move.old, is, marksDifferences[at].reason)
 					} else {
-						t.Errorf("%s as %s is answered %s at %s and %s at /me/marks: %s", move.name, caller.id, was, move.old, is, apitest.CutBody(answer.Body.String()))
+						t.Errorf("%s as %s is answered %s at %s and %s at /me/marks: %s", move.name, caller.Id, was, move.old, is, apitest.CutBody(answer.Body.String()))
 					}
-					wanted[move.name+" "+caller.id] = true
+					wanted[move.name+" "+caller.Id] = true
 					return took
 				}
 				var target [2]string
 				spent := true
 				for _, caller := range callers {
-					if caller.only != nil && !slices.Contains(caller.only, move.old) || move.named && caller.id != "restricted" {
+					if caller.Only != nil && !slices.Contains(caller.Only, move.old) || move.named && caller.Id != "restricted" {
 						continue
 					}
 					if spent {
@@ -359,7 +374,7 @@ func TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace(t *testing.T) {
 					spent = hold(caller, target[0], target[1]) && !strings.HasPrefix(move.old, http.MethodGet)
 				}
 				if move.wrong != "" {
-					hold(capturedCaller{id: "cookie-wrong-kind", present: callerCookie("alice")}, move.wrong, move.wrong)
+					hold(callerfixture.CapturedCaller{Id: "cookie-wrong-kind", Present: marksCookie().Present}, move.wrong, move.wrong)
 				}
 			}
 			for _, difference := range marksDifferences {

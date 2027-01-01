@@ -135,9 +135,9 @@ func TestTheMarksListKeepsThePinnedAndTheUnreadOnes(t *testing.T) {
 		}
 	}
 	for _, query := range []string{"has=dismissed", "has=", "has=pinned,read_through"} {
-		apitest.ExpectRefusal(t, "alice's marks under "+query,
-			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks?"+query, nil, "alice"), http.StatusBadRequest, "INVALID_QUERY", "has")
+		t.Run("alice's marks under "+query, func(t *testing.T) {
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks?"+query, nil, "alice"), http.StatusBadRequest, "INVALID_QUERY", "has")
+		})
 	}
-	apitest.ExpectRefusal(t, "alice's marks by the key id",
-		apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks?kind=agent&id=s1", nil, "alice"), http.StatusBadRequest, "QUERY_KEY_UNKNOWN", `"id"`)
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks?kind=agent&id=s1", nil, "alice"), http.StatusBadRequest, "QUERY_KEY_UNKNOWN", `"id"`)
 }

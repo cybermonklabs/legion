@@ -49,8 +49,10 @@ func TestAMarkIsRefusedWithAMemberThatOnlyAnotherKindTakes(t *testing.T) {
 		fields := maps.Clone(sent.takes)
 		fields["a_newer_page"], fields[sent.member] = true, sent.value
 		for _, route := range []string{"one mark", "a list"} {
-			apitest.ExpectRefusal(t, route+" of a "+sent.kind+" with "+sent.member, send(route, sent.kind, sent.id, fields), http.StatusBadRequest, "INVALID_QUERY",
-				"the "+sent.kind+" mark on "+sent.id+": "+sent.text)
+			t.Run(route+" of a "+sent.kind+" with "+sent.member, func(t *testing.T) {
+				apitest.RequireRefused(t, send(route, sent.kind, sent.id, fields), http.StatusBadRequest, "INVALID_INPUT",
+					"the "+sent.kind+" mark on "+sent.id+": "+sent.text)
+			})
 		}
 	}
 	if after := rig.storedMarks(t); !maps.Equal(after, before) {
@@ -86,7 +88,7 @@ func TestThreeMarksWithOneOnAHiddenThreadWriteNone(t *testing.T) {
 	}
 	before, missing := rig.storedMarks(t), uuid.NewString()
 	refused, absent := send(hidden), send(missing)
-	apitest.ExpectRefusal(t, "three marks with one on a hidden thread", refused, http.StatusNotFound, "THREAD_NOT_FOUND", hidden)
+	apitest.RequireRefused(t, refused, http.StatusNotFound, "THREAD_NOT_FOUND", hidden)
 	for _, difference := range apitest.AnswerDifferences(refused, absent, strings.NewReplacer(missing, hidden)) {
 		t.Errorf("a hidden thread among three marks against a missing one: %s", difference)
 	}
@@ -149,12 +151,14 @@ func TestAnItemThatNamesNoIDIsRefusedByItsPlaceInTheList(t *testing.T) {
 		delete(absent, "id")
 		for form, item := range map[string]map[string]any{"absent": absent, "empty": seenMark(kind, "", takes)} {
 			list := map[string]any{"items": []map[string]any{seenMark("issue", issue, map[string]any{"pinned": true}), item, seenMark("artifact", document, map[string]any{"read_version": 1})}}
-			apitest.ExpectRefusal(t, "a list with the id of the "+kind+" "+form, rig.send(t, http.MethodPatch, "/api/v2/me/marks", list),
-				http.StatusBadRequest, "INVALID_JSON", "items[1].id is required: the id of the "+kind)
+			t.Run("a list with the id of the "+kind+" "+form, func(t *testing.T) {
+				apitest.RequireRefused(t, rig.send(t, http.MethodPatch, "/api/v2/me/marks", list),
+					http.StatusBadRequest, "INVALID_INPUT", "items[1].id is required: the id of the "+kind)
+			})
 		}
 	}
-	apitest.ExpectRefusal(t, "an agent's item with no id", rig.agent(t).send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{{"kind": "agent", "pinned": true}}}),
-		http.StatusBadRequest, "INVALID_JSON", "items[0].id is required: the id of the agent")
+	apitest.RequireRefused(t, rig.agent(t).send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{{"kind": "agent", "pinned": true}}}),
+		http.StatusBadRequest, "INVALID_INPUT", "items[0].id is required: the id of the agent")
 	if after := rig.storedMarks(t); !maps.Equal(after, before) {
 		t.Errorf("the refused lists changed the reader's rows from %v to %v", before, after)
 	}

@@ -53,6 +53,7 @@ const KINDS: readonly KindValue[] = [
   { kind: "approval", word: "approval" },
   { kind: "thread", word: "thread" },
   { kind: "file", word: "file" },
+  { kind: "agent", word: "agent" },
 ];
 const BADGE_NAMES = [
   "🚦 Blue",

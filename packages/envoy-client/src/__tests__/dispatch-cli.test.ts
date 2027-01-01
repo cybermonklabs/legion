@@ -56,6 +56,7 @@ import {
   stillRunningText,
 } from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
+import { formatDispatchWarning } from "../dispatch-warning";
 import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
 import { shellQuote } from "../shell-quote";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
@@ -439,7 +440,7 @@ const server = Bun.serve({
     if (pathname === FILE_ROUND_TRIP && request.method === "POST") {
       return roundTrip(Buffer.from(body.file as string, "base64").toString("utf8"), body);
     }
-    if (pathname === "/api/v1/issues/DSP-2" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-2" && request.method === "GET") {
       return Response.json(blocksIssue);
     }
     if (pathname === "/api/v1/artifacts/doc-2/text") {
@@ -453,7 +454,7 @@ const server = Bun.serve({
         ...(searchParams.get("blocks") === "true" ? { blocks: listed } : {}),
       });
     }
-    if (pathname === "/api/v1/issues/DSP-5" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-5" && request.method === "GET") {
       return Response.json(codeIssue);
     }
     if (pathname === "/api/v1/artifacts/doc-5/text") {
@@ -513,16 +514,16 @@ const server = Bun.serve({
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-3" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-3" && request.method === "GET") {
       return Response.json(olderServerIssue);
     }
-    if (pathname === "/api/v1/issues/DSP-6" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-6" && request.method === "GET") {
       return Response.json(beforeDueDatesIssue);
     }
     if (pathname === "/api/v1/issues/DSP-3/events" || pathname === "/api/v1/issues/DSP-6/events") {
       return Response.json([]);
     }
-    if (pathname === "/api/v1/issues/DSP-4" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-4" && request.method === "GET") {
       return Response.json({
         ...olderServerIssue,
         key: "DSP-4",
@@ -560,7 +561,7 @@ const server = Bun.serve({
     ) {
       return Response.json({ node: { kind: "issue", id: "DSP-3" }, edges: [], members: [] });
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(issue);
     }
     if (pathname === "/api/v2/projects" && request.method === "POST") {
@@ -1061,7 +1062,7 @@ describe("the dispatch CLI", () => {
               name: "notes.md",
             });
           }
-          if (path === "/api/v1/issues/DSP-1") return Response.json(issue);
+          if (path === "/api/v2/issues/DSP-1") return Response.json(issue);
           throw new Error(`unexpected ${request.method} ${path}`);
         }) as typeof fetch;
         const argv =
@@ -1495,7 +1496,7 @@ describe("the dispatch CLI", () => {
       "",
     ].join("\n");
     const unsent =
-      "dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on DSP-1. Record results without --role: a later release refuses it.\n";
+      "dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on DSP-1. Record results without --role.\n";
     expect(await run(RESULT_ARGV, omp)).toEqual({ code: 0, stdout: recorded, stderr: "" });
     expect(await run([...RESULT_ARGV, "--role", "tester"], omp)).toEqual({
       code: 0,
@@ -2991,7 +2992,7 @@ describe("the dispatch CLI", () => {
         return Response.json({ ...((await answer.json()) as object), ...changed });
       }) as typeof fetch;
     const answering = (changed: Record<string, string>) =>
-      changing("/api/v1/issues/DSP-3", changed);
+      changing("/api/v2/issues/DSP-3", changed);
 
     test("is printed in a visible form", async () => {
       const { code, stdout, stderr } = await run(read, omp, "", {
@@ -3050,12 +3051,23 @@ describe("the dispatch CLI", () => {
         ).toMatchObject({ content: stored });
       });
 
+      test("doc-read shows the same character outside the stored text", async () => {
+        const { stdout } = await run(document, omp, "", {
+          fetchImpl: changing("/api/v1/artifacts/doc-5/text", {
+            markdown: "\u007f",
+            sha256: "\u007f",
+          }),
+        });
+        expect(stdout).toStartWith("\u007f\n\n");
+        expect(stdout).toContain("Content: sha256:\\u007f\n");
+      });
+
       test("doc-read shows it on a terminal", async () => {
         const { stdout } = await run(document, omp, "", { fetchImpl, terminal: true });
         expect(stdout).toStartWith(`# A plan\r\n\n${shown}\n\tindented \u{1f469}\u200d\u{1f4bb}\n`);
       });
 
-      test("doc-read prints an uploaded file as stored, and shows it on a terminal", async () => {
+      test("doc-read prints an uploaded file as stored, with --as-of too, and shows it on a terminal", async () => {
         const file = "/api/v1/artifacts/doc-5/versions/1";
         const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
           const request = new Request(input, init);
@@ -3064,7 +3076,7 @@ describe("the dispatch CLI", () => {
             return new Response(stored, { headers: { "Content-Type": "text/plain" } });
           }
           const answer = await fetch(request);
-          if (pathname !== "/api/v1/issues/DSP-5") return answer;
+          if (pathname !== "/api/v2/issues/DSP-5") return answer;
           const issue = (await answer.json()) as { artifacts: object[] };
           const artifacts = issue.artifacts.map((artifact) => ({
             ...artifact,
@@ -3081,6 +3093,17 @@ describe("the dispatch CLI", () => {
         expect((await run(document, omp, "", { fetchImpl, terminal: true })).stdout).toContain(
           `\n\n# A plan\r\n\n${shown}\n\tindented`
         );
+
+        const at = "2026-12-01T00:00:00Z";
+        const fetchAt = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const answer = await fetchImpl(input, init);
+          answer.headers.set(DISPATCH_AS_OF_HEADER, at);
+          return answer;
+        }) as typeof fetch;
+        const past = await run([...document, "--as-of", at], omp, "", { fetchImpl: fetchAt });
+        expect(past.stdout).toMatch(/^Left out at [^\n]+\nFile /u);
+        expect(past.stdout).toContain(`\nFile ${shown}: text/plain, version 1`);
+        expect(past.stdout).toEndWith(`\n\n${stored}`);
       });
 
       test("handoff-read prints a handoff as stored, and shows it on a terminal", async () => {
@@ -3168,7 +3191,7 @@ describe("the dispatch CLI", () => {
         "Dispatch read DSP-3 without its advances: this Dispatch server predates priorities, so nothing was sent; upgrade the server"
       );
       expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-        "GET /api/v1/issues/DSP-3",
+        "GET /api/v2/issues/DSP-3",
       ]);
     }
   });
@@ -3527,7 +3550,7 @@ describe("the dispatch CLI", () => {
       "t-1 table (sha256:t; 0 comments, 1 ask): | # | Line | | | --- | --- | --- | | 1 | Backfill | extra |",
     ];
 
-    const reads = ["/api/v1/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
+    const reads = ["/api/v2/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
 
     test("lists block ids, tokens, anchors, opening words, one-line attributes and table entries", async () => {
       const { code, stdout } = await run(["doc-read", "--issue", "DSP-2", "--blocks"], omp);
@@ -3579,7 +3602,7 @@ describe("the dispatch CLI", () => {
       expect(stdout).toBe(
         "chart.png is an uploaded image, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.\n"
       );
-      expect(requests.map((request) => request.path)).toEqual(["/api/v1/issues/DSP-2"]);
+      expect(requests.map((request) => request.path)).toEqual(["/api/v2/issues/DSP-2"]);
     });
 
     test("refuses a conversation's upload, naming it, as it refuses an issue's", async () => {
@@ -3756,7 +3779,7 @@ describe("the dispatch CLI", () => {
     const projected = join(stateDir, "projected-token");
     writeFileSync(projected, `${fixtureSecret("proj")}\n`);
     const refusal =
-      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran";
+      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran";
     const sent: { method: string; path: string; authorization: string }[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
@@ -4707,7 +4730,7 @@ describe("the dispatch CLI's subscription note", () => {
       const request = new Request(input, init);
       const { pathname } = new URL(request.url);
       if (request.method === "POST" && pathname === "/api/v2/issues") return notKept(201);
-      if (request.method === "POST" && pathname === "/api/v1/projects/DSP/related") {
+      if (request.method === "POST" && pathname === "/api/v2/projects/DSP/related-searches") {
         checkKeys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER));
         return notKept(200);
       }
@@ -4736,7 +4759,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(checked.code).toBe(1);
     expect(checked.stdout.trim().split("\n")).toEqual([
       expect.stringMatching(
-        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v1\/projects\/DSP\/related wrote nothing, and Dispatch kept no copy of its answer \(ANSWER_NOT_KEPT\), so this command has no answer to print: run it again, which asks under a new key\.$/
+        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v2\/projects\/DSP\/related-searches\?include=other_projects wrote nothing, and Dispatch kept no copy of its answer \(ANSWER_NOT_KEPT\), so this command has no answer to print: run it again, which asks under a new key\.$/
       ),
     ]);
     expect(checkKeys).toHaveLength(2);
@@ -4937,6 +4960,10 @@ describe("cliRefusals", () => {
     expect(moved.code).toBe(0);
     expect(moved.stdout).toStartWith("dispatch: ");
     expect(cliRefusals(moved.stdout)).toEqual([]);
+  });
+
+  test("a carriage return inside a warning starts no line of its own", () => {
+    expect(formatDispatchWarning("a\rb\nc")).toBe("dispatch: warning: a\rb\ndispatch: warning: c");
   });
 
   // If this test fails because it is brittle, delete it.

@@ -278,7 +278,7 @@ type deliveryModelReplay struct {
 	mode       string
 	role       string
 	documents  map[string]string
-	topics     map[int][]string
+	topics     map[int]string
 	written    map[int]model.Event
 	flights    map[orderModelCopy]*deliveryModelSend
 	pending    []*deliveryModelSend
@@ -303,7 +303,7 @@ func newDeliveryModelReplay(t *testing.T, mode string, seen map[string]int) *del
 		roles:     &deliveryModelRoles{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: roleRigNow}}},
 		lanes:     &deliveryModelLanes{}, written: map[int]model.Event{}, flights: map[orderModelCopy]*deliveryModelSend{},
 		identities: map[string]string{}, stored: map[string]bool{},
-		documents: map[string]string{}, topics: map[int][]string{}, answered: map[int]time.Time{},
+		documents: map[string]string{}, topics: map[int]string{}, answered: map[int]time.Time{},
 	}
 	r.marks = r.database.Pool
 	if mode == "mailbox" || mode == "wake-marked" {
@@ -385,16 +385,16 @@ func (r *deliveryModelReplay) commit(number int, modelOwner string) model.Event 
 		}
 		event = model.Event{ProjectKey: new(project), Project: project, Type: "project.updated", Actor: actor,
 			Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: "Delivery model"}}}
-		r.topics[number] = []string{"notifications.dispatch.project." + project + ".project.updated"}
+		r.topics[number] = "notifications.dispatch.project." + project + ".project.updated"
 	case "document":
 		document := r.documents[modelOwner]
 		event = model.Event{ArtifactID: new(document), Project: "TT", Type: "artifact.version", Actor: actor,
 			Payload: model.ArtifactVersionEventPayload{ArtifactID: document}}
-		r.topics[number] = []string{"notifications.dispatch.document.TT.delivery-model-" + modelOwner + ".artifact.version"}
+		r.topics[number] = "notifications.dispatch.document.TT.delivery-model-" + modelOwner + ".artifact.version"
 	case "record":
 		event = model.Event{Type: model.StepRecordedEventType, Actor: model.Actor{Kind: "system", ID: "workflow"},
 			Payload: model.StepRecordedEventPayload{StepRecord: model.StepRecord{Issue: owner}, Changed: []string{"issue"}}}
-		r.topics[number] = []string{contracts.DispatchRecordSubject("TT", owner, event.Type)}
+		r.topics[number] = contracts.DispatchRecordSubject("TT", owner, event.Type)
 	case "controller":
 		event = model.Event{ProjectKey: new("TT"), Project: "TT", Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
 			Payload: model.ControllerFeedEventPayload{
@@ -414,9 +414,9 @@ func (r *deliveryModelReplay) commit(number int, modelOwner string) model.Event 
 				State: "merged", Base: "main", Protected: true,
 			}
 		}
-		r.topics[number] = []string{contracts.LegacyDispatchIssueSubject(owner, event.Type), contracts.DispatchIssueSubject("TT", owner, event.Type)}
+		r.topics[number] = contracts.DispatchIssueSubject("TT", owner, event.Type)
 	default:
-		r.topics[number] = []string{contracts.LegacyDispatchIssueSubject(owner, event.Type), contracts.DispatchIssueSubject("TT", owner, event.Type)}
+		r.topics[number] = contracts.DispatchIssueSubject("TT", owner, event.Type)
 	}
 	if r.mode == "mailbox" {
 		if number == 3 {
@@ -438,7 +438,7 @@ func (r *deliveryModelReplay) commit(number int, modelOwner string) model.Event 
 				r.t.Fatalf("read the mailbox intent's event: %v, %d rows", err, len(items))
 			}
 			written := items[0].event
-			r.topics[number] = []string{contracts.LegacyDispatchIssueSubject(owner, written.Type), contracts.DispatchIssueSubject("TT", owner, written.Type)}
+			r.topics[number] = contracts.DispatchIssueSubject("TT", owner, written.Type)
 			return written
 		}
 		if number == 2 {
@@ -752,7 +752,7 @@ func (r *deliveryModelReplay) copyOf(send *deliveryModelSend) (orderModelCopy, e
 				send.item.DedupeKey != events.EnvelopeEventID(written.ID)+":dependency:T-2" {
 				return copy, fmt.Errorf("the dependency wake changed its source or target: %+v", wake)
 			}
-		} else if !slices.Contains(r.topics[copy.Event], send.subject) {
+		} else if send.subject != r.topics[copy.Event] {
 			return copy, fmt.Errorf("unexpected topic %q", send.subject)
 		}
 	default:
@@ -861,17 +861,6 @@ func (r *deliveryModelReplay) store(copy orderModelCopy, state deliveryModelStat
 	if !r.stored[key] {
 		r.log = append(r.log, deliveryModelMessage{Copy: copy, StandIn: frame.Payload.Omitted})
 		r.stored[key] = true
-	}
-	if copy.To == deliveryTopic && len(r.topics[copy.Event]) == 2 {
-		send.answer <- nil
-		other, err := r.take(copy, state)
-		if err != nil {
-			return err
-		}
-		if other.subject == send.subject {
-			return fmt.Errorf("topic family repeated %q instead of publishing its other form", send.subject)
-		}
-		r.flights[copy] = other
 	}
 	return nil
 }
@@ -1120,12 +1109,7 @@ func (r *deliveryModelReplay) checkRows() error {
 				}
 				continue
 			case deliveryTopic:
-				subject = r.topics[event][0]
-				for _, topic := range r.topics[event] {
-					if !slices.Contains(row.destinations, topic) {
-						return fmt.Errorf("event %d did not record its owner topic %s", event, topic)
-					}
-				}
+				subject = r.topics[event]
 			case deliveryWake:
 				subject = contracts.DispatchIssueSubject("TT", "T-2", report.TaskDependencyChangedEvent)
 			case deliveryRole, deliveryKept:

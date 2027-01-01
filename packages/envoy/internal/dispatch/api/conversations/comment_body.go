@@ -26,11 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-var (
-	ifMatchMissingRefusal   = apicode.Refusal{Condition: apicode.RevisionMissing, Code: apicode.PreconditionRequired}
-	commentBodyMovedRefusal = apicode.Refusal{Condition: apicode.RevisionMoved, Code: apicode.PreconditionFailed}
-)
-
 type commentBodyV2 struct {
 	ID       string                   `json:"id"`
 	Body     string                   `json:"body"`

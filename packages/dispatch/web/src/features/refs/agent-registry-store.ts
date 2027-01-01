@@ -1,3 +1,4 @@
+import type { Agent, AgentStateRow } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import {
   hashKey,
@@ -6,9 +7,7 @@ import {
   type QueryClient,
   type QueryStatus,
 } from "@tanstack/react-query";
-
 import { isAgentListRefilling } from "../../api/client";
-import type { Agent, AgentStateRow } from "../../api/types";
 import {
   type AgentRegistry,
   type AgentRow,
@@ -258,6 +257,8 @@ function sameStateRow(left: AgentStateRow | undefined, right: AgentStateRow | un
     left.state === right.state &&
     left.from_record === right.from_record &&
     left.last_seen === right.last_seen &&
+    left.held_messages?.count === right.held_messages?.count &&
+    left.held_messages?.reason === right.held_messages?.reason &&
     sameValues(left.roles ?? [], right.roles ?? []) &&
     sameValues(left.capabilities ?? [], right.capabilities ?? [])
   );

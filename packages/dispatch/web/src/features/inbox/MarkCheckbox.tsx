@@ -1,7 +1,6 @@
+import type { MyReplyRow } from "@legion/contracts";
 import { Checkbox } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
-
-import type { MyReplyRow } from "../../api/types";
 import { type InboxListRow, rowId } from "./list-row";
 import { ThreadLine } from "./ThreadTitle";
 
@@ -36,7 +35,7 @@ export function MarkCheckbox({
   return (
     <label
       // biome-ignore lint/plugin/literal-style: a press area of 44 px around the box, not a gap; in a row that is the first item of its list, with no group's heading over it, it goes down instead of up, since the press areas of a bar over the list end where that row begins
-      className="relative -mt-3 -mr-3 -mb-4 -ml-4 flex shrink-0 pt-3 pr-3 pb-4 pl-4 group-first:-mt-1 group-first:-mr-2 group-first:-mb-6 group-first:-ml-5 group-first:pt-1 group-first:pr-2 group-first:pb-6 group-first:pl-5"
+      className="relative -mt-3 -mr-3 -mb-4 -ml-4 flex shrink-0 pt-3 pr-3 pb-4 pl-4 row-tight:-mr-2 row-tight:pr-2 group-first:-mt-1 group-first:-mr-2 group-first:-mb-6 group-first:-ml-5 group-first:pt-1 group-first:pr-2 group-first:pb-6 group-first:pl-5"
       htmlFor={inputId}
     >
       {box}

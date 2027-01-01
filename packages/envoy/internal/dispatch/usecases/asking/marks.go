@@ -105,7 +105,7 @@ func (a *Asks) AgreeIn(ctx context.Context, tx store.Tx, answer asks.NamedAnswer
 	case marked.Answer == nil:
 		return Agreement{}, asks.ErrNone
 	case !asks.AnswerStands(marked.Ask, marked.Answer.At):
-		return Agreement{}, apicode.Refuse(apicode.AnswerNotCurrent,
+		return Agreement{}, apicode.Refuse(apicode.AskAnswerChanged,
 			"%d is no longer the answer that its ask holds: agree with the answer that the ask holds now", answer.Named)
 	}
 	return agree(ctx, tx, asks.Agreement{AskID: answer.AskID, AnswerEvent: answer.Event, AnsweredAt: marked.At}, agreed, who)

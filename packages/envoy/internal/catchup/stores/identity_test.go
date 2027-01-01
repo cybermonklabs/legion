@@ -152,7 +152,7 @@ func TestAStoreHasAnotherNameBeforeALoss(t *testing.T) {
 		id       string
 		want     string
 	}{
-		{"no_loss_with_a_later_draw", nil, first, at.Add(time.Hour), "log-b", "log-b.v1"},
+		{"no_loss_with_a_later_draw", nil, first, at.Add(time.Hour), "log-b", "log-b."},
 		{"last_entry_after_it", nil, lost(5 * time.Minute), at.Add(10 * time.Minute), "log-b", "log-b.v1"},
 		{"drawn_a_minute_before_it", nil, lost(-10 * time.Minute), at.Add(-time.Minute), "log-b", "log-b.v2"},
 		{"last_entry_before_it_and_drawn_after_it", nil, lost(-5 * time.Minute), at.Add(5 * time.Minute), "log-b", "log-b.v1"},

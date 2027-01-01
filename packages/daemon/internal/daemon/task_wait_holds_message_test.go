@@ -10,10 +10,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+const waitingAssignmentText = "Read the build report and verify the release."
 
 // waitingAgentRig is an agent that waits in the task it read, and then gets the launch of another task.
 type waitingAgentRig struct {
@@ -44,8 +47,8 @@ func newWaitingAgentRig(t *testing.T) *waitingAgentRig {
 }
 
 func (r *waitingAgentRig) startsNotices() {
-	agents, registry, _ := r.runs.held()
-	r.notices = newTaskwayNotices(registry, agents, r.st, r, givesWork, r.w.declaredWaitStands,
+	_, registry, _ := r.runs.held()
+	r.notices = newTaskwayNotices(registry, r.st, r, givesWork, r.w.declaredWaitStands,
 		func(_ context.Context, m notify.Message) error {
 			r.told = append(r.told, m)
 			return nil
@@ -57,7 +60,7 @@ func (r *waitingAgentRig) TaskLaunchText(_ context.Context, launch claim.TaskLau
 	if r.texts++; r.asked != nil {
 		r.asked(r.texts)
 	}
-	text := &report.SavedTaskText{BoundAt: &r.now}
+	text := &report.SavedTaskText{BoundAt: &r.now, Text: waitingAssignmentText}
 	if !r.unread && (launch != r.other.TaskLaunch || r.read) {
 		text.ReadAt = &r.now
 	}
@@ -95,6 +98,20 @@ func TestTheMessageAboutATaskGoesOutWhenTheWaitOfItsAgentEnds(t *testing.T) {
 		"a later turn began": {want: report.WaitEndInterrupted, ends: func(r *waitingAgentRig) {
 			r.runsTurn("turn-2")
 		}},
+		"delivery reaches the waiting session before the next turn": {want: report.WaitEndInterrupted, ends: func(r *waitingAgentRig) {
+			r.w.taskNotices.Store(r.notices)
+			if _, err := intake.ApplyFact(r.ctx, r.st.Pool(), "listener", "delivery-ready", intake.ListenerWake{
+				Kind: intake.ListenerWakeReady, Session: r.board.proof.Session, At: r.now,
+			}, noticeEvents{r.w}); err != nil {
+				r.t.Fatal(err)
+			}
+			r.passes(1)
+			r.wantEnded("after delivery, before the next turn")
+			if len(r.told) != 0 || len(r.sent) != 0 {
+				r.t.Fatalf("while the wait stands, task notices = %v, deadline notices = %v, want none", r.told, r.sent)
+			}
+			r.runsTurn("turn-2")
+		}},
 		"its time came while the daemon was down": {want: report.WaitEndDeadline, ends: func(r *waitingAgentRig) {
 			r.now = r.now.Add(time.Hour)
 			r.restarts()
@@ -120,8 +137,47 @@ func TestTheMessageAboutATaskGoesOutWhenTheWaitOfItsAgentEnds(t *testing.T) {
 			r.passes(1)
 			r.wantEnded("then", c.want)
 			r.wantTold()
+			r.passes(2)
+			r.wantEnded("after the original deadline", c.want)
+			deadlineNotices := 0
+			if c.want == report.WaitEndDeadline {
+				deadlineNotices = 1
+			}
+			if len(r.sent) != deadlineNotices {
+				t.Fatalf("got %d deadline notices, want %d", len(r.sent), deadlineNotices)
+			}
 		})
 	}
+}
+
+func TestAnUnreadAssignmentGoesOutDuringTheTurnAndDoesNotGoOutAgain(t *testing.T) {
+	t.Parallel()
+	r := newWaitingAgentRig(t)
+	r.declared()
+	r.notices.pass(r.ctx)
+	if len(r.told) != 0 {
+		t.Fatalf("the daemon sent %+v during the wait", r.told)
+	}
+	r.runsTurn("turn-2")
+	r.passes(1)
+	r.wantEnded("the second turn began", report.WaitEndInterrupted)
+	r.notices.pass(r.ctx)
+	if len(r.told) != 1 || r.told[0].Target != r.board.proof.Session ||
+		!strings.Contains(r.told[0].Text, ": review, attempt ") {
+		t.Fatalf("during the second turn the daemon sent %+v, want one notice of the new assignment to the bound session", r.told)
+	}
+	if strings.Contains(r.told[0].Text, waitingAssignmentText) || strings.Contains(r.told[0].Payload, waitingAssignmentText) {
+		t.Fatalf("the task notice includes the assignment text: %+v", r.told[0])
+	}
+
+	r.looks(10 * time.Minute)
+	r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2"})
+	r.rests()
+	r.looks(10 * time.Minute)
+	if len(r.told) != 1 {
+		t.Fatalf("the daemon sent %d notices while the assignment stayed unread across the turn end, want one", len(r.told))
+	}
+	r.wantEnded("after the second turn ended", report.WaitEndInterrupted)
 }
 
 func TestOnlyTheWaitOfTheAgentItselfHoldsTheMessageAboutItsTask(t *testing.T) {

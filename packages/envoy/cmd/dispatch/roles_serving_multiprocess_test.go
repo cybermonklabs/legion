@@ -274,7 +274,7 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 
 	nc := testnats.Connect(t, natsURL)
 	t.Cleanup(nc.Close)
-	subject := contracts.DispatchIssueTopicPrefix + project + "-2.issue.created"
+	subject := contracts.DispatchIssueSubject(project, project+"-2", "issue.created")
 	sub, err := nc.SubscribeSync(subject)
 	if err != nil {
 		t.Fatal(err)

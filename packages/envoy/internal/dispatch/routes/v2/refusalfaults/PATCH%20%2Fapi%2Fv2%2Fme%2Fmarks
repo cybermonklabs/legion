@@ -1,0 +1,3 @@
+INVALID_STATE mark state invalid
+SESSION_SCOPE mark on an agent session the credential does not read
+SNOOZE_INPUT snooze invalid

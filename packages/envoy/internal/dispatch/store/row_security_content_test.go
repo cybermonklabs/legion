@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -342,9 +344,7 @@ func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *
 				function, definer, config, open, RequestRole, app, RequestRole)
 		}
 	}
-	for _, trigger := range []string{
-		"projects_made_private_reached", "route_roster_session_projects_sync", "projects_session_projects_swept",
-	} {
+	for _, trigger := range []string{"projects_made_private_reached", "projects_session_projects_swept"} {
 		var exists bool
 		if err := database.Pool.QueryRow(ctx, `select exists(select from pg_trigger where tgname = $1 and not tgisinternal)`, trigger).Scan(&exists); err != nil || !exists {
 			t.Errorf("rolling compatibility trigger %s exists=%t (%v)", trigger, exists, err)
@@ -800,7 +800,7 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 	siblings := map[string]string{
 		"ask_block_refs": "relationships", "block_refs": "relationships",
 		"comment_block_refs": "relationships", "message_block_refs": "relationships", "workflow_run_reports": "relationships",
-		"request_invocation_steps": "ids alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
+		"request_invocation_steps": "ids alone", "document_version_totals": "counts and the hash of a text alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
 		"person_answers": "a later part gives it the keys of its question, and the switch refuses until then",
 	}
 	for _, child := range children {

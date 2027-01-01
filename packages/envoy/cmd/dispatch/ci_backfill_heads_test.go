@@ -26,7 +26,7 @@ func TestTheFullRunListsAMergedHeadByItsEventWhereItHasNoMergedAt(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	heads, _, err := listBackfillHeads(t.Context(), db.Pool, false, now)
+	heads, _, err := listBackfillHeads(t.Context(), db.Pool, backfillEveryHead, now)
 	if err != nil {
 		t.Fatal(err)
 	}

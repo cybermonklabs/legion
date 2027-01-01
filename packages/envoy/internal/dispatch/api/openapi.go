@@ -159,7 +159,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 
 func membersLeftOutAtACut(routes []core.ApiRoute) map[rawFieldKeyOf]bool {
 	members := map[rawFieldKeyOf]bool{}
-	for _, route := range routes {
+	for route := range core.AnsweringRoutes(routes) {
 		if !route.Decoded() || route.Read.AsOf != routing.AsOfAnswers {
 			continue
 		}
@@ -400,7 +400,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	}
 	if !openAPIOmitsEmpty(p.Field.Tag.Get("json")) {
 		parent := openAPIStructOf(p.ParentSchema.ReflectType)
-		throughPointer := e.version == core.ApiV2 && openAPIThroughPointer(parent, p.Field)
+		throughPointer := openAPIThroughPointer(parent, p.Field)
 		leftOut := e.leftOutAtACut[rawFieldKeyOf{Owner: parent, Field: p.Name}]
 		if !e.requestBodies[parent] && !throughPointer && !leftOut && !slices.Contains(p.ParentSchema.Required, p.Name) {
 			p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
@@ -601,15 +601,12 @@ func rawFieldMatch(carrier reflect.Type, name string, field reflect.StructField,
 }
 
 func (e *openAPIEmitter) resolveRawFields(routes []core.ApiRoute) error {
-	var declarers map[reflect.Type]bool
-	if e.version == core.ApiV2 {
-		declarers = openAPIDeclarersOf(routes)
-	}
+	declarers := openAPIDeclarersOf(routes)
 	keys := openAPISortedRawFieldKeys()
 	for _, pass := range []bool{false, true} {
 		for _, key := range keys {
 			row := rawFieldSchemas[key]
-			if (row.GoType != nil) != pass || (declarers != nil && !declarers[key.Owner]) {
+			if (row.GoType != nil) != pass || !declarers[key.Owner] {
 				continue
 			}
 			schema := row.Fragment
@@ -752,7 +749,11 @@ func (e *openAPIEmitter) operation(route core.ApiRoute) (*openapi31.Operation, e
 	operation.WithID(routing.OperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
 	facts := routeFactsOf(route)
-	operation.WithMapOfAnything(Extensions(mountedPolicy(route), facts))
+	extensions := Extensions(mountedPolicy(route), facts)
+	if route.HasCases() {
+		extensions = caseExtensions(route, extensions)
+	}
+	operation.WithMapOfAnything(extensions)
 	if route.AtInternal() {
 		operation.WithMapOfAnythingItem("x-programs", route.Internal.Programs)
 	}
@@ -818,6 +819,9 @@ func Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 		extensions["x-oauth-alternative"] = alternative.String()
 	}
 	if facts.Problem {
+		extensions["x-refusal-codes"] = RefusalCodes(p, facts)
+	}
+	if facts.V2 && facts.Decoded {
 		maps.Copy(extensions, v2Extensions(p, facts))
 	}
 	if facts.V2 {
@@ -835,7 +839,7 @@ func Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 }
 
 func v2Extensions(p routing.Policy, facts RouteFacts) map[string]any {
-	members := map[string]any{"x-refusal-codes": RefusalCodes(p, facts)}
+	members := map[string]any{}
 	if facts.Position != nil {
 		members["x-position"] = *facts.Position
 	}
@@ -848,6 +852,9 @@ func v2Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 	if len(p.Authorities) > 0 {
 		authorities := make([]authorityExtension, 0, len(p.Authorities))
 		for _, rule := range p.Authorities {
+			if rule.Anyone {
+				continue
+			}
 			authorities = append(authorities, authorityExtension{
 				In: string(rule.Where.In), Name: rule.Where.Name, Value: rule.Value, Absent: rule.Absent,
 				Scopes: slices.Clone([]string(rule.Scopes)), Alternative: rule.Alternative.String(),
@@ -878,16 +885,24 @@ func CallerCodes() []apicode.Code {
 }
 
 func RefusalCodes(p routing.Policy, facts RouteFacts) map[string]any {
+	return codeStatuses(operationCodes(p, facts))
+}
+
+func codeStatuses(codes []apicode.Code) map[string]any {
 	named := map[string]any{}
-	for _, code := range operationCodes(p, facts) {
+	for _, code := range codes {
 		named[code.Name()] = CodeStatus(code)
 	}
 	return named
 }
 
 func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
-	codes := append([]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8},
-		routeOwnRefusalCodes(p, facts)...)
+	codes := append([]apicode.Code{apicode.NULCharacter, apicode.InvalidUTF8}, routeOwnRefusalCodes(p, facts)...)
+	if facts.Decoded {
+		codes = append(codes, apicode.QueryKeyUnknown, apicode.InvalidQuery)
+	} else {
+		codes = append(codes, apicode.AsOfNotServed)
+	}
 	if facts.Method == http.MethodGet {
 		codes = append(codes, apicode.RequestTimeout)
 	}
@@ -914,7 +929,6 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 			codes = append(codes, apicode.DeploysOnlyToken)
 		}
 	} else if publisher := core.LegionPublisherService; core.LimitedServiceRefusal(model.Actor{Service: &publisher}, core.PolicyTokenFacts(p, facts.Method), "", facts.Method, nil) != nil {
-		// The gate admits the publisher's token to these routes only while it is marked read-only.
 		codes = append(codes, apicode.ReadOnlyToken)
 	}
 	if p.Caller.Kind == routing.CallerBrowserSignIn || p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
@@ -943,6 +957,9 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 			codes = append(codes, apicode.ThreadForbidden)
 		}
 	}
+	if p.FullMembersOnly && p.Sight != routing.SightProjectSettings {
+		codes = append(codes, apicode.RestrictedMember)
+	}
 	switch p.Sight {
 	case routing.SightProjectSettings:
 		codes = append(codes, apicode.RestrictedMember)
@@ -955,8 +972,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	}
 	tooLarge := p.BodyLimit.Code
 	if facts.Method != http.MethodGet {
-		// or not the caller's, with the one answer a run's stream gives (WithinGoingRun).
-		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound)
+		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound, apicode.WriteConflict)
 		if !p.CallerIntrospection {
 			codes = append(codes, apicode.SignInRequired)
 		}
@@ -969,7 +985,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 		if !tooLarge.IsZero() {
 			codes = append(codes, tooLarge)
 		}
-		if !requestkit.CallerRuleRaisesFence(p.Caller) {
+		if fenceRefuses(p, facts) {
 			codes = append(codes, apicode.StaleEpoch, apicode.EpochNotRaised, apicode.EpochInput)
 		}
 	}
@@ -999,7 +1015,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
 			apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
 	}
-	if facts.Problem {
+	if facts.V2 {
 		codes = slices.Concat(codes, handlerOnlyRefusalCodes(p, facts), []apicode.Code{apicode.ReadOnlyToken})
 		if core.CallerKindFactsOf(p.Caller.Kind).NoCredential {
 			codes = append(codes, apicode.Unauthorized)
@@ -1026,7 +1042,7 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 		ActsAsPerson:      slices.Contains(requestkit.CallerRuleScopes(route.Caller), model.ScopePerson), Keyed: usecases.KeyedMethod(route),
 		Tagged: route.TagsItsAnswers(), ReportsRecipients: core.ReportsWriteRecipients(route), AmbiguousID: route.AnswersAmbiguousID(),
 		DeletedDocument: route.AnswersDeletedDocument(),
-		Problem:         route.RefusalFormForAPI() == refusalform.V2Problem,
+		Problem:         heldToRefusals(route),
 	}
 	if query, err := core.CompileV2Query(route.Query); err == nil {
 		_, facts.Offset = query.Field("offset")

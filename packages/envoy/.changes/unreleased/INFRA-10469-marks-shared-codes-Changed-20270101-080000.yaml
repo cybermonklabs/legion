@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `PATCH /api/v2/me/marks` answers 400 `INVALID_INPUT`, the code that the other `/api/v2` routes share, for a list or a narrowing that it cannot read: both forms or neither, a `filter` with a value that it does not take, a `set` of none of its forms or of two, a mark named twice, and an item of an unknown kind or with a field of the wrong JSON type. These were `INVALID_QUERY`, `INVALID_STATE`, `INVALID_KIND` and `INVALID_JSON`. A `type` in the query that the route does not take is still `INVALID_QUERY`. `PATCH /api/v2/me/marks/{kind}/{id}` and the `/api/v1` routes keep their codes.
+time: 2027-01-01T08:00:00Z
+custom:
+  Issue: INFRA-10469

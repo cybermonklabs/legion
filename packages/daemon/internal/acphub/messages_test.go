@@ -30,7 +30,7 @@ func (r *rig) joinAs(person, access string) *client {
 func written(message, writer string) map[string]any {
 	meta := map[string]any{}
 	if message != "" {
-		meta[legionacp.KeyDeliveryID] = message
+		meta[legionacp.KeyDeliveryID], meta[legionacp.KeyMessageKey] = message, "key-of-"+message
 	}
 	if writer != "" {
 		meta[legionacp.KeyActingFor] = writer
@@ -74,8 +74,8 @@ func TestWhoMayWriteAMessage(t *testing.T) {
 					if string(answer.Result) != want {
 						t.Fatalf("%s answered %s and the error %v, want %s", method, answer.Result, answer.Error, want)
 					}
-					if got := r.agent.messages; len(got) != 1 || got[0].ID != "m-81" || got[0].Actor != tc.by || len(got[0].Blocks) != 1 || got[0].Blocks[0].Text.Text != "Use main." {
-						t.Fatalf("the agent got %+v, want m-81 by %q", got, tc.by)
+					if got := r.agent.messages; len(got) != 1 || got[0].ID != "m-81" || got[0].Key != "key-of-m-81" || got[0].Actor != tc.by || len(got[0].Blocks) != 1 || got[0].Blocks[0].Text.Text != "Use main." {
+						t.Fatalf("the agent got %+v, want m-81 with its key, by %q", got, tc.by)
 					}
 				})
 			}

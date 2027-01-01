@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 )
 
 // A replay's copy token is a status's state, and every other event's action: the last token of the
@@ -32,11 +33,11 @@ func TestAReplayStandsForItsDeliveryOnTheDeliverysCopySubject(t *testing.T) {
 		{contracts.GithubCheckRun, `{"action":"completed","check_run":{"id":7}}`, "notifications.github.octo-org.octo-repo.ci.check_run.completed"},
 		{contracts.GithubStatusKind, `{"state":"success","sha":"abc"}`, "notifications.github.octo-org.octo-repo.ci.status.success"},
 	} {
-		item := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-			Kind: row.kind, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: "delivery-replayed",
-			ReplayOf: &contracts.ReplayOf{PublishedAt: time.Date(2026, 12, 19, 6, 0, 0, 0, time.UTC), StreamEpoch: applyEpoch, StreamSeq: 9},
-			Body:     json.RawMessage(row.body),
-		})
+		item := contractstest.Replay{
+			Kind: row.kind, Repo: "octo-org/octo-repo", Delivery: "delivery-replayed",
+			Of:   contracts.ReplayOf{PublishedAt: time.Date(2026, 12, 19, 6, 0, 0, 0, time.UTC), StreamEpoch: applyEpoch, StreamSeq: 9},
+			Body: json.RawMessage(row.body),
+		}.Envelope()
 		msg, err := Decode(envelopeRaw(t, item, applyEpoch, 20))
 		if err != nil || !msg.Replayed || msg.Kind != row.kind || msg.ID != "delivery-replayed" || msg.Envelope.Topic != row.want {
 			t.Errorf("the replay of a %s = kind %q, id %q, replayed %t, topic %q, %v; want the delivery on %s",

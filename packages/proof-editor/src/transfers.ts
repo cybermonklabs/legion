@@ -1,3 +1,4 @@
+import { uuidV4 } from "@legion/contracts/ids";
 import { DOMSerializer, Fragment, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
@@ -9,7 +10,6 @@ import {
 } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { COPY_TOKEN_ATTR, carriesCopyToken } from "./clipboard-html";
-import { uuidV4 } from "./editor/schema/uuid";
 import { isTheDocumentsOwn } from "./progressive-build";
 
 export interface OwnCopy {

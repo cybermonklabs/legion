@@ -1,9 +1,12 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -37,25 +40,6 @@ func openEventSessionTargetStore(t *testing.T) *Store {
 	plant(t, database, "projects", map[string]any{"key": "EVENTHOME"})
 	plant(t, database, "projects", map[string]any{"key": "EVENTPRIV", "visibility": "private", "owner": "alice"})
 	return database
-}
-
-func eventSessionRequestCount(t *testing.T, database *Store, viewer Viewer, query string, args ...any) int {
-	t.Helper()
-	var role string
-	var count int
-	err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `set local role dispatch_app`); err != nil {
-			return err
-		}
-		if err := SetViewer(t.Context(), tx, viewer); err != nil {
-			return err
-		}
-		return tx.QueryRow(t.Context(), `select current_user::text, (`+query+`)`, args...).Scan(&role, &count)
-	})
-	if err != nil || role != RequestRole {
-		t.Fatalf("read as request role: role=%q error=%v, want %s", role, err, RequestRole)
-	}
-	return count
 }
 
 func insertSessionTargetEvent(t *testing.T, database *Store, project, session, kind string) int64 {
@@ -138,7 +122,7 @@ func TestAgentStateEventsRequireTheirNamedSessionsProject(t *testing.T) {
 				'{"login":"carol","session_id":"private-event-session"}', false, 1)`)
 		return err
 	})
-	if !ReadSQLState(err).Is("42501") {
+	if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Errorf("the request role's append of a mark on a hidden session = %v, want SQLSTATE 42501", err)
 	}
 	changeRow(t, database, `insert into user_agent_pin (login, session_id, pinned_at) values ('carol', 'private-event-session', now())`)

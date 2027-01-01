@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,12 +40,13 @@ var (
 	defineModelRefusal       = apicode.Refusal{Condition: apicode.DefineModelUnconfigured, Code: apicode.DefineNoModel}
 	definitionInputRefusal   = apicode.Refusal{Condition: apicode.DefinitionInvalid, Code: apicode.DefinitionInput}
 	definitionMissingRefusal = apicode.Refusal{Condition: apicode.DefinitionMissing, Code: apicode.DefinitionNotFound}
-	definedAskRefusal        = apicode.Refusal{Condition: apicode.DefinedAskMissing, Code: apicode.NotFound}
-	definedDocumentRefusal   = apicode.Refusal{Condition: apicode.DefinedDocumentMissing, Code: apicode.ArtifactNotFound}
+	definedAskRefusal        = apicode.Refusal{Condition: apicode.AskMissing, Code: apicode.NotFound}
 )
 
-func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
-	if s.AnsweredUnderWriteSchema(w, r, s.createDefinition) {
+func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.DefinitionRecovery]) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.createDefinition(w, r, recovery)
+	}) {
 		return
 	}
 	started := s.Clock().Now()
@@ -140,7 +142,7 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.BindRequestKeyRecovery(ctx, tx, core.DefinitionRecovery{DefinitionID: id}); err != nil {
+	if err := recovery.Bind(ctx, tx, core.DefinitionRecovery{DefinitionID: id}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -159,8 +161,8 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		Words: words, Inputs: inputs, State: graphkit.DefinitionDefining, Definitions: []reviewer.Definition{},
 		Agent: agent, Calls: []conversationkit.ReviewerCall{}, CreatedAt: created,
 	}
-	core.WriteJSON(w, http.StatusCreated, read)
-	run.Go(func() {
+	routing.WriteJSON(w, http.StatusCreated, read)
+	core.GoReserved(ctx, run, func() {
 		graphkit.Of(s.Server).RunDefinition(graphkit.DefinitionRun{Id: id, Person: person.ID, Attempt: 1, Started: started, Words: words, Model: chosen}, &record, caller)
 	})
 }
@@ -404,7 +406,7 @@ func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, DefinitionList{Items: items, Total: total})
+	routing.WriteJSON(w, http.StatusOK, DefinitionList{Items: items, Total: total})
 }
 
 func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
@@ -421,5 +423,5 @@ func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }

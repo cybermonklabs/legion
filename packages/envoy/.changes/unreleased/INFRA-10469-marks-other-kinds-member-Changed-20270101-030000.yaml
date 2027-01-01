@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  `PATCH /api/v2/me/marks` and `PATCH /api/v2/me/marks/{kind}/{id}` refuse a field that only the marks of other kinds take, such as `dismissed` on a question, with 400 `INVALID_QUERY`, which names the field and those kinds. They ignored it, or answered for the field that was then missing. A field that no kind takes is still ignored.
+  `PATCH /api/v2/me/marks` and `PATCH /api/v2/me/marks/{kind}/{id}` refuse a field that only the marks of other kinds take, such as `dismissed` on a question, with 400 `INVALID_INPUT`, which names the field and those kinds. They ignored it, or answered for the field that was then missing. A field that no kind takes is still ignored.
 time: 2027-01-01T03:00:00Z
 custom:
   Issue: INFRA-10469

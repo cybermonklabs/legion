@@ -22,6 +22,7 @@ import {
   setGatedSteps,
 } from "./api";
 import { setDefaultFont } from "./default-font";
+import type { PageReading } from "./editor";
 import { listOf, pickFromList } from "./filters";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import {
@@ -118,10 +119,10 @@ function writesField(request: Request, key: string, field: string): boolean {
   return typeof body === "object" && body !== null && field in body;
 }
 
-function reviewActions(scope: Locator): Locator {
+function reviewActions(scope: Locator, { behindDialog = false }: PageReading = {}): Locator {
   const sources = Object.values(ACTION_WORDS).map((pattern) => pattern.source);
   return scope
-    .getByRole("button")
+    .getByRole("button", { includeHidden: behindDialog })
     .filter({ hasText: new RegExp(sources.join("|")) })
     .and(scope.locator(':not([role="dialog"] *)'));
 }
@@ -483,6 +484,12 @@ test("the header shows issue properties and opens its controls @phone", async ({
       await patchIssue(seeded.key, { labels: TWENTY_LABELS.slice(0, drawnAtDesktop) });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
+      for (const name of ["Approve", "Request changes"]) {
+        await expect(
+          issueHeader(page).getByRole("button", { exact: true, name }),
+          `${name} is not drawn beside the labels before their room is read`
+        ).toBeVisible();
+      }
       await expect(headerLabels(page)).toHaveCount(drawnAtDesktop);
       await expect(labelsLeft(page)).toHaveCount(0);
       const lastThatFits = await labelFillingTheRoom(page, 4);
@@ -2791,7 +2798,10 @@ test("Details closed after a write removed the labels' count while the palette w
       })
       .toBe(true);
     await patchIssue(seeded.key, { labels: ["dispatch"] });
-    await expect(count, "one label still draws the labels' count").toHaveCount(0);
+    await expect(
+      issueHeader(page).getByTestId("issue-labels-left"),
+      "one label still draws the labels' count"
+    ).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(palette, "Escape did not close the palette").toHaveCount(0);
     await expect(details(page), "Escape in the palette closed Details too").toBeVisible();
@@ -3509,7 +3519,7 @@ test("a change request sent after the header's actions went leaves the focus on 
 
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
     await expect(
-      reviewActions(header),
+      reviewActions(header, { behindDialog: true }),
       "the header still draws an action once bob answered the request"
     ).toHaveCount(0);
     await expect(dialog, "bob's answer shut the Request changes dialog").toBeVisible();

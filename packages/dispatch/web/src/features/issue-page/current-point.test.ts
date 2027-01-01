@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
+import type { Actor } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
-import type { Actor } from "../../api/types";
 import {
   currentPath,
   type PointAim,

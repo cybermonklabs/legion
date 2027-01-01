@@ -42,6 +42,8 @@ type Judged struct {
 //
 // An instruction of the daemon that was stored again under another subject is for nobody but the session that its first
 // subject names, also where the reader does not know that session.
+//
+// Direct mail to another session goes out with nothing of its sender but the id (copyrules.SenderByIDAlone).
 func Judge(v Viewer, e Entry) Judged {
 	out := native.SessionMailCopy{
 		Session: e.Session, Seq: e.Seq, Before: e.Header.MailboxBefore, LogID: e.Header.LogID, LogSeq: e.Header.LogSeq,
@@ -71,13 +73,22 @@ func Judge(v Viewer, e Entry) Judged {
 	copied := visible.CopyOf(frame, first)
 	copied.OriginUnknown, copied.TooLarge = !firstKnown, e.Header.Kind == native.SessionMailCopyKindTooLarge
 	copied.Projects, copied.ProjectsKnown, copied.TopicClosed = projectsOf(e), true, v.closes(subject)
-	copied.Login = e.Body.ProtectedProjects.Login
+	copied.Login, copied.SourceProjects = e.Body.ProtectedProjects.Login, e.Body.SourceProjects
 	verdict := visible.Judge(v.Reader, v.Private, copied)
 	switch verdict.Answer {
 	case visible.Whole, visible.Cut:
+		text := without(verdict.Data, "github_body")
+		if to := visible.Addressee(subject); to != "" && to != v.Reader.Session {
+			alone, err := copyrules.SenderByIDAlone(text)
+			if err != nil {
+				out.Fault = err.Error()
+				return Judged{Disposition: "copy", Copy: out}
+			}
+			text = alone
+		}
 		out.FirstAt, out.PublicationDigest, out.Publisher = e.Body.FirstAt, e.Body.PublicationDigest, e.Body.Publisher
-		out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = v.mentions(e.Body.MentionDedupeKeys), e.Body.OriginSubject, e.Body.OriginProject
-		out.Body = string(without(verdict.Data, "github_body"))
+		out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = v.OwnMentionKeys(e.Body.MentionDedupeKeys), e.Body.OriginSubject, e.Body.OriginProject
+		out.Body = string(text)
 		return Judged{Disposition: "copy", Copy: out}
 	case visible.Withheld:
 		return Judged{Disposition: "hidden"}
@@ -87,7 +98,9 @@ func Judge(v Viewer, e Entry) Judged {
 	return Judged{}
 }
 
-func (v Viewer) mentions(keys map[string]string) map[string]string {
+// OwnMentionKeys is what the reader gets of the mention keys of a message: its own one and those of the sessions that it
+// replaced. Every other one names a session that is no business of the reader.
+func (v Viewer) OwnMentionKeys(keys map[string]string) map[string]string {
 	if len(keys) == 0 {
 		return keys
 	}

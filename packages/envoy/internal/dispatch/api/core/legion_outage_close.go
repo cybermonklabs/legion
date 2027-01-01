@@ -10,9 +10,10 @@ import (
 )
 
 type OutageEndWrite struct {
-	Project string            `json:"-" dispatch:"private"`
-	Issue   string            `json:"-" dispatch:"private"`
-	Input   LegionOutageInput `json:"-" dispatch:"private"`
+	Project  string                         `json:"-" dispatch:"private"`
+	Issue    string                         `json:"-" dispatch:"private"`
+	Input    LegionOutageInput              `json:"-" dispatch:"private"`
+	Recovery RecoveryHandle[OutageRecovery] `json:"-" dispatch:"private"`
 }
 
 func (o *OutageEndWrite) Prepare(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
@@ -28,11 +29,11 @@ func (o *OutageEndWrite) Prepare(ctx context.Context, tx pgx.Tx, issue string) (
 		return false, err
 	}
 	answer := LegionOutageRecord{Project: o.Project, Item: o.Input.Item, Issue: issue, Ended: true}
-	return true, BindRequestKeyRecovery(ctx, tx, OutageRecovery{Answer: answer})
+	return true, o.Recovery.Bind(ctx, tx, OutageRecovery{Answer: answer})
 }
 
 func (o *OutageEndWrite) Queue(ctx context.Context, b *store.WriteBatch) error {
 	b.Queue("end outage item", `update core_outage_items set ended = true, closed_at = coalesce(closed_at, now()) where project = $1 and item = $2`, o.Project, o.Input.Item)
 	QueueOutageEffect(b, o.Project, o.Input)
-	return QueueRequestKeyRecovery(ctx, b, OutageRecovery{Answer: LegionOutageRecord{Project: o.Project, Item: o.Input.Item, Issue: o.Issue, Ended: true}})
+	return o.Recovery.Queue(ctx, b, OutageRecovery{Answer: LegionOutageRecord{Project: o.Project, Item: o.Input.Item, Issue: o.Issue, Ended: true}})
 }

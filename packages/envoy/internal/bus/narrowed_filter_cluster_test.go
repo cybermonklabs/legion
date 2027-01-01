@@ -88,7 +88,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	requireFilters("after the create", created)
 	requireAckWait(t, consumers, session, consumers.ackWait)
 	updated := []string{agent, teamT, teamU}
-	if err := consumers.UpdateFilter(ctx, session, updated); err != nil {
+	if _, err := consumers.UpdateFilter(ctx, session, updated); err != nil {
 		t.Fatalf("update the consumer of %s to %v while narrowed: %v", session, updated, err)
 	}
 	requireFilters("after the update", updated)

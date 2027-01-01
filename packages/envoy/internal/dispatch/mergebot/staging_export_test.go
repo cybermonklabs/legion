@@ -22,7 +22,7 @@ func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot
 
 func RecordGroupForTest(ctx context.Context, b *Bot, repo string) bool {
 	b.init()
-	_, err := b.recordGroup(ctx, repo, b.latest[repo])
+	_, err := b.recordGroup(ctx, repo, b.latest[repo], groupWaits{})
 	return err == nil
 }
 
@@ -30,6 +30,24 @@ func ExpireStagingRefusalLogForTest(b *Bot, repo, permission string) {
 	b.stagingLogs.mu.Lock()
 	defer b.stagingLogs.mu.Unlock()
 	b.stagingLogs.refused[repo+"\x00"+permission] = time.Now().Add(-time.Hour)
+}
+
+// RulesRetryAtForTest is the time the bot asks again for the rules of repo's default branch after
+// its last read of them failed, zero where none failed.
+func RulesRetryAtForTest(b *Bot, repo string) time.Time { return b.rulesFailures[repo].until }
+
+// A GitHub tester's push still unbound StagingStallAfter after its send stalls. A build tester
+// binds no GitHub run, so its sent push stays unbound while its build runs and must not stall.
+func TestStagingUnboundSendStallsOnlyAGitHubTester(t *testing.T) {
+	t.Parallel()
+	sent := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tester := range []string{TesterGitHub, "", TesterBuild} {
+		s := Staging{SHA: "sha", Tester: tester, Pushes: []StagingPush{{N: 1, SentAt: sent}}}
+		got := stagingStallReason(s, sent.Add(StagingStallAfter))
+		if want := tester != TesterBuild; (got != "") != want {
+			t.Errorf("tester %q: stall reason %q at StagingStallAfter after an unbound send, want a stall %t", tester, got, want)
+		}
+	}
 }
 
 func TestMergeBotStagingSplitsAtTheNearestWholeUnitBoundary(t *testing.T) {

@@ -154,7 +154,7 @@ func (c *listCall) decide(ctx context.Context, at lists.State, came stay, stated
 	var verdicts []mailrules.TopicVerdict
 	if named := slices.Concat(change.Add, came.old); len(named) != 0 {
 		private := c.settings.Private.List(ctx, c.conns)
-		verdicts = topics.Judge(at.Session, c.caller.Scope, c.settings.MayFollow, private, named)
+		verdicts = topics.Judge(at.Session, c.caller.Scope, c.settings.MayFollow, at.Log.Info.Config.Subjects, private, named)
 	}
 	return mailrules.ChangeList(mailrules.ListFacts{
 		Current: lastEntry(at, stated), LastWrite: mailrules.LastListWrite(at.Newest), LogID: at.Log.Name, NewListID: c.listID,
@@ -258,6 +258,9 @@ func before(at lists.State) *listentry.List {
 func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision, behind []string) (lists.State, error) {
 	edit := func(record *stores.Session) error {
 		record.ContextID = c.caller.ContextID
+		if came.Gap || came.SetPlace {
+			record.MoveLost = came.moveLost
+		}
 		if came.SetPlace {
 			record.Place.Seq, record.Place.LogSeq, record.Place.LogID = came.Place.Seq, came.Place.LogSeq, ""
 			if came.Place.Seq != 0 && came.Place.LogID != at.Log.Name {

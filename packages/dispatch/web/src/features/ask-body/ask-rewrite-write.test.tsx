@@ -1,15 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { keptBeforeReload, keptWriteOf, reloadWith } from "../../__tests__/reloaded-write";
+import { closePage, keptBeforeReload, keptWriteOf, reload } from "../../__tests__/reloaded-write";
 import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
 import type { AskRewriteAnswer } from "../../api/types";
 import "../writes/kinds";
-import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import type { Writes } from "../writes/write-store";
 
 type RewriteRoute = (
   id: string,
@@ -47,26 +44,7 @@ const never = () => new Promise<never>(() => {});
 const keyReused = () =>
   Promise.reject(new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" }));
 
-let page: { readonly unmount: () => void; readonly writes: Writes } | undefined;
-
-function closePage(): void {
-  page?.unmount();
-  page?.writes.clear();
-  page = undefined;
-}
-
 afterEach(closePage);
-
-function reload(key: string, kept: Record<string, unknown>, pressedAgo?: number): void {
-  closePage();
-  const { client, writes } = reloadWith(key, kept, pressedAgo);
-  const { unmount } = render(
-    <QueryClientProvider client={client}>
-      <PendingWritesIndicator />
-    </QueryClientProvider>
-  );
-  page = { unmount, writes };
-}
 
 async function keptByTheEarlierPage() {
   const before = answerRoute<RewriteRoute>("POST", EARLIER_REQUEST.path).mockImplementation(never);
@@ -140,4 +118,24 @@ test("the Retry of a rewrite that the earlier page kept too long ago to resend a
   await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
   expect(after.mock.calls[0]?.[2].key).toBe(key);
   expect(before).not.toHaveBeenCalled();
+});
+
+test("a rewrite that the page kept at its replaced address goes there once, under its key", async () => {
+  const request = { ...EARLIER_REQUEST, path: "/api/v2/asks/ask-1/instructed-rewrites" };
+  const sent = now().mockImplementation(never);
+  const { key, kept } = await keptBeforeReload({ ...PRESS, request });
+  sent.mockClear();
+  const final = answerRoute<RewriteRoute>("PUT", "/api/v2/asks/*/rewrite");
+  const landed = Promise.withResolvers<AskRewriteAnswer>();
+  sent.mockImplementation(() => landed.promise);
+
+  reload(key, { ...kept, detail: INSTRUCTIONS, kind: "ask-rewrite" }, 1_000);
+  await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+  expect(sent.mock.calls[0]?.[1]).toEqual({ instructions: INSTRUCTIONS });
+  expect(sent.mock.calls[0]?.[2].key).toBe(key);
+  await act(async () => landed.resolve(STARTED));
+
+  await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(final).not.toHaveBeenCalled();
 });

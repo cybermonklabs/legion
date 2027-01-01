@@ -74,6 +74,7 @@ var (
 	byHandBeforeRowSecurity = []string{
 		"each release that protects rows is in production",
 		"what \"Row security switch\" in packages/envoy/internal/dispatch/store/README.md asks of the releases that are live",
+		"each server that logged at its start that requests run as the tables' owner has started again since, and did not log it",
 	}
 	byHandBeforeALimitedPerson = []string{
 		"with row security on, one complete pass of the check that reads every table with rules as a request reported in production the row that was planted for it, and no other, and the times of one busy hour stood beside those of the same hour before",
@@ -88,7 +89,7 @@ var (
 		"copies of the event log outside Dispatch show no text and no writer while a project is private",
 		"every server runs a release that takes no row which a migration made for a proof that an agent used Dispatch, and no image rollback goes back past it",
 		"every message server runs a release that asks Dispatch whether anything is hidden",
-		"every server has run for 7 days a release that notes which projects a run of the command bar read",
+		"every server runs a release that notes which projects a run of the command bar read, and keeps back a run without that note",
 	}
 )
 

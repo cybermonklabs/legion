@@ -65,11 +65,7 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 	t.Run("an accept that finds the mark gone dates the orphaning with its event", func(t *testing.T) {
 		const words = "zarquonaccept"
 		issue := apitest.CreateInteractionIssue(t, handler, "AOAA", "Accepted at a 409", "The "+words+" brown fox")
-		apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-			Kind:  docs.MarkSuggestion,
-			ID:    "m-accept",
-			Attrs: apitest.BrowserSuggestionAttrs("m-accept", "user:alice", "insert"),
-		}, words+" ")
+		apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-accept", "user:alice", "insert"), words+" ")
 		suggestion := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 			"body":       "Add this word.",
 			"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-accept"},
@@ -258,8 +254,7 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 	})
 
-	t.Run("an agent's answers leave out the question of the answered ask", func(t *testing.T) {
-		answers := "/api/v1/agents/" + apitest.AsOfAgentSession + "/answers"
+	agentAnswers := func(t *testing.T, answers string) {
 		askAt := func(t *testing.T, cut asof.Cut, trees bool) (question any, held bool, tree any, treeHeld bool, at string, absent []string) {
 			t.Helper()
 			read := world.ReadAt
@@ -296,7 +291,12 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 			t.Errorf("at a cut before the rewording the session's answers with trees give the ask's question %v and its tree %v (%t), with %v absent; "+
 				"want the decided one and its tree, given", question, tree, treeHeld, absent)
 		}
-	})
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run("an agent's answers leave out the question of the answered ask, "+version, func(t *testing.T) {
+			agentAnswers(t, "/api/"+version+"/agents/"+apitest.AsOfAgentSession+"/answers")
+		})
+	}
 
 	t.Run("a search for a word of the undone wording leaves out the ask hit's snippet", func(t *testing.T) {
 		apitest.FillTextVersionsPast(t, database, afterRestore)

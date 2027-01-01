@@ -1,4 +1,5 @@
 export const KIND_SIGNS = {
+  agent: "M3 5 h10 v9 h-10 Z M8 5 v-3 M6 9 v1 M10 9 v1",
   approval: "m8 1.5 5 2V8c0 3-5 6.5-5 6.5S3 11 3 8V3.5l5-2Zm-2.5 6L7.5 10 11 6",
   callout: "M2 3 h12 v8 h-5 l-3 4 v-4 h-4 Z",
   check: "M2 8 l4 5 l8 -11",
@@ -25,7 +26,7 @@ export const KIND_SIGNS = {
 export type KindName = keyof typeof KIND_SIGNS;
 
 const AUTHOR_SIGNS = {
-  "author-agent": "M3 5 h10 v9 h-10 Z M8 5 v-3 M6 9 v1 M10 9 v1",
+  "author-agent": KIND_SIGNS.agent,
   "author-person": "M8 1.5 a2.5 2.5 0 1 0 0.01 0 Z M3 15 v-2 a5 4 0 0 1 10 0 v2 Z",
   "author-unknown": "M5 6 a3 3 0 1 1 3 3 v2 M8 13.5 v1",
 } as const;

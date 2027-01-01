@@ -97,7 +97,11 @@ func TestAnOldOnlyWildcardIssueFilterIsCountedAndNamed(t *testing.T) {
 		r.CountStoredLegacyTopics("ses_wild", []string{topic})
 		var want, wantKinds []string
 		if canonical != "" {
-			want = []string{topic + " is the old form of " + canonical + "; register " + canonical}
+			hears := " and hears no event of an issue"
+			if strings.HasPrefix(topic, exceptions) {
+				hears = ""
+			}
+			want = []string{topic + " is the old form of " + canonical + hears + "; register " + canonical}
 			wantKinds = []string{"interest", "interest"}
 		}
 		if !slices.Equal(warnings, want) || !slices.Equal(counter.kinds, wantKinds) {
@@ -120,7 +124,11 @@ func TestEachOldFormTopicIsNamedWithItsNewFormAndCounted(t *testing.T) {
 			if role, isRole := strings.CutPrefix(row.Canonical, contracts.RoleTopicPrefix); isRole {
 				advice = "; a role's lane delivers nothing to an interest: claim " + role + " through POST /v1/roles/set"
 			}
-			want = []string{row.Topic + " is the old form of " + row.Canonical + advice}
+			hears := ""
+			if _, oldOnly := oldOnlyIssueFilters[row.Topic]; oldOnly {
+				hears = " and hears no event of an issue"
+			}
+			want = []string{row.Topic + " is the old form of " + row.Canonical + hears + advice}
 			wantKinds = []string{"interest"}
 		}
 		if !slices.Equal(warnings, want) || !slices.Equal(counter.kinds, wantKinds) {

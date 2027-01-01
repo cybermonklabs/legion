@@ -313,18 +313,6 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "Client.KeptRoleForLaneSubjects",
-    "Helper": "RequestOnConnection",
-    "Calls": 1,
-    "RecoversIn": "cmd/listener.keptRoleLanes; lets the role's guard go, waits for Reconnected within roleKeepDrainWindow and reads again",
-    "Kind": "read",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "cmd/listener.TestAKeptLaneDiscoveryUnderTheGuardLetsItGoWhileTheConnectionIsDown",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/bus",
     "Function": "Client.LastStoredSequence",
     "Helper": "requestConfirmed",
     "Calls": 1,
@@ -345,18 +333,6 @@
     "OnLoss": "answers-loss",
     "Holds": "none",
     "Test": "internal/bus.TestAStreamReadLostWithItsConnectionAnswersTheLossWhileItsConnectionIsDown",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/bus",
-    "Function": "Client.TakeoverRecords",
-    "Helper": "RequestOnConnection",
-    "Calls": 1,
-    "RecoversIn": "cmd/listener.runTakenRolePasses; holds no role guard, waits for Reconnected and reads the records again",
-    "Kind": "read",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "cmd/listener.TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect",
     "Source": "main"
   },
   {
@@ -418,18 +394,6 @@
     "Holds": "none",
     "Test": "internal/bus.TestAStoredSendsStreamReadWhoseReplyTheDropLostAnswersTheLossAtTheDrop",
     "Source": "main"
-  },
-  {
-    "Package": "internal/bus",
-    "Function": "ConnRequester.Request",
-    "Helper": "RequestConfirmedMsgOnConn",
-    "Calls": 1,
-    "RecoversIn": "consumernames.KVStore's caller on a connection no client owns (the operator's selection tools); answers the loss, and its next call reads the record back before it writes",
-    "Kind": "write",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/bus.TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop",
-    "Source": "INFRA-8447"
   },
   {
     "Package": "internal/bus",

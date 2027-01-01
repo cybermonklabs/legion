@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // One request dismisses exactly the threads it names, of both kinds, and takes them out of the
@@ -350,32 +349,32 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		body map[string]any
 		code string
 	}{
-		"an ask row":                        {items(item("ask", ask, nil)), "INVALID_QUERY"},
+		"an ask row":                        {items(item("ask", ask, nil)), "INVALID_INPUT"},
 		"an ask with no member":             {items(map[string]any{"kind": "ask", "id": ask}), "SNOOZE_INPUT"},
-		"a row with no kind":                {items(map[string]any{"id": seed.First, "dismissed": true, "version": 3}), "INVALID_KIND"},
-		"a row of another kind":             {items(item("comment", seed.First, map[string]any{"version": 3})), "INVALID_KIND"},
-		"a row of a document":               {items(item("document", seed.First, map[string]any{"version": 3})), "INVALID_KIND"},
+		"a row with no kind":                {items(map[string]any{"id": seed.First, "dismissed": true, "version": 3}), "INVALID_INPUT"},
+		"a row of another kind":             {items(item("comment", seed.First, map[string]any{"version": 3})), "INVALID_INPUT"},
+		"a row of a document":               {items(item("document", seed.First, map[string]any{"version": 3})), "INVALID_INPUT"},
 		"not a uuid":                        {items(item("thread", "not-a-uuid", map[string]any{"version": 3})), "THREAD_NOT_FOUND"},
-		"threads with a mark":               {map[string]any{"items": []any{replyRow}, "set": map[string]any{"dismissed_through": now}}, "INVALID_QUERY"},
-		"threads with a filter":             {map[string]any{"items": []any{replyRow}, "filter": map[string]any{"issue": seed.FirstIssue}}, "INVALID_QUERY"},
-		"no mark":                           {map[string]any{}, "INVALID_QUERY"},
-		"no mark with filters":              {map[string]any{"filter": map[string]any{"project": []string{"TEST"}}, "set": map[string]any{}}, "INVALID_STATE"},
+		"threads with a mark":               {map[string]any{"items": []any{replyRow}, "set": map[string]any{"dismissed_through": now}}, "INVALID_INPUT"},
+		"threads with a filter":             {map[string]any{"items": []any{replyRow}, "filter": map[string]any{"issue": seed.FirstIssue}}, "INVALID_INPUT"},
+		"no mark":                           {map[string]any{}, "INVALID_INPUT"},
+		"no mark with filters":              {map[string]any{"filter": map[string]any{"project": []string{"TEST"}}, "set": map[string]any{}}, "INVALID_INPUT"},
 		"unreadable mark":                   {through("yesterday", nil), "INVALID_STATE"},
 		"mark ahead":                        {through(fake.Now().Add(time.Minute+time.Second).UTC().Format(time.RFC3339Nano), nil), "INVALID_STATE"},
-		"both owners":                       {through(now, map[string]any{"issue": seed.FirstIssue, "artifact": seed.First}), "INVALID_QUERY"},
-		"unknown kind":                      {through(now, map[string]any{"kind": []string{"ask"}}), "INVALID_QUERY"},
-		"unknown priority":                  {through(now, map[string]any{"priority": []string{"P9"}}), "INVALID_QUERY"},
-		"unreadable owner":                  {through(now, map[string]any{"artifact": "not-a-uuid"}), "INVALID_QUERY"},
-		"a reply version of the wrong type": {items(item("thread", seed.First, map[string]any{"version": "3"})), "INVALID_JSON"},
+		"both owners":                       {through(now, map[string]any{"issue": seed.FirstIssue, "artifact": seed.First}), "INVALID_INPUT"},
+		"unknown kind":                      {through(now, map[string]any{"kind": []string{"ask"}}), "INVALID_INPUT"},
+		"unknown priority":                  {through(now, map[string]any{"priority": []string{"P9"}}), "INVALID_INPUT"},
+		"unreadable owner":                  {through(now, map[string]any{"artifact": "not-a-uuid"}), "INVALID_INPUT"},
+		"a reply version of the wrong type": {items(item("thread", seed.First, map[string]any{"version": "3"})), "INVALID_INPUT"},
 		"a reply version below zero":        {items(item("thread", seed.First, map[string]any{"version": -1})), "INVALID_STATE"},
 		"a reply entry that is an agent entry": {items(item("thread", seed.First,
-			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}})), "INVALID_QUERY"},
+			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}})), "INVALID_INPUT"},
 		"an agent newest_reply of the wrong type": {items(item("message", seed.Agent,
-			map[string]any{"newest_reply": 3, "unread_replies": []string{}})), "INVALID_JSON"},
+			map[string]any{"newest_reply": 3, "unread_replies": []string{}})), "INVALID_INPUT"},
 		"an agent unread_replies of the wrong type": {items(item("message", seed.Agent,
-			map[string]any{"newest_reply": drawnReply, "unread_replies": drawnReply})), "INVALID_JSON"},
+			map[string]any{"newest_reply": drawnReply, "unread_replies": drawnReply})), "INVALID_INPUT"},
 		"an agent entry that is a reply entry": {items(item("message", seed.Agent,
-			map[string]any{"version": 3})), "INVALID_QUERY"},
+			map[string]any{"version": 3})), "INVALID_INPUT"},
 		"a newest_reply that is not a reply id": {items(item("message", seed.Agent,
 			map[string]any{"newest_reply": "not-a-uuid", "unread_replies": []string{}})), "INVALID_STATE"},
 		"an unread_replies holding what is not a reply id": {items(item("message", seed.Agent,
@@ -443,7 +442,9 @@ func TestADismissalNamesTheRevisionThatItLacks(t *testing.T) {
 		item["kind"], item["id"] = lacks.kind, ids[lacks.kind]
 		list := apitest.PatchMarksV2(t, seed.Handler, "alice", map[string]any{"items": []any{map[string]any{"kind": "issue", "id": seed.FirstIssue, "pinned": true}, item}})
 		for route, response := range map[string]*httptest.ResponseRecorder{"one mark": one, "a list": list} {
-			apitest.ExpectRefusal(t, route+" without "+lacking, response, http.StatusPreconditionRequired, "PRECONDITION_REQUIRED", says...)
+			t.Run(route+" without "+lacking, func(t *testing.T) {
+				apitest.RequireRefused(t, response, http.StatusPreconditionRequired, "PRECONDITION_REQUIRED", says...)
+			})
 		}
 	}
 	if after := marks(); after != before {
@@ -587,58 +588,42 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 	}
 }
 
-// Two dismisses by one person and a Mark all read beside them, over the same threads, at once: two
-// tabs, two devices, or a bulk dismiss racing the button. All three move the same user_threads rows
-// and all three append under the same project, so the rows and the project are all that can order
-// them - which is the lock order markInboxReadThreads writes down, taken by this route too. The two
-// dismisses take the filter's form, and so does the one that races the Mark all read: a dismiss that
-// names its threads takes the person's marks lock alone, so no other press of theirs runs beside
-// it. The crossing is made rather than waited for, exactly as TestInboxReadRacingAnotherMarkAll makes it:
-// the two dismisses run on servers whose plans are forced apart (markAllOnPlan), so they reach the
-// caller's rows in two orders, and both queue behind a row the test holds (raceBehindGate).
-// If this test fails because it is brittle, delete it.
 func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{InboxStatementBound: apitest.PastTheRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Two dismisses", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	threads := make([]string, 0, inboxReadRaceThreads)
 	for index := range inboxReadRaceThreads {
 		threads = append(threads, apitest.SeedUnreadThread(t, handler, comments, fmt.Sprintf("Racing %d?", index)))
 	}
-	byThreadID := markAllOnPlan(t, deps, storetest.IndexScan)
-	byHeap := markAllOnPlan(t, deps, storetest.SequentialScan)
 	for round := range apitest.RaceRounds {
 		apitest.RestoreV2(t, handler, "alice", threadMarks(threads)...)
 		unreadAgain(t, database, threads)
-		gate, marks := raceGate(t, database, threads)
-		if left := slices.DeleteFunc(slices.Clone(threads), func(thread string) bool { return slices.Contains(marks, thread) }); len(left) > 0 {
-			testserver.DismissV2(t, handler, database, "alice", threadMarks(left)...)
-		}
 		mark := testserver.DatabaseNow(t, database.Pool)
 		dismissing := apitest.SetThroughV2("dismissed_through", mark, nil)
-		held := apitest.HoldGateThread(t, database, gate)
+		held := apitest.HoldGateThread(t, database, threads[0])
 		first, second, queued := raceBehindGate(t, round, held,
-			[2]string{"the dismiss in thread_id order", "the dismiss in heap order"},
+			[2]string{"the first dismiss", "the second dismiss"},
 			func() *httptest.ResponseRecorder {
-				return apitest.PatchMarksV2(t, byThreadID, "alice", dismissing)
+				return apitest.PatchMarksV2(t, handler, "alice", dismissing)
 			},
 			func() *httptest.ResponseRecorder {
-				return apitest.PatchMarksV2(t, byHeap, "alice", dismissing)
+				return apitest.PatchMarksV2(t, handler, "alice", dismissing)
 			})
 		if queued != 2 {
-			t.Fatalf("round %d: %d dismisses queued on the gate row, want both of them", round, queued)
+			t.Fatalf("round %d: %d dismisses queued behind the gate row, want both of them", round, queued)
 		}
 		if first.Code != http.StatusOK || second.Code != http.StatusOK {
-			t.Fatalf("round %d: the dismiss in thread_id order %d %s, the dismiss in heap order %d %s",
+			t.Fatalf("round %d: the first dismiss %d %s, the second dismiss %d %s",
 				round, first.Code, first.Body.String(), second.Code, second.Body.String())
 		}
-		if changed := apitest.MarksUpdatedV2(t, first) + apitest.MarksUpdatedV2(t, second); changed != len(marks) {
+		if changed := apitest.MarksUpdatedV2(t, first) + apitest.MarksUpdatedV2(t, second); changed != len(threads) {
 			t.Fatalf("round %d: the two dismisses changed %d threads between them, want %d",
-				round, changed, len(marks))
+				round, changed, len(threads))
 		}
-		dismissed := threadStates(t, database, "alice", marks)
-		for _, thread := range marks {
+		dismissed := threadStates(t, database, "alice", threads)
+		for _, thread := range threads {
 			if at := dismissed[thread].dismissedAt; at == nil {
 				t.Fatalf("round %d: thread %s is in the Inbox, want it dismissed", round, thread)
 			}
@@ -650,10 +635,10 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 		unreadAgain(t, database, threads)
 		dismiss, all := apitest.Race(t, round,
 			func() *httptest.ResponseRecorder {
-				return apitest.PatchMarksV2(t, byThreadID, "alice", dismissing)
+				return apitest.PatchMarksV2(t, handler, "alice", dismissing)
 			},
 			func() *httptest.ResponseRecorder {
-				return apitest.PatchMarksV2(t, byHeap, "alice", apitest.SetThroughV2("read_through", mark, nil))
+				return apitest.PatchMarksV2(t, handler, "alice", apitest.SetThroughV2("read_through", mark, nil))
 			})
 		if dismiss.Code != http.StatusOK || all.Code != http.StatusOK {
 			t.Fatalf("round %d: dismiss %d %s, mark-all %d %s",

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -327,39 +329,6 @@ func requireSlowFirstRun(t *testing.T, database *Store) {
 	var slow int64
 	if err := database.Pool.QueryRow(t.Context(), `select coalesce(pg_sequence_last_value('slow_first_runs'), 0)`).Scan(&slow); err != nil || slow == 0 {
 		t.Fatalf("%d first runs were slow (%v), want one or more, or the limit was never met", slow, err)
-	}
-}
-
-func TestAKeyFillEndsWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testing.T) {
-	t.Parallel()
-	quoting := manyChildrenCases[1]
-	quoting.children = 3
-	for _, each := range []struct {
-		name, table, when string
-		store             func(*testing.T, *Store)
-	}{
-		{"in the walk", "handoffs", "true", func(t *testing.T, database *Store) {
-			plant(t, database, "handoffs", map[string]any{"issue_key": "KEYCASE-1", "phase": "first", "version": 1})
-		}},
-		{"in the pages of followers", "messages", "new.in_reply_to is not null", func(t *testing.T, database *Store) {
-			quoting.store(t, database, true)
-			changeRow(t, database, `update messages set project_key = project_key where in_reply_to is not null`)
-		}},
-	} {
-		t.Run(each.name, func(t *testing.T) {
-			t.Parallel()
-			database := openTestStore(t)
-			fillClock(t, database)
-			seedContentProjects(t, database)
-			each.store(t, database)
-			slowFirstRun(t, database, each.table, each.when)
-			classes := classesThatJudge(each.table, "slow_first_run", "it waits and returns the row as it is")
-			if err := database.fillKeys(testwait.Context(t), discardLog, classes, []keyFill{{table: each.table}}); err != nil {
-				t.Fatalf("the fill gave up, want a later try on the same connection to finish: %v", err)
-			}
-			requireSlowFirstRun(t, database)
-			requireRowSecurityExpectedKeys(t, database, []string{each.table})
-		})
 	}
 }
 

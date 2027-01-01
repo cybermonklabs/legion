@@ -1,16 +1,16 @@
 package apicode
 
 var (
-	CommentMissing = Condition{"comment missing"}
-	MessageMissing = Condition{"message missing"}
+	CommentMissing = shared("comment missing", CommentNotFound)
+	MessageMissing = shared("message missing", MessageNotFound)
 )
 
 var (
-	BroadcastMissing = Condition{"broadcast missing"}
+	BroadcastMissing = shared("broadcast missing", BroadcastNotFound)
 )
 
 var (
-	DeliveryMissing = Condition{"delivery missing"}
+	DeliveryMissing = shared("delivery missing", DeliveryNotFound)
 )
 
 var (
