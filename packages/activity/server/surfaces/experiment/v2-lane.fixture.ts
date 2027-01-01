@@ -1,5 +1,7 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
+import { defineRoute, type Route } from "../../http";
 import { openReadModel } from "../../model";
 import { type ReadLane, serveReads } from "../../read-pool";
 import { fixtureRoutes } from "../../read-pool.fixture";
@@ -34,6 +36,26 @@ function holdingStore({ directory, holdMs }: LaneConfig): StoreReader {
   };
 }
 
+/**
+ * A store read that waits, without holding its worker's event loop, until `release-<id>` exists
+ * in `directory`, so a test decides when it ends instead of racing a timer. It writes
+ * `reading-<id>-<pid>` when it starts.
+ */
+function releasedStoreRoute(directory: string): Route {
+  return defineRoute({
+    path: "/api/fixture/released-store",
+    readsStore: true,
+    parameters: [{ name: "id", required: true, description: "Name of this read." }],
+    schema: z.strictObject({ pid: z.int() }),
+    async handle({ url, signal }) {
+      const id = url.searchParams.get("id");
+      writeFileSync(join(directory, `reading-${id}-${process.pid}`), "");
+      while (!signal.aborted && !existsSync(join(directory, `release-${id}`))) await Bun.sleep(10);
+      return { pid: process.pid };
+    },
+  });
+}
+
 /** Spawns a read worker that serves the Experiment routes and the read pool's fixture routes. */
 export function laneReader(config: LaneConfig) {
   return (receive: (message: unknown) => void, lane: ReadLane) =>
@@ -53,5 +75,6 @@ if (import.meta.main) {
   serveReads([
     ...routes({ model, store: holdingStore(config) }),
     ...fixtureRoutes({ directory: config.directory }),
+    releasedStoreRoute(config.directory),
   ]);
 }

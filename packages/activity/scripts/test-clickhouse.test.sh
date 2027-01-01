@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs scripts/test-clickhouse.sh with a stand-in clickhouse: a small HTTP server that answers /ping
 # and the CREATE, and writes its pid and session. It checks the exit status, the cleanup, a CLICKHOUSE
-# name on PATH, the signals a terminal and a supervisor send, and COMMAND's status when it exits while
-# a signal ends the script's wait.
+# name on PATH, the signals a terminal and a supervisor send, COMMAND's status when it exits while
+# a signal ends the script's wait, and a server that ignores SIGTERM.
 set -euo pipefail
 
 # shellcheck source=bazel/sh/test-lib.sh
@@ -11,8 +11,16 @@ set -euo pipefail
 work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/test-clickhouse.XXXXXX")
 groups=()
 finish() {
-  local group
+  local group file pid _
   for group in "${groups[@]}"; do kill -KILL -- "-$group" 2>/dev/null || true; done
+  # A stand-in server leads a session of its own, so no kill to a script's group reaches it.
+  for file in "$work"/*/server; do
+    [[ -r $file ]] || continue
+    read -r pid _ <"$file" || continue
+    if [[ $(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) == *fake-clickhouse* ]]; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  done
   rm -rf -- "$work"
 }
 trap finish EXIT
@@ -32,6 +40,8 @@ with open(os.path.join(out, "server"), "w") as f:
 def stop(signum, frame):
     with open(os.path.join(out, "server-signal"), "a") as f:
         f.write(signal.Signals(signum).name + "\n")
+    if signum == signal.SIGTERM and os.environ.get("FAKE_IGNORE_TERM"):
+        return
     sys.exit(0)
 for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     signal.signal(s, stop)
@@ -88,6 +98,19 @@ signal.signal(signal.SIGINT, signal.SIG_DFL)
 signal.signal(signal.SIGQUIT, signal.SIG_DFL)
 os.setsid()
 os.execvp(sys.argv[1], sys.argv[1:])'
+# Each wait below ends on what it waits for: the exit of the process it waits on, or a file the run
+# writes. None ends at a clock time or after a count of turns, which on a loaded machine would fail a
+# sound script; a run that hangs is stopped by the test's own time limit.
+ended() { # PID: the process has exited (a zombie that no one has reaped yet has exited too)
+  local stat
+  { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 0
+  stat=${stat##*) }
+  [[ ${stat%% *} == Z ]]
+}
+reap() { # PID: waits for the script PID to end; sets status
+  status=0
+  wait "$1" || status=$?
+}
 run() { # NAME [ENV...] -- COMMAND...: runs the script in a session of its own; sets status and FAKE_OUT
   local name=$1
   shift
@@ -96,9 +119,10 @@ run() { # NAME [ENV...] -- COMMAND...: runs the script in a session of its own; 
   local envs=()
   while [[ $1 != -- ]]; do envs+=("$1"); shift; done
   shift
-  status=0
   env FAKE_OUT="$FAKE_OUT" "${envs[@]}" python3 -c "$session" "$script" "$@" \
-    >"$FAKE_OUT/stdout" 2>"$FAKE_OUT/stderr" || status=$?
+    >"$FAKE_OUT/stdout" 2>"$FAKE_OUT/stderr" &
+  groups+=("$!")
+  reap "$!"
 }
 start() { # NAME SIGNAL TARGET [ENV...]: starts the script with trap3, waits for it, and signals the
   # script (TARGET pid) or its whole group as a terminal does (TARGET group)
@@ -110,29 +134,18 @@ start() { # NAME SIGNAL TARGET [ENV...]: starts the script with trap3, waits for
   # its group's.
   env FAKE_OUT="$FAKE_OUT" CLICKHOUSE="$work/bin/fake-clickhouse" "$@" python3 -c "$session" "$script" trap3 \
     >"$FAKE_OUT/stdout" 2>"$FAKE_OUT/stderr" &
-  local pid=$! waited=0
+  local pid=$!
   groups+=("$pid")
   until [[ -e $FAKE_OUT/started ]]; do
-    sleep 0.05
-    waited=$((waited + 1))
-    if ((waited > 600)); then
-      echo "trap3 did not start in 30 s:" >&2
+    if ended "$pid"; then
+      echo "the script ended before trap3 started:" >&2
       cat -- "$FAKE_OUT/stderr" >&2
       exit 1
     fi
+    sleep 0.05
   done
   if [[ $target == group ]]; then kill "-$signal" -- "-$pid"; else kill "-$signal" "$pid"; fi
-  waited=0
-  while kill -0 "$pid" 2>/dev/null && ((waited < 600)); do
-    sleep 0.05
-    waited=$((waited + 1))
-  done
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -KILL -- "-$pid" 2>/dev/null || true
-    echo "the script still ran 30 s after SIG$signal to its $target" >>"$FAKE_OUT/stderr"
-  fi
-  status=0
-  wait "$pid" || status=$?
+  reap "$pid"
 }
 # A check reads a file that a broken script may not have written; it then sees empty fields and
 # fails by name, in place of stopping the test.
@@ -144,12 +157,19 @@ fields() { # FILE NAME...: reads the first line of FILE into the NAMEd variables
   if [[ -r $file ]]; then read -r "$@" <"$file" || true; fi
 }
 gone() { # the stand-in server of the run has exited and the script left no data directory
-  local pid
-  fields "$FAKE_OUT/server" pid
+  local pid rest
+  fields "$FAKE_OUT/server" pid rest
   [[ -n $pid ]] || { echo false; return; }
   local left
   left=$(find "$work/tmp" -maxdepth 1 -name 'activity-clickhouse.*' | wc -l)
-  if ! kill -0 "$pid" 2>/dev/null && ((left == 0)); then echo true; else echo false; fi
+  if ended "$pid" && ((left == 0)); then echo true; else echo false; fi
+}
+stopped() { # waits for the stand-in server of the run to exit; true once it has
+  local pid rest
+  fields "$FAKE_OUT/server" pid rest
+  [[ -n $pid ]] || { echo false; return; }
+  until ended "$pid"; do sleep 0.05; done
+  echo true
 }
 
 url='' store='' where='' pid='' sid='' pgid='' # fields sets these
@@ -186,20 +206,41 @@ check "COMMAND gets SIGTERM while the server still answers after a terminal's Ct
 check "the terminal's SIGINT does not reach the server" "$(is "$(cat -- "$FAKE_OUT/server-signal" 2>/dev/null || true)" SIGTERM)"
 check "the server stops after a terminal's Ctrl-C" "$(gone)"
 
-# The script loses the CPU right after its trap sends SIGTERM, so COMMAND has exited, and bash has
-# reaped it, before the script's loop looks.
+# The script's trap, after it sends SIGTERM, waits until COMMAND has exited and bash has reaped it,
+# so the script's loop looks only after that.
 cat >"$work/slow-kill" <<'SH'
 kill() {
   command kill "$@"
   local sent=$?
   if [[ $1 == -TERM ]]; then
-    local end=$((${EPOCHREALTIME/./} + 2000000))
-    while ((${EPOCHREALTIME/./} < end)); do :; done
+    while command kill -0 "$2" 2>/dev/null; do :; done
   fi
   return "$sent"
 }
 SH
 start race TERM pid BASH_ENV="$work/slow-kill"
 check "COMMAND's status holds when it exits before the script's loop looks" "$(is "$status" 3)"
+
+# What `timeout -k` or a supervisor's escalation sends: the script cannot stop the server or remove
+# its directory, but the server still gets SIGTERM.
+start killed KILL group
+check "a SIGKILL to the script's group gives 137" "$(is "$status" 137)"
+check "the server stops after a SIGKILL to the script's group" "$(stopped)"
+check "and it got SIGTERM" "$(is "$(cat -- "$FAKE_OUT/server-signal" 2>/dev/null || true)" SIGTERM)"
+rm -rf -- "$work"/tmp/activity-clickhouse.*
+
+# A server that ignores SIGTERM: the script waits for it to stop, and the script's next signal kills
+# it. The test sends that signal once the server has got its SIGTERM, or the script has ended.
+FAKE_OUT=$work/ignored
+mkdir -p -- "$FAKE_OUT"
+env FAKE_OUT="$FAKE_OUT" FAKE_IGNORE_TERM=1 CLICKHOUSE="$work/bin/fake-clickhouse" python3 -c "$session" "$script" true \
+  >"$FAKE_OUT/stdout" 2>"$FAKE_OUT/stderr" &
+pid=$!
+groups+=("$pid")
+until [[ -s $FAKE_OUT/server-signal ]] || ended "$pid"; do sleep 0.05; done
+kill -TERM "$pid" 2>/dev/null || true
+reap "$pid"
+check "a signal while the script stops a server that ignores SIGTERM ends it with COMMAND's status" "$(is "$status" 0)"
+check "and that server is gone, with its data" "$(gone)"
 
 summary "scripts/test-clickhouse.sh"

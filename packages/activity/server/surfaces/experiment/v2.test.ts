@@ -626,6 +626,37 @@ test.each([["exp_a"], ["Exp-a"], ["9lives"], ["a"], [`a${"b".repeat(30)}`], ["ex
   }
 );
 
+test("the label refusals and the item route's summary state the launcher's rule in public words", async () => {
+  using model = experimentModel();
+  const rule =
+    "a label is experiment:<id>, and the ID matches the launcher's rule ^[a-z][a-z0-9-]{1,29}$";
+  const label = await get(
+    model,
+    `/api/v2/projects/ACME/activity/experiments/${encodeURIComponent("experiment:Bad")}`,
+    window
+  );
+  expect([label.status, label.body.code, label.body.detail]).toEqual([
+    400,
+    "INVALID_QUERY",
+    `"experiment:Bad": ${rule}`,
+  ]);
+  const compared = await get(model, "/api/v2/activity/experiment-comparison", {
+    ...window,
+    compare_from: window.from,
+    compare_to: window.to,
+    experiment: "Bad_ID",
+  });
+  expect([compared.status, compared.body.code, compared.body.detail]).toEqual([
+    400,
+    "INVALID_QUERY",
+    `experiment is <KEY>/experiment:<id> for a project's label, or an experiment ID; ${rule}`,
+  ]);
+  const document = await get(model, "/api/v2/openapi");
+  expect(document.body.paths["/api/v2/activity/experiments/{id}"].get.summary).toBe(
+    "Read one experiment by its ID over the window [from, to), with the same answer as a project's label."
+  );
+});
+
 test("include takes sessions and no other value", async () => {
   using model = experimentModel();
   withProject(model);

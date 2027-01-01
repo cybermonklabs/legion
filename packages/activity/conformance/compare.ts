@@ -13,7 +13,7 @@ import type { Experiment } from "../server/surfaces/experiment/contract";
 import { itemRules, type Keys, type Rule, rowKeys } from "./members";
 import { pageKeys, pageSkips } from "./page-members";
 import { type Json, leaves, pointerOf, readPointer, type Scalar } from "./pointer";
-import { canonicalInstant, type Kind, type Reading, sameValue, showValue, timeKey } from "./values";
+import { type Kind, type Reading, sameValue, showValue, timeKey } from "./values";
 
 /** `unknown`: the answer holds no number here and says why, so there is nothing to compare. */
 export type Verdict = "same" | "different" | "not compared" | "unknown";
@@ -66,9 +66,13 @@ function ruleFor(shape: string): { rule: Rule; keys: Keys } | undefined {
   return undefined;
 }
 
+/** The row keys that are times: each joins by its `timeKey`, so a text never joins an instant. */
+const timeKeyFields: readonly string[] = ["at", "day"];
+
 /**
- * The values a row is joined by, with a timestamp read as the instant it names. A reading's time
- * is joined by its `timeKey`, so a time that is no RFC 3339 text never joins an instant.
+ * The values a row is joined by. A time (`timeKeyFields`) is read as the instant it names, or as
+ * its text marked as text where it is no RFC 3339 time, so a text written as an instant's key never
+ * joins that instant. Every other key is its text.
  */
 function keysOfRow(row: Json, fields: readonly string[], position: number): Keys {
   const keys: Record<string, string> = { row: String(position) };
@@ -76,13 +80,7 @@ function keysOfRow(row: Json, fields: readonly string[], position: number): Keys
   for (const field of fields) {
     const value = row[field];
     if (value === undefined || value === null) continue;
-    const text = String(value);
-    keys[field] =
-      field === "at"
-        ? timeKey(text)
-        : typeof value === "string"
-          ? (canonicalInstant(text) ?? text)
-          : text;
+    keys[field] = timeKeyFields.includes(field) ? timeKey(String(value)) : String(value);
   }
   return keys;
 }
@@ -217,9 +215,15 @@ function visit(
     for (const [position, row] of node.entries()) {
       const rowValues = keysOfRow(row, fields, position);
       for (const field of fields) walk.keys.push(pointerOf([...path, position, field]));
-      const named = fields.map((field) => rowValues[field]).filter((value) => value !== undefined);
+      // A row is named by its keys as the answer writes them, not by the keys it joins by.
+      const shown = isObject(row)
+        ? fields.flatMap((field) => {
+            const value = row[field];
+            return value === undefined || value === null ? [] : [String(value)];
+          })
+        : [];
       const rowName =
-        named.length === fields.length && named.length > 0 ? named.join("/") : `#${position}`;
+        shown.length === fields.length && shown.length > 0 ? shown.join("/") : `#${position}`;
       visit(
         walk,
         row,
@@ -346,11 +350,7 @@ function pageRows(api: Json, page: Experiment): Compared[] {
     const keys = rows(held(merged, list)).map((row) => text(held(row, key)));
     const shown = page.mergedPulls[list].map((row) => ("sha" in row ? row.sha : row.day));
     for (const value of shown)
-      if (
-        !keys.some(
-          (apiKey) => (canonicalInstant(apiKey) ?? apiKey) === (canonicalInstant(value) ?? value)
-        )
-      )
+      if (!keys.some((apiKey) => timeKey(apiKey) === timeKey(value)))
         missing(
           `merged_pulls.${list}[${value}]`,
           `the page shows it and the answer's ${list} do not`
@@ -374,9 +374,10 @@ function pageRows(api: Json, page: Experiment): Compared[] {
   const readingKey = (at: string, step: string | number) => `${timeKey(at)}/${step}`;
   const readings = new Map<string, Json>();
   for (const reading of rows(held(held(api, "record"), "readings"))) {
-    const key = readingKey(text(held(reading, "at")), text(held(reading, "step")));
+    const [at, step] = [text(held(reading, "at")), text(held(reading, "step"))];
+    const key = readingKey(at, step);
     if (readings.has(key))
-      missing(`record.readings[${key}]`, "the answer's record holds the reading twice");
+      missing(`record.readings[${at}/${step}]`, "the answer's record holds the reading twice");
     readings.set(key, reading);
   }
   for (const run of page.record.runs)

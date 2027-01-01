@@ -1419,6 +1419,29 @@ test("a model opened in memory starts from its own migrations, and not from anot
         .query("SELECT name FROM sqlite_schema WHERE name LIKE 'memory_image_%' ORDER BY name")
         .all()
     ).toEqual([{ name: "memory_image_other" }]);
+    // A list with the probe's SQL under another ID must record its own ID, as it would not from a
+    // copy kept for the SQL alone.
+    const renamed = open([
+      {
+        id: "test.memory-image-renamed",
+        sql: "CREATE TABLE memory_image_probe (x INTEGER) STRICT",
+      },
+    ]);
+    const renamedIds = applied(renamed).map(({ id }) => id);
+    expect([
+      renamedIds.includes("test.memory-image-renamed"),
+      renamedIds.includes("test.memory-image"),
+    ]).toEqual([true, false]);
+    // The probe's ID and SQL with a presentWhen that holds: the migration counts as applied and its
+    // SQL does not run, as it would run in a copy kept without the presentWhen.
+    const present = open([
+      {
+        id: "test.memory-image",
+        sql: "CREATE TABLE memory_image_probe (x INTEGER) STRICT",
+        presentWhen: "SELECT 1",
+      },
+    ]);
+    expect(present.db.query(probe).get()).toBeNull();
   } finally {
     for (const model of models) model.close();
   }

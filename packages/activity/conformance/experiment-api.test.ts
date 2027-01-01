@@ -56,7 +56,7 @@ test("a clean run passes, and lists each member it compared", async () => {
     "cost.usd",
     "merged_pulls.merges",
     "merged_pulls.pulls[a1a1a1].number",
-    "merged_pulls.days[1798243200000.000000000].merges",
+    "merged_pulls.days[2026-12-26T00:00:00Z].merges",
     "proofs.points.end",
     "proofs.points.through",
     "proofs.points.total",
@@ -868,7 +868,7 @@ test("an answer record that holds one reading twice fails, whichever copy is who
     const { ok, report: text } = await report({ item: twice(order) });
     expect([order, ok]).toEqual([order, false]);
     expect(text).toContain(
-      "DIFFERENT    record.readings[1798264800000.000000000/3]: the answer's record holds the reading twice"
+      "DIFFERENT    record.readings[2026-12-26T06:00:00Z/3]: the answer's record holds the reading twice"
     );
   }
   // The control: two readings whose times are not RFC 3339 are two readings, not one held twice.
@@ -934,6 +934,9 @@ test("a reading time that is no RFC 3339 text joins no instant, even written as 
   expect(beside.ok).toBe(false);
   expect(beside.report).not.toContain("holds the reading twice");
   expect(beside.report).toContain("the page's record run has no reading at that time and step");
+  // The report names the row by the time the answer writes, not by the key it joins by.
+  expect(beside.report).toContain(`record.readings[${instantKey}/3]`);
+  expect(beside.report).not.toContain("record.readings[text ");
 });
 
 test("a reading whose time both sides write as one text that is no RFC 3339 time is one reading", async () => {
@@ -959,6 +962,10 @@ test("zeros past a time's ninth fraction digit name the same instant, and anothe
   expect(timeKey("2026-12-26T06:00:00.1234567890Z")).toBe(timeKey(nine));
   expect(timeKey("2026-12-26T07:00:00.123456789000+01:00")).toBe(timeKey(nine));
   expect(timeKey("2026-12-26T06:00:00.1234567891Z")).not.toBe(timeKey(nine));
+  // Only the zeros at the end name no finer instant: a zero before a later digit counts.
+  expect(timeKey("2026-12-26T06:00:00.12345678901Z")).not.toBe(
+    timeKey("2026-12-26T06:00:00.1234567891Z")
+  );
   expect(timeKey("1798264800123.456789000")).not.toBe(timeKey(nine));
   expect(sameValue("timestamp", "2026-12-26T06:00:00.1234567890Z", nine)).toBe(true);
   // Through the driver: the answer writes the page's 06:00Z reading with ten fraction digits.
@@ -1001,6 +1008,68 @@ test("a publication time or a record version written as an instant's key is a te
   expect(version.report).toContain(
     `the page's run is of version ${at} and the answer's record source of ${key}`
   );
+});
+
+test("a date, time or offset out of its range is no RFC 3339 time, though Date.parse rolls it over", () => {
+  for (const text of [
+    "2026-02-30T00:00:00Z",
+    "2026-02-29T00:00:00Z",
+    "2026-13-01T00:00:00Z",
+    "2026-12-00T00:00:00Z",
+    "2026-12-25T24:00:00Z",
+    "2026-12-26T00:60:00Z",
+    "2026-12-26T00:00:60Z",
+    "2026-12-26T00:00:00+24:00",
+    "2026-12-26T00:00:00+01:60",
+  ])
+    expect([text, canonicalInstant(text)]).toEqual([text, null]);
+  expect(timeKey("2026-02-30T00:00:00Z")).not.toBe(timeKey("2026-03-02T00:00:00Z"));
+  // The control: the last day of each kind of month, a leap day and the widest offsets name times.
+  for (const text of [
+    "2028-02-29T00:00:00Z",
+    "2026-04-30T23:59:59Z",
+    "2026-12-31T23:59:59.999999999Z",
+    "2026-12-26T00:00:00+14:00",
+    "2026-12-26T00:00:00-12:00",
+  ])
+    expect([text, canonicalInstant(text) === null]).toEqual([text, false]);
+});
+
+test("a merged-pulls day written as an instant's key is a text, and the same day written another way is that day", async () => {
+  const dayWritten = (day: string) => (answer: Json) => {
+    const merged = (answer as { merged_pulls: { days: Record<string, Json>[] } }).merged_pulls;
+    return withMember(answer, "merged_pulls", {
+      days: merged.days.map((row) => ({ ...row, day })) as Json,
+    });
+  };
+  // The driver's key of the page's day, 2026-12-26T00:00:00Z.
+  const key = await report({ item: dayWritten("1798243200000.000000000") });
+  expect(key.ok).toBe(false);
+  expect(key.report).toContain(
+    "merged_pulls.days[2026-12-26T00:00:00Z]: the page shows it and the answer's days do not"
+  );
+  // The control: one instant written with an offset is the same day.
+  const offset = await report({ item: dayWritten("2026-12-26T01:00:00+01:00") });
+  expect(offset.report).toContain("Result: PASSED");
+  expect(offset.ok).toBe(true);
+});
+
+test("a session publication time the answer writes another way is the page's publication", async () => {
+  const publishedAt = (written: string) => (answer: Json) => {
+    const sources = (answer as { sources: { sessions: Record<string, Json> } }).sources;
+    return withMember(answer, "sources", {
+      sessions: { ...sources.sessions, published_at: written },
+    });
+  };
+  // The fixture publishes at 2026-12-27T00:02:00Z.
+  for (const written of ["2026-12-27T01:02:00+01:00", "2026-12-27T00:02:00.000000000Z"]) {
+    const same = await report({ item: publishedAt(written) });
+    expect([written, same.ok]).toEqual([written, true]);
+  }
+  // The control: a minute later is another data set.
+  const later = await report({ item: publishedAt("2026-12-27T00:03:00Z") });
+  expect(later.ok).toBe(false);
+  expect(later.report).toContain("two data sets");
 });
 
 test("an unknown record on both sides is equal, and a null record publication needs the answer's source reason", async () => {

@@ -12,7 +12,7 @@
 import type { Experiment } from "../server/surfaces/experiment/contract";
 import type { TimeParts } from "../shared/timeline";
 import type { Json, Scalar } from "./pointer";
-import { canonicalInstant, type Kind, type Reading, timeKey } from "./values";
+import { type Kind, type Reading, timeKey } from "./values";
 
 type Page = Experiment;
 type PageRole = Page["roles"][number];
@@ -552,9 +552,7 @@ export const itemRules: readonly Rule[] = [
     kind: "number",
     pageShape: ["/mergedPulls/days/*/merges", "/mergedPulls/days/*/day"],
     page: (page, keys) => {
-      const day = page.mergedPulls.days.find(
-        (row) => (canonicalInstant(row.day) ?? row.day) === keys.day
-      );
+      const day = page.mergedPulls.days.find((row) => timeKey(row.day) === keys.day);
       return day === undefined
         ? { missing: "the page's answer has no merge on this day" }
         : { value: day.merges };

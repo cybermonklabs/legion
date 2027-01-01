@@ -11,7 +11,9 @@
 # with the `transcripts` database the store-fixture cases need. CLICKHOUSE names the clickhouse binary:
 # a path, or a name the script looks up on PATH (`clickhouse` by default). CLICKHOUSE_MEMORY is the
 # server's limit in bytes (4 GB by default). The server runs in a session of its own, so the
-# terminal's Ctrl-C reaches this script and COMMAND and not the server.
+# terminal's Ctrl-C reaches this script and COMMAND and not the server, and it gets SIGTERM when
+# this script ends by any signal, SIGKILL too (setpriv from util-linux, on PATH). While the script
+# stops a server that ignores SIGTERM, its next signal kills the server.
 # Example: scripts/test-clickhouse.sh bun test server/surfaces/experiment/grades.clickhouse.test.ts
 set -euo pipefail
 if (($# == 0)); then
@@ -34,6 +36,10 @@ if [[ ! -x $clickhouse || -d $clickhouse ]]; then
   echo "$0: $clickhouse (CLICKHOUSE or PATH) is not an executable file" >&2
   exit 2
 fi
+if ! type -P setpriv >/dev/null; then
+  echo "$0: no setpriv on PATH: it comes with util-linux" >&2
+  exit 2
+fi
 # The server starts in its own directory, so a relative path is taken from here first.
 [[ $clickhouse == /* ]] || clickhouse=$PWD/$clickhouse
 dir=$(mktemp -d "${TMPDIR:-/tmp}/activity-clickhouse.XXXXXX")
@@ -42,8 +48,11 @@ server=
 # shellcheck disable=SC2329
 stop() {
   if [[ -n $server ]]; then
+    # A server that ignores SIGTERM keeps the wait below going. The next signal to this script (a
+    # second Ctrl-C, a supervisor's next SIGTERM) kills it, so no server outlives the script.
+    trap 'kill -KILL "$server" 2>/dev/null || true' TERM INT HUP
     kill "$server" 2>/dev/null || true
-    wait "$server" 2>/dev/null || true
+    while kill -0 "$server" 2>/dev/null; do wait "$server" 2>/dev/null || true; done
   fi
   rm -rf -- "$dir"
 }
@@ -72,7 +81,9 @@ cat > "$dir/config.d/local.xml" <<XML
 XML
 # setsid makes the server the leader of a new session and process group. It does not fork here: a
 # background job of a script without job control is in the script's group, and not its leader.
-(cd "$dir" && exec setsid -- "$clickhouse" server --config-file=config.xml) &
+# No kill to the script's group reaches a server in another group, so setpriv has the kernel send
+# it SIGTERM when this script's shell ends.
+(cd "$dir" && exec setsid -- setpriv --pdeathsig TERM -- "$clickhouse" server --config-file=config.xml) &
 server=$!
 url=http://127.0.0.1:$http/
 # The server has 60 s to answer; each try waits at most 2 s.
