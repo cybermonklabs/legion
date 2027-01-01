@@ -3120,6 +3120,49 @@ test("an unrefused restored row the server never took is sent by the next admiss
   }
 });
 
+test("what only the second of two overlapping recovery rows holds is sent by the next admission in this tab after a refusal of what both hold, on a store whose rows were deleted", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const first = browserDoc(9681, server);
+    appendParagraph(first, "refused");
+    const firstKey = await storedRecovery(artifact, 9681, Y.encodeStateAsUpdate(first));
+    const second = browserDoc(9682, server);
+    appendParagraph(second, "own");
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+    const secondKey = await storedRecovery(artifact, 9682, Y.encodeStateAsUpdate(second));
+    const { close, page } = await closablePage(artifact, 9683, server);
+    expect(shown(page.doc)).toContain(">own<");
+    expect(shown(page.doc)).toContain(">refused<");
+    close();
+    await deleteStoredRowsOf(artifact);
+    await refuseStep2(page, server);
+
+    expect(await refuse(page.sync, [[9681, 0]])).toEqual(outcome(0, true));
+
+    const { rows } = await listKeptRows(artifact, keptWriter.login);
+    expect(
+      keptEntries(rows).map((entry) => [entry.keys, entry.summary.insertedText.split("\n").sort()])
+    ).toEqual([
+      [[firstKey], ["refused", "shared"]],
+      [[secondKey], ["own", "refused", "shared"]],
+    ]);
+
+    const next = await writerPage(artifact, 9684, server);
+    const provided = sentByProvider(next.doc);
+    await admit(next.sync, false);
+
+    const sent = [...provided, ...next.sent];
+    expect(sent.some((update) => carries(update, 9682))).toBe(true);
+    expect(sent.some((update) => carries(update, 9681))).toBe(false);
+    expect(shown(next.doc)).toContain(">own<");
+    expect(shown(next.doc)).not.toContain(">refused<");
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 for (const unrefused of ["its write failed", "its row was deleted with the site's data"] as const) {
   test(`an unrefused edit the server never took is sent by the next admission in this tab after a refusal on a store that cannot be read: ${unrefused}`, async () => {
     const logged = quietConsoleError();

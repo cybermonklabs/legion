@@ -1007,6 +1007,7 @@ export function startPendingSync({
     }
     const gone = new Set([...droppedRestored, ...recoveryParks].map((row) => keyText(row.key)));
     if (
+      recoveryParks.length > 0 ||
       restoredRows.some((row) => !gone.has(keyText(row.key))) ||
       recorded.some((entry) => !droppedRecorded.has(entry))
     ) {
