@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -32,7 +33,7 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 	}
 	issue, borrower, queued := rig.issues[fenceTestProject], file("The team that takes another issue's task"), file("The queued issue")
 	source := rig.issues[fenceOtherProject]
-	team, planID, admission := uuid.NewString(), uuid.NewString(), "legion:admission:"+uuid.NewString()
+	team, planID := uuid.NewString(), uuid.NewString()
 	implementer := map[string]any{"id": "implementer", "role": "implementer", "type": "implementation", "needs": []string{}}
 	tester := map[string]any{"id": "tester", "role": "tester", "type": "testing", "needs": []string{"implementer"}, "attests": []string{"implementer"}}
 	var document string
@@ -64,7 +65,31 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 		}, fields))
 	}
 
-	return rig, memory, []fenceRouteWrite{
+	admissions := func(version string) []fenceRouteWrite {
+		key := "legion:admission:" + uuid.NewString()
+		write := func(key string) func(*testing.T) *http.Request {
+			return func(t *testing.T) *http.Request {
+				return rig.admissionWrite(t, version, queued, 2, apitest.IssueLastSeq(t, rig.Database, queued), key)
+			}
+		}
+		return []fenceRouteWrite{
+			{route: "PATCH /api/" + version + "/issues/{key}", also: "a checked admission under an Idempotency-Key", key: key,
+				before: func(t *testing.T) { rig.handOver(t, queued, "todo") }, request: write(key),
+				admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
+					answer := apitest.DecodeBody[core.IssuePatchAnswer](t, response)
+					if !answer.AdmissionChecked || answer.Status != "in_progress" {
+						t.Fatalf("the matching-epoch request did not admit the issue: %s", response.Body.String())
+					}
+				}},
+			{route: "PATCH /api/" + version + "/issues/{key}", also: "an admission check without a key", reads: true, request: write(""),
+				admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
+					if !apitest.DecodeBody[core.IssuePatchAnswer](t, response).AdmissionChecked {
+						t.Fatalf("the admission check was not made: %s", response.Body.String())
+					}
+				}},
+		}
+	}
+	return rig, memory, slices.Concat([]fenceRouteWrite{
 		{route: "POST /api/v2/issues/{key}/tasks/{task}/take", also: "the issue's plan task",
 			before: func(t *testing.T) { activate(t, issue) }, request: func(t *testing.T) *http.Request {
 				return taskWrite(t, issue, workflowstore.PlanningTaskKey, "/take", apitest.TakeTaskBody(team, uuid.NewString(), workflow(t, issue).PlanCustody.ReadinessRevision))
@@ -113,13 +138,14 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 			rig.Broker.Says(architect, writer)
 			path := "/api/v1/issues/" + issue + "/artifacts"
 			uploaded := rig.Serve(rig.caller.Presenting(t, http.MethodPost, path, architect, map[string]any{
-				"name": "plan.md", "content": ":::plan_task{#implementer}\nBuild the work.\n:::\n",
+				"name": "plan.md", "content": ":::plan_task{#implementer}\nBuild the work.\n:::\n\n:::plan_task{#replacement}\nCheck the work.\n:::\n",
 				"precondition": apitest.UploadBaseNamed(t, rig.Handler, path, "plan.md"),
 			}))
 			document = apitest.DecodeBody[apitest.UploadedArtifact](t, apitest.WantStatus(t, "the architect writes the plan", uploaded, http.StatusCreated)).Artifact.ID
 		}, request: func(t *testing.T) *http.Request {
-			return putPlan(t, map[string]any{"source": "owner", "artifact_id": document, "version": 1, "tasks": []any{implementer},
-				"cancellations": []map[string]string{{"task": "tester", "reason": "The implementer's own checks cover the work."}}})
+			return putPlan(t, map[string]any{"source": "owner", "artifact_id": document, "version": 1,
+				"tasks":         []any{implementer, apitest.GraphTester("replacement", "implementer")},
+				"cancellations": []map[string]string{{"task": "tester", "reason": "The replacement checker covers the work."}}})
 		}, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 			if !apitest.TaskSlotIn(t, *workflow(t, issue).TaskWorkflow, "tester").Cancelled {
 				t.Fatalf("the admitted owner's plan did not cancel the tester: %s", response.Body.String())
@@ -141,23 +167,7 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 				t.Fatalf("the outside take did not store both custodians: %s", response.Body.String())
 			}
 		}},
-		{route: "PATCH /api/v1/issues/{key}", also: "a checked admission under an Idempotency-Key", key: admission,
-			before: func(t *testing.T) { rig.handOver(t, queued, "todo") }, request: func(t *testing.T) *http.Request {
-				return rig.admissionWrite(t, queued, 2, apitest.IssueLastSeq(t, rig.Database, queued), admission)
-			}, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
-				answer := apitest.DecodeBody[core.IssuePatchAnswer](t, response)
-				if !answer.AdmissionChecked || answer.Status != "in_progress" {
-					t.Fatalf("the matching-epoch request did not admit the issue: %s", response.Body.String())
-				}
-			}},
-		{route: "PATCH /api/v1/issues/{key}", also: "an admission check without a key", reads: true, request: func(t *testing.T) *http.Request {
-			return rig.admissionWrite(t, queued, 2, apitest.IssueLastSeq(t, rig.Database, queued), "")
-		}, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
-			if !apitest.DecodeBody[core.IssuePatchAnswer](t, response).AdmissionChecked {
-				t.Fatalf("the admission check was not made: %s", response.Body.String())
-			}
-		}},
-	}
+	}, admissions("v1"), admissions("v2"))
 }
 
 func (rig *fenceRig) handOver(t *testing.T, issue, status string) {
@@ -166,13 +176,13 @@ func (rig *fenceRig) handOver(t *testing.T, issue, status string) {
 		map[string]any{"labels_add": []string{"legion"}, "status": status}), http.StatusOK)
 }
 
-func (rig *fenceRig) admissionWrite(t *testing.T, issue string, epoch int64, sequence int, key string) *http.Request {
+func (rig *fenceRig) admissionWrite(t *testing.T, version, issue string, epoch int64, sequence int, key string) *http.Request {
 	t.Helper()
 	body := map[string]any{"expected_sequence": sequence, "check_admission": true, "actor": apitest.DaemonSessionOf(fenceTestProject)}
 	if key != "" {
 		body["status"] = "in_progress"
 	}
-	request := rig.daemonWrite(t, http.MethodPatch, "/api/v1/issues/"+issue, epoch, body)
+	request := rig.daemonWrite(t, http.MethodPatch, "/api/"+version+"/issues/"+issue, epoch, body)
 	if key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}

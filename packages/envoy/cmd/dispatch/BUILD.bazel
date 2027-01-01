@@ -233,6 +233,7 @@ go_library(
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/github",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
@@ -247,7 +248,6 @@ go_library(
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
-        "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -272,6 +272,7 @@ go_library(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/rerank",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
@@ -367,8 +368,6 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     ":dispatch_test_c1",
     ":dispatch_test_c2",
     ":dispatch_test_decisions_b",
-    ":dispatch_test_facts_c1",
-    ":dispatch_test_facts_c2",
     ":dispatch_test_merge_group_cancel",
     ":dispatch_test_nats_down",
     ":dispatch_test_worker_alone",
@@ -430,6 +429,20 @@ _MERGE_BOT_SMALL_RUNTIME = _MERGE_BOT_RUNTIME | dict(
         "resources:memory:2900",
     ],
 )
+
+# keep
+_BOOT_READS_TESTS = {
+    "boot_reads_approval_check_test": "TestTheServerAtBootWithTheApprovalCheckReadsNoCIOfTwoHeadsNoEventReached",
+    "boot_reads_backfill_test": "TestTheServersLoopsReadNoCIBesideTheBackfill",
+    "boot_reads_production_test": "TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached",
+}
+
+# keep
+_RESULTS_READS_PARTS = {
+    "dispatch_merge_bot_results_event_test": "event",
+    "dispatch_merge_bot_results_records_test": "records",
+    "dispatch_merge_bot_results_warm_record_test": "warm-record",
+}
 
 # keep
 _LIVE_TESTS = {
@@ -690,6 +703,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestTheProductionBinaryHoldsNoHookPath",
+            "TestTheProductionBuildRefusesTheTestReranker",
             "TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy",
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
             "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
@@ -766,13 +780,28 @@ _DISPATCH_TEST_PARTS = [
         rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_one_job_build_test"),
     ),
     dict(
-        cases = [
-            "TestMergeGroupCIAndDispatchResultsAreIndependent",
-            "TestMergeBotResultsApplyEachCheckToItsBranchRuntime",
-            "TestMergeBotResultsReadsRuntime",
-        ],
+        cases = ["TestMergeBotResultsApplyEachCheckToItsBranchRuntime"],
         rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_results_test"),
     ),
+    dict(
+        args = [
+            "-test.skip",
+            anchored(["TestMergeBotResultsReadsRuntime"]) + "/" + anchored(_RESULTS_READS_PARTS.values()),
+        ],
+        cases = [
+            "TestMergeGroupCIAndDispatchResultsAreIndependent",
+            "TestMergeBotResultsReadsRuntime",
+        ],
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_results_group_ci_test"),
+    ),
+] + [
+    dict(
+        cases = ["TestMergeBotResultsReadsRuntime"],
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = name),
+        subtests = [subtest],
+    )
+    for name, subtest in _RESULTS_READS_PARTS.items()
+] + [
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
         rule = dict(name = "dispatch_merge_bot_recovery_test") | _MERGE_BOT_RUNTIME,
@@ -976,6 +1005,26 @@ _DISPATCH_TEST_PARTS = [
     if name != "deploys_test"
 ] + [
     dict(
+        cases = [case],
+        rule = dict(
+            name = name,
+            of = "deploys_test",
+            check = "//packages/envoy/scripts:require_each_go_test_pass",
+            data = [
+                "testdata/infra-4843-approval-check.env",
+                "testdata/production-github-loops.env",
+                "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+            ],
+            shared = True,
+            tools = [
+                "bun",
+                "jq",
+            ],
+        ),
+    )
+    for name, case in _BOOT_READS_TESTS.items()
+] + [
+    dict(
         cases = ["TestEachPrioritiesReadIsTimedUnderItsFormAndItsLineNamesTheBuild"],
         rule = dict(
             name = "priorities_requests_test",
@@ -1084,7 +1133,7 @@ go_test(
     ),  # keep
     args = [
         "-test.skip",
-        anchored([case for _, case, _, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]] + _MEASUREMENTS),
+        anchored([case for _, case, _, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS if "subtests" not in part for case in part["cases"]] + _MEASUREMENTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
     data = _DISPATCH_TEST_DATA + [":go_files"],  # keep
@@ -1199,6 +1248,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/github/githubtest",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
@@ -1215,7 +1265,7 @@ go_test(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/legion/legiontest",
-        "//packages/envoy/internal/dispatch/legionfacts",
+        "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -1262,6 +1312,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
+        "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
@@ -1753,7 +1804,10 @@ dispatch_build_inner(
     of = "dispatch_test",
     data = _TWOBUILD_DATA,
     gotags = _TWOBUILD_GOTAGS,
-    local_test_tags = ["twobuild"],
+    local_test_tags = [
+        "twobuild",
+        "upkeepbuild",
+    ],
 )
 
 # keep
@@ -1955,7 +2009,7 @@ dispatch_build_test(
         ]),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres_dispatch_cold_start"],
+    services = ["postgres"],
     shard_count = 24,
     tag = "twobuild",
     tags = [
@@ -2191,7 +2245,7 @@ dispatch_build_test(
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres_dispatch_cold_start"],
+    services = ["postgres"],
     shard_count = 20,
     tag = "twobuild",
     tags = [
@@ -2251,7 +2305,7 @@ _UPKEEP_RESERVATIONS = [
         deadline = 60,
         env = _UPKEEP_CURRENT_ENV,
         inner = ":dispatch_twobuild_inner",
-        services = ["postgres"],
+        services = ["postgres_dispatch_cold_start"],
         tags = _UPKEEP_RESERVATIONS,
         test = test,
         tools = ["jq"],
@@ -2283,6 +2337,7 @@ filegroup(
         ],
     ),
     visibility = [
+        "//packages/envoy/internal/dispatch/api/tests/routes:__pkg__",
         "//packages/envoy/internal/textcheck:__pkg__",
     ],
 )

@@ -433,14 +433,20 @@ func TestABatchReadsTokensInOnePrimaryStatement(t *testing.T) {
 		}
 	}
 	statements := b.trace.take()
-	standing := 0
+	standing, holders := 0, 0
 	for _, sql := range statements {
+		if strings.Contains(sql, "from oauth_session_bindings") {
+			holders++
+		}
 		if strings.Contains(sql, "from person_standing") {
 			standing++
 		}
 	}
 	if standing != 1 {
 		t.Fatalf("one canonical person caused %d standing reads, want one Gate.Decide", standing)
+	}
+	if holders != 1 {
+		t.Fatalf("the holders of the batch's session names took %d statements, want one for all of them", holders)
 	}
 	state := tokenStateStatements(statements)
 	if len(state) != 1 || !strings.Contains(state[0], "unnest($1::text[])") || !strings.Contains(state[0], "with ordinality") ||
