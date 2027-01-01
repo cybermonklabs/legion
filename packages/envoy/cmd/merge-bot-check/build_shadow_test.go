@@ -185,6 +185,21 @@ func TestBuildShadowFromFile(t *testing.T) {
 			recordDelete(r, "//c:c_test", "groups", 0, "evidence", "parts", 1, "bep", "tests")
 			recordDelete(r, "//c:c_test", "groups", 0, "evidence", "parts", 1, "test_xml")
 		}, 1, "run " + shadowPassed + "/1: no part tested //c:c_test, a test of //..."},
+		// A target that no part built is excused only where the run's plan dropped it as
+		// incompatible; a test suite that names a label outside the list of //... is unread.
+		{"incompatible-target-dropped-by-the-plan", func(r map[string]any) {
+			recordAppend(r, map[string]any{"label": "//x:mac_only", "class": "go_library", "tags": []any{}}, "groups", 0, "query")
+			stackSet(r, 5, "groups", 0, "query_run", "targets")
+			recordAppend(r, map[string]any{"label": "//x:mac_only", "reason": "incompatible"}, "groups", 0, "evidence", "plan", "dropped")
+		}, 0, "PASS: build-shadow"},
+		{"incompatible-target-the-plan-did-not-drop", func(r map[string]any) {
+			recordAppend(r, map[string]any{"label": "//x:mac_only", "class": "go_library", "tags": []any{}}, "groups", 0, "query")
+			stackSet(r, 5, "groups", 0, "query_run", "targets")
+		}, 1, "run " + shadowPassed + "/1: no part built //x:mac_only, a target of //..."},
+		{"suite-names-a-label-outside-the-list", func(r map[string]any) {
+			recordAppend(r, map[string]any{"label": "//x:suite", "class": "test_suite", "tags": []any{}, "tests": []any{"//y:gone_test"}}, "groups", 0, "query")
+			stackSet(r, 5, "groups", 0, "query_run", "targets")
+		}, 3, "test suite //x:suite names //y:gone_test, which the list of //... does not hold"},
 		{"size-filter", func(r map[string]any) {
 			stackSet(r, []any{"small"}, "groups", 1, "evidence", "parts", 0, "bep", "size_filters")
 		}, 1,
