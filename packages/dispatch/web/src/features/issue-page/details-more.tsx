@@ -1,10 +1,16 @@
+import type { IssueDetails, UserState } from "@legion/contracts";
 import { type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
-
+import {
+  NavigationType,
+  UNSAFE_NavigationContext,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router-dom";
 import { primarySpec } from "../../api/issue-cache";
-import type { IssueDetails, UserState } from "../../api/types";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
+import { keptConversationSwitch } from "../issue/conversation-switch";
 import { stateForIssue } from "../issue/pins";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
@@ -31,7 +37,6 @@ import { CONTROL_LABELS } from "./page-words";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
-import { useTabsHoldHistory } from "./tabs-hold-history";
 
 export interface DetailsMoreProps {
   readonly issue: IssueDetails;
@@ -69,8 +74,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const following = useFollowing();
   const navigate = useNavigate();
   const { navigator } = useContext(UNSAFE_NavigationContext);
-  const tabsHoldHistory = useTabsHoldHistory();
-  const route = tabsHoldHistory ? undefined : parseIssuePath(pathname);
+  const route = parseIssuePath(pathname);
   const addressed =
     route === undefined ? undefined : issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const namesItem =
@@ -81,9 +85,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const item = namesItem && turn?.following === following ? turn : undefined;
   const handoff: Extract<AddressedHistory, { kind: "handoff" }> | undefined =
     route?.kind === "handoff" ? { following, id: route.handoffId, kind: "handoff" } : undefined;
-  const inHistory: AddressedHistory | undefined =
-    handoff ?? (route?.kind === "steps" ? { following, kind: "steps" } : undefined);
-  const opensHistory = route?.kind === "activity" || inHistory !== undefined || item !== undefined;
+  const opensHistory = route?.kind === "activity" || handoff !== undefined || item !== undefined;
   const opensCollaborators = route?.kind === "collaborators";
   const opensPanel = opensCollaborators || opensHistory;
   const drawer = useMarginDrawer();
@@ -94,6 +96,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const watchAddress = useDelayedFocus();
   const watchChord = useDelayedFocus();
   const openedFor = useRef<string | undefined>(undefined);
+  const openedShut = useRef(false);
+  const navigationType = useNavigationType();
   const addressWait = useRef<AbortController | undefined>(undefined);
   const commandedAddress = useRef<
     { readonly source: typeof location; readonly address: string } | undefined
@@ -113,7 +117,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       commandedAddress.current = undefined;
       if (command.address === `${pathname}${search}${hash}`) return;
     }
-    if (!opensPanel || openDetails === undefined) return;
+    if (!opensPanel || openDetails === undefined || drawer?.closedByReader() === true) return;
     const landing = watchAddress(
       (into) =>
         isPageMainFocus(into) ||
@@ -127,6 +131,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     const expired = landing.signal.aborted;
     if (!expired || !window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
       if (expired && !drawer?.closedByReader()) drawer?.page?.leaveFocusOnNextOpen();
+      if (drawer?.open === false) openedShut.current = true;
       openDetails(true, "automatic");
     }
     if (opensCollaborators) {
@@ -160,6 +165,11 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     search,
     watchAddress,
   ]);
+  useEffect(() => {
+    if (opensPanel || !openedShut.current) return;
+    openedShut.current = false;
+    if (navigationType === NavigationType.Pop) drawer?.setOpen(false, "automatic");
+  }, [drawer, navigationType, opensPanel]);
   const drawsHistory = drawer?.open === true || opensHistory;
   const open = drawer === undefined || drawer.open;
   const lastReadSeq = stateForIssue(state, issue.key).last_read_seq;
@@ -172,55 +182,49 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const [shownWhole, setShownWhole] = useState<string | undefined>(undefined);
   if (opensHistory && shownWhole !== issue.key) setShownWhole(issue.key);
   const showAll = opensHistory || shownWhole === issue.key;
+  const commandDetails = (kind: "activity" | "collaborators"): void => {
+    const address = {
+      pathname: buildIssuePath({ key: issue.key, kind }),
+      search: keptConversationSwitch(search),
+    };
+    commandedAddress.current = { source: location, address: navigator.createHref(address) };
+    if (drawer?.open === false) openedShut.current = true;
+    if (kind === "collaborators") openDetailsAt("collaborators");
+    navigate(address);
+  };
   const showWholeHistory = () => {
     setShownWhole(issue.key);
     requestAnimationFrame(() =>
       document.querySelector<HTMLElement>(`${HISTORY_IN_DETAILS} h2`)?.focus()
     );
   };
-  useKeymap(
-    "issue",
-    tabsHoldHistory
-      ? []
-      : [
-          {
-            effect: "moves the reader",
-            id: "tab-activity",
-            keys: "t v",
-            label: CONTROL_LABELS.open_history,
-            run: () => {
-              const landing = watchChord((into) =>
-                detailsDestination(into, HISTORY_IN_DETAILS, drawer?.open === false)
-              );
-              const address = buildIssuePath({ key: issue.key, kind: "activity" });
-              commandedAddress.current = {
-                source: location,
-                address: navigator.createHref(address),
-              };
-              navigate(address);
-              openDetails?.(true, "reader");
-              requestAnimationFrame(() => reachInDetails(HISTORY_IN_DETAILS, landing));
-              holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES);
-            },
-          },
-          {
-            effect: "moves the reader",
-            id: "tab-collaborators",
-            keys: "t o",
-            label: CONTROL_LABELS.open_collaborators,
-            run: () => {
-              const address = buildIssuePath({ key: issue.key, kind: "collaborators" });
-              commandedAddress.current = {
-                source: location,
-                address: navigator.createHref(address),
-              };
-              openDetailsAt("collaborators");
-              navigate(address);
-              holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
-            },
-          },
-        ]
-  );
+  useKeymap("issue", [
+    {
+      effect: "moves the reader",
+      id: "tab-activity",
+      keys: "t v",
+      label: CONTROL_LABELS.open_history,
+      run: () => {
+        const landing = watchChord((into) =>
+          detailsDestination(into, HISTORY_IN_DETAILS, drawer?.open === false)
+        );
+        commandDetails("activity");
+        openDetails?.(true, "reader");
+        requestAnimationFrame(() => reachInDetails(HISTORY_IN_DETAILS, landing));
+        holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES);
+      },
+    },
+    {
+      effect: "moves the reader",
+      id: "tab-collaborators",
+      keys: "t o",
+      label: CONTROL_LABELS.open_collaborators,
+      run: () => {
+        commandDetails("collaborators");
+        holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
+      },
+    },
+  ]);
   return (
     <>
       {namesItem ? (
@@ -244,7 +248,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
           ) : null}
           <IssueHistory
             activityFollowing={route?.kind === "activity" ? following : undefined}
-            addressed={inHistory}
+            addressed={handoff}
             fold={fold}
             issue={issue}
             item={item}

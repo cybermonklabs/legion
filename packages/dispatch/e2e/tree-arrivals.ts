@@ -16,10 +16,11 @@ export async function comment(
   key: string,
   under: string,
   body: string,
-  agent: boolean
+  agent: boolean,
+  actor: { readonly id: string; readonly kind: "session" } = SESSION
 ): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
-    body: JSON.stringify(agent ? { actor: SESSION, body, under } : { body, under }),
+    body: JSON.stringify(agent ? { actor, body, under } : { body, under }),
     headers: agent
       ? { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" }
       : { ...(await userHeaders("alice")), "Content-Type": "application/json" },
@@ -46,10 +47,15 @@ async function ownedComment(
   return ((await response.json()) as { readonly id: string }).id;
 }
 
-async function ask(key: string, under: string, question: string): Promise<string> {
+export async function ask(
+  key: string,
+  under: string,
+  question: string,
+  actor: { readonly id: string; readonly kind: "session" } = SESSION
+): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/asks`, baseUrl), {
     body: JSON.stringify({
-      actor: SESSION,
+      actor,
       options: [{ label: "Yes" }, { label: "No" }],
       question,
       under,

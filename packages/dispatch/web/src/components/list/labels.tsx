@@ -1,6 +1,5 @@
+import type { IssueSummary } from "@legion/contracts";
 import { createContext, type ReactNode, useContext } from "react";
-
-import type { IssueSummary } from "../../api/types";
 import { pageLabelChip, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { CappedGroup, type CappedGroupOpenState, type OpenedGroups } from "../CappedGroup";

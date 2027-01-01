@@ -1,6 +1,5 @@
+import type { ExternalLink } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { ExternalLink } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { pressClearanceMore } from "../../theme/shell-classes";
 import { GitHubLink } from "./GitHubLink";

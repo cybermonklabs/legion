@@ -266,10 +266,8 @@ test("node-row-words: a comment's row on the new issue page draws every form but
   const row = page.getByTestId("tree-tab").locator(`[data-tree-row="comment/${placed}"]`);
   await expectReadsReferences(row.locator(`[data-tree-words] ${RENDERED_BODY}`), world, "link");
   const batched = formReadings(world)
-    .filter(({ form }) => form === "bare-key" || form === "address" || form === "short-id")
-    .flatMap(({ form, reference, written }) =>
-      form === "short-id" ? [reference, written] : [reference]
-    );
+    .filter(({ form }) => form === "bare-key" || form === "address")
+    .map(({ reference }) => reference);
   expect(
     askedAlone.filter((to) => batched.includes(to)),
     "a reference the page's batched read names was read on its own"

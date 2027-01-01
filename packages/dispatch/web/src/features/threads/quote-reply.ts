@@ -47,13 +47,6 @@ export function quoteEdit(current: string, blocks: readonly string[]): QuoteEdit
   return { end: current.length, quoted: { caret: whole.length, text: whole }, start, text };
 }
 
-export function ownWords(text: string): string {
-  return text
-    .split("\n")
-    .filter((line) => !/^ {0,3}>/.test(line))
-    .join("\n");
-}
-
 interface HandedQuote {
   readonly blocks: readonly string[];
   readonly commit: (text: string) => void;

@@ -3,9 +3,9 @@ import { act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { precedes } from "../../__tests__/document-order";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { lateEndings } from "../../__tests__/late-endings";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import {
   answerStoppedRolePicker,
@@ -335,6 +335,24 @@ test("Keep and Change call the acts the caller hands", async () => {
   }
 });
 
+test("Change puts the caret in its box, by press and by key, and the card takes no focus as it is drawn", async () => {
+  const user = userEvent.setup();
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, keep: KEEP });
+  try {
+    expect(document.body).toHaveFocus();
+    const change = within(card).getByRole("button", { name: DECISION_ACT_WORDS.change });
+    for (const open of [() => user.click(change), () => user.keyboard("{Enter}")]) {
+      await open();
+      const form = within(card).getByRole("form");
+      expect(within(form).getByLabelText(DECISION_ACT_WORDS.your_change)).toHaveFocus();
+      await user.click(within(form).getByRole("button", { name: DECISION_ACT_WORDS.cancel }));
+      expect(change).toHaveFocus();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Cancel gives the focus back to Change, with words in the box or none", async () => {
   const user = userEvent.setup();
   const { card, view } = drawCard(WHOLE, { change: CHANGE, keep: KEEP });
@@ -560,28 +578,34 @@ test("a kept Change's Discard hands the focus on at its press", async () => {
   }
 });
 
-test("a write the reader stopped draws the words the tab drew on main", async () => {
-  const user = userEvent.setup();
-  const stopped = new SendStoppedError();
-  const { card, view } = drawCard(WHOLE, {
-    change: { ...CHANGE, error: stopped },
-    keep: { ...KEEP, error: stopped },
-  });
-  try {
-    expect(within(card).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the Keep of “Store notices in a table”", "made", {
-        anew: "Pressing Keep again sends a new Keep.",
-      })
-    );
-    await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
-    const form = within(card).getByRole("form");
-    expect(within(form).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your change", "posted", { anew: "Send posts it again as a new comment." })
-    );
-  } finally {
-    view.unmount();
+test.each(lateEndings)(
+  "a Keep and a change %s each say they may have been made",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    const { card, view } = drawCard(WHOLE, {
+      change: { ...CHANGE, error: stopped },
+      keep: { ...KEEP, error: stopped },
+    });
+    try {
+      expect(within(card).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the Keep of “Store notices in a table”", "made", {
+          anew: "Pressing Keep again sends a new Keep.",
+          stopped,
+        })
+      );
+      await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
+      const form = within(card).getByRole("form");
+      expect(within(form).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("your change", "posted", {
+          anew: "Send posts it again as a new comment.",
+          stopped,
+        })
+      );
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
 test("the Change box says a mention of the issue's stopped role waits for its next session", async () => {
   const restore = answerStoppedRolePicker();

@@ -31,13 +31,22 @@ const STATE_PATHS: Readonly<Record<string, string>> = {
     "M3 1 h10 v14 l-5 -4 l-5 4 Z M6.5 5.6 a1.6 1.6 0 1 1 1.6 1.7 v0.9 M8.1 10.6 v0.7",
 };
 
-export function NodeGlyph({ className, token }: { className?: string; token: string }): ReactNode {
+export function NodeGlyph({
+  className,
+  token,
+  unnamed = false,
+}: {
+  className?: string;
+  token: string;
+  /** The glyph's meaning is printed beside it, and it gets no name of its own. */
+  unnamed?: boolean | undefined;
+}): ReactNode {
   const named = token === "ask" ? "question" : token;
   return (
     <Sign
       className={className ?? "h-4 w-4 shrink-0"}
       data-glyph={token}
-      name={GLYPH_NAMES[token]}
+      name={unnamed ? undefined : GLYPH_NAMES[token]}
       sign={isSignName(named) ? named : { path: STATE_PATHS[token] ?? "M2 8 h12" }}
     />
   );

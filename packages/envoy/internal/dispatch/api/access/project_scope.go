@@ -4,10 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func AddressesOneSession(route core.ApiRoute) bool {
-	return route.Scope == core.ScopeSessionForAPI && route.SessionPath != ""
+	return route.Scope == routing.ScopeSession && route.SessionPath != ""
 }
 
 func (s *Server) SignInRequired(r *http.Request) (string, bool, error) {

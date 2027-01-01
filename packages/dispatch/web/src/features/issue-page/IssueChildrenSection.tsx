@@ -1,3 +1,4 @@
+import type { IssueChild } from "@legion/contracts";
 import { DisclosureButton } from "@legion/design/ui";
 import {
   type ReactNode,
@@ -10,8 +11,6 @@ import {
   useState,
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-
-import type { IssueChild } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { ListMoreControl } from "../../components/ShowMore";

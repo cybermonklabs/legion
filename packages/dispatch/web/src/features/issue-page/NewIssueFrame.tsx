@@ -11,7 +11,6 @@ import { useDrawerPage } from "./drawer-page";
 import { useIssuePageDrawn } from "./issue-page-drawn";
 import { DetailsSlot } from "./slots/details";
 import { HeaderSlot } from "./slots/header";
-import { TabsHoldHistoryProvider } from "./tabs-hold-history";
 import { IssueWritesProvider } from "./useIssueHeaderWrites";
 
 export { ChildrenSection } from "./IssueChildrenSection";
@@ -31,12 +30,10 @@ export default function NewIssueFrame({ beside, head, over, route }: IssueFrameP
       {/* The dock is there before the issue is, so the body has its width from the first draw. */}
       {beside === null ? null : createPortal(<DrawerDock onDock={holdDock} />, beside)}
       {issue === undefined || over === null ? null : (
-        <TabsHoldHistoryProvider value>
-          <IssueWritesProvider issue={issue}>
-            {createPortal(<HeaderSlot issue={issue} route={route} />, over)}
-            <DetailsSlot issue={issue} route={route} />
-          </IssueWritesProvider>
-        </TabsHoldHistoryProvider>
+        <IssueWritesProvider issue={issue}>
+          {createPortal(<HeaderSlot issue={issue} route={route} />, over)}
+          <DetailsSlot issue={issue} route={route} />
+        </IssueWritesProvider>
       )}
     </>
   );

@@ -30,7 +30,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { withIssuePage } from "./issue-page-option";
+import { withDetailsShut, withIssuePage } from "./issue-page-option";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { at } from "./undo-reading";
 import { type ClaimedRun, settled, typeWhileLanding, withinRunPause } from "./undo-timing";
@@ -245,14 +245,16 @@ export async function recordThreadRead(page: Page): Promise<ReadScene> {
   );
   await expectUnread([root], issue);
   await withIssuePage(page.context(), "alice");
+  await withDetailsShut(page.context(), "alice");
   const held = await holdThreadRead(page);
   await page.goto(`/issues/${issue}/threads?section=waiting`);
-  await selectRow(page, replyRowId(root));
+  const row = inboxRow(page, replyRowId(root));
+  await expect(row).toHaveAttribute("data-inbox-selected", "true");
   const route = await held();
   return {
     field: inboxPane(page).getByRole("textbox", { exact: true, name: "Reply" }),
     read: () => route.continue(),
-    target: inboxRow(page, replyRowId(root)),
+    target: row,
   };
 }
 

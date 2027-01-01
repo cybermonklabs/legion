@@ -1,9 +1,8 @@
+import type { IssueDetails, UserState } from "@legion/contracts";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-
 import { api } from "../../api/client";
-import type { IssueDetails, UserState } from "../../api/types";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { writePin } from "../issue/pin-write";

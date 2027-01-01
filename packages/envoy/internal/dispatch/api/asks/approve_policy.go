@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // ApprovePolicyFaults returns one fault for each route of table whose grant to an approve-only token
@@ -22,7 +23,7 @@ func ApprovePolicyFaults(table []core.ApiRoute) []string {
 }
 
 func approveFault(route core.ApiRoute) string {
-	states, byState := route.ApproveStates, route.Body.Kind == core.BodyStateUnion
+	states, byState := route.ApproveStates, route.Body.Kind == routing.BodyStateUnion
 	switch {
 	case !route.ApproveOnly && (states != nil || route.ApproveApprovalAsks):
 		return "limits what an approve-only token may do there and does not state ApproveOnly"

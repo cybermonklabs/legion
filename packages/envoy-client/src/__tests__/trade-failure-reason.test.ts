@@ -354,7 +354,7 @@ describe("a trade this machine's settings stop before anything is sent", () => {
       [
         "an identity kind there is none of",
         { ...ada, [IDENTITY_VAR]: "telepathy" },
-        `${IDENTITY_VAR} names no identity this machine can prove; it takes kubernetes, metadata, pool, github-actions, device-login or pane`,
+        `${IDENTITY_VAR} names no identity this machine can prove; it takes kubernetes, oidc, metadata, pool, github-actions, device-login or pane`,
       ],
       [
         "a broker that is no URL",

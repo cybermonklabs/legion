@@ -93,8 +93,8 @@ export function useColumnEdges(
           const panel = side.getBoundingClientRect();
           const atLeft = panel.left <= 1;
           const atRight = panel.right >= width - 1;
-          if (panel.width === 0 || atLeft === atRight) continue;
-          if (atRight) {
+          if (panel.width === 0 || (atLeft && atRight)) continue;
+          if (atRight || (!atLeft && width - panel.right < panel.left)) {
             pageRight = Math.min(pageRight, panel.left);
             if (panel.left < right) right = panel.left - gutter;
           } else {

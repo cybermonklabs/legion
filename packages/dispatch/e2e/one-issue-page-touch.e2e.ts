@@ -8,6 +8,7 @@ import { listedSession, setLiveSessions } from "./agents";
 import { claimIssue, createComment, createIssue, createProject, patchIssue } from "./api";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
+import { nextFrames } from "./frames";
 import { asSession } from "./inbox-threads";
 import { closeDetails, detailsControl, issuePage, marginShell } from "./issue-page";
 import { viewPanel } from "./issue-views";
@@ -36,8 +37,8 @@ async function seedFilled(): Promise<string> {
   return key;
 }
 
-async function openConversation(page: Page, key: string): Promise<void> {
-  await page.goto(`/issues/${key}/conversation?conversation=today&issue_page=new`);
+async function openOnTouch(page: Page, key: string, tab: string): Promise<void> {
+  await page.goto(`/issues/${key}/${tab}?conversation=today&issue_page=new`);
   await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
   await expect(detailsControl(page)).toBeVisible();
   expect(
@@ -46,25 +47,75 @@ async function openConversation(page: Page, key: string): Promise<void> {
   ).toBe(true);
 }
 
+/** The pairs of words of the head's path that stand on each other. */
+const ISSUE_KEY_ALONE = 1;
+
+function pathOverlaps(page: Page, least: number): Promise<string[]> {
+  return page.getByTestId("issue-path").evaluate((path, atLeast) => {
+    const words: { box: DOMRect; text: string }[] = [];
+    const walker = document.createTreeWalker(path, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (node.parentElement?.closest(".sr-only") != null) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const whole = range.getBoundingClientRect();
+      const holder = node.parentElement;
+      const cut =
+        holder !== null && getComputedStyle(holder).overflowX !== "visible"
+          ? holder.getBoundingClientRect()
+          : whole;
+      const left = Math.max(whole.left, cut.left);
+      const right = Math.min(whole.right, cut.right);
+      if (right > left) {
+        words.push({
+          box: new DOMRect(left, whole.top, right - left, whole.height),
+          text: node.textContent ?? "",
+        });
+      }
+    }
+    if (words.length < atLeast) return [`nothing read: the path draws ${words.length} words`];
+    return words.flatMap(({ box, text }, at) =>
+      words
+        .slice(at + 1)
+        .filter(
+          (next) =>
+            next.box.left < box.right - 1 &&
+            box.left < next.box.right - 1 &&
+            next.box.top < box.bottom - 1 &&
+            box.top < next.box.bottom - 1
+        )
+        .map((next) => `${text} under ${next.text}`)
+    );
+  }, least);
+}
+
 // SLOW(>=2s): a load by touch, read at five widths and in a large browser font.
 test("on a touch screen Details stands whole in the head down to 280 px, also in a large browser font, and opens by a tap", async ({
   browser,
 }) => {
   const key = await seedFilled();
   await byTouch(browser, async (page) => {
-    await openConversation(page, key);
+    await openOnTouch(page, key, "dashboard");
     const details = detailsControl(page);
     for (const width of [480, 390, 320, 280]) {
       await page.setViewportSize({ height: 700, width });
       await expect(details).toHaveCount(1);
       await assertWhole(details);
       expect(await pressFaults(details, HEAD_CONTROLS), `Details at ${width} px`).toEqual([]);
+      expect(
+        await pathOverlaps(page, width < 390 ? ISSUE_KEY_ALONE : 2),
+        `the path at ${width} px`
+      ).toEqual([]);
       await assertPageFits(page);
     }
     await setDefaultFont(page, 32);
     await page.evaluate(() => window.scrollTo(0, 0));
     await assertWhole(details);
     expect(await pressFaults(details, HEAD_CONTROLS), "in a browser font of 32 px").toEqual([]);
+    expect(
+      await pathOverlaps(page, ISSUE_KEY_ALONE),
+      "the path in a browser font of 32 px"
+    ).toEqual([]);
     await assertPageFits(page);
     await details.tap();
     await expect(marginShell(page), "Details opened no panel").toBeVisible();
@@ -78,10 +129,14 @@ test("Details keeps the keyboard's focus where the window crosses 1280 px, open 
 }) => {
   const key = await seedFilled();
   await byTouch(browser, async (page) => {
-    await openConversation(page, key);
+    await openOnTouch(page, key, "conversation");
     const details = detailsControl(page);
-    const cross = (width: number) => page.setViewportSize({ height: 900, width });
-    if (await marginShell(page).isVisible()) await closeDetails(page);
+    const cross = async (width: number) => {
+      await page.setViewportSize({ height: 900, width });
+      await nextFrames(page);
+    };
+    await expect(marginShell(page), "Details does not open beside a wide page").toBeVisible();
+    await closeDetails(page);
     await details.focus();
     for (const width of [1279, 1280]) {
       await cross(width);
@@ -105,10 +160,11 @@ test("on a touch screen the controls of Details' parent, claim and route take a 
   await byTouch(browser, async (page) => {
     for (const width of [1280, 390]) {
       await page.setViewportSize({ height: 900, width });
-      await openConversation(page, key);
+      await openOnTouch(page, key, "conversation");
       const details = marginShell(page);
       if (!(await details.isVisible())) await detailsControl(page).tap();
       await expect(details.getByRole("link", { name: "TOUCH-1" })).toBeVisible();
+      await expect(details.getByText("Nobody holds it right now")).toHaveCount(1);
       for (const control of [
         CONTROL_LABELS.edit_parent,
         `Release the claim on ${key}`,
@@ -126,21 +182,20 @@ test("on a touch screen the controls of Details' parent, claim and route take a 
   });
 });
 
-for (const { conversation, reads } of [
+for (const { conversation, key, refused } of [
   {
     conversation: "today",
-    reads: (key: string) =>
-      ["comments", "messages", "asks"].map((read) => `/api/v1/issues/${key}/${read}`),
+    key: "TOUCH-2",
+    refused: ["comments", "messages", "asks"].map((read) => `/api/v1/issues/TOUCH-2/${read}`),
   },
-  { conversation: "tree", reads: (key: string) => [`/api/v2/issues/${key}/tree`] },
+  { conversation: "tree", key: "TOUCH-1", refused: ["/api/v2/issues/TOUCH-1/tree"] },
 ]) {
   // SLOW(>=2s): a load by touch at each of two widths with the conversation's reads refused.
   test(`on a touch screen each Retry of the conversation of ${conversation} whose reads are refused takes a 44 px press that covers no neighbour`, async ({
     browser,
   }) => {
-    const key = await seedFilled();
+    await seedFilled();
     await byTouch(browser, async (page) => {
-      const refused = reads(key);
       await page.route(
         (url) => refused.includes(url.pathname),
         (route) =>
@@ -177,7 +232,7 @@ test("on a touch screen a late comment's Stop trying covers no control of the bo
         : route.fallback()
     );
     await page.clock.install();
-    await openConversation(page, key);
+    await openOnTouch(page, key, "conversation");
     const composer = page.getByRole("form", { name: "Comment composer" }).last();
     await composer.getByLabel("Comment").fill("A comment Dispatch never takes.");
     await composer.getByLabel("Comment").press("ControlOrMeta+Enter");
@@ -189,6 +244,12 @@ test("on a touch screen a late comment's Stop trying covers no control of the bo
       [390, 0],
     ] as const) {
       await page.setViewportSize({ height: 900, width });
+      await expect(
+        page
+          .getByTestId("issue-identity")
+          .getByRole("button", { exact: true, name: "Open navigation" }),
+        `the navigation in the head of a page ${width} px wide`
+      ).toHaveCount(width < 768 ? 1 : 0);
       await expectRoomOfLateLine(stop, room, `Stop trying under a comment at ${width} px`);
     }
   });

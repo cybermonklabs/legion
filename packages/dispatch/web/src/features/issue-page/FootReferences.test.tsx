@@ -1,15 +1,14 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { GraphEdge, GraphReferences } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { ApiError, api } from "../../api/client";
 import { refreshQueries } from "../../api/query-refresh";
-import type { GraphEdge, GraphReferences } from "../../api/types";
 import { linkText } from "../../theme/shell-classes";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

@@ -22,9 +22,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -531,7 +531,7 @@ func published(t *testing.T, f checkInFixture, event int64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the outbox to publish event %d", event), func() (bool, bool) {
 		var done bool
-		if err := f.Database.Pool.QueryRow(t.Context(), `select published_at is not null from events where id = $1`, event).Scan(&done); err != nil {
+		if err := f.Database.Pool.QueryRow(t.Context(), `select published_at is not null from event_delivery where id = $1`, event).Scan(&done); err != nil {
 			t.Fatalf("read whether event %d is published: %v", event, err)
 		}
 		return done, done
@@ -574,8 +574,8 @@ func TestACheckInChangeAndRemovalReachTheSameSessionsWithRecipientsAtCommit(t *t
 				var marked bool
 				if err := f.Database.Pool.QueryRow(t.Context(), `
 					select published_destinations,
-					       exists (select from event_recipients_written where event_id = events.id)
-					from events where id = $1`, want.event).Scan(&subjects, &marked); err != nil {
+					       exists (select from event_recipients_written where event_id = d.id)
+					from event_delivery d where id = $1`, want.event).Scan(&subjects, &marked); err != nil {
 					t.Fatal(err)
 				}
 				var expected []string

@@ -397,12 +397,6 @@
   },
   {
     "rule": "no-circular",
-    "from": "packages/dispatch/web/src/features/inbox/clarification-write.ts",
-    "to": "packages/dispatch/web/src/features/writes/write-store.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
     "from": "packages/dispatch/web/src/features/issue-page/IssueTree.tsx",
     "to": "packages/dispatch/web/src/features/issue-page/outline-request.tsx",
     "owner": "INFRA-1196"
@@ -980,12 +974,6 @@
   {
     "rule": "no-circular",
     "from": "packages/dispatch/web/src/features/writes/write-store.ts",
-    "to": "packages/dispatch/web/src/features/inbox/clarification-write.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/dispatch/web/src/features/writes/write-store.ts",
     "to": "packages/dispatch/web/src/features/writes/write-groups.ts",
     "owner": "INFRA-7732"
   },
@@ -997,18 +985,6 @@
   },
   {
     "rule": "no-circular",
-    "from": "packages/proof-editor/src/block-pointers.ts",
-    "to": "packages/proof-editor/src/block-schema.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/block-schema.ts",
-    "to": "packages/proof-editor/src/block-pointers.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
     "from": "packages/proof-editor/src/editing-session.ts",
     "to": "packages/proof-editor/src/pending-sync.ts",
     "owner": "INFRA-7133"
@@ -1017,24 +993,6 @@
     "rule": "no-circular",
     "from": "packages/proof-editor/src/editing-session.ts",
     "to": "packages/proof-editor/src/unload-fallback.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/hard-break-before-html.ts",
-    "to": "packages/proof-editor/src/remark-plugins.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/lib-headless.ts",
-    "to": "packages/proof-editor/src/hard-break-before-html.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/lib-headless.ts",
-    "to": "packages/proof-editor/src/remark-plugins.ts",
     "owner": "INFRA-7133"
   },
   {
@@ -1053,12 +1011,6 @@
     "rule": "no-circular",
     "from": "packages/proof-editor/src/pending-sync.ts",
     "to": "packages/proof-editor/src/pending-memory.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/remark-plugins.ts",
-    "to": "packages/proof-editor/src/lib-headless.ts",
     "owner": "INFRA-7133"
   },
   {
@@ -1221,12 +1173,6 @@
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/PeoplePicker.tsx",
     "to": "packages/dispatch/web/src/features/refs/reference-reads-held.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/SelectionBar.tsx",
-    "to": "packages/dispatch/web/src/features/shell/keymap.ts",
     "owner": "INFRA-7732"
   },
   {

@@ -25,6 +25,7 @@ const FRAMES: Readonly<Record<IssuePageChoice, IssuePageFrame>> = {
     OverPanels: lazy(() => importNewFrame().then((frame) => ({ default: frame.ChildrenSection }))),
     contentsInSheet: true,
     dashboard: "new",
+    detailsHoldHistory: true,
     inset: "px-3 pt-2 min-[761px]:px-6",
     opened: openedOnNewPage,
     root: { "data-issue-page": "" },

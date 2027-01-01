@@ -23,6 +23,7 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { pastePicture } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, type Response, test } from "./test";
+import { comment as treeComment } from "./tree-arrivals";
 import { asUser } from "./users";
 
 const agentSession = {
@@ -416,14 +417,17 @@ test("a picture and a link stored at an old file address show and save the file 
     await thread.getByRole("link", { name: "a missing file" }).click();
     await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/gone-png?v=1`);
 
-    const line = await createComment(issue.key, {
-      body: `[save from a row](${bySlug}?download=true)`,
-    });
+    const line = await treeComment(
+      issue.key,
+      `dispatch://${issue.key}`,
+      `[save from a row](${bySlug}?download=true)`,
+      false
+    );
     const issueAddress = `/issues/${issue.key}/conversation?conversation=tree&issue_page=new`;
     await gotoIssue(page, issueAddress);
     const savedFromRow = page.waitForEvent("download");
     await page
-      .locator(`[data-tree-row="comment/${line.id}"]`)
+      .locator(`[data-tree-row="comment/${line}"]`)
       .getByRole("link", { name: "save from a row" })
       .click();
     expect((await savedFromRow).suggestedFilename()).toBe("shot.png");
