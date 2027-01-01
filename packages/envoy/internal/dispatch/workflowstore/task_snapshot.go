@@ -136,6 +136,7 @@ type taskPullState struct {
 	stateAt                                         *time.Time
 	unownedJoin                                     bool
 	currentConflict                                 bool
+	reviewCheckPolicy                               *taskPullWindowReadiness
 	// latest marks the latest observation under its lowercased name, the one Pull returns.
 	latest bool
 }
@@ -153,6 +154,7 @@ type TaskWorkflow struct {
 	pullState             map[taskPullID]taskPullState
 	positionalSteps       []StepRead
 	otherPullObservations []TaskPull
+	openingInIssueRepo    bool
 	closeOpenPulls        []TaskPull
 	dependencies          map[string]resolvedTaskDependencies
 	blockedBy             []string
@@ -339,7 +341,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 	if err != nil {
 		return nil, err
 	}
-	w.OpeningGitHubReference, err = ReadOpeningGitHubReference(ctx, q, issue, w.Repository)
+	w.OpeningGitHubReference, w.openingInIssueRepo, err = readOpeningGitHubReference(ctx, q, issue, w.Repository)
 	if err != nil {
 		return nil, err
 	}
@@ -823,6 +825,9 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		if err := w.readImportedLegacyReviewIDs(ctx, q); err != nil {
 			return err
 		}
+		if err := w.readImportedAttempts(ctx, q); err != nil {
+			return err
+		}
 	}
 	if err := readTaskRows(ctx, q, issue, `
 		select attempt::text, input_attempt::text, attests from workflow_task_attempt_inputs
@@ -925,6 +930,49 @@ func (w *TaskWorkflow) readImportedLegacyReviewIDs(ctx context.Context, q store.
 		w.Attempt(id).LegacyReviewID = review
 		return nil
 	})
+}
+
+func (w *TaskWorkflow) readImportedAttempts(ctx context.Context, q store.Queryer) error {
+	err := readTaskRows(ctx, q, w.Issue, `
+		select a.id::text
+		from workflow_task_attempts a
+		where a.issue_key = $1 and (exists (
+			select 1 from workflow_task_imports i
+			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
+			where i.issue_key = a.issue_key and i.plan_id::text = a.plan_id
+			  and imported.attempt->>'id' = a.id::text and imported.attempt->>'task' = a.task_id
+			  and imported.attempt->>'team_run' = a.team_run::text
+		) or exists (
+			select 1 from workflow_task_import_continuations c
+			where c.issue_key = a.issue_key and c.run_id = a.id and c.contents->>'plan_id' = a.plan_id
+			  and c.contents#>>'{attempt,id}' = a.id::text and c.contents#>>'{attempt,task}' = a.task_id
+			  and c.contents#>>'{attempt,team_run}' = a.team_run::text
+		))`, func(row pgx.Rows) error {
+		var id string
+		if err := row.Scan(&id); err != nil {
+			return err
+		}
+		if attempt := w.Attempt(id); attempt != nil {
+			attempt.Imported = true
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for changed := true; changed; {
+		changed = false
+		for i := range w.Attempts {
+			a := &w.Attempts[i]
+			if a.Imported || a.Previous == "" {
+				continue
+			}
+			if prior := w.Attempt(a.Previous); prior != nil && prior.TaskKey == a.TaskKey && ConvertedMerger(prior) {
+				a.Imported, changed = true, true
+			}
+		}
+	}
+	return nil
 }
 
 func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error {
@@ -1957,6 +2005,9 @@ func (w *TaskWorkflow) acceptanceNeedsCheckedTask(task PlanTask, key string) boo
 func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
 	if task.Repository != "" {
 		return task.Repository
+	}
+	if opening, _ := w.TaskOpeningPull(task); opening != nil {
+		return opening.Repository
 	}
 	if w.Repository != nil {
 		return *w.Repository

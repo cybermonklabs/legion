@@ -9,7 +9,7 @@
 # must fail: TestAPlaceholderInANameCarriesACatchupSession/mapping
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -374,7 +374,7 @@
+@@ -375,7 +375,7 @@
  		if !dollar || number == "" {
  			continue
  		}

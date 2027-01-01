@@ -483,7 +483,11 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 			return sent, fields
 		}
 	}
-	const noRole, noKey = "envelope.role is refused: no send for a role goes through this endpoint", "infra"
+	const (
+		noRole, noKey = "envelope.role is refused: no send for a role goes through this endpoint", "infra"
+		noTakeover    = "session_id is reserved for the listener's takeover copies"
+	)
+	subagentOf := func(sessionID string) string { return contracts.TaskSubagentPrefix + sessionID + "~1" }
 	for _, row := range []struct {
 		name           string
 		sourceCheck    bool
@@ -491,8 +495,11 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 		status         int
 		// words are the endpoint's own, where it refuses more than the route does.
 		words string
-		// toSubagent is whether both of the refused go to a task subagent of the session.
-		toSubagent bool
+		// target is where both of the refused go, in place of the session.
+		target func(sessionID string) string
+		// ofProject is whether the project is what is refused. The endpoint is told of a project there alone: it hands
+		// off no send that names one, so a hand-off before the refusal would not show.
+		ofProject bool
 	}{
 		{name: "no room for the origin header", sourceCheck: true, status: http.StatusRequestEntityTooLarge,
 			refused: leaving(native.OriginHeaderRoomBytes - 1), taken: leaving(native.OriginHeaderRoomBytes)},
@@ -502,20 +509,25 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 			refused: by("github"), taken: by("agent")},
 		{name: "a task subagent as the sender of a message of Dispatch", status: http.StatusForbidden,
 			refused: from(contracts.TaskSubagentPrefix + "ses_first_sender~1"), taken: from("ses_first_sender")},
-		{name: "a task subagent as the target", status: http.StatusForbidden, toSubagent: true,
+		{name: "a task subagent as the target", status: http.StatusForbidden, target: subagentOf,
 			refused: from(""), taken: from("")},
 		{name: "a blank sender", status: http.StatusBadRequest,
 			refused: from("  "), taken: from("ses_first_sender")},
-		{name: "a project that is no key", status: http.StatusBadRequest,
+		{name: "a project that is no key", status: http.StatusBadRequest, ofProject: true,
 			refused: inProject(from(""), noKey), taken: from("")},
-		{name: "a project that is no key and a blank sender", status: http.StatusBadRequest,
+		{name: "a project that is no key and a blank sender", status: http.StatusBadRequest, ofProject: true,
 			refused: inProject(from("  "), noKey), taken: from("")},
-		{name: "a project that is no key from a task subagent", status: http.StatusBadRequest,
+		{name: "a project that is no key from a task subagent", status: http.StatusBadRequest, ofProject: true,
 			refused: inProject(from(contracts.TaskSubagentPrefix+"ses_first_sender~1"), noKey), taken: from("")},
-		{name: "a project whose text the answer has no room for", status: http.StatusBadRequest,
+		{name: "a project whose text the answer has no room for", status: http.StatusBadRequest, ofProject: true,
 			refused: inProject(from(""), strings.Repeat(`"`, 350<<10)), taken: from("")},
-		{name: "a project on a message of an agent", status: http.StatusBadRequest,
+		{name: "a project on a message of an agent", status: http.StatusBadRequest, ofProject: true,
 			refused: inProject(by("agent"), project), taken: by("agent")},
+		{name: "the address of a takeover's copies, from a task subagent", status: http.StatusBadRequest, words: noTakeover,
+			target:  func(string) string { return "takeover" },
+			refused: from(contracts.TaskSubagentPrefix + "ses_first_sender~1"), taken: from("")},
+		{name: "a sender whose text the answer has no room for", sourceCheck: true, status: http.StatusBadRequest,
+			refused: from(strings.Repeat("\t", 350<<10) + "github"), taken: from("")},
 		{name: "a role that no claim can name", status: http.StatusBadRequest, words: noRole,
 			refused: marked("no.role"), taken: from("")},
 	} {
@@ -538,8 +550,8 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 			}
 			for _, sessionID := range []string{stopped, agent} {
 				target := sessionID
-				if row.toSubagent {
-					target = contracts.TaskSubagentPrefix + sessionID + "~1"
+				if row.target != nil {
+					target = row.target(sessionID)
 				}
 				refused, fields := row.refused(t, target)
 				answer := route(target, fields)
@@ -547,12 +559,16 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 				if err := json.Unmarshal(answer.Body.Bytes(), &told); err != nil || answer.Code != row.status {
 					t.Fatalf("the route answers a send to %s %d %.300s (%v), want %d", sessionID, answer.Code, answer.Body, err, row.status)
 				}
-				got := resolve(t, refused, target, fields["project"])
+				var named any
+				if row.ofProject {
+					named = fields["project"]
+				}
+				got := resolve(t, refused, target, named)
 				requireRefusal(t, "the resolve of the same send to "+sessionID, got, listenerwire.DispatchOutcomeBadRequest, "")
 				if want := cmp.Or(row.words, told.Error); got["error"] != want {
 					t.Errorf("the resolve of a send to %s says %q, want %q", sessionID, got["error"], want)
 				}
-				if row.words != "" {
+				if row.words == noRole {
 					sent, _ := marked("legion-infra-planner")(t, sessionID)
 					requireRefusal(t, "the resolve of a send to "+sessionID+" for a role that a claim can name", resolve(t, sent, sessionID, nil), listenerwire.DispatchOutcomeBadRequest, "")
 				}

@@ -14,7 +14,8 @@
     },
     "result": {
       "enum": [
-        "checkout_mismatch"
+        "checkout_mismatch",
+        "repository_corrected"
       ],
       "type": "string"
     }
