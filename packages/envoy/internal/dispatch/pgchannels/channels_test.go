@@ -102,10 +102,8 @@ var entries = map[string]entry{
 	},
 
 	"dispatch_doc_awareness": {
-		sends: []string{"{payload}"}, form: anything,
-		why: "a document's id, and in the base64 field d the login, colour and cursor of whoever has it open; " +
-			"the server forwards d unread, so what a page puts there every login that can connect to the database may hear, " +
-			"only while a server has lost NATS, and about 25 seconds after; " +
+		sends: []string{"{sealed}"}, form: `[A-Za-z0-9+/]{66,}`,
+		why: "base64 of what the room bus's keys seal: who has which document open goes unread, and only its length and its moment show; " +
 			"docs' TestALoginHearsNoTypedTextAndNoSessionTitle listens to it",
 	},
 
@@ -259,6 +257,8 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 			"legion/store.go sends {project} on dispatch_legion_state"},
 		{"a repository's name in the window's wake", "delivery/window_mergeable.go", "`select pg_notify($1, '')`, mergewindow.MergeWindowChannel", "`select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, target.repo",
 			"delivery/window_mergeable.go sends {target.repo} on dispatch_merge_window"},
+		{"a page's state without its seal", "docs/room_sync.go", "documentAwarenessChannel, sealed", "documentAwarenessChannel, body",
+			"docs/room_sync.go sends {body} on dispatch_doc_awareness"},
 		{"a person's login in a hold's release", "duty/hold.go", "split_part(name, ':', 1)) from released", "name) from released",
 			"duty/hold.go sends name on dispatch_duty_holds"},
 		{"a new channel", "legion/store.go", `"dispatch_legion_settings"`, `"dispatch_planted"`,

@@ -459,8 +459,8 @@ func TestAnAwarenessBatchIsSplitAcrossNotificationsWithinTheLimit(t *testing.T) 
 	}
 	var sent []uint64
 	for _, payload := range payloads {
-		if len(payload) > roomSyncPayloadLimit {
-			t.Errorf("a notification of %d bytes passes the %d-byte limit", len(payload), roomSyncPayloadLimit)
+		if sealed, err := postgresAwareness(testRoomSeal, payload, time.Now()); err != nil || len(sealed) > roomSyncPayloadLimit {
+			t.Errorf("a notification is %d bytes under its seal (%v), past the %d-byte limit", len(sealed), err, roomSyncPayloadLimit)
 		}
 		var message awarenessMessage
 		if err := json.Unmarshal([]byte(payload), &message); err != nil {

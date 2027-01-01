@@ -799,6 +799,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Cursors and presence use only the room bus while it is connected, except when answering another process's marked outage.
   A disconnected process sends awareness only on Postgres with the outage mark, through the shared pool.
+  Every login that can connect to the database can listen and send there, so each message is sealed under the room bus's keys (`docs/awareness_seal.go`).
   A connected process that hears the mark sends the states and awareness queries of every room on both paths, without the mark, for 25 seconds after the last marked message, so its replies do not extend the outage.
   A disconnected process renews the mark for each open room every 15 seconds, asking available rooms before retrying rooms whose state is locked.
   Each process sends its Postgres awareness one message at a time, so it takes at most one shared-pool connection for that work.
@@ -1456,8 +1457,8 @@ The four share one module, which pins their dependency versions, and one image; 
   So its message is empty, a fixed word, or the number or random id of a row, and the server that hears it reads the row.
   A number names nothing to a login that read the table before, because one counter for all projects gives it and each write makes a new row.
   `TestEachChannelCarriesOnlyWhatItsEntryAllows` (`internal/dispatch/pgchannels`) holds an entry for each channel, with the reason for each message that says more.
-  Two channels say more: `delivery_freshness` sends two times and a fixed sentence.
-  `dispatch_doc_awareness` is the only one that names somebody: while a server has lost NATS, and for about 25 seconds after, its message names a document and who has it open.
+  `delivery_freshness` says more: two times and a fixed sentence.
+  `dispatch_doc_awareness` carries who has which document open while a server has lost NATS, under the seal of the room bus.
   A server also takes the message that the build before sends, which can hold a key.
 
 - A process's live event readers and relay share one safe horizon and one set of observation marks, so they can reuse proof that earlier event writers have ended.

@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -43,6 +44,16 @@ import (
 )
 
 var testSigningKey = auth.SingleSigningKey("signing-key")
+
+var testRoomSeal = roomSealOf(testSigningKey)
+
+func roomSealOf(keys auth.SigningKeys) envoybus.RoomSeal {
+	seal, err := envoybus.NewRoomSeal(keys.Derive(roombus.KeysInfo))
+	if err != nil {
+		panic(err)
+	}
+	return seal
+}
 
 var testOrigins = text.NewOrigins("https://dispatch.example")
 
@@ -80,6 +91,7 @@ func testServiceDeps(database *store.Store) Deps {
 		Origins:  testOrigins,
 		Settle:   20 * time.Millisecond,
 		Rooms:    signalWireOf(database),
+		RoomSeal: testRoomSeal,
 	}
 }
 
