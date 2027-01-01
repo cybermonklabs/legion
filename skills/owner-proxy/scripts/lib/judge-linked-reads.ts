@@ -1,4 +1,3 @@
-import { dispatchGet } from "./dispatch-ask.ts";
 import { asObject, field, stringField } from "./json.ts";
 
 const metadata: Record<string, true> = {
@@ -30,12 +29,7 @@ const containers: Record<string, true> = {
   artifacts: true,
 };
 
-export async function readDecisionDispatch(
-  path: string,
-  owner: string,
-  read = dispatchGet
-): Promise<unknown> {
-  const payload = await read(path);
+export function projectLinkedDecisionRead(payload: unknown, path: string, owner: string): unknown {
   const linked: unknown = JSON.parse(process.env.OWNER_PROXY_READER_LINKED_DECISIONS ?? "[]");
   if (!Array.isArray(linked) || !linked.length) return payload;
   const identifiers = new Set(

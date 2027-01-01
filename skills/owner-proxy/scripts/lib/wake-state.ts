@@ -187,7 +187,10 @@ export class WakeState {
         : this.records.findLast((entry) => {
             if (entry.type !== "wake") return false;
             const history = namedSourceHistory(entry.source_named_history);
-            return history?.kind === scope.kind && history.item === item.item;
+            if (history?.kind !== scope.kind) return false;
+            return scope.kind === "code_owner_reviews"
+              ? history.item.toLowerCase() === item.item.toLowerCase()
+              : history.item === item.item;
           });
     const deliveredRevision = namedSourceHistory(delivered?.source_named_history)?.revision;
     const first =

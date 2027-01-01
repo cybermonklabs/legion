@@ -3,7 +3,7 @@ import type { ProxyEntry } from "../../lib/entry.ts";
 import { field } from "../../lib/json.ts";
 import { readJudgeInstructions } from "../../lib/judge-instructions.ts";
 import { resumeJudge, startJudge } from "../../lib/judge-runtime.ts";
-import { type JudgeWork, matchesWork, readWork, stopIsCurrent } from "../../lib/judge-work.ts";
+import { type JudgeWork, matchesWork, readWork } from "../../lib/judge-work.ts";
 import { LedgerConflictError, openLedger } from "../../lib/ledger.ts";
 import { requireCurrentLedger } from "../../lib/lifecycle-location.ts";
 import { withWakeDeadline } from "../../lib/wake-deadline.ts";
@@ -11,7 +11,8 @@ import { prepareReviewPackets } from "../code-owner-reviews/packets.ts";
 import { reviewSource } from "../code-owner-reviews/source.ts";
 import { prepareDeploymentPackets } from "../deployments/packets.ts";
 import { deploymentSource } from "../deployments/source.ts";
-import { registerKind, sourceScopeForMode, type WorkItem } from "../registry.ts";
+import { registeredSources, registerKind, sourceScopeForMode, type WorkItem } from "../registry.ts";
+import { withGitHubResumePacket } from "./packets.ts";
 import { projectsForGitHub } from "./projects.ts";
 
 function sourceFor(kind: JudgeWork["kind"]) {
@@ -119,12 +120,14 @@ function judgeWith(prepare: (work: WorkItem, config: ProxyConfig) => Promise<str
         }
       };
       if (resume) {
-        if (!stopIsCurrent(entries)) await checkScope();
-        return await resumeJudge(
-          resume,
-          config,
-          async () => work.packetDir ?? prepare(item, config)
-        );
+        const resumeWith = (readPacket: () => Promise<string>) =>
+          resumeJudge(resume, config, async () => {
+            await checkScope();
+            return readPacket();
+          });
+        return work.packetDir
+          ? withGitHubResumePacket(work.item, work.packetDir, resumeWith)
+          : resumeWith(() => prepare(item, config));
       }
       return await startJudge({ ...work, packetDir: undefined }, config, async () => {
         await checkScope();
@@ -137,14 +140,12 @@ export const judgeCodeOwnerReview = judgeWith(prepareReviewPackets);
 export const judgeDeployment = judgeWith(prepareDeploymentPackets);
 
 export function registerGitHubKinds() {
-  registerKind({
-    kind: "code_owner_reviews",
-    source: reviewSource,
-    judge: judgeCodeOwnerReview,
-  });
-  registerKind({
-    kind: "deployments",
-    source: deploymentSource,
-    judge: judgeDeployment,
-  });
+  const sources = registeredSources();
+  const defaults = [
+    { kind: "code_owner_reviews", source: reviewSource, judge: judgeCodeOwnerReview },
+    { kind: "deployments", source: deploymentSource, judge: judgeDeployment },
+  ];
+  for (const registration of defaults) {
+    if (!sources.some(({ kind }) => kind === registration.kind)) registerKind(registration);
+  }
 }
