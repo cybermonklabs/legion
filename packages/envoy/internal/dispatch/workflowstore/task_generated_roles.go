@@ -552,7 +552,7 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 				add(input)
 			}
 		}
-		if task.ProducesWork() {
+		if report.IsProducerTask(task.Role, task.Type, nil) {
 			for _, id := range task.Attests {
 				if input, ok := byID[id]; ok && input.ChildIssue == "" && input.ProducesWork() && !workflow.SeparatelyMerges(input) {
 					add(input)

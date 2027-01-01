@@ -528,7 +528,7 @@ func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
 	for _, task := range tasks {
 		ready := taskWait{id: task.ID}
 		for _, input := range workflow.Plan.sameIssueNeeds(task) {
-			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: workflow.needsTaskDelivery(task, input)})
+			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: !task.Checking() && !task.Joins() && workflow.SeparatelyMerges(input)})
 		}
 		for _, id := range task.Attests {
 			graph[ready] = append(graph[ready], taskWait{id: id})
