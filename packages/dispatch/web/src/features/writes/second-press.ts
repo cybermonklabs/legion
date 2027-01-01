@@ -7,8 +7,8 @@ import {
   type SubmitGuard,
   useSubmitGuard,
 } from "../../hooks/useSubmitGuard";
-import { MODIFIER_KEYS } from "../shell/keymap";
-import { useCardReadHold, useReadLanding } from "../writes/read-hold";
+import { MODIFIER_KEYS } from "../../lib/modifier-keys";
+import { useCardReadHold, useReadLanding } from "./read-hold";
 
 export const SECOND_PRESS_MS = 1_000;
 export const SAME_SPOT_PX = 24;

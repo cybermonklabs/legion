@@ -318,7 +318,7 @@ tests:
         exp_alerts:
           - exp_labels: {}
             exp_annotations:
-              summary: A session's move between the two paths has stood open, or its record unreadable, for more than 30 minutes.
+              summary: For more than 30 minutes, a session's move between the two paths has stood open, has owed the end of the session's list on the new path, or has had an unreadable record.
 
   # The move ends at 31m, exactly 30 minutes after it opened.
   - name: 'envoy_session_move_unfinished: a move ends at the bound'
