@@ -4,6 +4,7 @@ package going_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func startCommandCall(t *testing.T, words string) testserver.CommandCallRun {
@@ -36,6 +38,37 @@ func startCommandCall(t *testing.T, words string) testserver.CommandCallRun {
 	id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 	run, step := apitest.ClaimCommandRows(t, client, id, []int{0})
 	return testserver.CommandCallRun{W: w, Issue: issue, Id: id, Path: path, Client: client, Run: run, Step: step}
+}
+
+func harbourSessions(count int) string {
+	rows := make([]string, count)
+	for n := range count {
+		rows[n] = fmt.Sprintf(`{"session_id":"ses-%03d","title":"Harbour crew %d","last_seen":%d}`, n, n, 10000-n)
+	}
+	return "[" + strings.Join(rows, ",") + "]"
+}
+
+func TestAMessageRowNamesASessionBeyondTheFirstTwoHundredThatItsPersonSees(t *testing.T) {
+	t.Parallel()
+	listener, _ := apitest.SessionsListener(t, harbourSessions(250))
+	w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), EnvoyURL: listener})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	message := func(session string) agentwire.PlanChange {
+		return agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: apitest.CommandJSON(t, map[string]any{
+			"method": http.MethodPost, "path": "/api/v2/issues/" + issue + "/messages",
+			"body": map[string]any{"body": "Please check the timetable again.", "delivery": "steer", "target": "session:" + session},
+		})}
+	}
+	path, _ := w.Propose(t, "Tell the crew to check the timetable again", message("ses-005"), message("ses-240"))
+	rows := w.ReadPlan(t, path).Rows
+	if len(rows) != 2 {
+		t.Fatalf("the plan holds %d rows, want the two messages", len(rows))
+	}
+	for at, title := range []string{"Harbour crew 5", "Harbour crew 240"} {
+		if says := rows[at].Says; !strings.HasPrefix(says, "Message to “"+title+"” on "+issue+" · as a steer") {
+			t.Errorf("message row %d says %q; want it to name the session %s by its title", at, says, title)
+		}
+	}
 }
 
 func TestADispatchCallRowLandsOnceUnderItsRequestKey(t *testing.T) {

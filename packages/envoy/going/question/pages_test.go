@@ -1,6 +1,7 @@
 package question
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -213,6 +214,25 @@ func TestASessionThatJoinsBehindTheCursorIsReadOnTheNextReading(t *testing.T) {
 	}
 	if !read.whole || len(ids) != 301 || !slices.Contains(ids, "s-001") {
 		t.Errorf("whole %t with %d rows, s-001 %t; want the 301 sessions of the list as it is now", read.whole, len(ids), slices.Contains(ids, "s-001"))
+	}
+}
+
+func TestOneSessionIsFoundAboveItsIDWithoutItsLastCharacterThoughOthersShareAllButThatCharacter(t *testing.T) {
+	served := servedList("/api/v2/agents", []string{"sort=session_id"}, agentRows([]string{"s-099", "s-100", "s-101", "s-102", "s-103", "s-104", "s-106", "s-2"}))
+	read := func(_ context.Context, path string, into any) (bool, error) {
+		body, found := served(path)
+		if !found {
+			return false, nil
+		}
+		return true, json.Unmarshal([]byte(body), into)
+	}
+	list := PagedList[rosterRow]{Path: "/api/v2/agents", Values: url.Values{"sort": {"session_id"}}, Limit: 2, Pages: 4, After: "after",
+		Key: func(row rosterRow) string { return row.SessionID }}
+	for id, held := range map[string]bool{"s-103": true, "s-105": false, "s-30": false} {
+		row, found, whole, err := FindListed(t.Context(), read, list, id)
+		if err != nil || found != held || !whole || held && row.SessionID != id {
+			t.Errorf("finding %s: found %t (%q), known %t, %v; want found %t and known", id, found, row.SessionID, whole, err, held)
+		}
 	}
 }
 

@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"limit 1 to 200 (default 50) and offset. 503 ENVOY_UNAVAILABLE where " +
 			"Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills " +
 			"its list, and 503 for as long as the listener has not answered.",
-		Going:    goingapi.Declared{Of: "/agents/{session_id}", Noun: "agent session", Label: "title"},
+		Going:    goingapi.Declared{Of: "/agents/{session_id}", After: "after", Noun: "agent session", Label: "title"},
 		Handler:  (&Server{Server: s}).listAgentsV2,
 		Resource: "agents", Kind: core.KindCollectionForAPI, Key: "{session_id}",
 		Query:       agentsV2Query{},
