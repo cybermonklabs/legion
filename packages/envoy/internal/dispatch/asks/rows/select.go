@@ -55,8 +55,9 @@ const (
 	// its answer. asks.ReadAnswer reads the two together.
 	RowState   Column = "row_state"
 	NodeAnswer Column = "node_answer"
-	// Held is the ask's answer and its resolution in one value (HeldOf), and PastHeld the same for a
-	// statement that takes NodeAnswer and that a read at a past time can reach (PastHeldOf).
+	// Held is the ask's answer and its resolution as the graph holds them, in one JSON object with a
+	// null for what the ask does not have. PastHeld is Held in a read at a past time and null in a
+	// read of the present, for a statement that takes NodeAnswer, which gives no fact at a past time.
 	Held     Column = "held"
 	PastHeld Column = "past_held"
 	// FoundText is the text that Search indexes, with the graph's answer in it, and FoundPieces the
@@ -276,8 +277,8 @@ var definitions = map[Column]definition{
 	Search:              {sql: `a.search`},
 	State:               {sql: NodeStateOf(`a`)},
 	Answer:              {sql: AnswerOf(`a`)},
-	Held:                {sql: HeldOf(`a`)},
-	PastHeld:            {sql: PastHeldOf(`a`)},
+	Held:                {sql: heldPairOf(`a`)},
+	PastHeld:            {sql: pastHeldPairOf(`a`)},
 	AnswerText:          {sql: nodeAnswerTextOf(`a`)},
 	Resolution:          {sql: NodeResolutionOf(`a`)},
 	RowState:            {sql: `a.state`},
