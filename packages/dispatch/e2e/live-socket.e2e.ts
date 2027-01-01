@@ -764,6 +764,9 @@ test.describe("page names its build", () => {
       const secondTraffic = trackApiRequests(second);
       const secondRequests = trackApiBuilds(second);
       await second.goto(`/issues/${issue.key}/conversation`);
+      await expect(
+        second.getByText("Seeded comment for build header check", { exact: true })
+      ).toBeVisible();
       await waitForReads(secondTraffic);
       const named = (requests: readonly NamedRequest[], name: "browser" | "tab") => [
         ...new Set(requests.map((request) => request[name])),
