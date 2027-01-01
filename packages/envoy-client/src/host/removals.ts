@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   DISPATCH_TOPIC_PREFIX,
   legacyTwin,
@@ -21,7 +22,7 @@ import {
   roleClaimMayLand,
   type UnsubscribeInput,
 } from "../transport";
-import type { FollowedTopics } from "./followed-topics";
+import { endedTopics, type FollowedTopics, noLongerFollowed } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import {
   type Binding,
@@ -56,7 +57,7 @@ export interface RemovalHost {
   readonly turns: TopicTurns;
   isFollowed(topic: string): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
-  claim(removal: Removal): Promise<RecordView | undefined>;
+  claim(request: RemovalRequest, isKept?: (topic: string) => boolean): Promise<Removal>;
   takeOut(topics: readonly string[], named: readonly string[], askedAt?: number): Promise<void>;
   save(removal: Removal): Promise<void>;
   inTurn<T>(topics: readonly string[], ask: () => Promise<T>): Promise<T>;
@@ -137,17 +138,14 @@ export function savedRemovals({
 }
 
 export interface RemovalClaim {
-  readonly change: FollowPayload;
   readonly records: readonly HostRecord[];
   readonly may: MayWrite;
 }
 
 export function removalClaim(binding: Binding, removal: Removal, now: number): RemovalClaim {
-  const change = unfollowChange(removal.topics);
   const own = hostRecord(binding, "removal", removal, now);
   return {
-    change,
-    records: [hostRecord(binding, "follow-change", change, now), own],
+    records: [hostRecord(binding, "follow-change", unfollowChange(removal.topics), now), own],
     may: ({ records }) =>
       !records.some(
         ({ record }) =>
@@ -292,14 +290,11 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
   };
 }
 
-export const removalTopics = (topics: readonly string[]): readonly string[] =>
-  expandSubscriptionTopics(topics.map(normalizeSubscriptionTopic).flatMap(topicForms));
-
 export async function removeTopics(
   turns: TopicTurns,
   { topics, shortKeys = [], turn, isFollowed, send, cleared }: OwnRemoval
 ): Promise<RemovalResult> {
-  const went = unfollowedIn(topics, isFollowed);
+  const went = noLongerFollowed(topics, isFollowed);
   const stayed = topics.filter((topic) => !went.includes(topic));
   if (went.length === 0 && shortKeys.length === 0) return { went, stayed, answer: "committed" };
   const answer = await send(went);
@@ -397,15 +392,10 @@ export function createRoleHandBacks(
   };
 }
 
-const unfollowedIn = (
-  topics: readonly string[],
-  isFollowed: (topic: string) => boolean
-): readonly string[] => topics.filter((topic) => !topicForms(topic).some(isFollowed));
-
 function claimedBefore(records: RecordView, removal: Removal): Removal {
   const saved: Removal = { ...removal, ...savedRemovals(records).get(removal.eventId) };
   const followed = new Set(savedFollows(records).state?.topics);
-  return { ...saved, topics: unfollowedIn(saved.topics, (topic) => followed.has(topic)) };
+  return { ...saved, topics: noLongerFollowed(saved.topics, (topic) => followed.has(topic)) };
 }
 
 export interface FollowRecords {
@@ -415,14 +405,14 @@ export interface FollowRecords {
   saved(): Promise<LedgerState | undefined>;
   current(): Promise<LedgerState | undefined>;
   append(change: FollowPayload): Promise<unknown>;
-  appendIf(records: readonly HostRecord[], may: MayWrite): Promise<RecordView | undefined>;
+  appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>;
 }
 
 export interface FollowWriter {
   save(list: LedgerState): Promise<LedgerState | undefined>;
   followAgain(topics: readonly string[], named: readonly string[]): Promise<readonly string[]>;
   followAlways(topics: readonly string[], named: readonly string[]): Promise<readonly string[]>;
-  claim(removal: Removal): Promise<RecordView | undefined>;
+  claim(request: RemovalRequest, isKept?: (topic: string) => boolean): Promise<Removal>;
   newest(): LedgerState | undefined;
   isSaved(): boolean;
 }
@@ -430,6 +420,51 @@ export interface FollowWriter {
 interface AskedList {
   readonly list: LedgerState;
   readonly known: number;
+}
+
+async function refusedBy(
+  records: FollowRecords,
+  batch: readonly HostRecord[],
+  may: MayWrite
+): Promise<RecordView | undefined> {
+  const asked: RecordView[] = [];
+  const isSaved = await records.appendIf(batch, (view) => {
+    asked[0] = view;
+    return may(view);
+  });
+  return isSaved ? undefined : asked[0];
+}
+
+async function claimIn(
+  records: FollowRecords,
+  { eventId, topics: named }: RemovalRequest,
+  known: LedgerState | undefined,
+  unsaved: FollowPayload | undefined,
+  isKept: (topic: string) => boolean
+): Promise<Removal> {
+  const endedIn = (saved: LedgerState | undefined): readonly string[] => {
+    const follows = unsaved === undefined ? saved : followsAfter(saved, unsaved);
+    const names = new Set(follows?.asked);
+    const ended = new Set(
+      endedTopics(named, (topic) => names.has(topic)).filter((topic) => !isKept(topic))
+    );
+    const stays = new Set(follows?.topics.filter((topic) => !ended.has(topic)));
+    return noLongerFollowed([...ended], (topic) => stays.has(topic));
+  };
+  let saved = known;
+  for (;;) {
+    const topics = endedIn(saved);
+    const removal: Removal = { eventId, topics, state: "taken-out" };
+    const claim = removalClaim(records.binding, removal, records.now());
+    const newer = await refusedBy(
+      records,
+      claim.records,
+      (view) => claim.may(view) && isDeepStrictEqual(endedIn(savedFollows(view).state), topics)
+    );
+    if (newer === undefined) return removal;
+    if (!claim.may(newer)) return claimedBefore(newer, removal);
+    saved = savedFollows(newer).state;
+  }
 }
 
 export function createFollowWriter(records: FollowRecords): FollowWriter {
@@ -477,18 +512,15 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
         if (saved.length > 0) await append(saved, named);
         return saved;
       }),
-    claim: (removal) =>
+    claim: (request, isKept = () => false) =>
       records.inOrder(async () => {
         follows ??= await records.saved();
-        const claim = removalClaim(records.binding, removal, records.now());
-        const earlier = await records.appendIf(claim.records, claim.may);
-        const change =
-          earlier === undefined
-            ? claim.change
-            : unfollowChange(claimedBefore(earlier, removal).topics);
+        const unsaved = asked && followChange(follows, withClaims(asked));
+        const removal = await claimIn(records, request, follows, unsaved, isKept);
+        const change = unfollowChange(removal.topics);
         unfollows.push(change);
         follows = followsAfter(follows, change);
-        return earlier;
+        return removal;
       }),
     newest: () => (asked === undefined ? follows : withClaims(asked)),
     isSaved: () => asked === undefined,
@@ -639,17 +671,23 @@ export function createRemovals(
   ): Promise<void> => {
     await host.followsBack;
     host.signal.throwIfAborted();
-    const topics = host.followed
-      .endedBy(named)
-      .filter((topic) => askedAt === undefined || !host.isFollowedAfter(topic, askedAt));
-    const removal: Removal = { eventId, topics, state: "taken-out" };
-    const { turn, end } = host.turns.waitToRemove(topics);
+    const isNewer = (topic: string): boolean =>
+      askedAt !== undefined && host.isFollowedAfter(topic, askedAt);
+    const { turn, end } = host.turns.waitToRemove(
+      host.followed.endedBy(named).filter((topic) => !isNewer(topic))
+    );
+    const isFollowedSince = (topic: string): boolean => host.turns.isFollowedSince(topic, turn);
     let ended: readonly string[] = [];
     let claimed: Removal;
     try {
-      const records = await host.claim(removal);
-      claimed = records === undefined ? removal : claimedBefore(records, removal);
-      ended = claimed.topics.filter((topic) => !host.turns.isFollowedSince(topic, turn));
+      claimed = await host.claim(
+        { eventId, topics: named },
+        (topic) =>
+          isNewer(topic) ||
+          isFollowedSince(topic) ||
+          (!named.includes(topic) && host.turns.isAwaitedByName(topic))
+      );
+      ended = claimed.topics.filter((topic) => !isFollowedSince(topic));
     } finally {
       end(ended);
     }

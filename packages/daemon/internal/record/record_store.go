@@ -154,6 +154,7 @@ type Store interface {
 	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	PullRequestsOfCommit(ctx context.Context, tx pgx.Tx, issue, task string, generation uint64, commit string) ([]CommitPullRequest, error)
 
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	MergeRunPullRequestRowOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
@@ -355,6 +356,7 @@ type Store interface {
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
 
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
+	LiveDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
 	CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error)
 	ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
 

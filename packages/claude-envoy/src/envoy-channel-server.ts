@@ -65,7 +65,7 @@ import {
   type UnsubscribeAnswer,
   unsubscribeAnswer,
 } from "@legion/envoy-client/host/follow-answers"
-import { FollowedTopics } from "@legion/envoy-client/host/followed-topics"
+import { FollowedTopics, noLongerFollowed } from "@legion/envoy-client/host/followed-topics"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
@@ -3172,7 +3172,7 @@ function installRelay(
     await closeReplayedRemoval(frame, {
       sessionID: identity.id,
       relay: vars.relay?.sessionID === identity.id ? vars.relay.delivery : undefined,
-      followed: userTopics,
+      endedBy: (named) => userTopics.endedBy(named),
       close: (topic) => userTopics.delete(topic),
       unregister: unfollowRemovedTopics,
       followedChanged: (closed) => ledger.followedChanged(closed),
@@ -3632,7 +3632,11 @@ function installRelay(
       if (exactShortKeys.length > 0 && identity.id !== sessionID) {
         throw new LoggableError("the session changed before unsubscribing")
       }
-      return releaseAtListener(unregistered, turn, exactShortKeys)
+      const followed = new Set(followedTopics.topics())
+      const released = noLongerFollowed(expandSubscriptionTopics(unregistered), (topic) =>
+        followed.has(topic),
+      )
+      return releaseAtListener(released, turn, exactShortKeys)
     })
   }
 
@@ -3847,11 +3851,11 @@ function installRecordRestore(
 ) {
   const {
     identity,
-    userTopics,
     sessionStderr,
     showNotice,
     showStatus,
     ledger,
+    userTopics,
     deliveryReply,
     tellAnswer,
     bridgeQueue,
@@ -4028,7 +4032,10 @@ function installRecordRestore(
         dispatch: async (ms) => await options.dispatch?.(ms),
         followed: userTopics,
         ...later.removalFollows,
-        claim: (removal) => writer.claimRemoval(removal),
+        async claim(request, isKept) {
+          await ledger.followedChanged()
+          return await writer.claimRemoval(request, isKept)
+        },
         async takeOut(topics) {
           later.removalFollows.drop(topics)
           await ledger.followedChanged(topics)
@@ -4123,11 +4130,8 @@ function installDeliveryOpening(
     const followed = new Set(followedTopics.topics())
     return {
       topics,
-      drifted: topics.filter(
-        (topic) =>
-          topic !== vars.directSubject &&
-          !topic.startsWith(ROLE_TOPIC_PREFIX) &&
-          !followed.has(topic),
+      drifted: noLongerFollowed(topics, (topic) => followed.has(topic)).filter(
+        (topic) => topic !== vars.directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX),
       ),
       state,
       exactShortKeys: shortKeysForRetry(state.unreleasedShortKeys, shortKeys),
@@ -5351,16 +5355,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       refusedFollows.during(async (refused) => {
         refuseWhileStopping("envoy_subscribe")
         const sessionID = identity.id
-        const requested = expandSubscriptionTopics(topics)
+        const { requested, followedBefore, fresh } = userTopics.follow(topics, vars.directSubject)
         topicTurns.follow(requested)
-        const followedBefore = new Set(
-          requested.filter((topic) => topic === vars.directSubject || userTopics.has(topic)),
-        )
-        const fresh = requested.filter((topic) => !followedBefore.has(topic))
-        for (const topic of fresh) {
-          userTopics.add(topic)
-          followedTopics.follow(topic)
-        }
+        for (const topic of fresh) followedTopics.follow(topic)
         const isChanged = userTopics.ask(topics) || fresh.length > 0
         const askedAt = Date.now()
         if (vars.relay?.sessionID === sessionID) vars.relay.delivery.resumeFollows(fresh)

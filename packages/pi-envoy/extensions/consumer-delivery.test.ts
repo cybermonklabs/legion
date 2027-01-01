@@ -152,7 +152,7 @@ describe("consumer delivery", () => {
 
   // If this test fails because it is brittle, delete it.
   test(
-    "the session file carries the follows map only when it changes, and either shape restores",
+    "the session file carries the follows map only when it changes or a topic is followed again, and either shape restores",
     inRow(async () => {
       const issueTopic = legacyDispatchIssueSubject("INFRA-7", ">");
 
@@ -166,7 +166,12 @@ describe("consumer delivery", () => {
       );
 
       const states = positionsIn(first.fixture.entries);
-      expect(states.filter((state) => "follows" in state)).toHaveLength(1);
+      const [saved, ...others] = states.filter((state) => "follows" in state);
+      expect(saved?.follows).toEqual({
+        [issueTopic]: expect.any(Number),
+        [issueTopic.slice(0, -2)]: expect.any(Number),
+      });
+      expect(others).toEqual([]);
       expect(states.at(-1)).toEqual({ consumer: STREAM, sequence: 4 });
       await first.stop();
 
@@ -183,7 +188,9 @@ describe("consumer delivery", () => {
       expect(third.registrations[0]?.delivery?.resume).toEqual({ stream_id: STREAM, seq: 4 });
       await third.follow(issueTopic);
       await settle();
-      expect(positionsIn(third.fixture.entries).filter((state) => "follows" in state)).toEqual([]);
+      expect(positionsIn(third.fixture.entries).filter((state) => "follows" in state)).toEqual([
+        { consumer: STREAM, sequence: 4, follows: saved?.follows },
+      ]);
     })
   );
 

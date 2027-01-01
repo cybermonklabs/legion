@@ -200,6 +200,8 @@ core.CheckResultInput excluded none
 core.CheckResultInput failed none
 core.CheckResultInput negative_control none
 core.CheckResultInput observed none
+core.CheckResultInput ran none
+core.CheckResultInput request_id none
 core.CheckResultInput role none
 core.CheckResultInput run none
 core.CheckResultInput run_branch none
@@ -1382,6 +1384,7 @@ core.PlanRecordInput artifact_id none
 core.PlanRecordInput cancellations[].reason none
 core.PlanRecordInput cancellations[].task none
 core.PlanRecordInput generation none
+core.PlanRecordInput passes_over_version none
 core.PlanRecordInput plan_attempt none
 core.PlanRecordInput plan_group none
 core.PlanRecordInput previous_version none

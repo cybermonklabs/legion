@@ -1,5 +1,31 @@
 import { normalizeSubscriptionTopic, topicForms } from "@legion/contracts";
-import { removalTopics } from "./removals";
+import { expandSubscriptionTopics } from "../transport";
+
+export const removalTopics = (topics: readonly string[]): readonly string[] =>
+  expandSubscriptionTopics(topics.map(normalizeSubscriptionTopic).flatMap(topicForms));
+
+export function endedTopics(
+  named: readonly string[],
+  isAsked: (topic: string) => boolean
+): readonly string[] {
+  const names = new Set(named.map(normalizeSubscriptionTopic).flatMap(topicForms));
+  return removalTopics(named).filter(
+    (topic) => names.has(topic) || !topicForms(topic).some((form) => isAsked(form))
+  );
+}
+
+export function noLongerFollowed(
+  topics: readonly string[],
+  isFollowed: (topic: string) => boolean
+): readonly string[] {
+  return topics.filter((topic) => !topicForms(topic).some((form) => isFollowed(form)));
+}
+
+interface AddedFollows {
+  readonly requested: readonly string[];
+  readonly followedBefore: ReadonlySet<string>;
+  readonly fresh: readonly string[];
+}
 
 export class FollowedTopics extends Set<string> {
   readonly #asked = new Set<string>();
@@ -11,6 +37,14 @@ export class FollowedTopics extends Set<string> {
   ) {
     super(topics);
     this.#isAskedElsewhere = isAskedElsewhere;
+  }
+
+  follow(named: readonly string[], inbox: string): AddedFollows {
+    const requested = expandSubscriptionTopics(named);
+    const followedBefore = new Set(requested.filter((topic) => topic === inbox || this.has(topic)));
+    const fresh = requested.filter((topic) => !followedBefore.has(topic));
+    for (const topic of fresh) this.add(topic);
+    return { requested, followedBefore, fresh };
   }
 
   asked(): readonly string[] {
@@ -27,12 +61,7 @@ export class FollowedTopics extends Set<string> {
   }
 
   endedBy(named: readonly string[]): readonly string[] {
-    const names = new Set(named.map(normalizeSubscriptionTopic).flatMap(topicForms));
-    return removalTopics(named).filter((topic) => names.has(topic) || !this.#isAsked(topic));
-  }
-
-  #isAsked(topic: string): boolean {
-    return topicForms(topic).some((form) => this.#asked.has(form) || this.#isAskedElsewhere(form));
+    return endedTopics(named, (topic) => this.#asked.has(topic) || this.#isAskedElsewhere(topic));
   }
 
   unask(topic: string): boolean {

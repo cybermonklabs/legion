@@ -482,7 +482,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A topic that the row holds and the session does not have is owed nowhere, since each start and each heartbeat compares the two and takes it out.
   Only the first start whose saved list has no mark `rowTaken` follows such a topic instead (`packages/envoy-client/ARCHITECTURE.md`).
   The fallback server saves nothing: a new process begins with an empty list.
-  It changes that list one tool call at a time (`inTurn` in `src/fallback-server.ts`), since each subscribe sends the whole list and a refused one takes its topics back.
+  It changes that list one tool call at a time (`inOrder` in `src/fallback-server.ts`), since each subscribe sends the whole list and a refused one takes its topics back.
   The session takes over the topics of its registry row before it opens the relay, since its consumer can deliver at once and a post on a topic that the session does not know is answered `done` and never shown.
   It also saves them, since a topic that only the row still named would be gone once the listener drops the row.
   The opening does not wait for that save: until it lands, the next start finds the topic in the row again.
@@ -546,7 +546,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Claude Code 2.1.339 and later also refuse a socket whose link count is not 1, and neither Claude Code nor the mod says so.
   A file system that reports two links for every socket, as gVisor's 9p does, then leaves the session with no mod: no live view, no `btw`, and outside a Legion pane no message reaches the model.
   The remedy is a private local `XDG_RUNTIME_DIR` (mode 0700), the first base the socket is looked for in.
-  In Legion an issue-pod role set to `claude` gets that private base: the runtime tells it `XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, its own state directory under the fixed root, which comes from the pod's memory volume and no other role reaches, and the role's start wrapper makes it with mode 0700 before Claude Code starts (`claudeRuntimeDir` in `packages/daemon/internal/runtime/sandbox/manifest.go` and `startScript` in the same directory's `plugins.go`).
+  In Legion an issue-pod role set to `claude` gets that private base: the runtime tells it `XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, its own state directory under the fixed root, which comes from the pod's memory volume and no other role reaches, and the role's start wrapper makes it with mode 0700 before Claude Code starts (`ClaudeRuntimeDir` in `packages/daemon/internal/runtime/rolestart/env.go` and `startScript` in the same directory's `argv.go`).
   Without it the socket would go under the role's `CLAUDE_CONFIG_DIR` on the issue volume, which is 9p under gVisor, and the role would lose its mod once the pods' Claude Code pin reached 2.1.339.
 
 - No hook process trades this machine's device login: one detached reader per session does (`hooks/detached-reader.ts`), started so that it is no process of the hook's tree, group or session, and it exits only once the login's lock is let go.

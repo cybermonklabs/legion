@@ -9,20 +9,21 @@ import {
   roleClaimMayLand,
   type UnsubscribeInput,
 } from "../transport";
-import { FollowedTopics } from "./followed-topics";
+import { FollowedTopics, removalTopics } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import { type HostRecord, hostRecord, projectRecords, type RecordView } from "./records";
 import { BINDING, T0 } from "./records-test-fixtures";
 import {
+  createFollowWriter,
   createRemovals,
   createRoleHandBacks,
   createTopicTurns,
+  type FollowRecords,
   REMOVAL_PAGE,
   type Removal,
   type RemovalHost,
   removalClaim,
   removalRequest,
-  removalTopics,
   removeTopics,
   savedRemovals,
   type TopicTurns,
@@ -60,6 +61,23 @@ const followRecord = (topics: readonly string[], asked: readonly string[] = []) 
   return hostRecord(BINDING, "follow-change", change, T0);
 };
 
+const followRecords = (
+  records: readonly HostRecord[],
+  add: (batch: readonly HostRecord[]) => void
+): FollowRecords => ({
+  binding: BINDING,
+  now: () => T0,
+  inOrder: (write) => write(),
+  saved: async () => savedFollows(viewOf(records)).state,
+  current: async () => savedFollows(viewOf(records)).state,
+  append: async (change) => add([hostRecord(BINDING, "follow-change", change, T0)]),
+  async appendIf(batch, may) {
+    const isAllowed = may(viewOf(records));
+    if (isAllowed) add(batch);
+    return isAllowed;
+  },
+});
+
 function removalHost(
   saved: ReadonlyMap<string, Removal> = new Map(),
   records: HostRecord[] = [...saved.values()].map((removal) =>
@@ -82,11 +100,15 @@ function removalHost(
   };
   const clock = { now: 0 };
   let turn: Promise<unknown> = Promise.resolve();
-  const saves = (removal: Removal, saving: readonly HostRecord[]): void => {
-    records.push(...saving);
-    store.set(removal.eventId, removal);
-    steps.push(`${removal.eventId} ${removal.state}`);
+  const saves = (batch: readonly HostRecord[]): void => {
+    records.push(...batch);
+    for (const record of batch) {
+      if (record.kind !== "removal") continue;
+      store.set(record.payload.eventId, record.payload);
+      steps.push(`${record.payload.eventId} ${record.payload.state}`);
+    }
   };
+  const { claim } = createFollowWriter(followRecords(records, saves));
   const host: RemovalHost = {
     sessionID: BINDING.sessionId,
     signal: stopping.signal,
@@ -107,18 +129,12 @@ function removalHost(
     async cleared(topics) {
       for (const topic of topics) owed.delete(topic);
     },
-    async claim(removal) {
-      const claim = removalClaim(BINDING, removal, T0);
-      const view = viewOf(records);
-      if (!claim.may(view)) return view;
-      saves(removal, claim.records);
-      return undefined;
-    },
+    claim,
     async takeOut(topics) {
       for (const topic of topics) followed.delete(topic);
     },
     async save(removal) {
-      saves(removal, [hostRecord(BINDING, "removal", removal, T0)]);
+      saves([hostRecord(BINDING, "removal", removal, T0)]);
     },
     inTurn(_topics, ask) {
       const asked = turn.then(ask);
@@ -207,9 +223,9 @@ describe("an unsubscribe request", () => {
     const { claim } = f.host;
     const host: RemovalHost = {
       ...f.host,
-      claim: async (removal) => {
+      claim: async (request) => {
         await saved.promise;
-        return await claim(removal);
+        return await claim(request);
       },
     };
     f.followed.add(TOPIC);
@@ -230,16 +246,31 @@ describe("an unsubscribe request", () => {
     ]);
   });
 
+  test("leaves a follow that was made and saved while the request waited for its own save, here and in the records", async () => {
+    const f = removalHost();
+    const { claim } = f.host;
+    f.follow(TOPIC);
+    await createRemovals({
+      ...f.host,
+      claim: async (request, isKept) => {
+        f.follow(TOPIC);
+        return await claim(request, isKept);
+      },
+    }).carryOut(REQUEST);
+    expect(f.followed).toEqual(new Set([TOPIC]));
+    expect(savedFollows(viewOf(f.records)).state?.topics).toEqual([TOPIC]);
+  });
+
   test("whose save failed is carried out when it comes again", async () => {
     const f = removalHost();
     const { claim } = f.host;
     let failures = 1;
     const removals = createRemovals({
       ...f.host,
-      claim: async (removal) => {
+      claim: async (request) => {
         failures -= 1;
         if (failures >= 0) throw new Error("the records did not answer");
-        return await claim(removal);
+        return await claim(request);
       },
     });
     await expect(removals.carryOut(REQUEST)).rejects.toThrow("the records did not answer");
@@ -305,6 +336,70 @@ describe("an unsubscribe request", () => {
     await createRemovals(second.host).carryOut(REQUEST);
     expect(second.followed).toEqual(new Set([ISSUE]));
     expect(savedFollows(viewOf(first.records)).state?.topics).toEqual([ISSUE]);
+  });
+
+  test("asks the listener for no topic that another process of the session named in the other spelling", async () => {
+    const first = removalHost();
+    const second = removalHost(undefined, first.records);
+    for (const topic of [ISSUE, TOPIC]) second.follow(topic);
+    first.ask(OTHER_ISSUE);
+    await createRemovals(second.host).carryOut(REQUEST);
+    await settled();
+    expect(second.steps).toContain(`unfollow ${TOPIC} ${OTHER_TOPIC}`);
+    expect(reports(second.steps)).toEqual(["report dispatch-7"]);
+  });
+
+  test("of the wide form counts as an unfollow of a topic whose own name another process of the session dropped", async () => {
+    const f = removalHost();
+    f.ask(ISSUE);
+    f.follow(TOPIC);
+    const dropped = {
+      operation: "change",
+      added: {},
+      removed: { topics: [ISSUE], asked: [ISSUE] },
+    } as const;
+    f.records.push(hostRecord(BINDING, "follow-change", dropped, T0));
+    expect(f.turns.isFollowedAfter(ISSUE, -HOUR_MS)).toBe(true);
+    await createRemovals(f.host).carryOut(REQUEST);
+    expect(f.followed).toEqual(new Set());
+    expect(f.turns.isFollowedAfter(ISSUE, -HOUR_MS)).toBe(false);
+  });
+
+  test.each([
+    ["first took its wide form", true],
+    ["comes alone", false],
+  ] as const)(
+    "leaves a topic that another process of the session named and that was followed after it, where a request %s",
+    async (_, isAfterTheWideForm) => {
+      const f = removalHost();
+      f.follow(ISSUE);
+      f.follow(TOPIC);
+      f.records.push(followRecord([], [ISSUE]));
+      const removals = createRemovals(f.host);
+      if (isAfterTheWideForm) await removals.carryOut({ ...REQUEST, askedAt: HOUR_MS });
+      await removals.carryOut({ eventId: "dispatch-8", topics: [ISSUE], askedAt: -HOUR_MS });
+      expect(f.followed).toEqual(new Set(isAfterTheWideForm ? [ISSUE] : [ISSUE, TOPIC]));
+    }
+  );
+
+  test("overtakes a follow that waits, during its save for each topic and after it for those that it ended", async () => {
+    const f = removalHost();
+    f.records.push(followRecord([ISSUE, TOPIC], [ISSUE]));
+    const waiting = f.turns.wait([TOPIC], ASKED);
+    const overtaken = () => [ISSUE, TOPIC].map(waiting.isOvertaken);
+    const { claim } = f.host;
+    const during: boolean[][] = [];
+    await createRemovals({
+      ...f.host,
+      claim: async (...asked) => {
+        during.push(overtaken());
+        return await claim(...asked);
+      },
+    }).carryOut(REQUEST);
+    expect({ during, after: overtaken() }).toEqual({
+      during: [[true, true]],
+      after: [false, true],
+    });
   });
 
   test("waits for its save while an unsubscribe of its topic is answered: that call's debt is cleared, and only an older follow is overtaken", async () => {
@@ -589,10 +684,10 @@ describe("an unsubscribe request", () => {
       };
       const host: RemovalHost = {
         ...f.host,
-        claim: async (removal) => {
-          const earlier = await claim(removal);
+        claim: async (request) => {
+          const claimed = await claim(request);
           if (what === "the save") await waits.promise;
-          return earlier;
+          return claimed;
         },
       };
       createRemovals(host).start();
@@ -1098,6 +1193,24 @@ describe("the save of a request", () => {
     expect(followChange(savedFollows(out).state, unfollowed)).toBeUndefined();
     const again = viewOf([followed, ...records, followRecord([TOPIC])]);
     expect(savedFollows(again).state).toEqual({ topics: [TOPIC] });
+  });
+
+  test("leaves a topic that the agent asked for by a name that no save holds yet", async () => {
+    const saved: HostRecord[] = [followRecord([ISSUE, TOPIC])];
+    const writer = createFollowWriter({
+      ...followRecords(saved, (batch) => saved.push(...batch)),
+      append: async () => {
+        throw new Error("the disk is full");
+      },
+    });
+    const list = { topics: [ISSUE, TOPIC], asked: [ISSUE] };
+    await expect(writer.save(list)).rejects.toThrow("the disk is full");
+    expect(await writer.claim(REQUEST)).toEqual({
+      eventId: REQUEST.eventId,
+      topics: [TOPIC, OTHER_TOPIC],
+      state: "taken-out",
+    });
+    expect(savedFollows(viewOf(saved)).state?.topics).toEqual([ISSUE]);
   });
 
   test("that a kill cuts in two leaves the topic out and the request open", () => {
