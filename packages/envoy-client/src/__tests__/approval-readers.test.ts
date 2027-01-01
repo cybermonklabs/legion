@@ -31,15 +31,15 @@ describe("the client's reads of approval answers", () => {
       const body = read as Json;
       for (const answer of [body, withAddedApproval(body)]) {
         const { client, requests } = answering(answer);
-        expect<unknown>(await client.getArtifact(body.id as string), scenario).toEqual(answer);
-        expect(requests()).toEqual([`GET /api/v1/artifacts/${body.id as string}`]);
+        expect<unknown>(await client.getArtifact(body["id"] as string), scenario).toEqual(answer);
+        expect(requests()).toEqual([`GET /api/v1/artifacts/${body["id"] as string}`]);
       }
     }
 
     const events = Object.values(captured("events.json")) as Json[];
     const withProvenance = events.map((event) => ({
       ...event,
-      payload: { ...(event.payload as Json), ...ADDED },
+      payload: { ...(event["payload"] as Json), ...ADDED },
     }));
     for (const answer of [events, withProvenance]) {
       const { client, requests } = answering(answer);
@@ -90,7 +90,7 @@ describe("the published OpenAPI documents' verdicts on approval answers", () => 
       expect(answerErrors(V2_ARTIFACT, 200, body), scenario).toEqual([]);
       const refused = answerErrors(V2_ARTIFACT, 200, {
         ...body,
-        approval: { ...(body.approval as Json), carried_from_version: 1 },
+        approval: { ...(body["approval"] as Json), carried_from_version: 1 },
       });
       expect(refused, scenario).toContain(`/approval ${CLOSED}`);
     }

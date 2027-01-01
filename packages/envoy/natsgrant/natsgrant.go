@@ -1513,9 +1513,6 @@ const systemAccountPrefix = "$SYS"
 // CatchupAnswer and Fanout, with the allows of their builders in the same order and at least their
 // denies, and in no other grant: Topology's is reported (IsTopology).
 func NamesSystemSubject(p Permissions) (string, bool) {
-	if asksAboutItsLogin(p) {
-		return "", false
-	}
 	for _, entries := range [...][]string{p.Publish, p.Subscribe} {
 		for _, entry := range entries {
 			fields := strings.Fields(entry)
@@ -1524,6 +1521,9 @@ func NamesSystemSubject(p Permissions) (string, bool) {
 			}
 			first, _, _ := strings.Cut(fields[0], ".")
 			if first == systemAccountPrefix || first == "*" || first == ">" {
+				if asksAboutItsLogin(p) {
+					return "", false
+				}
 				return entry, true
 			}
 		}

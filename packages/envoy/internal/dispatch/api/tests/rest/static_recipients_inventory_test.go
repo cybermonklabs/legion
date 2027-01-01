@@ -244,7 +244,7 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 				testwait.Until(t, fmt.Sprintf("the outbox to publish comment.created event %d", event), func() (bool, bool) {
 					var done bool
 					if err := w.Database.Pool.QueryRow(context.Background(),
-						`select published_at is not null from events where id = $1`, event).Scan(&done); err != nil {
+						`select published_at is not null from event_delivery where id = $1`, event).Scan(&done); err != nil {
 						t.Fatalf("read whether event %d is published: %v", event, err)
 					}
 					return done, done

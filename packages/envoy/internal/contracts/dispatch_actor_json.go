@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 )
 
 const (
@@ -14,12 +15,15 @@ const (
 
 var errDispatchActorJSON = errors.New("redact session actors: the text is not JSON")
 
-var sessionMember = []byte(`"session"`)
+var (
+	sessionMember = []byte(`"session"`)
+	daemonText    = []byte(`"` + LegionDaemonSessionPrefix)
+)
 
-// MayNameDispatchSession reports whether JSON text needs to be read for a session actor. Escaped
+// MayNameDispatchSession reports whether JSON text needs to be read for a session actor or for the id of a Legion daemon. Escaped
 // text needs a read because its key or value can spell the same words without their usual bytes.
 func MayNameDispatchSession(encoded []byte) bool {
-	return bytes.Contains(encoded, sessionMember) || bytes.IndexByte(encoded, '\\') >= 0
+	return bytes.Contains(encoded, sessionMember) || bytes.Contains(encoded, daemonText) || bytes.IndexByte(encoded, '\\') >= 0
 }
 
 type agentForm int
@@ -43,6 +47,7 @@ type namedAgent struct {
 	agent  DispatchWorkflowActor
 	unread bool
 	placed bool
+	unseen bool
 	holds  []heldAgent
 }
 
@@ -63,10 +68,11 @@ func (open *openText) isMember(name string) bool {
 // DispatchAgents are the places at which a JSON text names an agent, at any depth: a session
 // actor, the act of an agent for a person or for the user of an answer, the bare session of a
 // definition's agent or of the token an answer went through, and an object's member session that
-// repeats an actor it holds.
+// repeats an actor it holds. They are also the strings that are the id of a project's Legion daemon and no more.
 type DispatchAgents struct {
 	encoded []byte
 	found   []namedAgent
+	daemons []textSpan
 }
 
 // FindDispatchAgents reads encoded once, so that one question can judge every agent it names.
@@ -108,6 +114,7 @@ func FindDispatchAgents(encoded []byte) (DispatchAgents, error) {
 			at++
 		case '"':
 			end := jsonStringEnd(encoded, at)
+			agents.addDaemon(textSpan{at, end})
 			if len(open) > 0 && !open[len(open)-1].list {
 				end = open[len(open)-1].readMember(encoded, at, end)
 			}
@@ -145,7 +152,7 @@ func (open *openText) readMember(encoded []byte, at, end int) int {
 
 var (
 	actorPlaces = []string{"origin", "project"}
-	actPlaces   = []string{"origin", "session_title", "title", "cwd", "directory"}
+	actPlaces   = []string{"origin", "session_title", "title", "cwd", "directory", "token_id", "token_name", "scopes"}
 )
 
 func (open *openText) placesAgent() bool {
@@ -175,6 +182,12 @@ func (a *DispatchAgents) add(named namedAgent, parent *openText) {
 	a.found = append(a.found, named)
 }
 
+func (a *DispatchAgents) addDaemon(span textSpan) {
+	if bytes.HasPrefix(a.encoded[span.start:span.end], daemonText) && IsLegionDaemonSession(a.text(span)) {
+		a.daemons = append(a.daemons, span)
+	}
+}
+
 func (a *DispatchAgents) text(span textSpan) string {
 	var text string
 	if span.end != 0 {
@@ -185,6 +198,7 @@ func (a *DispatchAgents) text(span textSpan) string {
 
 func (a *DispatchAgents) closeObject(closed openText, end int, parent *openText) {
 	object, session := textSpan{closed.start, end}, a.text(closed.session)
+	a.addDaemon(closed.session)
 	if closed.session.end != 0 && len(closed.agents) > 0 {
 		a.found = append(a.found, namedAgent{
 			textSpan: closed.session, form: repeatedSession, agent: DispatchWorkflowActor{ID: session}, holds: closed.agents,
@@ -237,7 +251,7 @@ func (a *DispatchAgents) closeList(closed openText, end int, parent *openText) {
 // actor that names nothing, and so does an object that says it is a session but does not decode as
 // one, since nothing shows that the reader may see it. A list of authors loses it. An answer that
 // it gave for a person still says that an agent gave it, but not which one, where or with what
-// proof. The member session of an object that holds the actor and repeats its id becomes empty,
+// proof or token. The member session of an object that holds the actor and repeats its id becomes empty,
 // the form for a person's result, also where the hidden actor gives no id.
 // Every other byte stays, and text with nothing to hide is returned as it came, with false.
 func (a DispatchAgents) Hide(hides func(DispatchWorkflowActor) bool) ([]byte, bool) {
@@ -270,7 +284,7 @@ func (a DispatchAgents) Hide(hides func(DispatchWorkflowActor) bool) ([]byte, bo
 	return shown, true
 }
 
-// Placed are the agents of which the text gives an origin or a project. An object that says it is a
+// Placed are the agents of which the text gives an origin, a project or the token of an act. An object that says it is a
 // session but does not decode as one stands among them as the zero actor.
 func (a DispatchAgents) Placed() []DispatchWorkflowActor {
 	var agents []DispatchWorkflowActor
@@ -282,20 +296,34 @@ func (a DispatchAgents) Placed() []DispatchWorkflowActor {
 	return agents
 }
 
+// NameDaemon says whether the text names the Legion daemon of a project. Its id holds the project's key.
+func (a DispatchAgents) NameDaemon() bool {
+	return len(a.daemons) > 0 || slices.ContainsFunc(a.found, func(place namedAgent) bool { return strings.HasPrefix(place.agent.ID, LegionDaemonSessionPrefix) })
+}
+
 // HideOrigins takes the origin and the project out of every agent that hides reports, and out of
 // every object that says it is a session but does not decode as one. The agent keeps its kind and
-// its id. Every other byte stays, and text with nothing to take out is returned as it came.
-func (a DispatchAgents) HideOrigins(hides func(DispatchWorkflowActor) bool) []byte {
+// its id, and an act loses its token too. The Legion daemon of a project that sees refuses is hidden as Hide does it, since its id
+// names the project, and a string that is its id and no more becomes `dispatch`. Every other byte
+// stays, and text with nothing to take out is returned as it came.
+func (a DispatchAgents) HideOrigins(hides func(DispatchWorkflowActor) bool, sees func(project string) bool) []byte {
 	var places []namedAgent
 	for _, place := range a.found {
-		if place.placed && (place.unread || hides(place.agent)) {
+		project, daemon := strings.CutPrefix(place.agent.ID, LegionDaemonSessionPrefix)
+		place.unseen = daemon && !sees(project)
+		if place.unseen || place.placed && (place.unread || hides(place.agent)) {
 			places = append(places, place)
+		}
+	}
+	for _, id := range a.daemons {
+		if !sees(strings.TrimPrefix(a.text(id), LegionDaemonSessionPrefix)) {
+			places = append(places, namedAgent{textSpan: id, form: bareSession, unseen: true})
 		}
 	}
 	if len(places) == 0 {
 		return a.encoded
 	}
-	slices.SortFunc(places, func(x, y namedAgent) int { return x.start - y.start })
+	slices.SortStableFunc(places, func(x, y namedAgent) int { return x.start - y.start })
 	return a.withoutOrigins(textSpan{0, len(a.encoded)}, places)
 }
 
@@ -309,8 +337,12 @@ func (a DispatchAgents) withoutOrigins(span textSpan, places []namedAgent) []byt
 		if place.start < at {
 			continue
 		}
-		text := a.withoutOrigins(place.textSpan, places[index+1:])
-		shown = append(append(shown, a.encoded[at:place.start]...), withoutOrigin(place.form, text)...)
+		shown = append(shown, a.encoded[at:place.start]...)
+		if place.unseen {
+			shown = append(shown, a.without(place, nil, nil)...)
+		} else {
+			shown = append(shown, withoutOrigin(place.form, a.withoutOrigins(place.textSpan, places[index+1:]))...)
+		}
 		at = place.end
 	}
 	return append(shown, a.encoded[at:span.end]...)
