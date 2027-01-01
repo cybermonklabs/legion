@@ -3,11 +3,12 @@
 package apitest
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type ReadingFixture struct {
@@ -19,7 +20,7 @@ type ReadingFixture struct {
 func ReadingAsksOpened(t *testing.T, handler http.Handler, issueKey string, questions map[string]string) map[string]string {
 	t.Helper()
 	ids := make(map[string]string, len(questions))
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	return testwait.Until(t, fmt.Sprintf("settlement to open one ask on %s for each block of %v", issueKey, questions), func() (map[string]string, bool) {
 		listed := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/asks?state=all", nil, "alice")
 		if listed.Code != http.StatusOK {
 			t.Fatalf("list the asks of %s: status=%d body=%s", issueKey, listed.Code, listed.Body.String())
@@ -32,11 +33,6 @@ func ReadingAsksOpened(t *testing.T, handler http.Handler, issueKey string, ques
 				ids[*ask.BlockID] = ask.ID
 			}
 		}
-		if len(ids) == len(questions) {
-			return ids
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("settlement opened the asks %v on %s, want one for each block of %v", ids, issueKey, questions)
-		}
-	}
+		return ids, len(ids) == len(questions)
+	})
 }

@@ -116,7 +116,7 @@ export async function readThroughBoth(
   context: BrowserContext,
   repo: string,
   query: { readonly blob: string; readonly from: number; readonly to?: number },
-  version: 1 | 2 = 1
+  version: 1 | 2 = 2
 ): Promise<readonly [SnippetRead, SnippetRead]> {
   const [a, b] = await Promise.all(
     dispatchProcesses.map((target) =>

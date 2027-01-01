@@ -33,7 +33,6 @@ import (
 type mailCipher struct {
 	dispatch  *projectaccesstest.Server
 	provider  *oauth.Provider
-	store     *oauthstore.Store
 	cipherURL string
 	tokens    *brokerTokens
 }
@@ -96,7 +95,7 @@ func startMailCipher(t *testing.T, now func() time.Time) *mailCipher {
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
 	t.Cleanup(server.Close)
-	return &mailCipher{dispatch: dispatch, provider: provider, store: tokens, cipherURL: server.URL,
+	return &mailCipher{dispatch: dispatch, provider: provider, cipherURL: server.URL,
 		tokens: listenerBrokerTokensOver(t, server.URL, &spentProofsInMemory{}, func(o *ciphertoken.Options) {
 			o.AsksCurrentProjects, o.Now = true, now
 		})}
@@ -151,10 +150,10 @@ func (r *cipherMailRig) mintPerson(t *testing.T, person, sessionID string, proje
 
 func (c *mailCipher) mintFor(t *testing.T, jkt, principal string, claims oauthwire.Claims) string {
 	t.Helper()
-	token, err := c.provider.MintGrantToken(t.Context(), storetest.Grant(t, c.store, oauthstore.MintedGrant{
+	token, err := c.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
 		ID: claims.Session, Session: claims.Session, Principal: principal, Subject: principal,
 		ExpiresAt: time.Now().Add(time.Hour), Claims: claims,
-	}), jkt)
+	}, jkt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,9 +329,7 @@ func TestFourWildcardFollowersThatRegisterAfterTheClickGetOnlyWhatTheyMaySee(t *
 	for i, follower := range followers[1:] {
 		requireMarkerFirst(t, follower.id, stands[i+1], public)
 	}
-	if withheld := r.withheld(t, withheldPrivateProject); withheld != 3 {
-		t.Errorf("private frames withheld = %d, want PRIV's issue message once from each of the three that may not see it", withheld)
-	}
+	r.awaitWithheld(t, withheldPrivateProject, 3, "PRIV's issue message once from each of the three that may not see it")
 
 	r.dispatch.SetRow("OTHER", projectaccesstest.Row{Visibility: "private", Owner: mailPerson})
 	r.makePrivate(t, "OTHER")
@@ -491,9 +488,7 @@ func TestCipherRegistrationAfterARemovalDropsTheSilentAgentsQueuedPrivateMail(t 
 	awaitConsumer(t, "the removed agent's private queue to leave its consumer", r.privateRig, id, func(info *natsgo.ConsumerInfo) bool {
 		return info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
 	})
-	if got := r.withheld(t, withheldPrivateProject); got != int64(len(queued)) {
-		t.Errorf("private frames dropped after the registration = %d, want each of the %d queued", got, len(queued))
-	}
+	r.awaitWithheld(t, withheldPrivateProject, int64(len(queued)), "each of the queued frames, after the registration")
 }
 
 func TestCipherOutageKeepsTopicsRolesAndWaitingMailUntilRegistration(t *testing.T) {
@@ -624,7 +619,11 @@ func TestMailOfferedOnceDispatchsNoIsNineMinutesOldWaitsForTheNextAnswer(t *test
 				private, seq := r.storeEvent(t, privEvent)
 				public, _ := r.storeEvent(t, infraEvent)
 				for i, id := range ids {
-					answer := acks.answer(t, consumerInfo(t, r.privateRig, id).Name, seq, 1)
+					consumer := consumerInfo(t, r.privateRig, id).Name
+					answer := acks.answer(t, consumer, seq, 1)
+					for delivery := uint64(1); !waits && answer.waited(relayNakDelayFor(20*time.Millisecond, delivery)); delivery++ {
+						answer = acks.answer(t, consumer, seq, delivery+1)
+					}
 					if waits && !answer.waited(20*time.Millisecond) {
 						t.Fatalf("mail offered to %s %s after Dispatch's no was answered %s; want a NAK asking the server to wait", id, after, answer)
 					}
@@ -675,9 +674,7 @@ func TestMailOfferedOnceDispatchsNoIsNineMinutesOldWaitsForTheNextAnswer(t *test
 					return info.AckFloor.Stream >= lastSeq && info.NumAckPending == 0
 				})
 			}
-			if got := r.withheld(t, withheldPrivateProject); got != dropped {
-				t.Errorf("private frames dropped = %d, want %d", got, dropped)
-			}
+			r.awaitWithheld(t, withheldPrivateProject, dropped, "the mail that Dispatch's no drops")
 		})
 	}
 }

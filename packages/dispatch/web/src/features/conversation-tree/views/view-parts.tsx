@@ -2,11 +2,8 @@ import { createContext, type ReactNode, useContext } from "react";
 
 import type { Actor } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
-import { MarkdownBody } from "../../refs/MarkdownBody";
-import { WHOLE_TEXT } from "../../refs/task-comments";
-import { textSourceKind, textSourceOf } from "../../refs/text-references";
 import { type AssembledTree, firstLineIn, isProposalKind, type TreeRow } from "../assemble";
-import { BULLET, rowDomId } from "../TreeRow";
+import { BULLET, rowDomId, TreeRowMarkdown } from "../TreeRow";
 import { NodeActor } from "../tree-names";
 import { stands } from "./tree-views";
 import { VIEW_WORDS } from "./view-words";
@@ -29,12 +26,14 @@ export function useView(): ViewHands {
   return hands;
 }
 
-const PAIR_BASE =
-  "grid min-w-0 gap-y-2 border-t border-page-line py-4 first:border-t-0 @min-[960px]/view:gap-x-8";
+const PAIR_BASE = "grid min-w-0 gap-y-2 border-t border-page-line py-4 first:border-t-0";
 
-export const PAIR = `${PAIR_BASE} @min-[960px]/view:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]`;
+export const PAIR = `${PAIR_BASE} @min-[960px]/view:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] @min-[960px]/view:gap-x-8`;
 
-export const PAIR_WIDE_FIRST = `${PAIR_BASE} @min-[960px]/view:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]`;
+export const COLUMNS_WIDE_FIRST =
+  "@min-[960px]/view:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] @min-[960px]/view:gap-x-8";
+
+export const PAIR_WIDE_FIRST = `${PAIR_BASE} ${COLUMNS_WIDE_FIRST}`;
 
 export const PAIR_SECOND = "flex min-w-0 flex-col gap-3 pl-6 @min-[960px]/view:pl-0";
 
@@ -173,15 +172,11 @@ export function Words({
 }): ReactNode {
   const { issueKey, tree } = useView();
   if (row.text === "") return null;
-  const source =
-    row.kind === "answer"
-      ? undefined
-      : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null);
   return (
     <div
       className={`min-w-0 [overflow-wrap:anywhere] ${WORD_SIZE[size]} ${stands(tree, row) ? tone : STRUCK}`}
     >
-      <MarkdownBody markdown={row.text} source={source} taskComments={WHOLE_TEXT} tree={row.tree} />
+      <TreeRowMarkdown issueKey={issueKey} row={row} />
     </div>
   );
 }

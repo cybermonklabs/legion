@@ -7,16 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -58,6 +52,8 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"push_subscriptions.endpoint",
 	"push_subscriptions.p256dh",
 	"qualified_need_activation.fence",
+	"search_records.acting_session",
+	"session_moves.prior_registration_key_thumbprint",
 	"workflow_launch_task_texts.text",
 	"workflow_run_launches.binding_id",
 	"workflow_run_report_acceptances.original_reply",
@@ -98,7 +94,12 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+
+// readerSessionMoveLegacyColumns are the columns of 20261224082125_session_move_legacy_receipt that
+// only 20261230035003_dispatch_reader_session_move_legacy_columns grants, so fresh version order
+// leaves them unread before readerTaskRunStartsGrantVersion.
+var readerSessionMoveLegacyColumns = []string{"session_moves.legacy_source_sandbox_uid", "session_moves.prior_registration_principal"}
 
 var readerColumnsBeforeTheCutover = []string{"priority_members.newest_event_hour", "pull_request_heads.ci_read_whole_sha"}
 
@@ -152,6 +153,28 @@ var readerRunReportColumns = []string{
 }
 
 var readerSearchColumns = []string{
+	"meaning_vectors.comment_bits",
+	"meaning_vectors.document_bits",
+	"meaning_vectors.text_repeat",
+	"meaning_vectors_repeat_queue.id",
+	"meaning_vectors_repeat_queue.kind",
+	"meaning_vectors_repeat_queue.owner_id",
+	"meaning_vectors_repeat_queue.project_key",
+	"meaning_vectors_repeat_queue.queued_at",
+	"meaning_vectors_residency.epoch",
+	"meaning_vectors_residency.graph_filenode",
+	"meaning_vectors_residency.graph_oid",
+	"meaning_vectors_residency.partition_filenode",
+	"meaning_vectors_residency.partition_oid",
+	"meaning_vectors_residency.read_at",
+	"meaning_vectors_residency_epochs.epoch",
+	"meaning_vectors_residency_epochs.server_started",
+	"meaning_vectors_residency_epochs.singleton",
+	"meaning_vectors_stale_sweep.after_kind",
+	"meaning_vectors_stale_sweep.after_owner",
+	"meaning_vectors_stale_sweep.done",
+	"meaning_vectors_stale_sweep.done_at",
+	"meaning_vectors_stale_sweep.singleton",
 	"related_checks.cross_project_drop_reason",
 	"related_checks.cross_project_dropped",
 	"related_checks.cross_project_ms",
@@ -463,7 +486,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
 	const everyProcess = "select * from public.server_processes limit 1"
-	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants)
+	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, []string{"search_records.acting_session"})
 	expectFormerReplayGrants := func(t *testing.T, tx pgx.Tx, role string, columns map[string]bool) {
 		t.Helper()
 		if got := readableCredentials(columns); !slices.Equal(got, readerFormerReplayGrants) {
@@ -502,7 +525,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			wantUnread := slices.Concat(readerRunReportColumns, readerIssueListColumns, readerColumnsBeforeTheCutover, readerTaskWorkflowColumnsBeforeTheAdditiveGrant, []string{
+			wantUnread := slices.Concat(readerRunReportColumns, readerIssueListColumns, readerColumnsBeforeTheCutover, readerTaskWorkflowColumnsBeforeTheAdditiveGrant, readerSessionMoveLegacyColumns, []string{
 				"artifact_version_forms.task_run_starts",
 				"issue_folds.key",
 				"issue_folds.key_folded",
@@ -730,6 +753,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"select historical_body, protected_test_evidence, task_decision from public.workflow_run_reports limit 1",
 				"select answer, request_body from public.workflow_plan_cancellation_answers limit 1",
 				"select id, issue_key, seq, stops_work from public.workflow_task_issue_lifecycle limit 1",
+				"select caller_id, caller_kind, words from public.search_records limit 1",
 			} {
 				if err := readAs(t, tx, role, query); err != nil {
 					t.Errorf("%s as a member of dispatch_reader: %v", query, err)
@@ -928,16 +952,14 @@ func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
-	if _, err := st.Pool.Exec(ctx, `
+	execScript(t, ctx, st, "grant the read role what it held before", `
 		do $$ begin
 		  if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if;
 		exception when duplicate_object or unique_violation then null; end $$;
 		grant select on all tables in schema public to dispatch_reader;
 		alter default privileges grant select on tables to dispatch_reader;
 		alter default privileges grant usage on schemas to dispatch_reader;
-	`); err != nil {
-		t.Fatal(err)
-	}
+	`)
 	asReader := func(query string) string {
 		t.Helper()
 		tx := readerTx(t, st)
@@ -1160,256 +1182,4 @@ func TestEachRankHistoryEndsWithTheReadRolesColumns(t *testing.T) {
 			}
 		})
 	}
-}
-
-func readRoleOfItsOwn(t *testing.T, st *Store, prefix string) string {
-	t.Helper()
-	role := prefix + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-	t.Cleanup(func() { dropRoleAfterTestDatabase(t, st, role) })
-	st.readRoleName = role
-	return role
-}
-
-func restoredSet(role string) (set fstest.MapFS, grant string) {
-	grant = "grant select (a) on read_role_probe to " + role + ";"
-	return fstest.MapFS{
-		"migrations/20261224052013_make_the_read_role.up.sql":  &fstest.MapFile{Data: []byte("create table read_role_probe (a int);")},
-		"migrations/20261228155558_grant_the_read_role.up.sql": &fstest.MapFile{Data: []byte(grant)},
-	}, grant
-}
-
-func requireTheProbeGrant(t *testing.T, st *Store, role string) {
-	t.Helper()
-	var granted, login bool
-	if err := st.Pool.QueryRow(t.Context(), `select pg_catalog.has_column_privilege($1, 'read_role_probe', 'a', 'SELECT'), r.rolcanlogin
-		from pg_catalog.pg_roles r where r.rolname = $1`, role).Scan(&granted, &login); err != nil {
-		t.Fatalf("read the read role %s: %v", role, err)
-	}
-	if !granted || login {
-		t.Fatalf("the read role %s: select on read_role_probe.a %v, can log in %v; want the grant and no login", role, granted, login)
-	}
-}
-
-// A database restored into a cluster without dispatch_reader records 20261224052013, which makes the
-// role, so a later migration's grant to the role stopped the run with 42704.
-func TestTheRunnerMakesAnAbsentReadRoleBeforeAMigrationGrantsToIt(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st := openEmptyTestStore(t)
-	role := readRoleOfItsOwn(t, st, "dispatch_reader_restored_")
-	set, grant := restoredSet(role)
-	if err := st.migrateThrough(ctx, set, readRoleMigration); err != nil {
-		t.Fatalf("migrate through %d: %v", readRoleMigration, err)
-	}
-	if err := st.migrateThrough(ctx, set, readRoleMigration); err != nil {
-		t.Fatalf("migrate through %d again, with nothing pending: %v", readRoleMigration, err)
-	}
-	if _, err := st.Pool.Exec(ctx, grant); !ReadSQLState(err).Is(pgerrcode.UndefinedObject) {
-		t.Fatalf("control: the grant with the role absent, after a run with nothing pending: %v, want role does not exist (42704)", err)
-	}
-	if err := st.migrate(ctx, set); err != nil {
-		t.Fatalf("migrate a grant to the absent read role after %d: %v", readRoleMigration, err)
-	}
-	requireTheProbeGrant(t, st, role)
-}
-
-func TestTheRunnerLeavesTheReadRoleAbsentBeforeTheMigrationThatMakesIt(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st := openEmptyTestStore(t)
-	role := readRoleOfItsOwn(t, st, "dispatch_reader_unmade_")
-	set := fstest.MapFS{
-		"migrations/20261224025203_before_the_read_role.up.sql": &fstest.MapFile{Data: []byte("create table read_role_probe (a int);")},
-		"migrations/20261224025204_after_it_runs.up.sql":        &fstest.MapFile{Data: []byte("alter table read_role_probe add column b int;")},
-	}
-	if err := st.migrateThrough(ctx, set, 20261224025203); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.migrate(ctx, set); err != nil {
-		t.Fatal(err)
-	}
-	var absent, applied bool
-	if err := st.Pool.QueryRow(ctx, `select pg_catalog.to_regrole($1) is null,
-		exists (select from pg_catalog.pg_attribute where attrelid = 'read_role_probe'::regclass and attname = 'b' and not attisdropped)`,
-		role).Scan(&absent, &applied); err != nil {
-		t.Fatal(err)
-	}
-	if !applied {
-		t.Fatal("the run left 20261224025204 unapplied: read_role_probe has no column b")
-	}
-	if !absent {
-		t.Fatalf("the runner made the read role %s on a database that has not run %d", role, readRoleMigration)
-	}
-}
-
-func asLogin(t *testing.T, s *Store, login, password string) *Store {
-	t.Helper()
-	st, err := Open(t.Context(), s.Pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("open a second store on the test's database: %v", err)
-	}
-	config := st.Pool.Config()
-	config.ConnConfig.User, config.ConnConfig.Password = login, password
-	config.ConnConfig.RuntimeParams[idleTransactionSetting] = "0"
-	pool, err := pgxpool.NewWithConfig(t.Context(), config)
-	if err != nil {
-		t.Fatalf("open a pool as %s: %v", login, err)
-	}
-	st.Pool.pool.Close()
-	st.Pool.pool = pool
-	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the login's pool to come back, so the pool closes", st.Pool.Close)
-	})
-	return withTestDeadline(t, st)
-}
-
-// A login that may not make roles, as the AWS one, stops at the runner's step with the refusal
-// that Dispatch's start explains (the read role must exist first), before it applies a migration,
-// so no migration records itself without its grant to the role.
-func TestTheRunnerStopsBeforeAnyMigrationWhereItsLoginCannotMakeTheReadRole(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	admin := openEmptyTestStore(t)
-	suffix := randomDatabaseSuffix(t)
-	login, password, role := "dispatch_nocreaterole_"+suffix, randomDatabaseSuffix(t), "dispatch_reader_absent_"+suffix
-	if _, err := admin.Pool.Exec(ctx, "create role "+login+" login nosuperuser nocreaterole password '"+password+"'"); err != nil {
-		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-			testdb.SkipOutsideCI(t, "the test server's login cannot create the login the runner runs as (it needs CREATEROLE or superuser): %v", err)
-		}
-		t.Fatalf("create the login that cannot make roles: %v", err)
-	}
-	t.Cleanup(func() {
-		dropRoleAfterTestDatabase(t, admin, role)
-		dropRoleAfterTestDatabase(t, admin, login)
-	})
-	database := pgx.Identifier{admin.Pool.Config().ConnConfig.Database}.Sanitize()
-	for _, statement := range []string{"grant connect on database " + database + " to " + login, "grant usage, create on schema public to " + login} {
-		if _, err := admin.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	st := asLogin(t, admin, login, password)
-	st.readRoleName = role
-	set, _ := restoredSet(role)
-	set["migrations/20261228154400_before_the_grant.up.sql"] = &fstest.MapFile{Data: []byte("alter table read_role_probe add column b int;")}
-	if err := st.migrateThrough(ctx, set, readRoleMigration); err != nil {
-		t.Fatalf("migrate through %d as %s: %v", readRoleMigration, login, err)
-	}
-	err := st.migrate(ctx, set)
-	if state := ReadSQLState(err); !state.Is(pgerrcode.InsufficientPrivilege) || state.PgError().Message != "permission denied to create role" {
-		t.Fatalf("migrate as a login that cannot make roles: %v, want the step's permission denied to create role (42501)", err)
-	}
-	var applied bool
-	if err := admin.Pool.QueryRow(ctx, `select exists (select from pg_catalog.pg_attribute
-		where attrelid = 'read_role_probe'::regclass and attname = 'b' and not attisdropped)`).Scan(&applied); err != nil {
-		t.Fatalf("read whether 20261228154400 ran: %v", err)
-	}
-	if applied {
-		t.Fatal("the run applied 20261228154400 before it stopped, want the stop before any migration")
-	}
-	var absent bool
-	if err := admin.Pool.QueryRow(ctx, "select not exists (select from pg_catalog.pg_roles where rolname = $1)", role).Scan(&absent); err != nil {
-		t.Fatalf("read whether the read role %s stands: %v", role, err)
-	}
-	if !absent {
-		t.Fatalf("the read role %s stands after a login without the right to make roles ran the step", role)
-	}
-}
-
-func holdTheRoleCreate(t *testing.T, st *Store, role string) pgx.Tx {
-	t.Helper()
-	ctx := context.Background()
-	holder, err := pgx.ConnectConfig(ctx, st.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { holder.Close(context.Background()) })
-	held, err := holder.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = held.Rollback(context.Background()) })
-	if _, err := held.Exec(ctx, "create role "+role+" nologin"); err != nil {
-		t.Fatalf("make the read role %s in the holder's transaction: %v", role, err)
-	}
-	return held
-}
-
-// The role spans the server, so a runner of another database can be making it while this one's
-// create waits on that transaction. Once it commits, the create fails as a duplicate (23505), and
-// the runner takes the role it finds and applies the grant. The runner's clock is a fake one that
-// the test never moves, so a create that waited out its lock_timeout would stop at the pause
-// before its next attempt, and migrate would not return: the run ends only through the 23505.
-func TestTheRunnerTakesTheReadRoleAnotherSessionMadeWhileItWaited(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st := openEmptyTestStore(t)
-	role := readRoleOfItsOwn(t, st, "dispatch_reader_raced_")
-	set, _ := restoredSet(role)
-	if err := st.migrateThrough(ctx, set, readRoleMigration); err != nil {
-		t.Fatalf("migrate through %d: %v", readRoleMigration, err)
-	}
-	underLocking(st, 30*time.Second)
-	held := holdTheRoleCreate(t, st, role)
-	migrated := make(chan error, 1)
-	go func() { migrated <- st.migrate(ctx, set) }()
-	lockWaitBegan(t, st, "transactionid", func() bool { return len(migrated) > 0 })
-	if err := held.Commit(ctx); err != nil {
-		t.Fatalf("commit the holder's role: %v", err)
-	}
-	if err := testwait.Receive(t, "migrate to return once the other session's role committed", migrated); err != nil {
-		t.Fatalf("migrate after another session made the read role while the runner waited: %v", err)
-	}
-	requireTheProbeGrant(t, st, role)
-}
-
-// A create that waits out its lock_timeout behind another session's uncommitted create of the role
-// is tried again after the runner's pause. That session rolls its create back, so the next attempt
-// reads no role and makes it.
-func TestTheRunnerTriesTheReadRoleAgainAfterItsWaitTimesOut(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st := openEmptyTestStore(t)
-	role := readRoleOfItsOwn(t, st, "dispatch_reader_waited_")
-	set, _ := restoredSet(role)
-	if err := st.migrateThrough(ctx, set, readRoleMigration); err != nil {
-		t.Fatalf("migrate through %d: %v", readRoleMigration, err)
-	}
-	fake := underLocking(st, shortLockTimeout)
-	held := holdTheRoleCreate(t, st, role)
-	migrated := make(chan error, 1)
-	go func() { migrated <- st.migrate(ctx, set) }()
-	pause := fake.Now().Add(retryPause(1))
-	testwait.Until(t, "the runner to pause after its create of the read role timed out, or to return", func() (struct{}, bool) {
-		return struct{}{}, len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal)
-	})
-	if len(migrated) > 0 {
-		t.Fatalf("migrate returned %v while another session held its create of the read role, want a pause and another attempt", <-migrated)
-	}
-	if err := held.Rollback(ctx); err != nil {
-		t.Fatalf("roll back the holder's create of the role: %v", err)
-	}
-	fake.Advance(retryPause(1))
-	if err := testwait.Receive(t, "migrate to return after its second attempt", migrated); err != nil {
-		t.Fatalf("migrate after its create of the read role timed out once: %v", err)
-	}
-	requireTheProbeGrant(t, st, role)
-}
-
-// A runner of another database can commit the role between this runner's read and its create,
-// which then fails as the create of a role that exists (42710): the step takes the role, and its
-// savepoint keeps the runner's transaction usable.
-func TestMakingTheReadRoleThatAlreadyStandsKeepsTheTransaction(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st := openEmptyTestStore(t)
-	role := readRoleOfItsOwn(t, st, "dispatch_reader_standing_")
-	if _, err := st.Pool.Exec(ctx, "create role "+role+" nologin"); err != nil {
-		t.Fatalf("make the read role %s: %v", role, err)
-	}
-	tx := readerTx(t, st)
-	if err := makeReadRole(ctx, tx, role); err != nil {
-		t.Fatalf("make the read role %s that stands: %v, want nil", role, err)
-	}
-	readerSQL(t, tx, "select 1")
 }

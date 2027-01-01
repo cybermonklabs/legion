@@ -215,11 +215,11 @@ func TestApprovedVersionBeforeReadsTheHighestApprovalBelowTheVersion(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/artifacts/doc-7/reviews" {
-					t.Fatalf("request = %s %s, want GET /api/v1/artifacts/doc-7/reviews", r.Method, r.URL.Path)
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/artifacts/doc-7/reviews" {
+					t.Fatalf("request = %s %s, want GET /api/v2/artifacts/doc-7/reviews", r.Method, r.URL.Path)
 				}
 				assertBearer(t, r)
-				writeJSON(t, w, tc.reviews)
+				writeJSON(t, w, dispatchtest.Page(nil, tc.reviews))
 			}))
 			defer server.Close()
 
@@ -248,7 +248,7 @@ func TestApprovedVersionBeforeNamesADocumentDispatchNoLongerHolds(t *testing.T) 
 		gone   bool
 	}{
 		{name: "a document Dispatch no longer holds", status: http.StatusNotFound, body: map[string]string{"code": "ARTIFACT_NOT_FOUND", "error": "artifact not found"}, gone: true},
-		{name: "the router's 404", status: http.StatusNotFound, body: map[string]string{"code": "NOT_FOUND", "error": "no route for GET /api/v1/artifacts/doc-7/reviews"}},
+		{name: "the router's 404", status: http.StatusNotFound, body: map[string]string{"code": "NOT_FOUND", "error": "no route for GET /api/v2/artifacts/doc-7/reviews"}},
 		{name: "a 503", status: http.StatusServiceUnavailable, body: map[string]string{"error": "maintenance"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

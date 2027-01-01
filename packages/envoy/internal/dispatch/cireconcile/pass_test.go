@@ -119,13 +119,13 @@ type readRecorder struct {
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
-	cause     string
+	failure   githubreads.Failure
 }
 
-func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, cause string) error {
+func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, failure githubreads.Failure) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, cause: cause})
+	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, failure: failure})
 	return nil
 }
 
@@ -437,7 +437,7 @@ func TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp(t *testing.T) {
 		t.Fatalf("the head given up is named at no line:\n%s", h.logs.String())
 	}
 	got := reads.take()
-	if len(got) != 1 || got[0].read != githubreads.CIReconcile || got[0].succeeded || !strings.Contains(got[0].cause, "502") {
+	if len(got) != 1 || got[0].read != githubreads.CIReconcile || got[0].succeeded || !strings.Contains(got[0].failure.Cause, "502") {
 		t.Fatalf("the pass recorded %+v, want one failed attempt whose cause is the 502", got)
 	}
 
@@ -1002,7 +1002,7 @@ func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 	if len(lines) != 1 || lines[0]["repositories_without_app"] != "acme/gone" || number(t, lines[0], "count") != 1 {
 		t.Fatalf("the first pass logged %v, want one line naming acme/gone alone", lines)
 	}
-	advance(AppCheckInterval - time.Second)
+	advance(delivery.AppCheckInterval - time.Second)
 	h.pass()
 	if lines := h.lines(warning); len(lines) != 1 {
 		t.Fatalf("a pass inside the hour logged the warning again: %v", lines)
@@ -1042,7 +1042,10 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 	if len(got) != 1 || got[0].read != githubreads.CIReconcile || got[0].succeeded {
 		t.Fatalf("the pass recorded %+v, want one failed CI reconcile attempt", got)
 	}
-	cause := got[0].cause
+	if kind := got[0].failure.Kind; kind != githubreads.Refused {
+		t.Errorf("the failure is recorded as %q, want %q", kind, githubreads.Refused)
+	}
+	cause := got[0].failure.Cause
 	if !strings.Contains(cause, "the App installation on Frozen is suspended") || !strings.Contains(cause, "frozen/tools") {
 		t.Errorf("the cause was %q, want a suspended installation cause for Frozen and frozen/tools", cause)
 	}
@@ -1063,7 +1066,7 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 	if calls := h.github.sincePath(0, "/app/installations/2/access_tokens"); len(calls) != 0 {
 		t.Fatalf("the pass tried to mint a token for a suspended installation: %v", calls)
 	}
-	advance(AppCheckInterval - time.Second)
+	advance(delivery.AppCheckInterval - time.Second)
 	h.pass()
 	if absent, frozen, unread := h.lines(missing), h.lines(suspended), h.lines(unreadable); len(absent) != 1 || len(frozen) != 1 || len(unread) != 1 {
 		t.Fatalf("a pass inside the hour logged %d missing, %d suspended and %d unreadable lines in all, want one each", len(absent), len(frozen), len(unread))
@@ -1367,12 +1370,7 @@ func (h *harness) pushWhileLocked(repository string, number int64, before, after
 			return 0, true
 		default:
 		}
-		var waiting int
-		if err := h.pool.QueryRow(h.ctx, `
-			select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
-		`).Scan(&waiting); err != nil {
-			h.t.Fatalf("read the sessions waiting on an advisory lock: %v", err)
-		}
+		waiting := h.advisoryLockWaiters()
 		return waiting, waiting > 0
 	})
 	select {
@@ -1381,6 +1379,16 @@ func (h *harness) pushWhileLocked(repository string, number int64, before, after
 	default:
 		return false, pushed
 	}
+}
+
+func (h *harness) advisoryLockWaiters() (waiting int) {
+	h.t.Helper()
+	if err := h.pool.QueryRow(h.ctx, `
+		select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
+	`).Scan(&waiting); err != nil {
+		h.t.Fatalf("read the sessions waiting on an advisory lock: %v", err)
+	}
+	return waiting
 }
 
 // errNoProbe is a look into the bucket a probingWriter answers with a failure, as a bucket that
@@ -1573,7 +1581,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 				t.Fatalf("the head is %+v before the pass, want it stamped", got)
 			}
 			ctx, cancel := context.WithCancel(h.ctx)
-			h.reconciler.hooks = &passHooks{expiryChecked: cancel}
+			setAfterExpiryCheck(t, h.reconciler, cancel)
 			mark, sent := h.lastMark(), h.github.count()
 
 			h.reconciler.Pass(ctx)
@@ -1623,7 +1631,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			t.Fatalf("record a limit on the App: %v", err)
 		}
 		refreshed := false
-		h.reconciler.hooks = &passHooks{beforeClear: func(cleared unreadHead) {
+		setBeforeClear(t, h.reconciler, func(cleared unreadHead) {
 			if cleared.sha != pull.sha || refreshed {
 				return
 			}
@@ -1632,7 +1640,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			h.post("check_run", webhookFor("check_run", runAt(pull, 2, "ci-ok", "completed", "success", "2026-11-05T04:01:00Z"), pull.number), "d2")
 			h.exec(`update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, now() + interval '1 hour') where repo = $1 and number = $2`,
 				gitHubRepository, pull.number)
-		}}
+		})
 		mark := h.lastMark()
 
 		h.pass()
@@ -1645,7 +1653,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			t.Fatalf("the head after the clear is %+v, want its stamp and the refreshed record's deadline untouched", row)
 		}
 
-		h.reconciler.hooks = nil
+		setBeforeClear(t, h.reconciler, nil)
 		h.expireRecord(gitHubRepository, pull.number, pull.sha)
 		mark = h.lastMark()
 		h.pass()
@@ -2304,10 +2312,10 @@ func TestPassSkipsAHeadThatMovedAfterSelection(t *testing.T) {
 			h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, pull.number, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
 		}
 		var listed []unreadHead
-		h.reconciler.hooks = &passHooks{headsListed: func(heads []unreadHead) {
+		setAfterHeadsListed(t, h.reconciler, func(heads []unreadHead) {
 			listed = heads
 			h.push(gitHubRepository, moved.number, moved.sha, pushed.sha)
-		}}
+		})
 		sent := h.github.count()
 
 		h.pass()
@@ -2362,11 +2370,11 @@ func TestPassSkipsAHeadThatMovedAfterSelection(t *testing.T) {
 		h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
 		var done <-chan error
 		early := false
-		h.reconciler.hooks = &passHooks{headLocked: func(_ string, number int, sha string) {
+		setAfterHeadLocked(t, h.reconciler, func(_ string, number int, sha string) {
 			if sha == pull.sha {
 				early, done = h.pushWhileLocked(gitHubRepository, int64(number), pull.sha, pushed.sha)
 			}
-		}}
+		})
 
 		h.pass()
 

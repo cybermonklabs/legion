@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -100,11 +102,13 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		PathProblem:     answer.PathProblem,
 		PathInstall:     answer.PathInstall,
 		ListDiffers:     answer.ListDiffers,
-		SessionUse:      sessionUseOf(answer),
 	}
 	caller.IssuedProjects, caller.ProjectsCheckedAt = slices.Clone(answer.IssuedProjects), answer.ProjectsCheckedAt
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
+		if shape == shapeOrdinary && answer.ProjectScope == ProjectScopePerson && answer.Person != "" && answer.Service == "" && answer.SandboxUID != "" {
+			caller.PriorRegistration = priorRegistrationOf(answer)
+		}
 	} else if answer.Person != "" {
 		caller.BoxMachine = answer.Machine
 	}
@@ -134,32 +138,20 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	return caller
 }
 
-func sessionUseOf(answer Introspection) *oauthwire.SessionUse {
-	use, issued := answer.SessionUse, answer.Projects
-	if answer.IssuedProjects != nil {
-		issued = answer.IssuedProjects
-	}
-	if use == nil || use.Session != answer.Session || use.Principal == nil || fold.Login(deref(use.Person)) != fold.Login(answer.Person) || deref(use.Service) != answer.Service ||
-		deref(use.ProjectScope) != answer.ProjectScope || !slices.Equal(deref(use.Projects), issued) {
+func priorRegistrationOf(answer Introspection) *oauthwire.PriorRegistration {
+	prior := answer.PriorRegistration
+	if prior == nil || prior.KeyThumbprint == "" {
 		return nil
 	}
-	own := *use
-	for _, fact := range []**string{&own.Principal, &own.Person, &own.Service, &own.HeldFor, &own.ProjectScope} {
-		if *fact != nil {
-			*fact = new(**fact)
-		}
+	account, legacy := strings.CutPrefix(prior.Principal, principalService)
+	if !legacy || !oauthwire.AccountSubject.MatchString(account) {
+		return nil
 	}
-	if own.Projects != nil {
-		own.Projects = new(slices.Clone(*own.Projects))
+	id, err := uuid.Parse(answer.Session)
+	if err != nil || id == uuid.Nil || id.String() != answer.Session {
+		return nil
 	}
-	return &own
-}
-
-func deref[T any](p *T) T {
-	if p == nil {
-		return *new(T)
-	}
-	return *p
+	return new(*prior)
 }
 
 // ValidFor validates the historical integer wire range 0…8 seconds, then limits reuse to six
@@ -264,7 +256,6 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	var answer struct {
 		Introspection
 		LegacyProject json.RawMessage `json:"project"`
-		SessionUse    json.RawMessage `json:"session_use"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: decode the broker's answer: %w", ErrBrokerUnreachable, err)
@@ -273,10 +264,6 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		return Introspection{}, 0, ErrNotASession
 	}
 	answer.Person = fold.Login(answer.Person)
-	var use *oauthwire.SessionUse
-	if json.Unmarshal(answer.SessionUse, &use) == nil {
-		answer.Introspection.SessionUse = use
-	}
 	return answer.Introspection, sent, nil
 }
 

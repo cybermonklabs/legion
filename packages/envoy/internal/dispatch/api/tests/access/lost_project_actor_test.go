@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -87,7 +88,7 @@ func TestAReaderIsHeldToAListedProjectAndNotToALostOne(t *testing.T) {
 	reader := model.Viewer{Sees: []string{keptProject}}
 	for listed, want := range map[string][]string{veiledProject: {keptProject, veiledProject}, "": {keptProject}} {
 		ctx := core.WithHeldViewer(t.Context(), reader)
-		api.HoldListedProjectForTest(ctx, reader, listed)
+		access.HoldListedProjectForTest(ctx, &model.Credential{ResultsOnly: true}, reader, listed)
 		if held, carried := core.ViewerFrom(ctx); !carried || !slices.Equal(held.Sees, want) {
 			t.Errorf("a reader of %q whose token's project is %q reads %q, want %q", reader.Sees, listed, held.Sees, want)
 		}
@@ -258,8 +259,7 @@ func TestAResultsTokenThatLostItsProjectWritesNoResult(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
 			for _, project := range slices.Sorted(maps.Keys(target.repositories)) {
-				apitest.WantStatus(t, "set the default repository of "+project,
-					rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": target.repositories[project]}), http.StatusOK)
+				testserver.SetDefaultRepository(t, rig.Handler, project, target.repositories[project])
 			}
 			lost := rig.Token(func(answer *ciphertoken.Introspection) {
 				answer.IssuedProjects, answer.Projects = answer.Projects, []string{}

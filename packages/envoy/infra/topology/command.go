@@ -34,11 +34,13 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     create, or an update that raises a stream's replicas, answered "no suitable peers for
     placement, peer offline" (error code 10005), as a hub answers after a member's route pool
     registers again until that member's next statistics reach the meta leader and while a member
-    is down; a request answered "JetStream system temporarily unavailable" (error code 10008); or
-    a read of a stream no member answers within 5 seconds, the last two as a hub leaves them while
-    it elects a leader, apply runs again after each pause of 1 second, a chosen length, until a
-    run is taken or fails another way, --placement-wait passes, or the command is stopped. It logs
-    each such answer with the time. A create or an update answered 10008, or 10005 for a peer
+    is down; a request answered "JetStream system temporarily unavailable" (error code 10008);
+    a read of a stream no member answers within 5 seconds, these two as a hub leaves them while
+    it elects a leader; or, for a store that carries an identity, a read that another member than
+    its leader answers, or an update while its leader has led for less than a minute, apply runs
+    again after each pause of 1 second, a chosen length, until a run is taken or fails another
+    way, --placement-wait passes, or the command is stopped. It logs each such answer with the
+    time. A create or an update answered 10008, or 10005 for a peer
     offline, which the hub may still have made, is listed once a later run is taken.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
@@ -47,7 +49,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   list prints the declared table as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
-    message limits, age, copies and durables.
+    message limits, age, copies, durables and subjects.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google

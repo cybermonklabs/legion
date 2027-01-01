@@ -116,6 +116,35 @@ test("an input ends a value longer than its box with an ellipsis", () => {
   expect(input.classList.contains("text-ellipsis")).toBe(true);
 });
 
+test("an input that is off is drawn at half strength", () => {
+  render(
+    <Field label="Name">
+      <Input disabled />
+    </Field>
+  );
+  expect(screen.getByLabelText("Name").classList.contains("disabled:opacity-50")).toBe(true);
+});
+
+test("an input with a list of suggestions keeps the browser's arrow unless it is told to hide it", () => {
+  render(
+    <>
+      <Field label="Repository">
+        <Input list="repositories" listArrowHidden />
+      </Field>
+      <Field label="Owner">
+        <Input list="owners" />
+      </Field>
+    </>
+  );
+  const arrow = "[&::-webkit-calendar-picker-indicator]:";
+  const read = (label: string) =>
+    ["hidden", "w-0"].filter((look) =>
+      screen.getByLabelText(label).classList.contains(`${arrow}${look}`)
+    );
+  expect(read("Repository")).toEqual(["hidden", "w-0"]);
+  expect(read("Owner")).toEqual([]);
+});
+
 test("a placeholder takes the empty state's colour, not the value's", () => {
   render(
     <>

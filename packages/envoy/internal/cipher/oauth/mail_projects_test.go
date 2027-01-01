@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
@@ -48,9 +46,6 @@ func TestOnlyTheOptedInMailReaderLosesTheLastProject(t *testing.T) {
 	caller, callErr := ciphertoken.SessionCaller(after)
 	if oldErr != nil || callErr != nil || caller.Principal() != oldCaller.Principal() || len(caller.Projects) != 0 {
 		t.Errorf("identity before %q (%v), after %q (%v); effective %v", oldCaller.Principal(), oldErr, caller.Principal(), callErr, caller.Projects)
-	}
-	if oldCaller.SessionUse == nil || !reflect.DeepEqual(caller.SessionUse, oldCaller.SessionUse) {
-		t.Errorf("the use that the token stores is %+v before the removal and %+v after it; want the same one", oldCaller.SessionUse, caller.SessionUse)
 	}
 	wire, err := json.Marshal(after)
 	if err != nil {
@@ -145,10 +140,10 @@ func TestAPartialProjectOutageNeverRefreshesTheOldestMailCheck(t *testing.T) {
 	f := newExchangeFixture(t, d.configure)
 	mint := func(session string, projects []string) string {
 		t.Helper()
-		token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
+		token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
 			ID: session, Session: session, Principal: person, Subject: person, ExpiresAt: time.Now().Add(time.Hour),
 			Claims: oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: projects},
-		}), "mail-key")
+		}, "mail-key")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -228,11 +223,11 @@ func TestHungDispatchReadsKeepEveryProjectsOriginalMailVerdict(t *testing.T) {
 		}
 	}
 	f := newExchangeFixture(t, d.configure)
-	token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
+	token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
 		ID: "hung-mail", Session: "hung-mail", Principal: person, Subject: person,
 		ExpiresAt: time.Now().Add(time.Hour),
 		Claims:    oauthwire.Claims{Session: "hung-mail", Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: projects},
-	}), "mail-key")
+	}, "mail-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,11 +312,11 @@ func TestSlowKeptReadsLeaveTimeForEveryHealthyLiveMailProject(t *testing.T) {
 			f := newExchangeFixture(t, d.configure)
 			mint := func(session string, scope []string) string {
 				t.Helper()
-				token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
+				token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
 					ID: session, Session: session, Principal: person, Subject: person,
 					ExpiresAt: time.Now().Add(time.Hour),
 					Claims:    oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: scope},
-				}), "mail-key")
+				}, "mail-key")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -405,11 +400,11 @@ func TestMailKeepsARememberedRefusalAfterSlowKeptReadsSpendTheirTime(t *testing.
 				tokens := make([]string, len(scopes))
 				for i, scope := range scopes {
 					session := fmt.Sprintf("spent-kept-%d", i)
-					token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
+					token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
 						ID: session, Session: session, Principal: person, Subject: person,
 						ExpiresAt: time.Now().Add(time.Hour),
 						Claims:    oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: scope},
-					}), "mail-key")
+					}, "mail-key")
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -485,11 +480,11 @@ func TestMailBatchKeepsEachProjectsIndependentOriginalTime(t *testing.T) {
 	f := newExchangeFixture(t, d.configure)
 	var tokens []string
 	for _, project := range []string{"AAA", "BBB"} {
-		token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
+		token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
 			ID: "independent-" + project, Session: "independent-" + project, Principal: person, Subject: person,
 			ExpiresAt: time.Now().Add(time.Hour),
 			Claims:    oauthwire.Claims{Session: "independent-" + project, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{project}},
-		}), "mail-key")
+		}, "mail-key")
 		if err != nil {
 			t.Fatal(err)
 		}

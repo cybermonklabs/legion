@@ -294,7 +294,7 @@ wait_for_nats
 readonly nats_url
 printf 'NATS: %s\n' "$nats_url"
 
-printf 'provisioning NATS with the buckets a listener copies\n'
+printf 'provisioning NATS with the operator-managed buckets\n'
 "$fixturebuckets_binary" -url "$nats_url"
 
 start_listener() {

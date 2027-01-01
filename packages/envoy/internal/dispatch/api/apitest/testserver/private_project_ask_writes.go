@@ -78,7 +78,7 @@ func (rig *PrivateProjectRig) FileTwins(t *testing.T) string {
 func (rig *PrivateProjectRig) FileSessionToken() string {
 	token := "the conversation's own session's token"
 	answer := apitest.LiveNamedToken(rig.Caller.Jkt)
-	answer.Session, answer.Person = apitest.ConversationSession, apitest.ListedPerson
+	answer.Session, answer.Person, answer.Projects = apitest.ConversationSession, apitest.ListedPerson, []string{apitest.PrivateTestProject}
 	rig.Broker.Says(token, answer)
 	return token
 }
@@ -90,7 +90,7 @@ func (rig *PrivateProjectRig) Prepare(t *testing.T, write apitest.AskWrite, issu
 			http.StatusNoContent)
 	}
 	if write.Snoozed {
-		apitest.RequireTaken(t, who+"'s snooze of "+ask, apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze",
+		apitest.RequireTaken(t, who+"'s snooze of "+ask, apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/me/marks/ask/"+ask,
 			map[string]any{"snoozed_until": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)}, who), http.StatusOK)
 	}
 	if write.Replied {

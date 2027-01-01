@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -75,7 +74,7 @@ func TestASessionOffNativeHasTodaysRights(t *testing.T) {
 			a := newSession(t, "ses_a", 15*time.Minute)
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: paths, NativeGrant: fixtureNativeGrant}, nil, a.request(t, "nonce"))
 			require.NoError(t, err)
-			require.Equal(t, today, decision.Grant)
+			require.Equal(t, joined(today, roleSends(t, a)), decision.Grant)
 		})
 	}
 }
@@ -304,10 +303,6 @@ func hangingDispatch(t *testing.T, asked chan<- struct{}) string {
 type notHeldKeeper struct {
 	projectaccess.Keeper
 	asOf time.Time
-}
-
-func (notHeldKeeper) AccessCounts(context.Context, []accesscount.Name) (accesscount.Counts, error) {
-	return accesscount.Counts{}, nil
 }
 
 func (k notHeldKeeper) PersonStanding(context.Context, string) (store.Standing, bool, error) {
