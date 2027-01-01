@@ -105,6 +105,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsconn",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "//packages/envoy/topology",
         "@com_github_klauspost_compress//zstd",

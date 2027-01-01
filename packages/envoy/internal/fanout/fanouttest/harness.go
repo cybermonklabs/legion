@@ -175,6 +175,12 @@ func (m *timedMail) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetst
 	return ack, err
 }
 
+const replicaWriteTimeout = 5 * time.Second
+
+func replicaOptions(process, role string) []nats.Option {
+	return []nats.Option{nats.Name("fanout-pace " + process + " " + role), nats.MaxReconnects(-1), nats.SkipHostLookup(), nats.FlusherTimeout(replicaWriteTimeout)}
+}
+
 // RunReplica owns each of the native.FanoutSlices slices and runs it: the log from LogFirst by
 // logread, each message through route.Apply for the slice's own sessions, each copy through one
 // copywrite.Writer for the replica, each stored copy's row by state.WriteRow, and the place by
@@ -187,13 +193,10 @@ func (m *timedMail) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetst
 func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	var run ReplicaRun
 	urls := strings.Join(cfg.URLs, ",")
-	settings := func(role string) []nats.Option {
-		return []nats.Option{nats.Name("fanout-pace " + cfg.Process + " " + role), nats.MaxReconnects(-1), nats.SkipHostLookup()}
-	}
 	connect := func(role string) (*nats.Conn, error) {
-		return natsconn.Connect(urls, settings(role)...)
+		return natsconn.Connect(urls, replicaOptions(cfg.Process, role)...)
 	}
-	logDial := bus.DialWith(urls, settings("log")...)
+	logDial := bus.DialWith(urls, replicaOptions(cfg.Process, "log")...)
 	logConn, err := connect("log")
 	if err != nil {
 		return run, err

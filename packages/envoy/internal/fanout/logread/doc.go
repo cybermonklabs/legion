@@ -23,16 +23,17 @@
 // number, the reading starts again there: the log was put back between the two reads. An answer
 // that names another number or stream than the one asked for counts as no answer.
 //
-// A new consumer replaces one that a pull lost; the old one's deletion is sent and not waited
-// for, since a consumer whose server is gone answers none and an unused one ends by itself. Each
-// create of a consumer asks for the name of the one before it until a create of that name
-// succeeds, so a create whose answer was lost and that made the consumer all the same gets that
-// consumer when it goes out again. A refusal of a create, or a JetStream error in answer to it,
-// says nothing about an earlier send of it, so the name stays. Where Open fails after such a
-// create, it sends the delete of the consumer of that name and waits for its answer only while its
-// context lasts; Close deletes that consumer where it comes after one. Where only a create's repeat
-// on a connection of its own was answered, the reader takes the consumer by a read of its state, not
-// by another create.
+// A new consumer replaces one that a pull lost; the old one's deletion is sent and not waited for,
+// since a consumer whose server is gone answers none and an unused one ends by itself. Each create
+// of a consumer asks for the name of the one before it until the reader holds a consumer of that
+// name, by a create that succeeds or a read of its state, so a create whose answer was lost and
+// that made the consumer all the same gets that consumer when it goes out again. A refusal of a
+// create, or a JetStream error in answer to it, says nothing about an earlier send of it, so the
+// name stays. Where Open fails after such a create, it sends the delete of the consumer of that
+// name and waits for its answer only while its context lasts; Close deletes that consumer where it
+// comes after one. Where only a create's repeat on a connection of its own was answered, the reader
+// takes the consumer by a read of its state, not by another create; where that read fails, the next
+// create asks for the same name again.
 //
 // A server answers no request that the reader has no right to send, or whose answer it has no
 // right to hear. The reader's connection, which other senders share, keeps one last error, and
