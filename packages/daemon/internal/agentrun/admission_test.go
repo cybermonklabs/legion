@@ -546,7 +546,8 @@ func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.
 }
 
 // readsBetween calls read with each state of Claude Code, running or idle, when the program has read it and the runner
-// has not.
+// has not. It reads the state message itself: the request of a turn that Claude Code starts itself also says that a
+// turn runs, and by then the runner has opened the turn at the state.
 type readsBetween struct {
 	agentrun.Program
 	read func(state string)
@@ -554,11 +555,15 @@ type readsBetween struct {
 
 func (p readsBetween) Extension(method string, params json.RawMessage) agentrun.Signal {
 	signal := p.Program.Extension(method, params)
-	switch {
-	case signal.Running:
-		p.read("running")
-	case signal.Idle:
-		p.read("idle")
+	var raw struct {
+		Message struct {
+			Subtype string `json:"subtype"`
+			State   string `json:"state"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(params, &raw) == nil && raw.Message.Subtype == "session_state_changed" &&
+		(raw.Message.State == "running" || raw.Message.State == "idle") {
+		p.read(raw.Message.State)
 	}
 	return signal
 }
