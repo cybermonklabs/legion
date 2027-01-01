@@ -169,6 +169,7 @@ go_test(
         "closure_moved_lens_test.go",
         "closure_oracle_test.go",
         "closure_planted_test.go",
+        "closure_purpose_test.go",
         "closure_shape_fixture_test.go",
         "closure_summary_test.go",
         "closure_test.go",

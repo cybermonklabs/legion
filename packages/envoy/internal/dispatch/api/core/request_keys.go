@@ -476,8 +476,13 @@ func (s *Server) RefuseAnswerSaying(w http.ResponseWriter, r *http.Request, rout
 	s.RefuseKeyed(w, r, route, err, held.Recovery)
 }
 
+// OutlivingTheClient is a context that a caller who leaves doesn't end. It ends where the server
+// refused the request's body.
 func OutlivingTheClient(r *http.Request) context.Context {
 	if _, keyed := r.Context().Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
+		return r.Context()
+	}
+	if BodyRefused(context.Cause(r.Context())) {
 		return r.Context()
 	}
 	return context.WithoutCancel(r.Context())

@@ -15,6 +15,7 @@ interface OpenApiDocument {
             readonly parameters?: readonly { readonly in: string; readonly name: string }[];
             readonly responses: Readonly<Record<string, Schema>>;
             readonly requestBody?: Schema;
+            readonly description?: string;
             readonly "x-refusal-codes"?: Readonly<Record<string, unknown>>;
           }
         >
@@ -99,7 +100,12 @@ function stringOf(schema: Schema): string {
   }
 }
 
-export function instance(raw: Schema, extent: Extent, depth = 0, held = document): unknown {
+export function instance(
+  raw: Schema,
+  extent: Extent,
+  depth: number,
+  held: OpenApiDocument
+): unknown {
   const schema = resolved(raw, held);
   if ("const" in schema) return schema.const;
   const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
@@ -164,10 +170,16 @@ function operationOf(route: string) {
   return { method: method.toLowerCase(), path, operation };
 }
 
+const PROBLEM = "application/problem+json";
+
+function mediaTypeOf(route: string, status: number): string {
+  return versionOf(route) !== V1 && status >= 400 ? PROBLEM : "application/json";
+}
+
 function answerSchema(route: string, status: number): Schema {
   const answer = operationOf(route).operation.responses[String(status)];
   const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
-    "application/json"
+    mediaTypeOf(route, status)
   ]?.schema;
   if (schema === undefined) throw new Error(`${route} declares no JSON body for ${status}`);
   return schema;
@@ -248,22 +260,24 @@ export function routeOf(method: string, path: string): string | undefined {
 
 export function leastAnswerFor(
   method: string,
-  path: string
+  path: string,
+  branch = 0
 ): { readonly status: number; readonly body: unknown } | undefined {
   const route = routeOf(method, path);
   if (route === undefined) return undefined;
-  const version = versionOf(route);
-  const first = answersOf(route)[0];
-  if (first === undefined) return undefined;
-  return { status: first.status, body: instance(first.schema, "least", 0, version.document) };
+  const answer = answersOf(route)[branch];
+  if (answer === undefined) return undefined;
+  return { status: answer.status, body: instance(answer.schema, "least", 0, answer.held) };
 }
 
-function schemaErrors(route: string, part: string, value: unknown): string[] {
+function schemaErrors(route: string, part: string, media: string, value: unknown): string[] {
   const version = versionOf(route);
   const { method, path } = operationOf(route);
-  const pointer = path.replaceAll("~", "~0").replaceAll("/", "~1");
+  const [pointer, type] = [path, media].map((segment) =>
+    segment.replaceAll("~", "~0").replaceAll("/", "~1")
+  );
   const validate = version.ajv.getSchema(
-    `${version.id}#/paths/${pointer}/${method}/${part}/content/application~1json/schema`
+    `${version.id}#/paths/${pointer}/${method}/${part}/content/${type}/schema`
   );
   if (validate === undefined) throw new Error(`Ajv holds no schema of ${route} ${part}`);
   if (validate(value)) return [];
@@ -272,12 +286,16 @@ function schemaErrors(route: string, part: string, value: unknown): string[] {
 
 export function answerErrors(route: string, status: number, body: unknown): string[] {
   answerSchema(route, status);
-  return schemaErrors(route, `responses/${status}`, body);
+  return schemaErrors(route, `responses/${status}`, mediaTypeOf(route, status), body);
 }
 
 export function refusesWith(route: string, codes: readonly string[]): boolean {
   const refusals = operationOf(route).operation["x-refusal-codes"] ?? {};
   return codes.some((code) => code in refusals);
+}
+
+export function descriptionOf(route: string): string {
+  return operationOf(route).operation.description ?? "";
 }
 
 export function requestErrors(
@@ -300,7 +318,7 @@ export function requestErrors(
   return [
     ...errors,
     ...(stray === undefined ? [] : [`body ${stray} is not declared`]),
-    ...schemaErrors(route, "requestBody", body),
+    ...schemaErrors(route, "requestBody", "application/json", body),
   ];
 }
 
@@ -424,4 +442,14 @@ export function routeAnswer<T = Record<string, unknown>>(
     );
   }
   return answer as T;
+}
+
+export function problemAnswer(
+  status: number,
+  refusal: { readonly code: string; readonly error: string; readonly [member: string]: unknown }
+): Response {
+  return Response.json(
+    { type: "about:blank", title: "Refused", status, detail: refusal.error, ...refusal },
+    { status, headers: { "Content-Type": PROBLEM } }
+  );
 }

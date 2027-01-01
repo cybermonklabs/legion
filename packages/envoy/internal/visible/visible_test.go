@@ -174,7 +174,7 @@ func rightsUnread() Reader {
 
 func successor(projects ...string) Reader {
 	reader := full(projects...)
-	reader.Replaced = []string{replaced}
+	reader.Addressed, reader.Replaced = []string{replaced}, []string{replaced}
 	return reader
 }
 
@@ -233,7 +233,7 @@ func TestJudge(t *testing.T) {
 	scopeWithoutMail := full("INFRA")
 	scopeWithoutMail.ScopeOpensMail = false
 	limitedSuccessor := limited("INFRA")
-	limitedSuccessor.Replaced = []string{replaced}
+	limitedSuccessor.Addressed = []string{replaced}
 	handedOn := from(contracts.LegacyAgentSubject(other), on(contracts.LegacyAgentSubject(replaced), directMessage(t, other)))
 	limitedRightsUnread := limited("INFRA")
 	limitedRightsUnread.RightsKnown = false
@@ -723,6 +723,10 @@ func TestRecordedFactsDoNotCarryAConditionalCutFailure(t *testing.T) {
 
 func TestDirectToRequiresTheReadersOwnLane(t *testing.T) {
 	t.Parallel()
+	underItsOwnTopic := func(subject string) Copy {
+		text := bytes.Replace(directMessage(t, other), []byte(contracts.LegacyAgentSubject(other)), []byte(subject), 1)
+		return from(contracts.LegacyAgentSubject(other), on(subject, text))
+	}
 	for _, row := range []struct {
 		name   string
 		reader Reader
@@ -739,6 +743,8 @@ func TestDirectToRequiresTheReadersOwnLane(t *testing.T) {
 		{"handed-on", full(), from(contracts.LegacyAgentSubject(replaced), on(ownSubject, directMessage(t, replaced))), true},
 		{"handed-on-to-a-replaced-session", successor(), from(contracts.LegacyAgentSubject(other), on(contracts.LegacyAgentSubject(replaced), directMessage(t, other))), true},
 		{"under-the-name-of-a-session-not-known", successor(), on(contracts.LegacyAgentSubject(other), directMessage(t, other)), false},
+		{"first-name-on-a-longer-agent-subject", successor(), underItsOwnTopic(contracts.LegacyAgentSubject(replaced) + ".x"), false},
+		{"first-name-on-the-agent-subject-of-a-project", successor(), underItsOwnTopic(contracts.AgentSubject("INFRA", replaced)), false},
 		{"another-target", full(), on(ownSubject, directMessage(t, other)), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
