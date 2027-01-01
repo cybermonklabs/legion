@@ -1205,7 +1205,9 @@ func TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt(t *testing.T) {
 // operator to run it by hand; it also drops tables and columns every project shares and deletes
 // its schema_version rows. So every project rolls back, and the import of OTHER must stop the
 // rollback past 20261228153458_task_workflow_imports: a refusal of <PROJECT> alone would let the
-// operator run it by hand. The control selects 20261117023932_outbox_kinds_with_the_plan_record,
+// operator run it by hand. So must a migration that only a restore of the database takes back,
+// 20261105231916_production_check_role_and_wake (waysback.NoWayBack says Restore): the restore
+// changes every project. The control selects 20261117023932_outbox_kinds_with_the_plan_record,
 // whose way back deletes only the rows of the project it runs for, and stays with LEGION alone.
 //
 // A queued row of a kind the target does not decode, whose issue is empty and so of no project
@@ -1218,6 +1220,7 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSc
 		issuePlans        = 20261117034837 // its way back holds <PROJECT> and drops what every project shares
 		planTasksParent   = 20261124022547 // the way back of issue_plans deletes its schema_version row too
 		planRecordOutbox  = 20261117023932 // its way back deletes the rows of one project alone
+		checkRoleAndWake  = 20261105231916 // a restore of the database takes it back
 		placeholder       = "holds <PROJECT>"
 		hardStop          = "project OTHER cannot go back past 20261228153458_task_workflow_imports"
 		importedByReceipt = "issues imported with Dispatch's receipt: 1"
@@ -1227,20 +1230,21 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSc
 	queueOutbox(t, st, "gateway_class", "", `{}`)
 	before := databaseState(t, st)
 	for _, tc := range []struct {
-		name   string
-		omit   []int
-		shared bool
+		name, refused string
+		omit          []int
+		shared        bool
 	}{
-		{name: "a way back left for the hand that drops what every project shares", omit: []int{issuePlans, planTasksParent, taskWorkflowImportsVersion}, shared: true},
-		{name: "a way back left for the hand that deletes the rows of one project", omit: []int{planRecordOutbox, taskWorkflowImportsVersion}},
+		{name: "a way back left for the hand that drops what every project shares", refused: placeholder, omit: []int{issuePlans, planTasksParent, taskWorkflowImportsVersion}, shared: true},
+		{name: "a way back left for the hand that deletes the rows of one project", refused: placeholder, omit: []int{planRecordOutbox, taskWorkflowImportsVersion}},
+		{name: "a migration that only a restore takes back", refused: "waysback.NoWayBack says Restore", omit: []int{checkRoleAndWake, taskWorkflowImportsVersion}, shared: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target := runnerManifest(runnerVersions(t, func(v int) bool { return !slices.Contains(tc.omit, v) }))
 			for _, plan := range []bool{true, false} {
 				result, out := runTheRunner(t, st, waysback.Options{Manifest: target, Projects: []string{"LEGION"}, Plan: plan})
 				names := selectedNames(result)
-				if result.Code != waysback.ExitRefused || !slices.Contains(names, "20261228153458_task_workflow_imports") || !strings.Contains(out, placeholder) {
-					t.Fatalf("UNKNOWN: plan %t exited %d and selected %q, want 3, a refusal of <PROJECT> and 20261228153458_task_workflow_imports selected: the test's premise does not hold", plan, result.Code, names)
+				if result.Code != waysback.ExitRefused || !slices.Contains(names, "20261228153458_task_workflow_imports") || !strings.Contains(out, tc.refused) {
+					t.Fatalf("UNKNOWN: plan %t exited %d and selected %q, want 3, the refusal %q and 20261228153458_task_workflow_imports selected: the test's premise does not hold", plan, result.Code, names, tc.refused)
 				}
 				if !tc.shared {
 					if !slices.Equal(result.Projects, []string{"LEGION"}) || strings.Contains(out, "OTHER") || strings.Contains(out, "--project names") {
@@ -1252,7 +1256,7 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSc
 					continue
 				}
 				if !slices.Equal(result.Projects, []string{"LEGION", "OTHER"}) || !strings.Contains(out, hardStop) || !strings.Contains(out, importedByReceipt) || !strings.Contains(out, "--project names LEGION") {
-					t.Errorf("plan %t: the projects %q, and the output does not refuse --project LEGION or the rollback of OTHER past its import (%q, %q); a refusal of <PROJECT> alone sends the operator to run by hand a way back that changes the schema OTHER shares", plan, result.Projects, hardStop, importedByReceipt)
+					t.Errorf("plan %t: the projects %q, and the output does not refuse --project LEGION or the rollback of OTHER past its import (%q, %q); the refusal %q alone sends the operator to a restore or a way back by hand that changes what OTHER shares", plan, result.Projects, hardStop, importedByReceipt, tc.refused)
 				}
 				if result.Deleted["gateway_class"] != 1 {
 					t.Errorf("plan %t: the run counts %v queued rows to delete, want the gateway_class row of no project: the earlier release reads every row of the outbox", plan, result.Deleted)

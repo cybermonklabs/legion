@@ -219,8 +219,30 @@ func TestTheRunnerReadsWhetherAWayBackChangesWhatEveryProjectShares(t *testing.T
 			t.Errorf("%s: Shared = %t (runs %t, refused %q), want %t", tc.migration.Name, s.Shared, s.WayBack != nil, s.Refusal, tc.shared)
 		}
 	}
-	// The store's own ways back: each that the runner runs is shared, and of those it leaves for
-	// the hand, exactly these seven change the rows of one project alone. A rule that reads one
+	// A step the runner refuses with no way back that it reads, whose answer is a restore of the
+	// database or hand work of unknown scope, changes every project. A migration that NoWayBack
+	// keeps, with no way back, changes nothing.
+	const asks = "A rollback past it needs the database restored from a backup taken before it applied."
+	for _, tc := range []struct {
+		migration migrations.Migration
+		keeping   Keeping
+		shared    bool
+	}{
+		{withNoWayBack(31, "0031_restore"), Restore, true},
+		{withNoWayBack(32, "0032_unclassified"), 0, true},
+		{withNoWayBack(33, "0033_unclassified_asks_for_a_restore", asks), 0, true},
+		{withNoWayBack(34, "0034_kept_asks_for_a_restore", asks), Kept, true},
+		{plantedMigration(35, "0035_unreadable", "It takes nothing back, and says no more."), Kept, true},
+		{withNoWayBack(36, "0036_kept"), Kept, false},
+	} {
+		s := stepOf(tc.migration, tc.keeping)
+		if (s.Refusal != "") != tc.shared || s.Shared != tc.shared {
+			t.Errorf("%s: Shared = %t (refused %q), want %t", tc.migration.Name, s.Shared, s.Refusal, tc.shared)
+		}
+	}
+	// The store's own migrations: each way back that the runner runs is shared, each migration it
+	// refuses is shared but for exactly these seven ways back, which change the rows of one project
+	// alone, and each migration that NoWayBack keeps with no way back is not. A rule that reads one
 	// more as local, or one fewer, fails here.
 	all, err := migrations.All()
 	if err != nil {
@@ -228,13 +250,12 @@ func TestTheRunnerReadsWhetherAWayBackChangesWhatEveryProjectShares(t *testing.T
 	}
 	var local []string
 	for _, m := range all {
-		if _, err := migrations.WayBackOf(m); err != nil {
-			continue
-		}
 		switch s := stepOf(m, NoWayBack[m.Version]); {
 		case s.WayBack != nil && !s.Shared:
 			t.Errorf("%s: the runner runs its way back, and Shared = false", m.Name)
-		case s.WayBack == nil && !s.Shared:
+		case s.WayBack == nil && s.Refusal == "" && s.Shared:
+			t.Errorf("%s: NoWayBack keeps it and it carries no way back, and Shared = true", m.Name)
+		case s.Refusal != "" && !s.Shared:
 			local = append(local, migrationName(m))
 		}
 	}

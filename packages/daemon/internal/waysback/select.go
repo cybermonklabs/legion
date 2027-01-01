@@ -32,10 +32,11 @@ type step struct {
 	WayBack []string
 	// Refusal says why the step cannot run; "" where it can.
 	Refusal string
-	// Shared says whether the step's way back, run by the runner or by hand, changes what every
-	// project of the database shares: each way back the runner runs, and each it cannot run unless
-	// projectLocal reads each statement of it as a change of one project's rows. A migration with no
-	// way back changes nothing.
+	// Shared says whether the step, run by the runner or by hand, changes what every project of the
+	// database shares: each way back the runner runs, and each step it refuses, unless its way back
+	// is one that projectLocal reads as a change of one project's rows. A restore of the database,
+	// or a way back the runner cannot read, changes every project. A migration that waysback.NoWayBack
+	// keeps, and that carries no way back, changes nothing.
 	Shared bool
 }
 
@@ -96,17 +97,17 @@ func stepOf(m migrations.Migration, keeping Keeping) step {
 		sentence, asks := asksForRestore(m.SQL)
 		switch {
 		case keeping == Restore:
-			return step{Migration: m, Refusal: "it carries no way back, and waysback.NoWayBack says Restore: the release before cannot read the store it leaves, so restore the database from a backup taken before it applied, as 'legiond ways-back --help' says"}
+			return step{Migration: m, Shared: true, Refusal: "it carries no way back, and waysback.NoWayBack says Restore: the release before cannot read the store it leaves, so restore the database from a backup taken before it applied, as 'legiond ways-back --help' says"}
 		case keeping != Kept && asks:
-			return step{Migration: m, Refusal: fmt.Sprintf("it carries no way back, and waysback.NoWayBack does not classify it; its header asks for a restore: %q. Restore the database as 'legiond ways-back --help' says, or classify the migration", sentence)}
+			return step{Migration: m, Shared: true, Refusal: fmt.Sprintf("it carries no way back, and waysback.NoWayBack does not classify it; its header asks for a restore: %q. Restore the database as 'legiond ways-back --help' says, or classify the migration", sentence)}
 		case keeping != Kept:
-			return step{Migration: m, Refusal: "it carries no way back, and waysback.NoWayBack does not say whether the release before reads the store it leaves (Kept) or a rollback past it restores the database (Restore): classify it"}
+			return step{Migration: m, Shared: true, Refusal: "it carries no way back, and waysback.NoWayBack does not say whether the release before reads the store it leaves (Kept) or a rollback past it restores the database (Restore): classify it"}
 		case asks:
-			return step{Migration: m, Refusal: fmt.Sprintf("it carries no way back, and waysback.NoWayBack keeps it, but its header asks for a restore: %q. Restore the database as 'legiond ways-back --help' says", sentence)}
+			return step{Migration: m, Shared: true, Refusal: fmt.Sprintf("it carries no way back, and waysback.NoWayBack keeps it, but its header asks for a restore: %q. Restore the database as 'legiond ways-back --help' says", sentence)}
 		}
 		return step{Migration: m}
 	case err != nil:
-		return step{Migration: m, Refusal: fmt.Sprintf("its header holds no way back: %v", err)}
+		return step{Migration: m, Shared: true, Refusal: fmt.Sprintf("its header holds no way back: %v", err)}
 	}
 	statements, refusal := checkBlock(block)
 	return step{Migration: m, WayBack: statements, Refusal: refusal, Shared: statements != nil || !projectLocal(block)}

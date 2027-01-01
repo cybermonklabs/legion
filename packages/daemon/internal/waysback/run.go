@@ -46,7 +46,8 @@ type Options struct {
 	// Plan reads and prints what a run would do, in a read-only transaction that takes no advisory
 	// lock, only the read locks of its queries.
 	Plan bool
-	// Projects names the projects that roll back where no migration's way back runs.
+	// Projects names the projects that roll back where no selected step changes what every project
+	// shares (step.Shared).
 	Projects []string
 	// Migrations are the newer release's migrations; nil reads the embedded ones.
 	Migrations []migrations.Migration
@@ -363,9 +364,9 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 	}
 	steps, refusals := selectSteps(recorded, r.o.Manifest.Migrations, r.newer, NoWayBack)
 	r.refusals = append(r.refusals, refusals...)
-	// runs says whether a way back runs here; shared, whether a way back, run here or by hand,
-	// changes what every project of the database shares (step.Shared), so that every project rolls
-	// back and each check reads every project.
+	// runs says whether a way back runs here; shared, whether a selected step, a way back run here or
+	// by hand or a restore of the database, changes what every project of the database shares
+	// (step.Shared), so that every project rolls back and each check reads every project.
 	runs, shared := false, false
 	for _, s := range steps {
 		r.result.Selected = append(r.result.Selected, Selected{Version: s.Migration.Version, Name: s.Migration.Name, WayBack: s.WayBack != nil})
@@ -383,7 +384,7 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 	keys := slices.Compact(slices.Sorted(slices.Values(r.o.Projects)))
 	if shared {
 		if len(keys) > 0 && !slices.Equal(keys, projects) {
-			r.refuse("--project names %s, and the database holds the projects %s: a migration's way back changes the schema every project of the database shares, so every one of them rolls back; leave --project out",
+			r.refuse("--project names %s, and the database holds the projects %s: a selected migration changes what every project of the database shares (its way back, run here or by hand, or a restore of the database), so every one of them rolls back; leave --project out",
 				strings.Join(keys, ", "), strings.Join(projects, ", "))
 		}
 		keys = projects
@@ -400,8 +401,8 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 		r.result.Procedures = append(r.result.Procedures, ProcedureRun{File: p.file, Feature: p.feature, Projects: keys})
 	}
 
-	// A way back changes the schema every project shares, so the rows of every project go; else
-	// the rows of the projects --project names alone.
+	// A selected step changes what every project shares, so the rows of every project go; else the
+	// rows of the projects --project names alone.
 	scope := keys
 	if shared {
 		scope = nil

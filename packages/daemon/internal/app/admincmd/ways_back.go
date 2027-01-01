@@ -66,18 +66,19 @@ waysback.NoWayBack names Restore has no way back: a rollback past it restores th
 from a point-in-time clone of a moment before that migration applied (its schema_version.applied_at),
 by the deployment's restore procedure.
 
-Where a migration's way back runs, every project of the database rolls back: leave --project out,
-or name every project of the database. So it is where a way back that it refuses is not read as a
-change of one project's rows: that is so only where each of its statements is a DELETE FROM or an
-UPDATE of one table, with no USING or RETURNING, that sets no project or issue key and calls no
-function that can write, and whose WHERE is a list of conditions joined by AND, one of them that
-the table's project, split_part(issue, '-', 1) or split_part(key, '-', 1) = '<PROJECT>', or that
-its issue in (select key from issues where project = '<PROJECT>'). An UPDATE's FROM may list plain
-tables; the condition then names the table, or joins its issue to the key of a table issues of the
-FROM whose project = '<PROJECT>'. Run by hand, any other way back, such as a DO block, a drop or an
-alter of a table or the delete of a schema_version row, changes what every project shares, so
-every check reads every project. Where neither is so, it takes the rows of the projects --project
-names alone.
+Where a migration's way back runs, every project of the database rolls back: leave --project out, or
+name every project of the database. So it is where it refuses a migration that carries no way back
+or whose way back it cannot read, as a restore or hand work of unknown scope changes every project,
+and where a way back that it refuses is not read as a change of one project's rows: that is so only
+where each of its statements is a DELETE FROM or an UPDATE of one table, with no USING or RETURNING,
+that sets no project or issue key and calls no function that can write, and whose WHERE is a list of
+conditions joined by AND, one of them that the table's project, split_part(issue, '-', 1) or
+split_part(key, '-', 1) = '<PROJECT>', or that its issue in (select key from issues where project =
+'<PROJECT>'). An UPDATE's FROM may list plain tables; the condition then names the table, or joins
+its issue to the key of a table issues of the FROM whose project = '<PROJECT>'. Run by hand, any
+other way back, such as a DO block, a drop or an alter of a table or the delete of a schema_version
+row, changes what every project shares, so every check reads every project. Where none is so, it
+takes the rows of the projects --project names alone.
 
 Name the target by a checkout (--repository DIR --target REV, a commit or a tag) or by the manifest
 'legiond ways-back manifest' printed from one (--target-manifest FILE). --plan reads and prints what
