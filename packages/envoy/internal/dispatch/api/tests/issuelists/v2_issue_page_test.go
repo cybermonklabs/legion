@@ -306,6 +306,7 @@ func newV2PageCorpus(t *testing.T, profile issuelistseed.Profile) v2PageCorpus {
 	roster := &apitest.FakeRoster{}
 	roster.Set(v2PageLiveSession, v2PageLiveRole)
 	database, corpus := openSeededCorpus(t, profile)
+	apitest.SeedSession(t, database, v2PageLiveSession, corpus.LargestProject)
 	handler, _, served := testserver.CachedRouteStatusServerOn(t, roster, database)
 	api.ServerDepsForTest(served).Clock = clocktest.New(time.Now())
 	vacuumV2PageCorpus(t, database)
@@ -593,6 +594,7 @@ func routeStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T, profile issue
 	database, corpus := openSeededCorpus(t, profile)
 	roster := &apitest.FakeRoster{}
 	roster.Set(v2PageLiveSession, v2PageLiveRole)
+	apitest.SeedSession(t, database, v2PageLiveSession, corpus.LargestProject)
 	rig := newV2IssueScanRig(t, database, testserver.TestServerOptions{EnvoyURL: newFakeListenerServer(t, roster), Clock: clocktest.Held()}, false)
 	vacuumV2PageCorpus(t, database)
 	names := testserver.V2TextNames()
@@ -868,6 +870,7 @@ func newV2PageStatementRun(t *testing.T, profile issuelistseed.Profile, disableS
 	database, corpus := openSeededCorpus(t, profile)
 	roster := &apitest.FakeRoster{}
 	roster.Set(v2PageLiveSession, v2PageLiveRole)
+	apitest.SeedSession(t, database, v2PageLiveSession, corpus.LargestProject)
 	server := testserver.TestServerOptions{EnvoyURL: newFakeListenerServer(t, roster), Clock: clocktest.Held()}
 	rig := newV2IssueScanRig(t, database, server, disableSeqScan)
 	if write != nil {
