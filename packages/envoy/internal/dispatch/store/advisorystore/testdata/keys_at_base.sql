@@ -785,4 +785,12 @@ select pg_try_advisory_xact_lock(6900, 0) \g /dev/null
 \echo '# captured at 6a84389c867c (source: internal/dispatch/delivery/change_mover.go:23; standalone SQL capture on an isolated database)'
 select 'delivery-change-log', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+
+-- 77b6bcfc3ada, the lock of one item of the command bar, which that commit's code does not take
+\set item 30000000-0000-4000-8000-000000000001
+begin;
+select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g /dev/null
+\echo '# captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)'
+select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
+rollback;
 \endif
