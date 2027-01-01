@@ -1,5 +1,6 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -7,7 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createConnection, type Socket } from "node:net";
+import { createConnection, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 
 const launch = JSON.parse(process.env.HOST_RECORDS_LAUNCH_JSON ?? "null");
@@ -35,16 +36,43 @@ const version = Bun.spawnSync([claude, "--version"], { env: process.env });
 const printed = new TextDecoder().decode(version.stdout).trim();
 if (version.exitCode !== 0 || printed !== `${claudeVersion} (Claude Code)`)
   throw new Error(`The actual Claude executable is ${printed}, not ${claudeVersion}`);
-const proofHook = readFileSync(`${plugin}/dist/envoy-channel.js`, "utf8").includes(
-  "LEGION_HOST_RECORDS_PROOF_DIR"
-);
+const memory = "/run/host-records";
+/** How many links the file system reports for a socket in the directory. Claude Code takes only one. */
+const socketLinks = async (directory: string): Promise<number> => {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const path = `${directory}/links.sock`;
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(path, resolve);
+  });
+  const { nlink } = lstatSync(path);
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  rmSync(path, { force: true });
+  return nlink;
+};
+const sockets: Record<string, number> = {};
+let runtimeDirectory = `${root}/runtime`;
+if (existsSync(memory)) {
+  for (const directory of [
+    runtimeDirectory,
+    `${memory}/session`,
+    "/tmp/host-records",
+    "/dev/shm/host-records",
+  ])
+    sockets[directory] = await socketLinks(directory);
+  const single = Object.keys(sockets).find((directory) => sockets[directory] === 1);
+  if (single === undefined)
+    throw new Error(`No directory of this pod gives a socket one link: ${JSON.stringify(sockets)}`);
+  runtimeDirectory = single;
+}
 for (const directory of [
   root,
   `${root}/cwd`,
   `${root}/home`,
   `${root}/config`,
   `${root}/tmp`,
-  `${root}/runtime`,
+  runtimeDirectory,
   `${root}/proof`,
 ])
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -56,7 +84,7 @@ const config = `${root}/config`;
 writeFileSync(
   `${config}/envoy.json`,
   JSON.stringify({
-    envoy: { url: listener, natsUrls: [nats] },
+    envoy: { url: listener, natsUrls: [nats], ...launch.envoyFile },
     dispatch: { enabled: true, serverUrl: dispatch, token: agentToken },
   }),
   { mode: 0o600 }
@@ -88,6 +116,12 @@ writeFileSync(
   }),
   { mode: 0o600 }
 );
+const secondPlugin = `${root}/second-plugin`;
+const pluginFolders = !existsSync(secondPlugin)
+  ? [plugin]
+  : existsSync(`${secondPlugin}/loads-first`)
+    ? [secondPlugin, plugin]
+    : [plugin, secondPlugin];
 const argv = [
   claude,
   ...(terminal
@@ -105,11 +139,8 @@ const argv = [
       ]),
   "--permission-mode",
   "bypassPermissions",
-  "--strict-mcp-config",
-  "--mcp-config",
-  `${config}/mcp.json`,
-  "--plugin-dir",
-  plugin,
+  ...(launch.startsOwnServer === true ? ["--debug-file", `${root}/claude-debug.log`] : ["--strict-mcp-config", "--mcp-config", `${config}/mcp.json`]),
+  ...(launch.marketplace === undefined ? pluginFolders.flatMap((folder) => ["--plugin-dir", folder]) : []),
   ...(launch.forkFrom
     ? ["--resume", launch.forkFrom, "--fork-session", "--session-id", session]
     : [resume ? "--resume" : "--session-id", session]),
@@ -122,7 +153,7 @@ const env: NodeJS.ProcessEnv = {
   ...process.env,
   HOME: `${root}/home`,
   TMPDIR: `${root}/tmp`,
-  XDG_RUNTIME_DIR: `${root}/runtime`,
+  XDG_RUNTIME_DIR: runtimeDirectory,
   CLAUDE_CONFIG_DIR: config,
   CLAUDE_PROJECT_DIR: `${root}/cwd`,
   LEGION_HOST_RECORDS_PROOF_DIR: `${root}/proof`,
@@ -141,11 +172,23 @@ const env: NodeJS.ProcessEnv = {
 delete env.HOST_RECORDS_LAUNCH_JSON;
 delete env.ENVOY_SESSION_ID;
 delete env.CLAUDE_CODE_SESSION_ID;
-const raw = `${root}/host-output.log`;
+if (launch.marketplace !== undefined && !resume) {
+  for (const words of [["marketplace", "add", launch.marketplace.folder], ["install", launch.marketplace.plugin]]) {
+    const ran = Bun.spawnSync([claude, "plugin", ...words], { cwd: `${root}/cwd`, env });
+    if (ran.exitCode !== 0) throw new Error(`claude plugin ${words.join(" ")} failed: ${ran.stdout.toString()}${ran.stderr.toString()}`);
+  }
+  if (launch.marketplace.updatesItself === true) {
+    const file = `${config}/plugins/known_marketplaces.json`;
+    const known = JSON.parse(readFileSync(file, "utf8"));
+    known[launch.marketplace.name].autoUpdate = true;
+    writeFileSync(file, JSON.stringify(known), { mode: 0o600 });
+  }
+}
+const raw = `${root}/${launch.isBeside ? "host-output-beside.log" : "host-output.log"}`;
 const stderr = openSync(`${root}/host-stderr.log`, "a", 0o600);
 let output = "";
 const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
-const tmux = `${root}/tmux`;
+const tmux = `${root}/${launch.isBeside ? "tmux-beside" : "tmux"}`;
 if (terminal) {
   const launched = Bun.spawnSync(
     [
@@ -259,7 +302,6 @@ const server = Bun.serve({
         terminal,
         prompt: /for shortcuts|shift\+tab|❯/.test(output),
         records: recordsFile,
-        proofHook,
       });
     }
     if (request.method === "POST" && url.pathname === "/prompt") {
@@ -295,6 +337,12 @@ const server = Bun.serve({
       return (await shows((text) => !text.includes("esc to interrupt"), 20_000))
         ? Response.json({ ended: true })
         : new Response(`Escape did not end the turn:\n${screen()}`, { status: 409 });
+    }
+    if (request.method === "POST" && url.pathname === "/keys") {
+      const { keys } = await request.json();
+      return press(...keys)
+        ? Response.json({ pressed: true })
+        : new Response("The terminal took no key", { status: 409 });
     }
     if (request.method === "POST" && url.pathname === "/close") {
       let presses = 0;
@@ -384,7 +432,9 @@ const server = Bun.serve({
     return new Response("Unknown proof operation", { status: 404 });
   },
 });
-console.log(JSON.stringify({ ready: true, pid: child.pid, port: server.port, session }));
+console.log(
+  JSON.stringify({ ready: true, pid: child.pid, port: server.port, session, runtimeDirectory, sockets })
+);
 for (const signal of ["SIGTERM", "SIGINT"] as const)
   process.on(signal, () => {
     child.kill("SIGKILL");
