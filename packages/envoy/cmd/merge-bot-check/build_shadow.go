@@ -25,7 +25,6 @@ FAIL is a fault in any rule. UNKNOWN is a staging commit that is not listed exac
 
 var dispatchIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 
-// stagingCommit reports whether value is a full commit as the stagings name it: 40 lowercase hex.
 func stagingCommit(value string) bool {
 	if len(value) != 40 {
 		return false
@@ -38,7 +37,6 @@ func stagingCommit(value string) bool {
 	return true
 }
 
-// validTrainRun reports whether value is the gs:// URL of a run-record.json.
 func validTrainRun(value string) bool {
 	u, err := url.Parse(value)
 	return err == nil && validBuildObjects(value) && strings.HasSuffix(u.Path, "/run-record.json")
@@ -110,7 +108,6 @@ func buildShadowCommand() subcommand {
 	return failingFirst(command)
 }
 
-// stringsFlag is a flag given once for each value.
 type stringsFlag []string
 
 func (f *stringsFlag) String() string { return strings.Join(*f, ",") }
@@ -128,8 +125,6 @@ type shadowStaging struct {
 	Left    []dispatchStagingLeft `json:"left"`
 }
 
-// shadowGroup is a group of the bot as Dispatch's groups give it: the pass that formed it, the
-// mode the bot admitted it in, its size, its members and the ready pull requests it left out.
 type shadowGroup struct {
 	ID      string        `json:"id"`
 	PassAt  time.Time     `json:"pass_at"`
@@ -152,17 +147,12 @@ type shadowCheckRun struct {
 	} `json:"app"`
 }
 
-// shadowWindowRun is a GitHub Actions run created from the earlier start to the read, as
-// build-shadow keeps it. GitHub gives a run of no branch a null head_branch.
 type shadowWindowRun struct {
 	ID         int64   `json:"id"`
 	Path       string  `json:"path"`
 	HeadBranch *string `json:"head_branch"`
 }
 
-// shadowFailedTarget is a target of a part's failed-targets.json as build-shadow keeps it: its
-// label, its status, its failure records, and the class, infrastructure mark and Bazel exit of a
-// target that failed to build.
 type shadowFailedTarget struct {
 	Label          string   `json:"label"`
 	Status         string   `json:"status"`
@@ -172,8 +162,6 @@ type shadowFailedTarget struct {
 	Exit           int32    `json:"exit,omitempty"`
 }
 
-// shadowFailedFile is a part's failed-targets.json as build-shadow keeps it: the fields the bot
-// reads to decide whether it compares the file with the base, and its targets.
 type shadowFailedFile struct {
 	Version            int                  `json:"version"`
 	TargetsOnly        bool                 `json:"targets_only,omitempty"`
@@ -183,11 +171,6 @@ type shadowFailedFile struct {
 	Targets            []shadowFailedTarget `json:"targets"`
 }
 
-// shadowPushRead is the evidence of one push of a staging. A push with no accepted result holds
-// its audit rows and Actions runs alone. FailedTargets holds the failed-targets.json of each
-// failed part that lists one, by the part's Job. Each witness is read on its own: ReadError names
-// what of the parts, their failed-targets.json files and the base files was not read, and each
-// other error what of its own witness was not read.
 type shadowPushRead struct {
 	Staging       string                      `json:"staging"`
 	Push          int                         `json:"push"`
@@ -205,9 +188,6 @@ type shadowPushRead struct {
 	BatchesError  string                      `json:"batches_error,omitempty"`
 }
 
-// shadowBaseCommitRead is the read of the runs of main at a base: the base commit's committer date,
-// and the UTC days, from that date's through the read's, whose ended stagings were read. ReadError
-// names what was not read.
 type shadowBaseCommitRead struct {
 	Commit      string     `json:"commit"`
 	CommittedAt *time.Time `json:"committed_at"`
@@ -215,14 +195,11 @@ type shadowBaseCommitRead struct {
 	ReadError   string     `json:"read_error,omitempty"`
 }
 
-// shadowMainRun is a run of main that a staging lists, at the base of a kept staging.
 type shadowMainRun struct {
 	Staging string        `json:"staging"`
 	Run     buildMainRead `json:"run"`
 }
 
-// shadowBaseRead is the evidence of an accepted run of main at a base commit, named by its first
-// Job: its parts and the failed-targets.json of each failed part. ReadError names what was not read.
 type shadowBaseRead struct {
 	Commit        string                      `json:"commit"`
 	Run           string                      `json:"run"`
@@ -231,27 +208,20 @@ type shadowBaseRead struct {
 	ReadError     string                      `json:"read_error,omitempty"`
 }
 
-// shadowTrainPart is a part of the train's full run: its run-record.json and its archive's BEP
-// and the failure records of each failed test, from its final test.log files. ReadError names
-// what was not read.
 type shadowTrainPart struct {
-	URL    string   `json:"url"`
-	Commit string   `json:"commit,omitempty"`
-	Exit   *int     `json:"exit,omitempty"`
-	Labels []string `json:"labels,omitempty"`
-	Object string   `json:"object,omitempty"`
-	SHA256 string   `json:"sha256,omitempty"`
-	BEP    *bepRead `json:"bep,omitempty"`
-	// Workspace is the workspace directory the BEP's started event names.
-	Workspace string `json:"workspace,omitempty"`
-	// Logs are the archive members read as each failed test's final test.log files, and Records
-	// the failure records they give, joined. A failed test with no such log has neither.
+	URL       string              `json:"url"`
+	Commit    string              `json:"commit,omitempty"`
+	Exit      *int                `json:"exit,omitempty"`
+	Labels    []string            `json:"labels,omitempty"`
+	Object    string              `json:"object,omitempty"`
+	SHA256    string              `json:"sha256,omitempty"`
+	BEP       *bepRead            `json:"bep,omitempty"`
+	Workspace string              `json:"workspace,omitempty"`
 	Logs      map[string][]string `json:"logs,omitempty"`
 	Records   map[string][]string `json:"records,omitempty"`
 	ReadError string              `json:"read_error,omitempty"`
 }
 
-// shadowComment is a Dispatch comment: its issue, its times, its author and its body.
 type shadowComment struct {
 	ID        string       `json:"id"`
 	IssueKey  *string      `json:"issue_key"`
@@ -262,7 +232,6 @@ type shadowComment struct {
 	Body      string       `json:"body"`
 }
 
-// shadowAuthor is the actor that wrote a comment. Dispatch leaves proven out when it is false.
 type shadowAuthor struct {
 	Kind   string `json:"kind"`
 	ID     string `json:"id"`
@@ -270,53 +239,40 @@ type shadowAuthor struct {
 }
 
 type buildShadowRecord struct {
-	Repo      string    `json:"repo"`
-	Group     string    `json:"group"`
-	Planted   string    `json:"planted"`
-	Issue     string    `json:"issue"`
-	ReadAt    time.Time `json:"read_at"`
-	Objects   string    `json:"objects,omitempty"`
-	Principal string    `json:"principal"`
-	RefPrefix string    `json:"ref_prefix"`
-	Cluster   string    `json:"cluster"`
-	Project   string    `json:"project"`
-	Namespace string    `json:"namespace"`
-	// StagingDays are the UTC days whose stagings were read, newest first, and StagingDayErrors
-	// name, by day, why a day's stagings were not read.
-	StagingDays      []string          `json:"staging_days"`
-	StagingDayErrors map[string]string `json:"staging_day_errors,omitempty"`
-	// Stagings are the stagings at the --group and --planted commits.
-	Stagings []shadowStaging `json:"stagings"`
-	// BaseCommits are the reads of the runs of main at each base of a kept staging.
-	BaseCommits []shadowBaseCommitRead `json:"base_commits"`
-	// MainRuns are the runs of main at a kept staging's base that a staging of StagingDays lists,
-	// or a staging that ended on a day of the base's BaseCommits read.
-	MainRuns     []shadowMainRun             `json:"main_runs"`
-	Groups       []shadowGroup               `json:"groups,omitzero" strict:"optional"`
-	GroupsError  string                      `json:"groups_error,omitempty"`
-	Journal      []dispatchJournalEntry      `json:"journal,omitzero" strict:"optional"`
-	JournalError string                      `json:"journal_error,omitempty"`
-	Checks       map[string][]shadowCheckRun `json:"merge_bot_checks,omitzero" strict:"optional"`
-	// ChecksErrors names, by member head, why GitHub's merge-bot check runs there were not read.
-	ChecksErrors      map[string]string `json:"merge_bot_checks_errors,omitempty"`
-	Pushes            []shadowPushRead  `json:"pushes,omitzero" strict:"optional"`
-	BaseRuns          []shadowBaseRead  `json:"base_runs,omitzero" strict:"optional"`
-	WindowActionsRuns []shadowWindowRun `json:"window_actions_runs,omitzero" strict:"optional"`
-	// WindowActionsError names why the Actions runs from the earlier start to the read were not read.
-	WindowActionsError string `json:"window_actions_error,omitempty"`
-	// GroupQuery is the list of //... at the --group commit from --query-dir, and GroupQueryRun the
-	// record of the query that listed it; both are nil where the directory has none.
-	GroupQuery      []queryTarget     `json:"group_query,omitzero" strict:"optional"`
-	GroupQueryRun   *queryRun         `json:"group_query_run,omitempty"`
-	GroupQueryError string            `json:"group_query_error,omitempty"`
-	Train           []shadowTrainPart `json:"train,omitzero" strict:"optional"`
-	Comments        []shadowComment   `json:"comments,omitzero" strict:"optional"`
-	CommentsError   string            `json:"comments_error,omitempty"`
+	Repo               string                      `json:"repo"`
+	Group              string                      `json:"group"`
+	Planted            string                      `json:"planted"`
+	Issue              string                      `json:"issue"`
+	ReadAt             time.Time                   `json:"read_at"`
+	Objects            string                      `json:"objects,omitempty"`
+	Principal          string                      `json:"principal"`
+	RefPrefix          string                      `json:"ref_prefix"`
+	Cluster            string                      `json:"cluster"`
+	Project            string                      `json:"project"`
+	Namespace          string                      `json:"namespace"`
+	StagingDays        []string                    `json:"staging_days"`
+	StagingDayErrors   map[string]string           `json:"staging_day_errors,omitempty"`
+	Stagings           []shadowStaging             `json:"stagings"`
+	BaseCommits        []shadowBaseCommitRead      `json:"base_commits"`
+	MainRuns           []shadowMainRun             `json:"main_runs"`
+	Groups             []shadowGroup               `json:"groups,omitzero" strict:"optional"`
+	GroupsError        string                      `json:"groups_error,omitempty"`
+	Journal            []dispatchJournalEntry      `json:"journal,omitzero" strict:"optional"`
+	JournalError       string                      `json:"journal_error,omitempty"`
+	Checks             map[string][]shadowCheckRun `json:"merge_bot_checks,omitzero" strict:"optional"`
+	ChecksErrors       map[string]string           `json:"merge_bot_checks_errors,omitempty"`
+	Pushes             []shadowPushRead            `json:"pushes,omitzero" strict:"optional"`
+	BaseRuns           []shadowBaseRead            `json:"base_runs,omitzero" strict:"optional"`
+	WindowActionsRuns  []shadowWindowRun           `json:"window_actions_runs,omitzero" strict:"optional"`
+	WindowActionsError string                      `json:"window_actions_error,omitempty"`
+	GroupQuery         []queryTarget               `json:"group_query,omitzero" strict:"optional"`
+	GroupQueryRun      *queryRun                   `json:"group_query_run,omitempty"`
+	GroupQueryError    string                      `json:"group_query_error,omitempty"`
+	Train              []shadowTrainPart           `json:"train,omitzero" strict:"optional"`
+	Comments           []shadowComment             `json:"comments,omitzero" strict:"optional"`
+	CommentsError      string                      `json:"comments_error,omitempty"`
 }
 
-// decodeShadowReplay reads a build-shadow recording as strictly as the live reads: a key the
-// record's types hold without omitempty or strict:"optional" must be present, and a null is read
-// only into a pointer.
 func decodeShadowReplay(raw []byte, data any) (string, error) {
 	var envelope struct {
 		ReadError string `json:"read_error"`
@@ -332,23 +288,18 @@ func decodeShadowReplay(raw []byte, data any) (string, error) {
 	return envelope.ReadError, nil
 }
 
-// shadowDays is the number of UTC days whose stagings build-shadow reads, ending on the day of the read.
 const shadowDays = 14
 
 func utcDay(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
 
-// buildStagings are the kept stagings the build service tested, in the record's order.
 func (r *buildShadowRecord) buildStagings() []shadowStaging {
 	return slices.DeleteFunc(slices.Clone(r.Stagings), func(s shadowStaging) bool { return s.Tester != "build" })
 }
 
-// stagingsAt are the kept stagings at commit.
 func (r *buildShadowRecord) stagingsAt(commit string) []shadowStaging {
 	return slices.DeleteFunc(slices.Clone(r.Stagings), func(s shadowStaging) bool { return s.SHA != commit })
 }
 
-// collectBuildShadow reads the evidence of each rule. A read that fails is recorded with its error
-// beside what was read, and the check judges each rule on the evidence it needs.
 func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildShadowRecord) error {
 	cmd := o.runner()
 	now := cmp.Or(c.clock, clock.Real()).Now()
@@ -357,7 +308,6 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 	r.Cluster, r.Project, r.Namespace = o.cluster, o.project, o.namespace
 	listed := c.shadowStagings(ctx, r)
 	r.BaseCommits, r.MainRuns = []shadowBaseCommitRead{}, []shadowMainRun{}
-	// A commit with no staging, or with two, is UNKNOWN: no rule reads further evidence.
 	if len(r.stagingsAt(r.Group)) != 1 || len(r.stagingsAt(r.Planted)) != 1 {
 		return nil
 	}
@@ -427,9 +377,6 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 	return nil
 }
 
-// plantedCommentCandidate reports whether a comment's body names a member of the planted staging,
-// a member that left it, or the test a member left for: the comments the planted-break rule can
-// judge, or name as near misses.
 func plantedCommentCandidate(body string, planted shadowStaging) bool {
 	for _, m := range planted.Members {
 		if shadowNamesMember(body, m.Number) {

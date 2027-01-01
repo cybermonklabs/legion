@@ -24,9 +24,6 @@ const stubObjects = "gs://build-objects/out/legion/"
 
 var stubBaseFiles = map[string]string{"go.mod": "module legion\n", "MODULE.bazel": "module(name = \"legion\")\n"}
 
-// bepShape is what a BEP fixture writes beside its bepRead: the exit of its finish event, the
-// count of runs each test's summary gives (one where runs gives none), the workspace its started
-// event names, and whether it ends before its last message.
 type bepShape struct {
 	exit      int
 	runs      map[string]int
@@ -34,7 +31,6 @@ type bepShape struct {
 	partial   bool
 }
 
-// bazelExitNames are the names Bazel's finish event gives its exit codes.
 var bazelExitNames = map[int]string{0: "SUCCESS", 1: "BUILD_FAILURE", 2: "COMMAND_LINE_ERROR", 3: "TESTS_FAILED", 4: "NO_TESTS_FOUND", 8: "INTERRUPTED"}
 
 func bepLines(t *testing.T, bep *bepRead) []byte {
@@ -42,8 +38,6 @@ func bepLines(t *testing.T, bep *bepRead) []byte {
 	return bepLinesWith(t, bep, bepShape{})
 }
 
-// bepLinesWith writes bep as Bazel's event stream, with shape's exit, run counts and workspace. A
-// partial BEP ends before its last message.
 func bepLinesWith(t *testing.T, bep *bepRead, shape bepShape) []byte {
 	t.Helper()
 	var lines []any
@@ -131,9 +125,7 @@ type stubRunner struct {
 	audit   []map[string]any
 	failOn  string
 	stall   string
-	// blobs, where set, are the files the git stand-in serves at each commit; a commit it does
-	// not hold is not in the checkout.
-	blobs map[string]map[string]string
+	blobs   map[string]map[string]string
 }
 
 func (s *stubRunner) run(ctx context.Context, name string, args ...string) ([]byte, error) {

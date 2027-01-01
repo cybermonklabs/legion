@@ -26,16 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// The build-shadow world is two stage-mode groups of acme/widgets on the build service, read on
-// 2026-12-26 at 12:00 UTC. The first group (--group) is staging 01…01 at 5a5a…, members #101 and
-// #102, size 2, started 2026-12-24 10:00. The planted group (--planted) is staging 01…02 at
-// 6b6b…, members #103 and #104, size 2, started 11:00. Both stage on base b0b0…, whose run of
-// main staging 01…00 launched after its landing. A comment on INFRA-7964 at 10:30 names the
-// planted break: #104 makes //c:c_test fail. The train's full run of the first group's pull
-// requests is one part at 5a5a….
-//
-// Each run tests //a:a_test, //b:b_test and //c:c_test (sh_test) and builds //a:lib: part 1 holds
-// packages a and b, part 2 package c. A second run names its targets and runs them alone.
 const (
 	shadowGroupStaging   = "01a2a77e-4500-7000-8000-000000000001"
 	shadowPlantedStaging = "01a2a77e-4600-7000-8000-000000000002"
@@ -72,45 +62,30 @@ func shadowTime(value string) time.Time {
 	return at.UTC()
 }
 
-// withLiveStandIns gives run the stand-in APIs and command runner for its live read.
 func withLiveStandIns(ctx context.Context, client *apiClient, command commandRunner) context.Context {
 	return context.WithValue(ctx, liveStandInsKey{}, liveStandIns{client: client, command: command})
 }
 
 type shadowWorldPart struct {
-	read buildPartRead
-	// targets is the part's failed-targets.json; nil where the part lists none.
+	read    buildPartRead
 	targets []shadowFailedTarget
-	// bepExit is the exit the BEP's finish event gives; nil gives the part's group.exit.
 	bepExit *int
-	// runs are the counts of runs the BEP's test summaries give; a test with none has one.
-	runs map[string]int
-	// spec replaces keys of the part's part.json.
-	spec map[string]any
-	// file edits the part's failed-targets.json.
-	file func(*mergebot.FailedTargetsFile)
+	runs    map[string]int
+	spec    map[string]any
+	file    func(*mergebot.FailedTargetsFile)
 }
 
 type shadowWorldTrain struct {
 	url, archive, commit string
-	// labels are the exact test labels the run record names, as the runner takes them.
-	labels []string
-	bep    *bepRead
-	// logs are the final test.log files of each failed test.
-	logs map[string][]shadowTrainLog
-	// exit is the exit the run record gives; nil gives Bazel's exit for the BEP (trainExit).
-	exit *int
-	// bepExit is the exit the BEP's finish event gives; nil gives the run record's exit.
-	bepExit *int
-	// runs are the counts of runs the BEP's test summaries give; a test with none has one for
-	// each of its logs, or one.
-	runs map[string]int
-	// workspace is the workspace directory the BEP's started event names.
-	workspace string
+	labels               []string
+	bep                  *bepRead
+	logs                 map[string][]shadowTrainLog
+	exit                 *int
+	bepExit              *int
+	runs                 map[string]int
+	workspace            string
 }
 
-// trainExit is the exit Bazel gives for a BEP: 1 when a target failed to build, else 3 when a
-// test did not pass, else 0.
 func trainExit(bep *bepRead) int {
 	if len(bep.Failed) > 0 {
 		return 1
@@ -124,35 +99,28 @@ func trainExit(bep *bepRead) int {
 }
 
 type shadowWorld struct {
-	stagings []shadowStaging
-	groups   []shadowGroup
-	// groupSizes are served as each group's size; a group with none is served without one.
-	groupSizes map[string]int
-	journal    []dispatchJournalEntry
-	checks     map[string][]shadowCheckRun
-	refRuns    map[string][]workflowRun
-	window     []shadowWindowRun
-	parts      map[string]shadowWorldPart
-	reports    map[string][]targetReportBatch
-	principals map[string]string
-	train      []shadowWorldTrain
-	comments   []shadowComment
-	queries    map[string][]queryTarget
-	// queryCounts replace the target count of a commit's <commit>.json.
+	stagings    []shadowStaging
+	groups      []shadowGroup
+	groupSizes  map[string]int
+	journal     []dispatchJournalEntry
+	checks      map[string][]shadowCheckRun
+	refRuns     map[string][]workflowRun
+	window      []shadowWindowRun
+	parts       map[string]shadowWorldPart
+	reports     map[string][]targetReportBatch
+	principals  map[string]string
+	train       []shadowWorldTrain
+	comments    []shadowComment
+	queries     map[string][]queryTarget
 	queryCounts map[string]int
-	// noTester are the stagings Dispatch serves without a tester.
-	noTester map[string]bool
-	// baseDates are the committer dates GitHub gives each commit; a commit with none is not found.
-	baseDates map[string]time.Time
-	failOn    string
-	answer    func(w http.ResponseWriter, r *http.Request) bool
-	group     string
-	planted   string
+	noTester    map[string]bool
+	baseDates   map[string]time.Time
+	failOn      string
+	answer      func(w http.ResponseWriter, r *http.Request) bool
+	group       string
+	planted     string
 }
 
-// newShadowWorld is passing control (a): the first group's first run passes and it has no second
-// run; the planted group's first run fails //c:c_test, a failure the base does not have, and its
-// second run runs //c:c_test alone and fails it again, so #104 leaves for its own failure.
 func newShadowWorld(t *testing.T) *shadowWorld {
 	t.Helper()
 	w := &shadowWorld{
@@ -205,10 +173,6 @@ func newShadowWorld(t *testing.T) *shadowWorld {
 	return w
 }
 
-// newShadowWorldB is passing control (b): the base's run of main fails //b:b_test with record
-// base-b. The first group's first run fails //b:b_test with that record and //a:a_test, a new
-// failure, so its target set is //a:a_test alone. Its second run runs //a:a_test and fails it
-// again, so the bot fails the group, and the train fails //a:a_test and //b:b_test.
 func newShadowWorldB(t *testing.T) *shadowWorld {
 	t.Helper()
 	w := newShadowWorld(t)
@@ -224,21 +188,14 @@ func newShadowWorldB(t *testing.T) *shadowWorld {
 	return w
 }
 
-// firstRunB adds push n of the first group as world B's first run: //a:a_test fails with new-a, a
-// new failure, and //b:b_test with the base's record base-b.
 func (w *shadowWorld) firstRunB(n int) {
 	w.push(shadowGroupStaging, n, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
 }
 
-// secondRunB adds push n of the first group as world B's second run of push namedOf: it names
-// //a:a_test, which fails again with new-a.
 func (w *shadowWorld) secondRunB(n, namedOf int) {
 	w.push(shadowGroupStaging, n, "second_run", []string{shadowA}, namedOf, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
 }
 
-// newShadowWorldC is passing control (c): Dispatch lists two accepted runs of main at the base,
-// so, like the bot, the check takes no failure records from the base, and the first group's
-// target set holds each target its first run failed: //a:a_test and //b:b_test.
 func newShadowWorldC(t *testing.T) *shadowWorld {
 	t.Helper()
 	w := newShadowWorldB(t)
@@ -249,9 +206,6 @@ func newShadowWorldC(t *testing.T) *shadowWorld {
 	return w
 }
 
-// newShadowWorldD is passing control (d): the first group's first run fails //b:b_test alone, with
-// the base's record base-b, so its target set is empty, it has no second run, and the bot lands
-// it. The train fails //b:b_test with base-b too, so it gives passed.
 func newShadowWorldD(t *testing.T) *shadowWorld {
 	t.Helper()
 	w := newShadowWorldB(t)
@@ -300,7 +254,6 @@ func (w *shadowWorld) resetMainRuns() {
 	s.MainRuns = nil
 }
 
-// shadowPartOf is the part of a run that tests label: part 1 holds packages a and b, part 2 c.
 func shadowPartOf(label string) int {
 	if strings.HasPrefix(label, "//c:") {
 		return 2
@@ -324,8 +277,6 @@ func shadowBaseFiles() map[string]string {
 	return files
 }
 
-// runParts makes the parts of a run at commit on base that tests labels with the status results
-// gives each (PASSED where it gives none), and that builds //a:lib where it runs every test.
 func (w *shadowWorld) runParts(prefix, commit, base string, labels []string, results map[string]string, records map[string][]string) (jobs []buildJob, outcome string, reports []targetReport) {
 	byPart := map[int][]string{}
 	for _, label := range labels {
@@ -344,7 +295,6 @@ func (w *shadowWorld) runParts(prefix, commit, base string, labels []string, res
 			status := cmp.Or(results[label], "PASSED")
 			read.BEP.Built = append(read.BEP.Built, label)
 			read.BEP.Tests[label] = bepTest{Status: status, Ran: true}
-			// A FLAKY test passed on a later attempt, and a TIMEOUT failed: so read their cases.
 			cases := []testCase{{Name: shadowCaseName(label), Status: strings.NewReplacer("FLAKY", "PASSED", "TIMEOUT", "FAILED").Replace(status)}}
 			read.TestXML[label] = cases
 			reports = append(reports, targetReport{Target: label, Result: status, Cases: cases})
@@ -364,8 +314,6 @@ func (w *shadowWorld) runParts(prefix, commit, base string, labels []string, res
 	return jobs, outcome, reports
 }
 
-// push adds push n of a staging, with the status of each test it ran and the failure records of
-// each failed test in its part's failed-targets.json. A push that names no target runs each test.
 func (w *shadowWorld) push(id string, n int, reason string, named []string, namedOf int, results map[string]string, records map[string][]string) {
 	s := w.staging(id)
 	labels := named
@@ -391,8 +339,6 @@ func (w *shadowWorld) push(id string, n int, reason string, named []string, name
 		Selection: &dispatchTargetSelection{Commit: s.SHA, Base: s.BaseSHA, Reached: reached, Universe: reached, NotSelected: []string{}, Members: members}})
 }
 
-// buildOnlyPart moves //a:lib from part 1 of push n of a staging, which runs every test, to a
-// part 3 that only builds it: a part with no test target, which Bazel ends with exit 4.
 func (w *shadowWorld) buildOnlyPart(id string, n int) {
 	s := w.staging(id)
 	i := slices.IndexFunc(s.Pushes, func(p buildPush) bool { return p.N == n })
@@ -410,7 +356,6 @@ func (w *shadowWorld) buildOnlyPart(id string, n int) {
 	s.Pushes[i].Build.Jobs = append(s.Pushes[i].Build.Jobs, buildJob{Name: name, Run: "rk-" + name, Role: "part", Part: 3, ManagerUID: "uid-" + name, End: "complete", GroupExit: "4", Objects: []buildObject{}})
 }
 
-// noResult adds push n of a staging whose run gave no result: its plan Job alone, and outcome none.
 func (w *shadowWorld) noResult(id string, n int, reason string, named []string, namedOf int) {
 	s := w.staging(id)
 	name := fmt.Sprintf("mbb-%s-%d-plan", id[len(id)-4:], n)
@@ -421,7 +366,6 @@ func (w *shadowWorld) noResult(id string, n int, reason string, named []string, 
 			Result: &buildResult{Outcome: "none", Reason: "lost", RecordedAt: &recorded}}, Named: named, NamedOf: namedOf})
 }
 
-// mainRun adds run k of main at the base, launched by the staging that landed it.
 func (w *shadowWorld) mainRun(k int, results map[string]string, records map[string][]string) {
 	s := w.staging(shadowLandStaging)
 	jobs, outcome, _ := w.runParts(fmt.Sprintf("mbm-0000-%d", k), shadowBaseCommit, sha("9f9f"), shadowTests, results, records)
@@ -430,24 +374,16 @@ func (w *shadowWorld) mainRun(k int, results map[string]string, records map[stri
 	s.MainRuns = append(s.MainRuns, buildMainRead{Commit: shadowBaseCommit, IntendedAt: &intended, Build: &buildService{Jobs: jobs, Result: &buildResult{Outcome: outcome, RecordedAt: &recorded}}})
 }
 
-// shadowTrainLog is one test result of a train test and the log its testActionOutput names: path
-// is the log below the target's testlogs directory, such as test.log, shard_1_of_2/test.log or
-// shard_1_of_2/test_attempts/attempt_1.log, and run, shard and attempt are the result's place.
 type shadowTrainLog struct {
 	path, text, status  string
 	run, shard, attempt int
-	// missing leaves the log out of the archive, where the BEP still names it.
-	missing bool
+	missing             bool
 }
 
-// failedLog is the result of an unsharded test that failed on its one attempt, with its test.log.
 func failedLog(text string) shadowTrainLog {
 	return shadowTrainLog{path: "test.log", text: text, status: "FAILED", run: 1, shard: 1, attempt: 1}
 }
 
-// trainRun sets the train's full run at the first group's commit: two parts with disjoint exact
-// test labels, run-1 with //a:a_test and //b:b_test and run-2 with //c:c_test, each test with the
-// status results gives it, and the target's own test.log of each test logs names.
 func (w *shadowWorld) trainRun(results map[string]string, logs map[string]string) {
 	w.train = nil
 	for n, labels := range [][]string{{shadowA, shadowB}, {shadowC}} {
@@ -504,10 +440,6 @@ func shadowObjects(t *testing.T, part shadowWorldPart, commit, base string) map[
 	return files
 }
 
-// shadowArchive is a train part's artifacts.tar.gz, with members under ./ as the runner writes it:
-// ordinary/bep.json, where a test with logs has one test result for each of them, whose
-// testActionOutput names that log, and each log at the member the runner keeps it as,
-// ordinary/testlogs/<the path below testlogs/>.
 func shadowArchive(t *testing.T, train shadowWorldTrain) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -582,8 +514,6 @@ func servedComment(c shadowComment) map[string]any {
 		"resolved": false, "edited_at": c.EditedAt, "deleted_at": c.DeletedAt, "created_at": c.CreatedAt, "mentions": []any{}}
 }
 
-// servedPush is a push as Dispatch's staging route serves it, written key by key so that a change
-// to the checker's own types does not change what Dispatch serves.
 func servedPush(p buildPush) map[string]any {
 	push := map[string]any{"n": p.N, "ref": p.Ref, "intended_at": p.IntendedAt}
 	if p.Reason != "" {
@@ -639,8 +569,6 @@ type shadowServed struct {
 	reads   []string
 }
 
-// serve gives the world's evidence through stand-ins for Dispatch, GitHub, the audit log, the
-// objects, git and the query files. Each object of a Job takes the size and digest of its bytes.
 func (w *shadowWorld) serve(t *testing.T) *shadowServed {
 	t.Helper()
 	staged := map[string]string{"go.mod": "module legion-staged\n", "MODULE.bazel": "module(name = \"legion-staged\")\n"}
@@ -802,7 +730,6 @@ func (w *shadowWorld) serve(t *testing.T) *shadowServed {
 			if runs == nil {
 				runs = []shadowCheckRun{}
 			}
-			// Without filter=all, GitHub gives only the latest run of each name.
 			if q.Get("filter") != "all" && len(runs) > 1 {
 				latest := runs[0]
 				for _, run := range runs[1:] {
@@ -857,8 +784,6 @@ func (w *shadowWorld) args(queries string) []string {
 	return args
 }
 
-// live runs build-shadow live against the world's stand-ins, recording what it read, and gives
-// the exit, the output and the recording.
 func (w *shadowWorld) live(t *testing.T, extra ...string) (code int, text, record string, served *shadowServed) {
 	t.Helper()
 	served = w.serve(t)
@@ -869,8 +794,6 @@ func (w *shadowWorld) live(t *testing.T, extra ...string) (code int, text, recor
 	return code, stdout.String() + stderr.String(), record, served
 }
 
-// checkShadowWorld runs the world live and then from --from-file of its recording: both give the
-// exit and the output tc names, and the same exit and output as each other.
 func checkShadowWorld(t *testing.T, w *shadowWorld, tc fixtureCase, several severalLines) string {
 	t.Helper()
 	code, text, record, _ := w.live(t)

@@ -77,19 +77,16 @@ func TestBuildShadowPasses(t *testing.T) {
 			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test",
 			"//a:a_test: first run failed, second run passed, train passed, base match no",
 		}},
-		// A second run is a push that names targets, whatever its reason.
 		{"a-second-run-whose-reason-is-retry", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldB(t)
 			w.staging(shadowGroupStaging).Pushes[1].Reason = "retry"
 			return w
 		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test"}},
-		// The train's records of a sharded test come from each shard's final test.log.
 		{"a-failed-shard-whose-records-match-the-base", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldD(t)
 			w.train[0].logs[shadowB] = []shadowTrainLog{{path: "shard_1_of_2/test.log", text: "base-b", status: "FAILED", run: 1, shard: 1, attempt: 1}}
 			return w
 		}, []string{"the train's full run gives passed: new failures none"}},
-		// failed_targets.sh keeps the logs of FAILED results alone: a passing shard's log adds no record.
 		{"a-passing-shard-with-a-log-adds-no-record", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldD(t)
 			w.train[0].logs[shadowB] = []shadowTrainLog{
@@ -98,14 +95,11 @@ func TestBuildShadowPasses(t *testing.T) {
 			}
 			return w
 		}, []string{"the train's full run gives passed: new failures none"}},
-		// The bot takes a part with no test target, which Bazel ends with exit 4, as passed.
 		{"a-build-only-part-that-exits-4", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			w.buildOnlyPart(shadowGroupStaging, 1)
 			return w
 		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave passed (outcome passed, verdict passed)"}},
-		// The bot counts FLAKY as failed in a part that exits 3, and a FLAKY never matches the
-		// base, which needs FAILED: //b:b_test stays in the set beside //a:a_test.
 		{"a-flaky-test-in-a-failed-part-is-in-the-set", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldB(t)
 			w.resetPushes(shadowGroupStaging)
@@ -113,26 +107,21 @@ func TestBuildShadowPasses(t *testing.T) {
 			w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
 			return w
 		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test, //b:b_test"}},
-		// A label at the end of a sentence, before its full stop, is named.
 		{"a-comment-that-ends-with-the-test", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			w.comments[0].Body = "Planted break for the rehearsal: #104 breaks //c:c_test."
 			return w
 		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
-		// A member in brackets is named.
 		{"a-comment-that-names-the-member-in-parentheses", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			w.comments[0].Body = "Planted break for the rehearsal: (#104) makes //c:c_test fail."
 			return w
 		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
-		// A label in backticks is named.
 		{"a-comment-that-quotes-the-test-in-backticks", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			w.comments[0].Body = "Planted break for the rehearsal: #104 makes `//c:c_test` fail."
 			return w
 		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
-		// Main's run at the base is read from the day of the base commit, here 15 days before the
-		// read, outside the 14 days whose stagings the check scans for --group and --planted.
 		{"a-base-run-whose-landing-staging-is-15-days-before-the-read", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldB(t)
 			land := w.staging(shadowLandStaging)
@@ -176,8 +165,6 @@ func TestBuildShadowPasses(t *testing.T) {
 			w.checks[sha("a1a1")] = []shadowCheckRun{{ID: 9, Name: "merge-bot", HeadSHA: sha("a1a1"), StartedAt: shadowTime("2026-12-24T10:21:00Z"), ExternalID: &external}}
 			return w
 		}, []string{"PASS: build-shadow"}},
-		// A second run that names a target the first run failed to build builds it: a part with
-		// no test, which Bazel ends with exit 4, passes, and no member owes a test report.
 		{"a-second-run-that-builds-a-target-the-first-run-did-not", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			g := shadowGroupStaging
@@ -215,20 +202,17 @@ func TestBuildShadowPasses(t *testing.T) {
 			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:lib",
 			"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave passed (outcome passed, verdict passed)",
 		}},
-		// A first run's records that are a part of the base's records match the base.
 		{"a-first-run-whose-records-are-a-part-of-the-base-records", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldB(t)
 			w.resetMainRuns()
 			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b", "another-b"}})
 			return w
 		}, []string{"//b:b_test: first run failed, second run not run, train failed, base match yes"}},
-		// Any Unicode space bounds a member and a label.
 		{"a-comment-with-no-break-spaces", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			w.comments[0].Body = "Planted break for the rehearsal:\u00a0#104\u00a0makes\u00a0//c:c_test\u00a0fail."
 			return w
 		}, []string{shadowCommentLine}},
-		// Dispatch leaves tester out of older rows: such a row does not stop the read of its day.
 		{"a-day-whose-first-row-has-no-tester", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			const id = "01a2a77e-4300-7000-8000-000000000003"
@@ -241,7 +225,6 @@ func TestBuildShadowPasses(t *testing.T) {
 			w.noTester[id] = true
 			return w
 		}, []string{"group e05a272a-0909-5a1f-8bbb-000000000001 holds 2 of size 2"}},
-		// One FLAKY rule on both sides: a FLAKY result counts as failed in a part that exits 3.
 		{"a-flaky-test-in-a-failed-second-run-and-train-part", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldC(t)
 			w.resetPushes(shadowGroupStaging)
@@ -255,7 +238,6 @@ func TestBuildShadowPasses(t *testing.T) {
 			}
 			return w
 		}, []string{"the train's full run gives failed: new failures //a:a_test, //b:b_test"}},
-		// The train's records take the workspace its BEP names, as the bot's writer does.
 		{"a-train-record-with-workspace-paths", func(t *testing.T) *shadowWorld {
 			const record = "<workspace>/b/b_test.sh: assertion failed"
 			w := newShadowWorldD(t)
@@ -267,7 +249,6 @@ func TestBuildShadowPasses(t *testing.T) {
 			w.train[0].workspace = "/work/legion"
 			return w
 		}, []string{"the train's full run gives passed: new failures none"}},
-		// A test tagged biome-output has its records parsed as Biome's, as the bot's writer does.
 		{"a-biome-output-test", func(t *testing.T) *shadowWorld {
 			const record = "b/probe.ts:1:26 lint/suspicious/noExplicitAny\n\n  × Unexpected any. Specify a different type."
 			w := newShadowWorldD(t)
@@ -284,7 +265,6 @@ func TestBuildShadowPasses(t *testing.T) {
 				"check ━━━━━━━━━━\n\n  × Some errors were emitted while running checks.")}
 			return w
 		}, []string{"the train's full run gives passed: new failures none"}},
-		// Run-record labels are read as BEP and query labels are: @@ names the main repository.
 		{"train-labels-with-the-main-repository-prefix", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			w.train[0].labels = []string{"@@//a:a_test", "@@//b:b_test"}
@@ -359,7 +339,6 @@ func TestBuildShadowLiveReadsItsDays(t *testing.T) {
 	if creates := slices.DeleteFunc(slices.Clone(served.stub.calls), func(call string) bool { return !strings.HasPrefix(call, "gcloud logging read") }); len(creates) != 3 {
 		t.Errorf("%d audit reads, want one for each of the three pushes: %q", len(creates), creates)
 	}
-	// Each object is read at the Job's run key and the object's generation.
 	generation := func(job, object string) string {
 		for _, s := range w.stagings {
 			for _, p := range s.Pushes {
@@ -396,7 +375,6 @@ func TestBuildShadowRecordThatReadNothingIsUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A key the recording lacks is deleted; a list that was read empty is kept empty.
 	for _, tc := range []struct {
 		name, key string
 		value     any
@@ -425,7 +403,6 @@ func TestBuildShadowRecordThatReadNothingIsUnknown(t *testing.T) {
 	}
 }
 
-// replayShadowRecord replays a build-shadow recording. A panic fails the case, not the whole test.
 func replayShadowRecord(t *testing.T, r map[string]any) (code int, text string) {
 	t.Helper()
 	defer func() {
@@ -451,9 +428,8 @@ func TestBuildShadowRecordGapsAreUnknown(t *testing.T) {
 		world func(*testing.T) *shadowWorld
 		edit  func(map[string]any)
 		code  int
-		// one asks for exactly one FAIL or UNKNOWN line.
-		one  bool
-		want string
+		one   bool
+		want  string
 	}{
 		{"no staging days", newShadowWorld, func(r map[string]any) { delete(r, "staging_days") }, 3, false, "UNKNOWN: the recording: staging_days is absent"},
 		{"thirteen staging days", newShadowWorld, func(r map[string]any) { r["staging_days"] = r["staging_days"].([]any)[:13] }, 3, false,

@@ -226,9 +226,8 @@ type buildPush struct {
 	IntendedAt time.Time     `json:"intended_at,omitempty"`
 	SentAt     *time.Time    `json:"sent_at,omitempty"`
 	Build      *buildService `json:"build,omitempty"`
-	// Named are the targets a second run runs, and NamedOf the push whose failed targets they are.
-	Named   []string `json:"named,omitempty"`
-	NamedOf int      `json:"named_of,omitempty"`
+	Named      []string      `json:"named,omitempty"`
+	NamedOf    int           `json:"named_of,omitempty"`
 }
 
 type buildMainRead struct {
@@ -273,9 +272,8 @@ type buildAuditCreate struct {
 type testCase = dispatchTestCase
 
 type buildPartRead struct {
-	Job  string `json:"job"`
-	Exit *int   `json:"exit"`
-	// Commit and Base are the commit and base the part's part.json names.
+	Job       string                `json:"job"`
+	Exit      *int                  `json:"exit"`
 	Commit    string                `json:"commit,omitempty"`
 	Base      string                `json:"base,omitempty"`
 	BaseFiles map[string]string     `json:"base_files,omitzero" strict:"optional"`
@@ -301,19 +299,16 @@ type bepRead struct {
 	Built       []string           `json:"built"`
 	Failed      map[string]string  `json:"failed,omitempty"`
 	Tests       map[string]bepTest `json:"tests"`
-	// Exit is the exit code of the BEP's finish event, for a BEP read whole.
-	Exit *int `json:"exit,omitempty"`
+	Exit        *int               `json:"exit,omitempty"`
 }
 
 type bepTest struct {
-	Status string `json:"status"`
-	Ran    bool   `json:"ran"`
-	Cached bool   `json:"cached"`
-	Remote bool   `json:"remote"`
-	// Runs are the runs the test's summaries count (totalRunCount), and Results the test results
-	// the BEP holds: one for each run, shard and attempt.
-	Runs    int `json:"runs,omitempty"`
-	Results int `json:"results,omitempty"`
+	Status  string `json:"status"`
+	Ran     bool   `json:"ran"`
+	Cached  bool   `json:"cached"`
+	Remote  bool   `json:"remote"`
+	Runs    int    `json:"runs,omitempty"`
+	Results int    `json:"results,omitempty"`
 }
 
 type queryTarget struct {
@@ -373,8 +368,6 @@ func readBuildStagings(source string, raw []byte) ([]buildStaging, gaps) {
 	return rows, g
 }
 
-// stagingTester is the tester a staging row names. Dispatch leaves tester out of rows older than
-// the build service, and GitHub tested those.
 func stagingTester(tester string) string {
 	if tester == "" {
 		return "github"
@@ -459,8 +452,6 @@ func objectURL(root, job string, object buildObject) string {
 	return objectRoot(root) + "/" + job + "/" + object.Name + "#" + strconv.FormatInt(object.Generation, 10)
 }
 
-// fetchJobObject reads one object of a part Job by its generation and holds it to the size and
-// SHA-256 the journal gives it. An object that is not read names the part, the object and its URL.
 func fetchJobObject(ctx context.Context, cmd commandRunner, root string, job buildJob, o buildObject) ([]byte, error) {
 	if o.Generation <= 0 || o.Size <= 0 || len(o.SHA256) != sha256.Size*2 {
 		return nil, fmt.Errorf("part %s's object %s has no valid generation, size or digest", job.Name, o.Name)
@@ -527,7 +518,6 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 			read.BEP, bepBytes = &bep, b
 		}
 	}
-	// A BEP that is not whole names no whole set of test results: its part reads as not whole.
 	if !reads.testXML || read.BEP == nil || !read.BEP.Complete {
 		return nil
 	}
@@ -1082,9 +1072,6 @@ func checkCachePair(out *result, pair *cachePairRead) {
 	}
 }
 
-// passedBuildOnly reports whether a part ended with Bazel's exit 4, "no test targets", with no
-// test and no failure in its BEP: the bot takes it as a passed part that only builds targets, and
-// exit 4 beside a test or a failure as no result (mergebot's build_result.go).
 func passedBuildOnly(part buildPartRead) bool {
 	return part.Exit != nil && *part.Exit == 4 && part.BEP != nil && len(part.BEP.Tests) == 0 && len(part.BEP.Failed) == 0
 }

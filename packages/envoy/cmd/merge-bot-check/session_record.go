@@ -23,9 +23,6 @@ const (
 	sessionRecordHelp     = `The merge-bot session's record: the merge train's session writes it as an uploaded JSON file on Dispatch, artifact --record-artifact (default ` + defaultRecordArtifact + `) of issue --record-issue (default ` + defaultRecordIssue + `), with one train_merges entry per UTC day. A run reads its newest version, as dispatch doc-read does: GET /api/v1/issues/<issue> for the artifact's newest version and its SHA-256, then GET /api/v1/artifacts/<id>/versions/<n> for its bytes, with DISPATCH_URL and DISPATCH_TOKEN. --record saves the version, the SHA-256 of the bytes and the JSON read, so --from-file judges the same record. No such artifact, bytes that differ from the listed SHA-256, JSON that cannot be read, a key outside the shape, an unset DISPATCH_URL or a refused read is UNKNOWN naming the issue and the artifact. --session FILE, a test override, is read in place of the artifact.`
 )
 
-// sessionRecord is the merge-bot session's record as writer reads it: the times of the merge
-// train's merges for each UTC day, YYYY-MM-DD, from the train's own log, kept as the record gives
-// them. writer judges them, and reads a day that is not a list of times as unreadable.
 type sessionRecord struct {
 	closedObject
 	TrainMerges map[string]json.RawMessage `json:"train_merges,omitempty"`

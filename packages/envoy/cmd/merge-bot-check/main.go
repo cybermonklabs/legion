@@ -25,9 +25,6 @@ var requestTimeout = 2 * time.Minute
 
 var requestClock = clock.Real()
 
-// liveStandIns stand in for the APIs and the command runner of a live run: a test puts them in
-// the context, so run itself reads, records and judges through them. A run whose context holds
-// none reads the real APIs.
 type liveStandIns struct {
 	client  *apiClient
 	command commandRunner

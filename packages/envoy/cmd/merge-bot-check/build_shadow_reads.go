@@ -29,10 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// shadowStagings reads Dispatch's stagings of the shadowDays UTC days that end on the day of the
-// read, and keeps the stagings at the --group and --planted commits. A day whose read fails is
-// recorded with its error. It gives every staging that the read days list, each once, for the
-// runs of main they list (shadowMainRuns).
 func (c *apiClient) shadowStagings(ctx context.Context, r *buildShadowRecord) []shadowStaging {
 	r.StagingDays, r.Stagings = []string{}, []shadowStaging{}
 	var listed []shadowStaging
@@ -64,7 +60,6 @@ func (c *apiClient) shadowStagings(ctx context.Context, r *buildShadowRecord) []
 	return listed
 }
 
-// shadowStagingDay reads Dispatch's stagings that started on one UTC day.
 func (c *apiClient) shadowStagingDay(ctx context.Context, repo, date string) ([]shadowStaging, error) {
 	raw, err := c.dispatchDayRaw(ctx, "staging", repo, date)
 	if err != nil {
@@ -80,13 +75,6 @@ func (c *apiClient) shadowStagingDay(ctx context.Context, repo, date string) ([]
 	return rows, nil
 }
 
-// shadowMainRuns reads the runs of main at the base of each kept staging. A staging lists the
-// runs of main it launched after its landing, and it ends at or after the merge that made the
-// base, so on or after the day of the base commit's committer date. For each base, the check reads
-// that date from GitHub and Dispatch's stagings that ended on each UTC day from that date's
-// through the read's. It keeps every run of main at a base that those stagings or the listed ones
-// list, each staging once. A read that fails is recorded with its error, and the check reads that
-// base's runs as unread.
 func (c *apiClient) shadowMainRuns(ctx context.Context, r *buildShadowRecord, listed []shadowStaging) {
 	listed = slices.Clone(listed)
 	seen, bases := map[string]bool{}, map[string]bool{}
@@ -94,7 +82,6 @@ func (c *apiClient) shadowMainRuns(ctx context.Context, r *buildShadowRecord, li
 		seen[s.ID] = true
 	}
 	for _, s := range r.Stagings {
-		// A base that is no full commit names no commit to read; the check says so once.
 		if bases[s.BaseSHA] || !stagingCommit(s.BaseSHA) {
 			continue
 		}
@@ -117,9 +104,6 @@ func (c *apiClient) shadowMainRuns(ctx context.Context, r *buildShadowRecord, li
 	}
 }
 
-// readBaseCommit reads a base commit's committer date from GitHub, then Dispatch's stagings
-// that ended on each UTC day from that date's through the read's. Each staging a day lists must
-// have ended on that day: a list that ignores by=ended is no list of the stagings that ended.
 func (c *apiClient) readBaseCommit(ctx context.Context, r *buildShadowRecord, commit string) (shadowBaseCommitRead, []shadowStaging) {
 	read := shadowBaseCommitRead{Commit: commit, Days: []string{}}
 	var got struct {
@@ -174,14 +158,11 @@ func (c *apiClient) readBaseCommit(ctx context.Context, r *buildShadowRecord, co
 	return read, ended
 }
 
-// shadowGroupDays are the days whose groups hold a staging's group: the day before its start, as
-// a group formed before midnight can stage after it, and the day of its start.
 func shadowGroupDays(s shadowStaging) []string {
 	start := utcDay(s.StartedAt)
 	return []string{start.AddDate(0, 0, -1).Format(time.DateOnly), start.Format(time.DateOnly)}
 }
 
-// shadowGroups reads Dispatch's groups of each staging's group days, each day once.
 func (c *apiClient) shadowGroups(ctx context.Context, repo string, stagings []shadowStaging) ([]shadowGroup, error) {
 	days := map[string]bool{}
 	for _, s := range stagings {
@@ -242,10 +223,6 @@ func (c *apiClient) mergeBotRuns(ctx context.Context, repo, head string) ([]shad
 	return runs, nil
 }
 
-// windowActionsRuns lists every GitHub Actions run created from since to until, whatever its
-// branch or event. A slice of the window that reaches GitHub's 1000-result limit is read again
-// as two halves. GitHub's created range is inclusive and to the second, so it runs from the second
-// that holds since to the second that holds the last instant before until.
 func (c *apiClient) windowActionsRuns(ctx context.Context, repo string, since, until time.Time) ([]shadowWindowRun, error) {
 	first, last := since.Truncate(time.Second), until.Add(-time.Nanosecond).Truncate(time.Second)
 	if !until.After(since) || last.Before(first) {
@@ -281,13 +258,10 @@ func (c *apiClient) windowActionsRuns(ctx context.Context, repo string, since, u
 	return runs, nil
 }
 
-// acceptedBuild reports whether Dispatch accepted a run's result: passed or failed.
 func acceptedBuild(b *buildService) bool {
 	return b != nil && b.Result != nil && (b.Result.Outcome == "passed" || b.Result.Outcome == "failed")
 }
 
-// bepFailedLabels are the labels a BEP gives as failed: a test whose status is not PASSED or
-// FLAKY, and a target Bazel did not build.
 func bepFailedLabels(bep *bepRead) []string {
 	if bep == nil {
 		return nil
@@ -302,14 +276,10 @@ func bepFailedLabels(bep *bepRead) []string {
 	return failed
 }
 
-// partFailed reports whether a part failed: a Bazel exit other than 0, save a passed part that
-// only builds targets, or a failed label.
 func partFailed(part buildPartRead) bool {
 	return part.Exit != nil && *part.Exit != 0 && !passedBuildOnly(part) || len(bepFailedLabels(part.BEP)) > 0
 }
 
-// readFailedTargets reads the failed-targets.json of each failed part that lists one, by the
-// part's Job. A failed part that lists none has no entry.
 func readFailedTargets(ctx context.Context, cmd commandRunner, root string, build *buildService, parts []buildPartRead) (map[string]shadowFailedFile, error) {
 	jobs := map[string]buildJob{}
 	for _, job := range build.Jobs {
@@ -338,10 +308,6 @@ func readFailedTargets(ctx context.Context, cmd commandRunner, root string, buil
 	return read, nil
 }
 
-// readShadowPush reads a push's witnesses, each on its own: the Actions runs on its branch, the
-// audit rows of its Jobs and, with an accepted result, its parts with their failed-targets.json
-// files and the base files they staged, the list of //... at the staging commit, and Dispatch's
-// target reports there. A read that fails is recorded with its error, and the others still run.
 func (c *apiClient) readShadowPush(ctx context.Context, cmd commandRunner, o options, s shadowStaging, p buildPush, queries shadowQueries, reports map[string][]targetReportBatch) shadowPushRead {
 	read := shadowPushRead{Staging: s.ID, Push: p.N, Evidence: &buildEvidence{}}
 	var err error
@@ -386,8 +352,6 @@ func (c *apiClient) readShadowPush(ctx context.Context, cmd commandRunner, o opt
 	return read
 }
 
-// readShadowParts reads an accepted push's parts, the failed-targets.json of each failed part, and
-// the base files the parts staged, at a base that is a full commit.
 func readShadowParts(ctx context.Context, cmd commandRunner, o options, s shadowStaging, p buildPush, read *shadowPushRead) error {
 	if err := readBuildEvidence(ctx, cmd, o, s.StartedAt, p.Build, evidenceReads{exitAndBase: true, testXML: true}, read.Evidence); err != nil {
 		return err
@@ -400,7 +364,6 @@ func readShadowParts(ctx context.Context, cmd commandRunner, o options, s shadow
 	return err
 }
 
-// shadowQueries holds the read of the list of //... at each commit, so that each is read once.
 type shadowQueries map[string]shadowQueryRead
 
 type shadowQueryRead struct {
@@ -418,8 +381,6 @@ func (q shadowQueries) read(dir, commit string) ([]queryTarget, *queryRun, error
 	return read.query, read.run, read.err
 }
 
-// readShadowQuery reads the independent list of //... at a staging commit. A commit with no files in
-// the directory has no list, and the run's coverage reads UNKNOWN.
 func readShadowQuery(dir, commit string) ([]queryTarget, *queryRun, error) {
 	if !buildCommit(commit) {
 		return nil, nil, nil
@@ -438,7 +399,6 @@ func readShadowQuery(dir, commit string) ([]queryTarget, *queryRun, error) {
 	return query, run, err
 }
 
-// acceptedMainRuns are the runs of main at commit with an accepted result, passed or failed.
 func acceptedMainRuns(runs []shadowMainRun, commit string) []buildMainRead {
 	var accepted []buildMainRead
 	for _, m := range runs {
@@ -449,9 +409,6 @@ func acceptedMainRuns(runs []shadowMainRun, commit string) []buildMainRead {
 	return accepted
 }
 
-// shadowDecisionTime is when the bot computed a staging's target set, the last time a run of main
-// at its base can count: the intent of its first push that names targets, or else the staging's
-// end, or else the read.
 func shadowDecisionTime(s shadowStaging, readAt time.Time) time.Time {
 	first := -1
 	for i, p := range s.Pushes {
@@ -468,9 +425,6 @@ func shadowDecisionTime(s shadowStaging, readAt time.Time) time.Time {
 	return readAt
 }
 
-// countedMainRuns are the runs of main at base whose accepted result Dispatch recorded by at, as
-// the bot reads them when it computes a target set. untimed reports an accepted run whose result
-// has no time, which may or may not count.
 func countedMainRuns(runs []shadowMainRun, base string, at time.Time) (counted []buildMainRead, untimed bool) {
 	for _, run := range acceptedMainRuns(runs, base) {
 		switch recorded := run.Build.Result.RecordedAt; {
@@ -483,7 +437,6 @@ func countedMainRuns(runs []shadowMainRun, base string, at time.Time) (counted [
 	return counted, untimed
 }
 
-// mainRunKey names a run of main by its first Job.
 func mainRunKey(run buildMainRead) string {
 	if run.Build == nil || len(run.Build.Jobs) == 0 {
 		return ""
@@ -491,10 +444,6 @@ func mainRunKey(run buildMainRead) string {
 	return run.Build.Jobs[0].Name
 }
 
-// readShadowBases reads, for each staging, the one run of main at its base that counts for it
-// (countedMainRuns): its parts and the failed-targets.json of each failed part, each run once. A
-// staging with no such run, or with two or more, reads none: like the bot, which takes exactly one,
-// the check reads no failure records there. A read that fails is recorded with its error.
 func readShadowBases(ctx context.Context, cmd commandRunner, o options, r *buildShadowRecord, stagings []shadowStaging) []shadowBaseRead {
 	reads, done := []shadowBaseRead{}, map[string]bool{}
 	for _, s := range stagings {
@@ -524,7 +473,6 @@ func readShadowBases(ctx context.Context, cmd commandRunner, o options, r *build
 	return reads
 }
 
-// trainRunRecord is the run record of a part of the train's full run, as the runner writes it.
 type trainRunRecord struct {
 	TestRun *struct {
 		Commit   string   `json:"commit"`
@@ -537,10 +485,6 @@ type trainRunRecord struct {
 	} `json:"test_run"`
 }
 
-// readTrainPart reads a part of the train's full run: its run-record.json, the archive its evidence
-// names, held to its SHA-256, the archive's ordinary/bep.json, and the failure records of each
-// test whose status is FAILED, from the logs of its FAILED results (trainFailedLogs). query gives
-// each test's rule class. A read that fails is recorded with its error.
 func readTrainPart(ctx context.Context, cmd commandRunner, at string, query []queryTarget) shadowTrainPart {
 	part := shadowTrainPart{URL: at}
 	unread := func(err error) shadowTrainPart {
@@ -562,8 +506,6 @@ func readTrainPart(ctx context.Context, cmd commandRunner, at string, query []qu
 	}
 	run := record.TestRun
 	part.Commit, part.Exit = run.Commit, run.Exit
-	// The run record names labels as Bazel does; @@ names the main repository, as in BEP and
-	// query labels.
 	for _, label := range run.Labels {
 		part.Labels = append(part.Labels, strings.TrimPrefix(label, "@@"))
 	}
@@ -593,8 +535,6 @@ func readTrainPart(ctx context.Context, cmd commandRunner, at string, query []qu
 	if err != nil {
 		return unread(fmt.Errorf("its archive's %s: %w", bepMember, err))
 	}
-	// The logs of a test are read only when each FAILED result of it names one; a test with a
-	// FAILED result that names none has no records, and the check reads it UNKNOWN.
 	read := map[string][]trainFailedLog{}
 	wanted := map[string]bool{}
 	for _, label := range bepFailedLabels(&bep) {
@@ -621,9 +561,6 @@ func readTrainPart(ctx context.Context, cmd commandRunner, at string, query []qu
 	defer func() { _ = os.RemoveAll(dir) }()
 	part.Logs, part.Records = map[string][]string{}, map[string][]string{}
 	for i, label := range slices.Sorted(maps.Keys(read)) {
-		// As the bot's failed-targets.json joins them (readTargetFailureRecords): the records of
-		// each log in turn, and none for the test when a log gives none or the logs together pass
-		// the size limit.
 		records, size, whole := []string{}, 0, true
 		for j, l := range read[label] {
 			data, ok := members[l.Member]
@@ -650,7 +587,6 @@ func readTrainPart(ctx context.Context, cmd commandRunner, at string, query []qu
 	return part
 }
 
-// bepWorkspace is the workspace directory a BEP's started event names, "" where it names none.
 func bepWorkspace(events []byte) string {
 	for line := range bytes.Lines(events) {
 		var e struct {
@@ -665,9 +601,6 @@ func bepWorkspace(events []byte) string {
 	return ""
 }
 
-// trainFailedLog is a FAILED test result of a train part's BEP and the archive member of the
-// test.log its testActionOutput names, "" when it names none, or more than one, or one outside a
-// testlogs directory.
 type trainFailedLog struct {
 	Config              string
 	Run, Shard, Attempt int
@@ -679,11 +612,6 @@ func (l trainFailedLog) Place() string {
 	return fmt.Sprintf("run %d shard %d attempt %d", l.Run, l.Shard, l.Attempt)
 }
 
-// trainFailedLogs lists, by label, each test result of a BEP whose status is FAILED, of any run,
-// shard or attempt, in the order of configuration, run, shard and attempt: as the bot's
-// failed_targets.sh (write_failed_logs) takes the logs of a failed target, a result of another
-// status adds no log, and an earlier attempt that failed adds its log under test_attempts/. The
-// runner keeps the file a result names at ordinary/testlogs/ and its path below testlogs/.
 func trainFailedLogs(events []byte) (map[string][]trainFailedLog, error) {
 	type output struct {
 		Name string `json:"name"`
@@ -740,9 +668,6 @@ func trainFailedLogs(events []byte) (map[string][]trainFailedLog, error) {
 	return logs, nil
 }
 
-// trainLogMember is the archive member the runner keeps a test output at: ordinary/testlogs/ and
-// the file URI's path below its first testlogs/ (retained_output_member), or "" for a URI that is
-// no local path under a testlogs directory.
 func trainLogMember(uri string) string {
 	u, err := url.Parse(uri)
 	if err != nil || u.Scheme != "file" || u.Host != "" || u.RawQuery != "" || u.Fragment != "" {
@@ -755,8 +680,6 @@ func trainLogMember(uri string) string {
 	return "ordinary/testlogs/" + below
 }
 
-// trainArchiveMembers reads the regular members of a gzipped tar archive that want names, by
-// their names without a leading ./.
 func trainArchiveMembers(archive []byte, want func(string) bool) (map[string][]byte, error) {
 	zipped, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
@@ -790,8 +713,6 @@ func trainArchiveMembers(archive []byte, want func(string) bool) (map[string][]b
 	}
 }
 
-// shadowComments lists the comments of issue, a page of up to 200 at a time from offset 0 until
-// the issue's total.
 func (c *apiClient) shadowComments(ctx context.Context, issue string) ([]shadowComment, error) {
 	name := "comments of " + issue
 	comments := []shadowComment{}
@@ -835,10 +756,6 @@ func (c *apiClient) shadowComments(ctx context.Context, issue string) ([]shadowC
 	return comments, nil
 }
 
-// shadowNamesMember reports whether body names #number as a token of its own: '#' at the start of
-// the text or after whitespace (any Unicode space), a backtick, '(' or '[', and after the number the
-// end of the text, whitespace, a backtick or one of . , ; : ! ? ) ]. A digit or a letter after it
-// makes another token.
 func shadowNamesMember(body string, number int) bool {
 	needle := "#" + strconv.Itoa(number)
 	for i := 0; ; {
@@ -857,10 +774,6 @@ func shadowNamesMember(body string, number int) bool {
 	}
 }
 
-// shadowNamesWord reports whether body holds word as a whole label. A Bazel target name can hold
-// most punctuation, so a label starts only at the start of the text, after whitespace (any Unicode
-// space) or after a backtick, and ends only at the end of the text, whitespace or a backtick. One
-// full stop before the end or whitespace is the sentence's own.
 func shadowNamesWord(body, word string) bool {
 	for i := 0; word != ""; {
 		k := strings.Index(body[i:], word)
@@ -877,14 +790,10 @@ func shadowNamesWord(body, word string) bool {
 	return false
 }
 
-// shadowBoundsWord is a rune that bounds a whole label: whitespace or a backtick.
 func shadowBoundsWord(r rune) bool {
 	return unicode.IsSpace(r) || r == '`'
 }
 
-// shadowClosesWord reports whether rest, the text after a label, ends the label: the end of the
-// text, whitespace or a backtick, or one full stop at the end of the text or before whitespace.
-// Any other rune, such as ',', ')', '-', '/' or a letter, continues the label.
 func shadowClosesWord(rest string) bool {
 	if rest == "" {
 		return true

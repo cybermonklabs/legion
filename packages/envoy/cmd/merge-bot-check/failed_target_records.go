@@ -82,8 +82,6 @@ var (
 	runnerRoot = regexp.MustCompile(`(?:/home/runner` + runnerPathChar + `*/work/|/(?:` + runnerPathChar + `+/)*_work/)` + runnerWork)
 )
 
-// readFailureRecords reads the failure records of a failed target's log as the bot's writer does:
-// a test tagged biome-output has Biome's records, and tags is nil where the writer knows none.
 func readFailureRecords(stem, workspace, label, class string, tags []string) (records, paths []string) {
 	if stem == "" {
 		return nil, nil
