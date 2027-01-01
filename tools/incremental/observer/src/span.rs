@@ -127,8 +127,9 @@ pub enum Item {
     Host(Cow<'static, str>),
     /// A variable that the work was given.
     Variable(String),
-    /// Where the place of this name beside the root is: the work read a text that says so.
-    Place(String),
+    /// The work read this text about one of its processes, which can say where a place beside the root is. Which ones it names is asked
+    /// once the places are known.
+    Read(Vec<u8>),
     /// A program was started with this variable, as `NAME=value`, and the client did not give the work the same one.
     Handed(Vec<u8>),
     /// Where the root is, which this program learned, by the real path of its file ([`crate::Seen::knows_root`]). A client can know

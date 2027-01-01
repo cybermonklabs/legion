@@ -24,7 +24,8 @@ fn a_look_that_the_recorder_lost_is_in_the_record() {
     for starves in [false, true] {
         let scratch = Scratch::new("starved");
         let settings = Settings { way: Way::Notify, ..common::settings(&scratch.at) };
-        let mut worker = Worker::start(&[env!("CARGO_BIN_EXE_odd"), "handles-when-told"], &scratch.at, &settings);
+        let mut worker =
+            Worker::start(&[common::program(env!("CARGO_BIN_EXE_odd")), "handles-when-told"], &scratch.at, &settings);
         assert_eq!(worker.hear(), "ready");
         let had = starves.then(|| limit(0));
         let said = worker.ask("now");

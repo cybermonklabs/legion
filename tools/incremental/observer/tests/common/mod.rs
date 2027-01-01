@@ -7,7 +7,30 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+
+/// A test that Bazel starts has a pipe as its standard input. A work that is not `piped` is born with the descriptors of the
+/// test, and an inherited pipe is a gap in each record, as it should be. So each test program reads from `/dev/null` before
+/// its first test, wherever it runs.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static NO_INPUT: extern "C" fn() = {
+    extern "C" fn no_input() {
+        let null = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY) };
+        if null > 0 {
+            unsafe { libc::dup2(null, 0) };
+            unsafe { libc::close(null) };
+        }
+    }
+    no_input
+};
+
+/// The file of a program of this package, by what its `CARGO_BIN_EXE_` says. Cargo says the whole path. Bazel says one from where the
+/// test starts, and a link is there.
+pub fn program(at: &str) -> &'static str {
+    std::fs::canonicalize(at).expect(at).into_os_string().into_string().expect(at).leak()
+}
 
 /// A directory of its own for one test, which goes away with it.
 pub struct Scratch {
@@ -91,6 +114,41 @@ impl Scratch {
         }
         at
     }
+}
+
+/// Runs this test once for each number below `count`, each in a program of its own and all of them at once. Gives such a program its
+/// number, and `None` to the one that started them, once all have passed.
+pub fn each_alone(test: &str, count: usize) -> Option<usize> {
+    const WHICH: &str = "OBSERVER_TEST_WHICH";
+    if let Ok(which) = std::env::var(WHICH) {
+        return Some(which.parse().expect("a number"));
+    }
+    let start = |which: usize| {
+        let mut one = Command::new(std::env::current_exe().unwrap());
+        one.args(["--exact", test]).env(WHICH, which.to_string());
+        one.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    };
+    let all: Vec<_> = (0..count).map(start).collect();
+    let ends: Vec<_> = all.into_iter().map(|one| one.wait_with_output().unwrap()).collect();
+    for end in ends {
+        let said = String::from_utf8_lossy(&end.stdout);
+        assert!(end.status.success() && said.contains("1 passed"), "{said}");
+    }
+    None
+}
+
+/// Does this with each of these, so many at a time.
+pub fn side_by_side<T: Sync>(at_once: usize, all: &[T], does: impl Fn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..at_once {
+            scope.spawn(|| {
+                while let Some(one) = all.get(next.fetch_add(1, Relaxed)) {
+                    does(one);
+                }
+            });
+        }
+    });
 }
 
 /// Does this with a table of descriptors of its own. The other tests of this process start programs meanwhile, and until such a
@@ -250,6 +308,6 @@ pub fn all(seen: &Seen) -> Vec<Fact> {
 
 /// Copies a program that is started right after. Another process does it: what a test beside this one starts has all that this
 /// process has open until its own program runs, and no program can start while somebody has it open for writing.
-pub fn copy(from: &str, to: &Path) {
-    assert!(std::process::Command::new("cp").arg(from).arg(to).status().unwrap().success(), "{from}");
+pub fn copy_program(from: impl AsRef<std::ffi::OsStr>, to: &Path) {
+    assert!(std::process::Command::new("cp").arg(from).arg(to).status().unwrap().success(), "{}", to.display());
 }

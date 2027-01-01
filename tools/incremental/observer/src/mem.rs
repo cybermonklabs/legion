@@ -30,9 +30,28 @@ fn read(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
         done += len;
     }
     let to = iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: done };
-    match unsafe { process_vm_readv(tid, &to, 1, parts.as_ptr(), n as c_ulong, 0) } {
-        r if r < 0 => Err(errno()),
-        r => Ok(r as usize),
+    let mut got = match unsafe { process_vm_readv(tid, &to, 1, parts.as_ptr(), n as c_ulong, 0) } {
+        r if r >= 0 => r as usize,
+        _ if errno() == EFAULT => 0,
+        _ => return Err(errno()),
+    };
+    if got < done {
+        got += read_as_the_kernel(tid, at + got as u64, &mut buf[got..done])?;
+    }
+    if got == 0 && done > 0 { Err(EFAULT) } else { Ok(got) }
+}
+
+/// The same where the process itself may not read there. The kernel takes what a call names also from a page that may only be written to.
+fn read_as_the_kernel(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
+    let error = |error: std::io::Error| error.raw_os_error().unwrap_or(EIO);
+    let memory = File::open(format!("/proc/{tid}/mem")).map_err(error)?;
+    match std::os::unix::fs::FileExt::read_at(&memory, buf, at) {
+        Ok(got) => Ok(got),
+        // Nothing is there, or no address can be so high.
+        Err(why) => match error(why) {
+            EIO | EFAULT | EINVAL => Ok(0),
+            error => Err(error),
+        },
     }
 }
 
@@ -530,6 +549,7 @@ pub fn link_end(p: &[u8]) -> Vec<u8> {
 pub fn head(p: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
+    let _pass = crate::opens::pass(looks::BYTES, p).ok()?;
     // Only a file can be a program. A FIFO would keep the recorder waiting for somebody who writes to it.
     let read = || {
         let f = std::fs::File::options().read(true).custom_flags(O_NONBLOCK).open(path_of(p))?;
@@ -561,7 +581,7 @@ pub fn elf_loader(p: &[u8], head: &[u8]) -> Result<Option<Vec<u8>>, ()> {
             let (at, len) = (num(ph + 8, 8)?, num(ph + 32, 8)? as usize);
             let mut b = vec![0u8; len.min(PAGE)];
             let f = open(p).map_err(|_| ())?;
-            f.read_exact_at(&mut b, at).map_err(|_| ())?;
+            f.file.read_exact_at(&mut b, at).map_err(|_| ())?;
             return Ok(Some(b.split(|c| *c == 0).next().unwrap_or(b"").to_vec()));
         }
     }
@@ -1303,6 +1323,12 @@ pub fn moves_with_a_map(path: &[u8]) -> bool {
     is_on_one_of(path, &[EXT4_SUPER_MAGIC, BTRFS_SUPER_MAGIC, F2FS, XFS])
 }
 
+/// Whether the file system at this path is a layered one (overlayfs), which copies a directory of the layer below into the one on top at
+/// the first write below it.
+pub fn is_layered(path: &[u8]) -> bool {
+    is_on_one_of(path, &[OVERLAYFS_SUPER_MAGIC])
+}
+
 // These two have no name in `libc` for every target.
 const F2FS: i64 = 0xF2F5_2010;
 pub const XFS: i64 = 0x5846_5342;
@@ -1434,10 +1460,12 @@ pub(crate) mod tests {
         assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
         let mut one: cpu_set_t = unsafe { std::mem::zeroed() };
         assert!(unsafe { sched_getaffinity(0, size_of_val(&one), &raw mut one) } == 0);
-        let last = (0..CPU_SETSIZE as usize).rfind(|at| unsafe { CPU_ISSET(*at, &one) }).unwrap();
+        // Where many run this test at once, each takes another processor. On the same one they wait for each other.
+        let all: Vec<usize> = (0..CPU_SETSIZE as usize).filter(|at| unsafe { CPU_ISSET(*at, &one) }).collect();
+        let own = all[std::process::id() as usize % all.len()];
         let pin = || unsafe {
             let mut one: cpu_set_t = std::mem::zeroed();
-            CPU_SET(last, &mut one);
+            CPU_SET(own, &mut one);
             assert_eq!(sched_setaffinity(0, size_of_val(&one), &raw const one), 0);
         };
         let args = [AT_FDCWD as u64, name.as_ptr() as u64, O_WRONLY as u64, 0, 0, 0];
@@ -1470,7 +1498,7 @@ pub(crate) mod tests {
                     pin();
                     let last = sched_param { sched_priority: 0 };
                     assert_eq!(unsafe { sched_setscheduler(0, SCHED_IDLE, &raw const last) }, 0);
-                    say.send(unsafe { gettid() }).unwrap();
+                    say.send(crate::guard::gettid()).unwrap();
                     let file = unsafe { syscall(SYS_openat, args[0], args[1], args[2], args[3], args[4], args[5]) };
                     is_made.store(true, SeqCst);
                     unsafe { close(file as i32) };
@@ -1660,14 +1688,19 @@ pub(crate) mod tests {
     }
 
     /// Whether this program runs only this test. If not, it runs it in such a program.
-    fn is_alone(test: &str) -> bool {
+    pub fn is_alone(test: &str) -> bool {
+        is_alone_in("mem", test)
+    }
+
+    /// The same for a test of another module.
+    pub fn is_alone_in(module: &str, test: &str) -> bool {
         const ALONE: &str = "OBSERVER_TEST_ALONE";
         if std::env::var_os(ALONE).is_some() {
             return true;
         }
         let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let mut again = std::process::Command::new(std::env::current_exe().unwrap());
-        let done = again.args(["--exact", &format!("mem::tests::{test}")]).env(ALONE, "1").output().unwrap();
+        let done = again.args(["--exact", &format!("{module}::tests::{test}")]).env(ALONE, "1").output().unwrap();
         let said = String::from_utf8_lossy(&done.stdout);
         assert!(done.status.success() && said.contains("1 passed"), "{said}");
         false
@@ -1782,8 +1815,10 @@ pub(crate) mod tests {
             }
         }
         let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
-        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
-        let (path, mut stack) = (std::ffi::CString::new(file).unwrap(), vec![0u128; 4096]);
+        let file = std::env::temp_dir().join(format!("observer-open-{}", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        let (path, mut stack) =
+            (std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).unwrap(), vec![0u128; 4096]);
         let top = stack.as_mut_ptr_range().end;
         let before = now();
         let pid = forked(|| unsafe {
@@ -1812,7 +1847,8 @@ pub(crate) mod tests {
         assert_eq!(is_there, (false, false));
         assert!(left.iter().any(|(one, _)| *one == pid), "{left:?}");
         use std::os::unix::fs::MetadataExt;
-        let of = std::fs::metadata(file).unwrap();
+        let of = std::fs::metadata(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
         assert!(open.is_some_and(|open| open.contains(&(of.dev(), of.ino()))), "what it has open");
         assert!(has_ended(pid) && is_over(pid));
     }

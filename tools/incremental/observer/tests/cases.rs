@@ -11,17 +11,18 @@ mod small;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-const OBSERVE: &str = env!("CARGO_BIN_EXE_incremental-observe");
-const ODD: &str = env!("CARGO_BIN_EXE_odd");
+static OBSERVE: LazyLock<&str> = LazyLock::new(|| common::program(env!("CARGO_BIN_EXE_incremental-observe")));
+static ODD: LazyLock<&str> = LazyLock::new(|| common::program(env!("CARGO_BIN_EXE_odd")));
 
 type Step = Box<dyn Fn(&Path) + Send + Sync>;
 
@@ -65,6 +66,8 @@ struct Case {
     by: Option<&'static str>,
     /// The recorder and the work are root, in a user namespace.
     is_root: bool,
+    /// It takes the port that its words name, so only one such case can run at a time.
+    takes_port: bool,
 }
 
 /// `{d}` in the words is the directory of the case.
@@ -88,12 +91,13 @@ fn case(name: &'static str, command: &[&str], want: Want) -> Case {
         traces: false,
         by: None,
         is_root: false,
+        takes_port: false,
     }
 }
 
 /// A case of the program `odd`.
 fn odd(name: &'static str, way: &[&str], want: Want) -> Case {
-    case(name, &[&[ODD], way].concat(), want)
+    case(name, &[&[*ODD], way].concat(), want)
 }
 
 /// A line of the shell, in the directory of the case.
@@ -132,11 +136,15 @@ impl Case {
         self.leaves = true;
         self
     }
+    fn takes_port(mut self) -> Self {
+        self.takes_port = true;
+        self
+    }
 }
 
 impl From<forms::Form> for Case {
     fn from(form: forms::Form) -> Self {
-        let words: Vec<&str> = form.command.iter().map(|word| if word == "{odd}" { ODD } else { word }).collect();
+        let words: Vec<&str> = form.command.iter().map(|word| if word == "{odd}" { *ODD } else { word }).collect();
         let want = match form.must {
             forms::Must::Run(says) => Want::Changed(says),
             forms::Must::Keep => Want::Same,
@@ -180,9 +188,9 @@ fn file(name: &str, text: &str) -> impl Fn(&Path) + Send + Sync + use<> {
 
 /// The recorder's program, which is root in a user namespace where the case says so.
 fn observe(is_root: bool) -> Command {
-    let Some(root) = forms::root().filter(|_| is_root) else { return Command::new(OBSERVE) };
+    let Some(root) = forms::root().filter(|_| is_root) else { return Command::new(*OBSERVE) };
     let mut observe = Command::new(root[0]);
-    observe.args(&root[1..]).arg(OBSERVE);
+    observe.args(&root[1..]).arg(*OBSERVE);
     observe
 }
 
@@ -269,7 +277,7 @@ fn cases() -> Vec<Case> {
     let udp = udp().local_addr().unwrap().to_string();
     let long = format!("{}/{}", "n".repeat(200), "m".repeat(200));
     let on_path = |mut case: Case| {
-        case.command = vec![ODD.to_owned(), "exec".to_owned(), "tool".to_owned()];
+        case.command = vec![(*ODD).to_owned(), "exec".to_owned(), "tool".to_owned()];
         case.env.insert("PATH", "{d}/p1:{d}/p2".to_owned());
         case
     };
@@ -512,7 +520,8 @@ fn cases() -> Vec<Case> {
                 let again = again.clone();
                 // Its own server there has closed by then.
                 once_ready(move |d| hold(d, std::net::TcpListener::bind(&again).unwrap()))
-            }),
+            })
+            .takes_port(),
         odd("a try for a lock", &["lock-try", "{d}/l"], gap("lock: l")).setup(file("l", "")),
         odd("a try for a lock that a stranger holds", &["lock-try", "{d}/l"], gap("lock: l")).setup(|d| {
             let held = fs::File::create(d.join("l")).unwrap();
@@ -575,8 +584,21 @@ fn cases() -> Vec<Case> {
         has(case("the clock", &["/bin/date", "+%N"], Want::Same), "the clock"),
     ];
     // Each call that the recorder reads, made as this very call.
-    for call in ["open", "openat", "stat", "lstat", "newfstatat", "access", "faccessat2", "inotify_add_watch"] {
+    for call in ["open", "openat", "stat", "lstat", "newfstatat"] {
         all.push(odd("a file by one call", &["raw", call, "{d}/a"], changed("file a")).setup(old()).change(new()));
+    }
+    // These tell nothing of what the file holds.
+    for call in ["access", "faccessat2", "inotify_add_watch"] {
+        let asks = |want| odd("whether a file is there", &["raw", call, "{d}/a"], want).setup(old());
+        all.push(asks(changed("link a")).change(remove("a")));
+        all.push(asks(Want::Same).change(new()));
+    }
+    for call in ["fanotify_mark", "F_NOTIFY"] {
+        all.push(odd(
+            "who wants to hear of each open",
+            &["tries", call, "{d}"],
+            gap(&format!("{call}: the work hears of")),
+        ));
     }
     for call in ["readlink", "readlinkat"] {
         let step = odd("a link by one call", &["raw", call, "{d}/l"], changed("link l"));
@@ -590,7 +612,7 @@ fn cases() -> Vec<Case> {
     all.push(script.setup(program("s", "#!/bin/sh\necho old")).change(program("s", "#!/bin/sh\necho new")));
     let marked = || {
         both(old(), |d: &Path| {
-            let set = Command::new(ODD).args(["raw", "setxattr"]).arg(d.join("a")).output().unwrap();
+            let set = Command::new(*ODD).args(["raw", "setxattr"]).arg(d.join("a")).output().unwrap();
             assert!(set.status.success(), "{set:?}");
         })
     };
@@ -632,7 +654,7 @@ fn cases() -> Vec<Case> {
     for call in ["removexattr", "lremovexattr"] {
         let step = odd("an attribute taken away by one call", &["raw", call, "{d}/a"], Want::Same);
         all.push(step.setup(both(old(), |d| {
-            let set = Command::new(ODD).args(["raw", "setxattr"]).arg(d.join("a")).output().unwrap();
+            let set = Command::new(*ODD).args(["raw", "setxattr"]).arg(d.join("a")).output().unwrap();
             assert!(set.status.success(), "{set:?}");
         })));
     }
@@ -641,7 +663,7 @@ fn cases() -> Vec<Case> {
         let step = odd("a directory changed through a descriptor", &["holds-directory", call, "{d}/s"], Want::Same);
         all.push(step.setup(|d| {
             write(d.join("s/x"), "");
-            let set = Command::new(ODD).args(["raw", "setxattr"]).arg(d.join("s")).arg("unread").output().unwrap();
+            let set = Command::new(*ODD).args(["raw", "setxattr"]).arg(d.join("s")).arg("unread").output().unwrap();
             assert!(set.status.success(), "{set:?}");
         }));
     }
@@ -649,18 +671,16 @@ fn cases() -> Vec<Case> {
     for call in ["mount", "umount2", "pivot_root", "move_mount", "fsmount"] {
         all.push(odd("a try to change where a path leads", &["try", call], gap("namespace: ")));
     }
-    all.push(odd("a try to record under the recorder", &["try", "seccomp"], gap("a second recorder")));
+    all.push(odd("a try to record under the recorder", &["try", "seccomp"], gap("call: seccomp: ")));
     for call in ["sendmsg", "sendmmsg"] {
         all.push(odd("a datagram in a list", &[call, &udp], gap(&format!("network: {udp}"))));
     }
     all.push(odd("a server that no bind named", &["listen-only"], Want::Same));
     let four = common::free().to_string();
     let words = [four.replace("127.0.0.1:", "six="), format!("to={four}")];
-    all.push(odd(
-        "nobody on its own port, which it has for IPv6 alone",
-        &["net", &words[0], &words[1]],
-        gap(&format!("network: {four}: nobody listens")),
-    ));
+    let nobody = gap(&format!("network: {four}: nobody listens"));
+    let on_six = "nobody on its own port, which it has for IPv6 alone";
+    all.push(odd(on_six, &["net", &words[0], &words[1]], nobody).takes_port());
     all.push(odd("another root", &["chroot", "{d}/s"], gap("namespace: ")).setup(file("s/x", "old")));
     all.push(odd("a write into another process", &["vm-write", &me, "4096"], gap("process: it takes hold")));
     all.push(odd(
@@ -721,7 +741,7 @@ fn cases() -> Vec<Case> {
         }
     }
     if Path::new("/usr/bin/strace").exists() {
-        let line = ["/usr/bin/strace", "-f", "-o", "/dev/null", ODD, "read", "{d}/a"];
+        let line = ["/usr/bin/strace", "-f", "-o", "/dev/null", *ODD, "read", "{d}/a"];
         let mut strace = case("a read under strace", &line, changed("file a")).setup(old()).change(new());
         strace.traces = true;
         all.push(strace);
@@ -745,6 +765,9 @@ fn check(case: &Case, record: &Path, d: &Path, env: &BTreeMap<&str, String>) -> 
 
 fn run(case: &Case, way: &str, blind: Option<i64>) -> End {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    static PORT: Mutex<()> = Mutex::new(());
+    // Until what the case holds is given back.
+    let _port = case.takes_port.then(|| PORT.lock().unwrap_or_else(PoisonError::into_inner));
     let name = format!("observer-case-{}-{}", std::process::id(), NEXT.fetch_add(1, SeqCst));
     let d = std::env::temp_dir().canonicalize().unwrap().join(name);
     fs::create_dir_all(&d).unwrap();
@@ -838,24 +861,18 @@ fn run_in(case: &Case, way: &str, blind: Option<i64>, d: &Path, record: &Path) -
 /// What went wrong in some cases, each by its place in the list and in words, and what the kernel refused.
 type Ends = (Vec<(usize, String)>, Vec<(usize, String)>);
 
-/// Runs these of the cases side by side, by their places. With `first` it stops at the first that goes wrong.
-fn run_all(all: &[Case], places: &[usize], way: &str, blind: Option<i64>, first: bool) -> Ends {
-    let (next, bad, refused) = (AtomicUsize::new(0), Mutex::new(Vec::new()), Mutex::new(Vec::new()));
-    std::thread::scope(|scope| {
-        for _ in 0..8 {
-            scope.spawn(|| {
-                while let Some(place) = places.get(next.fetch_add(1, SeqCst)) {
-                    if first && !bad.lock().unwrap().is_empty() {
-                        return;
-                    }
-                    let case = &all[*place];
-                    match run(case, way, blind) {
-                        End::Good => {}
-                        End::Refused(why) => refused.lock().unwrap().push((*place, format!("{}: {why}", case.name))),
-                        End::Bad(why) => bad.lock().unwrap().push((*place, format!("{}: {why}", case.name))),
-                    }
-                }
-            });
+/// Runs so many of these cases at once, by their places. Where a call is hidden it stops at the first that goes wrong.
+fn run_all(all: &[Case], places: &[usize], way: &str, blind: Option<i64>, at_once: usize) -> Ends {
+    let (bad, refused) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+    common::side_by_side(at_once, places, |place| {
+        if blind.is_some() && !bad.lock().unwrap().is_empty() {
+            return;
+        }
+        let case = &all[*place];
+        match run(case, way, blind) {
+            End::Good => {}
+            End::Refused(why) => refused.lock().unwrap().push((*place, format!("{}: {why}", case.name))),
+            End::Bad(why) => bad.lock().unwrap().push((*place, format!("{}: {why}", case.name))),
         }
     });
     (bad.into_inner().unwrap(), refused.into_inner().unwrap())
@@ -880,7 +897,7 @@ fn a_record_knows_each_input() {
     for way in ways() {
         let all = cases();
         let places = places(&all, way);
-        let (bad, refused) = run_all(&all, &places, way, None, false);
+        let (bad, refused) = run_all(&all, &places, way, None, 8);
         let ran = places.len() - refused.len();
         let left_out = all.len() - places.len();
         println!("{way}: {ran} cases ran, {left_out} are not for this way, the kernel refused {refused:?}");
@@ -926,6 +943,31 @@ const NOT_TRIED: &[(&str, &str)] = &[
     ("SYS_setuid", "as setfsgid"),
 ];
 
+/// The case that notices where one of these calls is hidden, which has another word for it. That only saves time: where this case does
+/// not notice, all the others are tried.
+const NOTICED_BY: &[(&str, &str)] = &[
+    ("SYS_capset", "root without its rights, to read"),
+    ("SYS_connect", "a TCP server outside"),
+    ("SYS_execve", "a program put earlier on PATH"),
+    ("SYS_fcntl", "a try for a lock, by fcntl"),
+    ("SYS_fgetxattr", "an extended attribute of a descriptor"),
+    ("SYS_flock", "a wait for a lock that a timer ends"),
+    ("SYS_getcwd", "the working directory"),
+    ("SYS_getdents64", "a directory entry added"),
+    ("SYS_getxattr", "an extended attribute"),
+    ("SYS_ioctl", "the network interfaces, by ioctl"),
+    ("SYS_listen", "a server that no bind named"),
+    ("SYS_process_vm_readv", "the memory of another process"),
+    ("SYS_process_vm_writev", "a write into another process"),
+    ("SYS_ptrace", "hold of another process"),
+    ("SYS_sendto", "a UDP server outside"),
+    ("SYS_setsockopt", "nobody on its own port, which it has for IPv6 alone"),
+    ("SYS_socket", "the network interfaces, by a call that never stops"),
+    ("SYS_sysinfo", "how much memory there is"),
+    ("SYS_timer_settime", "a wait for a lock that a timer ends"),
+    ("SYS_unshare", "root of a namespace below"),
+];
+
 /// Calls that no case can rest on under gVisor. It does not know the first two. A new attribute moves no time of the file
 /// there, so what the record says of the file is the same whether the call was seen or not.
 const NOT_ON_GVISOR: &[&str] = &[
@@ -945,7 +987,8 @@ macro_rules! numbers {
 
 const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_access SYS_alarm SYS_bind SYS_capget SYS_capset SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
-    SYS_creat SYS_execve SYS_execveat SYS_exit SYS_exit_group SYS_faccessat SYS_faccessat2 SYS_fchmod SYS_fchmodat SYS_fchmodat2 SYS_fchown SYS_fchownat SYS_fcntl
+    SYS_creat SYS_execve SYS_execveat SYS_exit SYS_exit_group SYS_faccessat SYS_faccessat2 SYS_fanotify_mark
+    SYS_fchmod SYS_fchmodat SYS_fchmodat2 SYS_fchown SYS_fchownat SYS_fcntl
     SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fremovexattr SYS_fsetxattr SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
     SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
     SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr SYS_lsetxattr
@@ -969,35 +1012,50 @@ fn the_cases_about_rights_are_judged() {
 
 #[test]
 fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
-    let mut unseen = Vec::new();
+    let unseen = Mutex::new(Vec::new());
     for way in ways() {
-        // A case that fails or is refused with nothing hidden is no evidence when a call is hidden.
         let all = cases();
-        let (bad, refused) = run_all(&all, &places(&all, way), way, None, false);
-        let out: Vec<usize> = bad.iter().chain(&refused).map(|(place, _)| *place).collect();
-        let good: Vec<usize> = places(&all, way).into_iter().filter(|place| !out.contains(place)).collect();
-        for (name, call) in watched() {
-            if let Some((_, why)) = NOT_TRIED.iter().find(|(other, _)| *other == name) {
-                println!("{way}: {name} not tried: {why}");
-                continue;
+        let places = places(&all, way);
+        // The first of these cases that goes wrong each time with this call hidden, and is good with nothing hidden. Else it is no evidence:
+        // among so many at once one can go wrong by itself.
+        let notices = |mut left: Vec<usize>, call: i64, at_once: usize| loop {
+            let (bad, _) = run_all(&all, &left, way, Some(call), at_once);
+            if bad.is_empty() {
+                return None;
             }
-            // The cases that name this call come first, since one of them is the likely one to notice.
+            left.retain(|place| bad.iter().all(|(other, _)| other != place));
+            let is_proof = |(place, _): &(usize, String)| {
+                let case = &all[*place];
+                matches!(run(case, way, None), End::Good) && matches!(run(case, way, Some(call)), End::Bad(_))
+            };
+            if let Some((_, first)) = bad.into_iter().find(is_proof) {
+                return Some(first);
+            }
+        };
+        let try_without = |(name, call): &(String, i64)| {
+            if let Some((_, why)) = NOT_TRIED.iter().find(|(other, _)| other == name) {
+                return println!("{way}: {name} not tried: {why}");
+            }
+            // A case that names this call comes first and alone, since it is the likely one to notice.
             let short = name.trim_start_matches("SYS_").trim_end_matches("64");
-            let mut good = good.clone();
-            good.sort_by_key(|place| !all[*place].command.iter().any(|word| word.contains(short)));
-            let (bad, _) = run_all(&all, &good, way, Some(call), true);
-            match bad.first() {
-                Some((_, first)) => {
-                    println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(first))
+            let is_named = |place: &usize| {
+                let case = &all[*place];
+                case.command.iter().any(|word| word == short) || NOTICED_BY.contains(&(name.as_str(), case.name))
+            };
+            let (named, others) = places.iter().partition(|place| is_named(place));
+            match notices(named, *call, 1).or_else(|| notices(others, *call, 8)) {
+                Some(first) => {
+                    println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(&first))
                 }
                 None if !observer::can_notify() && NOT_ON_GVISOR.contains(&name.as_str()) => {
                     println!("{way}: {name} changes nothing here that a record holds");
                 }
-                None => unseen.push(format!("{way}: {name}")),
+                None => unseen.lock().unwrap().push(format!("{way}: {name}")),
             }
-        }
-        println!("{way}: left out, since they fail with nothing hidden: {bad:?}; refused by the kernel: {refused:?}");
+        };
+        common::side_by_side(16, &watched(), try_without);
     }
+    let unseen = unseen.into_inner().unwrap();
     assert!(unseen.is_empty(), "no case rests on these calls: {unseen:?}");
 }
 
@@ -1005,40 +1063,285 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
 #[test]
 fn a_shell_around_a_program_that_loses_calls_gets_no_gap() {
     let around = |line: &str| {
-        let line = line.replace("ODD", ODD);
+        let line = line.replace("ODD", *ODD);
         sh("a shell around a program that ends while it asks", &line, Want::Same).setup(file("a", "old"))
     };
     let lines = ["ODD ends-asking; [ -e a ]", "[ -e a ]; ODD ends-asking; true"];
     let all: Vec<Case> = (0..100).flat_map(|_| lines.map(around)).collect();
     for way in ways() {
-        let (bad, _) = run_all(&all, &places(&all, way), way, None, false);
+        let (bad, _) = run_all(&all, &places(&all, way), way, None, 8);
         println!("{way}: {} of {}: {:?}", bad.len(), all.len(), bad.first());
         assert!(bad.is_empty(), "{way}: {} of {}: {:?}", bad.len(), all.len(), bad.first());
     }
 }
 
+/// A process of the work waits in a `read` until the recorder is gone, and then writes into a file that is open already. Neither
+/// call stops, so only its end keeps it from writing. The kernel sends that end before anybody hears that the recorder is gone.
 #[test]
-fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_no_work() {
+fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_its_work_ends() {
     for way in ways() {
         let d =
             std::env::temp_dir().canonicalize().unwrap().join(format!("observer-killed-{way}-{}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
-        let line = "echo a > begun; sleep 0.5; echo b > went-on";
-        let mut work = Command::new(OBSERVE)
-            .args(["run", "--by", way, "-o", "record.json", "--", "/bin/sh", "-c", line])
+        let go = ["go", "go-below"].map(|name| {
+            assert!(Command::new("mkfifo").arg(d.join(name)).status().unwrap().success());
+            fs::OpenOptions::new().read(true).write(true).open(d.join(name)).unwrap()
+        });
+        let below = "exec 4> below 0<> go-below; : > begun-below; read go; echo b >&4; true 2>&- > after; echo c >&4";
+        let line = format!("({below}) & exec 3> went-on 0<> go; : > begun; read go; echo b >&3");
+        let mut work = Command::new(*OBSERVE)
+            .args(["run", "--by", way, "-o", "record.json", "--", "/bin/sh", "-c", &line])
             .current_dir(&d)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .spawn()
             .unwrap();
-        while !d.join("begun").exists() {
+        while !d.join("begun").exists() || !d.join("begun-below").exists() {
             std::thread::sleep(Duration::from_millis(1));
         }
         work.kill().unwrap();
         work.wait().unwrap();
-        std::thread::sleep(Duration::from_millis(900));
+        go.iter().for_each(|mut go| go.write_all(b"go\n").unwrap());
+        std::thread::sleep(Duration::from_millis(500));
+        let says = |name: &str| fs::read_to_string(d.join(name)).unwrap();
+        // By notification what runs below the process that the recorder started goes on, until its next call that stops.
+        if *way == *"notify" {
+            let start = Instant::now();
+            while says("below") != "b\nc\n" {
+                assert!(start.elapsed() < Duration::from_secs(20), "{way}: below it said {:?}", says("below"));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        } else {
+            assert_eq!(says("below"), "", "{way}: a process of the work went on with nobody watching");
+        }
+        assert!(!d.join("after").exists(), "{way}: a call that stops was made with nobody watching");
+        assert_eq!(says("went-on"), "", "{way}: the work went on with nobody watching");
         assert!(!d.join("record.json").exists(), "{way}: it left a record");
-        assert!(!d.join("went-on").exists(), "{way}: the work went on with nobody watching");
         fs::remove_dir_all(&d).unwrap();
     }
+}
+
+/// Runs `odd` with these words below the recorder, and gives its record. `during` runs beside it.
+fn record_of(way: &str, d: &Path, words: &[&str], error: Stdio, during: impl FnOnce()) -> serde_json::Value {
+    let mut work = Command::new(*OBSERVE)
+        .args(["run", "--by", way, "-o", "record.json", "--", *ODD])
+        .args(words)
+        .current_dir(d)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(d.join("out")).unwrap())
+        .stderr(error)
+        .spawn()
+        .unwrap();
+    during();
+    assert!(work.wait().unwrap().success(), "{way}: {words:?}");
+    serde_json::from_slice(&fs::read(d.join("record.json")).unwrap()).unwrap()
+}
+
+/// The gaps of a record, and whether it says that it is whole.
+fn gaps_of(record: &serde_json::Value) -> (bool, Vec<String>) {
+    let gaps = record["gaps"].as_array().unwrap().iter().map(|gap| gap.as_str().unwrap().to_owned()).collect();
+    (record["whole"].as_bool().unwrap(), gaps)
+}
+
+/// The kernel takes a path from memory that the program itself may only write to.
+#[test]
+fn a_path_that_the_program_could_not_read_itself_is_in_the_record() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        let scratch = common::Scratch::new("by-write-only");
+        scratch.write("input", "A");
+        let record = record_of(way, &scratch.at, &["by-write-only", "input"], Stdio::null(), || {});
+        assert_eq!(fs::read_to_string(scratch.at.join("out")).unwrap(), "A\n", "{way}");
+        let is_asked = record["asked"].as_array().unwrap().iter().any(|one| one["ask"]["file"] == "input");
+        if !is_asked && gaps_of(&record).0 {
+            wrong.push(format!("{way}: {record}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A stranger takes the socket of the unit away and puts one of his own there. What he answers is not the unit's own.
+#[test]
+fn who_took_the_place_of_the_units_own_server_is_a_stranger() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        for is_taken in [false, true] {
+            let scratch = common::Scratch::new("own-server");
+            let at = scratch.at.join("sock");
+            let mut stranger = None;
+            let record = record_of(way, &scratch.at, &["unix-calls-itself", "sock"], Stdio::null(), || {
+                let until = Instant::now() + Duration::from_secs(20);
+                while !scratch.at.join("ready").exists() {
+                    assert!(Instant::now() < until, "{way}: the unit does not serve");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if is_taken {
+                    fs::remove_file(&at).unwrap();
+                    let server = UnixListener::bind(&at).unwrap();
+                    stranger = Some(std::thread::spawn(move || server.accept().unwrap().0.write_all(b"B").unwrap()));
+                }
+                fs::write(scratch.at.join("go-on"), "").unwrap();
+            });
+            let says = fs::read_to_string(scratch.at.join("out")).unwrap();
+            assert_eq!(says, if is_taken { "B\n" } else { "A\n" }, "{way}");
+            let (_, gaps) = gaps_of(&record);
+            let is_named = gaps.iter().any(|gap| gap.starts_with("network: unix sock: "));
+            if is_named != is_taken {
+                wrong.push(format!("{way}, taken by a stranger: {is_taken}: {gaps:?}"));
+            }
+            stranger.into_iter().for_each(|one| one.join().unwrap());
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Standard error can be a socket, and then something can come in there as well. Who does not read there has no gap for it.
+#[test]
+fn what_comes_in_by_standard_error_is_a_gap() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        for words in [["from-output", "2"], ["by-write-only", "input"]] {
+            let scratch = common::Scratch::new("from-output");
+            scratch.write("input", "A");
+            let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            ours.write_all(b"A").unwrap();
+            let record = record_of(way, &scratch.at, &words, Stdio::from(std::os::fd::OwnedFd::from(theirs)), || {});
+            let (_, gaps) = gaps_of(&record);
+            let is_named = gaps.iter().any(|gap| gap.starts_with("descriptor: descriptor 2 "));
+            if is_named != scratch.at.join("said").exists() {
+                wrong.push(format!("{way}, {words:?}: {gaps:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A program that listens to a file hears each open of it, also one that the recorder makes. So it makes none there, and the record says
+/// what it does not know for that. Who hears of changes alone has a whole record.
+#[test]
+fn a_program_that_listens_hears_what_it_hears_when_nobody_watches() {
+    let mut wrong = Vec::new();
+    for (what, at) in [("all", "s/file"), ("all", "s"), ("all", "s/link"), ("changes", "s/file"), ("changes", "s")] {
+        let scratch = common::Scratch::new("listens-to");
+        scratch.write("s/file", "A");
+        // The process of another test can have it open until its program starts, and the program here would hear the close.
+        std::thread::sleep(Duration::from_millis(50));
+        std::os::unix::fs::symlink("file", scratch.at.join("s/link")).unwrap();
+        let words = ["listens-to", what, at, "s/file"];
+        let alone = Command::new(*ODD).args(words).current_dir(&scratch.at).output().unwrap();
+        let alone = String::from_utf8(alone.stdout).unwrap();
+        assert!(alone.starts_with("2 names\n") && (what == "changes") == (alone == "2 names\n\n"), "it hears: {alone}");
+        for way in ways() {
+            let record = record_of(way, &scratch.at, &words, Stdio::null(), || {});
+            let said = std::fs::read_to_string(scratch.at.join("out")).unwrap();
+            let (_, gaps) = gaps_of(&record);
+            let is_named =
+                gaps.iter().any(|gap| gap.starts_with("look: ") && gap.contains("the work hears of each open"));
+            if said != alone || is_named != (what == "all") || !is_named && !gaps.is_empty() {
+                wrong.push(format!("{way}, {words:?}: {said:?} and not {alone:?}, with {gaps:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Who only asks whether a file is there, or what may be done with it, learns nothing of what it holds. So the recorder does not open it,
+/// and a record of that holds when the file has another content.
+#[test]
+fn nobody_opens_a_file_where_a_program_only_asks_what_it_may_do_there() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        for (call, right) in
+            [("access", "0"), ("access", "4"), ("access", "6"), ("faccessat", "4"), ("faccessat2", "2")]
+        {
+            let scratch = common::Scratch::new("only-asks");
+            let at = scratch.write("file", "A");
+            let name = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
+            let news = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            // Not for a close: the process of another test has open what `write` read here, until its program starts, and closes it then. Whoever
+            // opens the file from now on is heard by that.
+            let all = libc::IN_ALL_EVENTS & !libc::IN_CLOSE;
+            assert!(unsafe { libc::inotify_add_watch(news, name.as_ptr(), all) } >= 0);
+            let record = record_of(way, &scratch.at, &["may", call, right, at.to_str().unwrap()], Stdio::null(), || {});
+            // Each piece of news about a file has four numbers, and the second says what it is.
+            let mut heard = [0u32; 1024];
+            let size = unsafe { libc::read(news, heard.as_mut_ptr().cast(), size_of_val(&heard)) };
+            let heard: Vec<_> = heard[..size.max(0) as usize / 4].chunks(4).map(|one| one[1]).collect();
+            unsafe { libc::close(news) };
+            let holds = || {
+                let check =
+                    Command::new(*OBSERVE).args(["check", "record.json"]).current_dir(&scratch.at).output().unwrap();
+                check.status.success()
+            };
+            let before = holds();
+            scratch.write("file", "B");
+            let (edited, (is_whole, gaps)) = (holds(), gaps_of(&record));
+            fs::remove_file(&at).unwrap();
+            if !heard.is_empty() || !is_whole || [before, edited, holds()] != [true, true, false] {
+                wrong.push(format!("{way}, {call} {right}: heard {heard:x?}, {before}, {edited}: {gaps:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A program that gets something else only because it is watched leaves no record that may be used. With each is the way of watching, if any,
+/// by which it gets the same as alone.
+#[test]
+fn what_differs_only_where_it_is_watched_leaves_no_good_record() {
+    use std::os::unix::process::CommandExt;
+    let all = [
+        // Each program in Rust ignores it by itself, and a shell leaves it as it is.
+        ("kill -PIPE $$; echo it lives", ["notify", "trace"]),
+        ("gives-itself", ["notify", ""]),
+        ("own-filter", ["", ""]),
+        ("own-filter-by-prctl", ["", ""]),
+        ("own-filter-that-refuses", ["notify", "trace"]),
+        ("own-strict-mode", ["", ""]),
+        ("untraced-child", ["notify", ""]),
+        ("own-listener", ["trace", ""]),
+    ];
+    let mut wrong = Vec::new();
+    for ignores in [false, true] {
+        // Without this, the test's own program says with what the work starts: that is in Rust, and ignores it.
+        let as_said = |work: &mut Command| unsafe {
+            work.pre_exec(move || {
+                libc::signal(libc::SIGPIPE, if ignores { libc::SIG_IGN } else { libc::SIG_DFL });
+                Ok(())
+            });
+        };
+        for (what, same_by) in all {
+            let scratch = common::Scratch::new("as-alone");
+            scratch.write("input", "A");
+            let run = |mut work: Command| {
+                as_said(&mut work);
+                let done = work.current_dir(&scratch.at).env_clear().stdin(Stdio::null()).output().unwrap();
+                String::from_utf8(done.stdout).unwrap()
+            };
+            let words = if what.contains(' ') { vec!["/bin/sh", "-c", what] } else { vec![*ODD, what] };
+            let mut alone = Command::new(words[0]);
+            alone.args(&words[1..]);
+            let alone = run(alone);
+            for way in ways() {
+                let mut watched = Command::new(*OBSERVE);
+                watched.args(["run", "--by", way, "-o", "record.json", "--"]).args(&words);
+                let said = run(watched);
+                let record = serde_json::from_slice(&fs::read(scratch.at.join("record.json")).unwrap()).unwrap();
+                let (is_whole, gaps) = gaps_of(&record);
+                let is_same = said == alone;
+                // Who gets the same has no gap for it, but where its own listener answers calls, the recorder does not see them.
+                let is_named = gaps.iter().any(|gap| ["call: ", "process: "].iter().any(|kind| gap.starts_with(kind)));
+                if (!is_same && is_whole)
+                    || is_same != same_by.contains(&way)
+                    || is_same && is_named && what != "own-listener"
+                {
+                    wrong.push(format!(
+                        "{way}, {what}, SIGPIPE ignored: {ignores}: {said:?}, alone {alone:?}: {gaps:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

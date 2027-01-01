@@ -111,11 +111,14 @@ class Listener(Protocol):
         """Who reads it gives the same where nothing is there and where the file has nothing in it."""
 
     def load(self, path: str) -> None: ...
-    def write(self, path: str, *, anew: bool, source: str | None = None) -> None:
+    def write(
+        self, path: str, *, anew: bool, source: str | None = None, through: str | None = None
+    ) -> None:
         """`anew`: what was there goes. `source`: the file of a rename or link that gives the path
-        its content. Told before the change, so what is there is what was."""
+        its content. `through`: the link that leads to the path, as far as anybody knows before the
+        open. Told before the change, so what is there is what was."""
 
-    def append(self, path: str, *, is_log: bool) -> None:
+    def append(self, path: str, *, is_log: bool, through: str | None = None) -> None:
         """It writes at the end of the file and can't read it. `is_log` is for one of `logging`."""
 
     def hand_on(self, path: str) -> None:
@@ -132,7 +135,9 @@ class Listener(Protocol):
         """What the list gave of which `list` told last. Nobody says it where a program or C code
         lists, or where somebody took the function before it was heard."""
 
-    def ask(self, path: str) -> None: ...
+    def ask(self, path: str, *, is_link: bool = False) -> None:
+        """`is_link`: it asks for the symbolic link itself, and not for what that leads to."""
+
     def opens_directory(self, path: str) -> None:
         """Which reads nothing in it: who lists it then is told too."""
 
@@ -563,11 +568,12 @@ def _hear(
                 else:
                     told.read(path)
                 return
-            at = there(path, follow=False)
+            at, through = there(path, follow=False), None
             if at is None and flags & _MAKES == _MAKES and told.makes_inside(path):
                 return
             if at is not None and stat.S_ISLNK(at.st_mode):  # it says which file is written
                 told.ask(path)
+                through = path
                 with quiet():
                     path = os.path.realpath(path)
                 at = there(path, follow=False)
@@ -587,11 +593,12 @@ def _hear(
                 else:
                     told.may_write(path)
                 if flags & os.O_APPEND and not flags & (os.O_RDWR | _ANEW):
-                    told.append(path, is_log=_is_for_a_log())
+                    told.append(path, is_log=_is_for_a_log(), through=through)
                 else:
                     # Without any of these it changes a part of what somebody made before.
                     is_part = flags & os.O_RDWR or not flags & os.O_CREAT
-                    told.write(path, anew=bool(flags & _ANEW or not is_part))
+                    anew = bool(flags & _ANEW or not is_part)
+                    told.write(path, anew=anew, through=through)
         elif event in {"os.listdir", "os.scandir"}:
             path = given[0]
             if type(path) is int:
@@ -897,11 +904,14 @@ def _put_before(name: str) -> None:
                     told.look_for(place, PACKAGES)
                     place = None
                 elif told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):
-                    is_link = name == "lstat" or named.get("follow_symlinks") is False
+                    is_link = name in ("lstat", "readlink") or named.get("follow_symlinks") is False
                     if is_link and (at := there(place, follow=False)) is not None:
                         is_link = stat.S_ISLNK(at.st_mode)
                     is_read = _asks_all(name) and not is_link and not _is_removal()
-                    (told.read if is_read else told.ask)(place)
+                    if is_read:
+                        told.read(place)
+                    else:
+                        told.ask(place, is_link=is_link)
                 else:
                     place = None
         except Exception as error:

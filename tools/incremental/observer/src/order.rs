@@ -522,7 +522,7 @@ mod tests {
         let (mut many, mut is_left) = ([0; 2], false);
         std::thread::scope(|threads| {
             threads.spawn(|| {
-                say.send(unsafe { gettid() }).unwrap();
+                say.send(crate::guard::gettid()).unwrap();
                 unsafe { syscall(SYS_openat, args[0], args[1], args[2], args[3], args[4], args[5]) };
             });
             let waits = Call { tid: said.recv().unwrap(), nr: SYS_openat as i32, arch: 0, args };
@@ -574,7 +574,7 @@ mod tests {
             let (say, said) = std::sync::mpsc::channel();
             let through = std::thread::scope(|threads| {
                 threads.spawn(|| {
-                    say.send(unsafe { gettid() }).unwrap();
+                    say.send(crate::guard::gettid()).unwrap();
                     waits_for(&goes_on);
                     does_it();
                     is_made.store(true, SeqCst);
@@ -655,7 +655,7 @@ mod tests {
         std::thread::scope(|threads| {
             let mut to = to; // is gone where this fails, so that the other thread ends
             threads.spawn(|| {
-                say.send(unsafe { gettid() }).unwrap();
+                say.send(crate::guard::gettid()).unwrap();
                 unsafe { syscall(SYS_read, args[0], args[1], args[2], args[3], args[4], args[5]) };
             });
             let call = Call { tid: said.recv().unwrap(), nr: SYS_read as i32, arch: 0, args };

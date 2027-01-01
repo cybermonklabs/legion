@@ -839,6 +839,12 @@ pub fn runs_then_keeps(scratch: &Scratch, plugin: &mut Closures) {
     assert!(second.values().all(|end| *end == KEPT), "{second:?}");
 }
 
+/// Copies a program that is started right after. Another process does it: what a test beside this one starts has all that this
+/// process has open until its own program runs, and no program can start while somebody has it open for writing.
+pub fn copy_program(from: impl AsRef<OsStr>, to: &Path) {
+    assert!(Command::new("cp").arg(from).arg(to).status().unwrap().success(), "{}", to.display());
+}
+
 /// Makes a copy of a directory, with its times, in place of what is there.
 pub fn copy(from: &Path, to: &Path) {
     let _ = fs::remove_dir_all(to);
