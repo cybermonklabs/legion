@@ -156,18 +156,26 @@ The choice is in the address, as `?section=needs-you`; it draws no chip, and **F
 count it. The switch is not shown in [Done](#done) or while the list is narrowed to one agent's
 asks, and choosing either of those takes **Blocked on you** off.
 
-**Filter**, after the switch, narrows the list by the same five fields: Priority, Urgency, Type,
-Project and Assignee. Each opens a list you can search, and every value in it carries how many
-rows it holds, counted inside what the other four fields have already narrowed — so a value that
+**Filter**, after the switch, narrows the list by six fields: Priority, Urgency, Type, Project,
+Labels and Assignee. Each opens a list you can search, and every value in it carries how many
+rows it holds, counted inside what the other fields have already narrowed — so a value that
 reads 3 has three rows behind it unless the search text hides them, and one that reads 0 has none:
 picked alone in its field, it leaves the list empty.
 
-Type offers four choices: Question, Decision, Approval and Threads. An ask's thread keeps its
-ask type after the answer. **Threads** includes comment threads, messages on issues and direct
+Type offers five choices: Question, Decision, Approval, Threads and Check-ins. An ask's thread
+keeps its ask type after the answer. **Check-ins** holds the comment threads that carry a
+check-in; **Threads** holds the other comment threads, messages on issues and direct
 conversations with agents.
 
+**Labels** lists the labels of the issues in the list, and keeps the rows whose issue carries
+every label you pick, compared without regard to case, as the project List and Board do
+([Labels](/legion/dispatch/issues-and-projects/#labels)). A row with no issue, such as a
+conversation with an agent, carries no label. Beside each label, the count is the rows that
+carry it and every label already picked. The address holds each pick as its own `label=`.
+[Done](#done) has no Labels field yet, and a `label=` in its address hides nothing there.
+
 When the Inbox page's bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
-Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
+Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all six field filters and any agent narrowing at once.
 It leaves the search text, sort, grouping, view and switch as they are.
 Below 640 px, and in the drawer at every width, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** moves into **More** (in **Inbox options** on a phone).
 At any width, open **Filter** to see every chip and remove one at a time with its ×.
@@ -327,6 +335,7 @@ A reply you write here goes exactly where one written on the thread's own page g
 Reading a thread marks it read and leaves its row in place.
 **Mark all read**, in the bar's **More** (⋯) or in **Inbox options** on a phone, marks every thread the filtered list shows.
 With **Threads** selected under **Type**, it leaves every ask's thread unread.
+It is not offered while **Labels** narrows the list: the mark it sends names no labels, so it would mark threads the list does not show.
 The marks change at once.
 If the server refuses the request, the marks come back and the line under the bar says `Nothing was marked read.`
 A reply that arrived after the list loaded stays unread.
