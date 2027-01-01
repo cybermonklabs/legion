@@ -348,7 +348,7 @@ broker's NATS callout needs no generated static listener grant.
 
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the stores of the public `topology` table, is no kind of `users`.
 On a hub with `authCallout` it is a service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user for it.
-On a hub with no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates the declared streams and their declared consumers by name, and updates `ENVOY_NOTIFICATIONS`, and a create or update carries a configuration of its holder's choosing.
+On a hub with no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates the declared streams and their declared consumers by name, updates `ENVOY_NOTIFICATIONS`, and deletes `ENVOY_CI_REVISIONS`, and a create or update carries a configuration of its holder's choosing.
 A hub with a layout step refuses a user with these rules: such a hub has `authCallout`, so its topology identity is the auth service's.
 On AWS, `authorization.heldRender` removes a static topology user's JetStream access.
 For a topology job on a held hub, configure `authorization.callout` and use `topology.natsAudience` with `topology.taskRoleArn`.
@@ -600,7 +600,7 @@ subscribe.
 While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
 whole, and of the logins that the auth service answers, only it and the operator can create or update
 a stream: this service only the streams of the topology table, by name, and `ENVOY_NOTIFICATIONS`,
-which it can update and not create, and it can delete none. A
+which it can update and not create. It can delete `ENVOY_CI_REVISIONS` and no other stream. A
 static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
 input true, the render takes the stream calls out of every static user's rules but the auth service's
 own. So on such a hub, run the Job with its service identity. The auth service's own user renders as
@@ -687,6 +687,15 @@ The Job refuses a stream with interest retention (`ENVOY_NOTIFICATIONS_RETENTION
 `envoy-infra topology check` with the same setting names each of these lanes that the stream lacks, and exits 1.
 A listener keeps the added lanes at its start.
 To take a lane out again, an operator updates the stream: a run that no longer names the lane leaves it.
+
+Where a run takes fan-out's readers of `ENVOY_NOTIFICATIONS`, `apply` also deletes the stream `ENVOY_CI_REVISIONS`, if it was never used.
+No release makes or reads this stream any more, and its byte limit still counts toward each server's store limit.
+It stays if a message was ever stored in it, if a program waits on its consumer `dispatch-ci-revisions`, or if it has another consumer.
+`apply` prints one line that says which, and `check` prints one while the stream stands.
+Neither run fails for it.
+An `apply` that fails never looks for this stream, so a change that needs the freed bytes has to come in a later run than the delete.
+Update each auth service that answers the hub before the Job: an earlier one refuses these calls, and the Job then says so in one line on standard error and leaves the stream.
+On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
