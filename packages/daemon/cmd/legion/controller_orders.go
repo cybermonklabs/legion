@@ -167,7 +167,7 @@ func replacePodOrder(c *controllerCall) clicmd.Action {
 			if err := decodeAnswer(answer, &update); err != nil {
 				return err
 			}
-			said := "opened round %s: %s. Legion replaces the pod once no agent in it is in a turn or has an unfinished task. Work that is not pushed by then is lost with the pod's disk\n"
+			said := "opened round %s: %s. Legion replaces the pod once no agent in it is in a turn or has an unfinished task, and nothing else holds the round. Work that is not pushed by then is lost with the pod's disk, unless the new pod keeps the volume\n"
 			if !update.Opened {
 				said = "round %s was open already: %s\n"
 			}
