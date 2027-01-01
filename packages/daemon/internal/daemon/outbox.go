@@ -898,6 +898,15 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		if err := r.settleSendFault(ctx, tx, row, cause); err != nil {
 			return err
 		}
+		if row.Kind == record.OutboxKindOutstandingDeliveryCheckRead && row.LeaseToken != "" {
+			waiting, err := record.HasWaitingFinalizedDeliverySuccessor(ctx, tx, row, r.nowFor(row.Kind))
+			if err != nil {
+				return err
+			}
+			if waiting {
+				return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
+			}
+		}
 		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)

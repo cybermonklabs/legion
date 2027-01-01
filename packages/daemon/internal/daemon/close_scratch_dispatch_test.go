@@ -534,7 +534,46 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	await("joint-build-with-newer-merge-hidden", reason(44, thirdMerge, second))
 	later := finalized(45, fourthMerge)
 	applyFinalized(later)
+	firstRead := runner()
+	due, err := firstRead.listDue(ctx, issue, []record.OutboxKind{record.OutboxKindOutstandingDeliveryCheckRead}, firstRead.now())
+	if err != nil || len(due) != 1 {
+		t.Fatalf("before the first read of the finalized delivery, got %v, %v, want one outbox row", due, err)
+	}
+	finalizedReads := func() (leased, waiting int, newest int64) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select count(*) filter (where lease_until is not null),
+			count(*) filter (where lease_until is null), coalesce(max(id), 0)
+			from outbox where issue = $1 and kind = $2 and payload->>'onlyWithResult' = 'true'`,
+			issue, record.OutboxKindOutstandingDeliveryCheckRead).Scan(&leased, &waiting, &newest); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	var successor int64
+	firstRead.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/close" || req.URL.Query().Get("verification") != "all" {
+			t.Fatalf("first finalized read requested %s %s", req.Method, req.URL)
+		}
+		applyFinalized(finalized(45, fourthMerge))
+		leased, waiting, newest := finalizedReads()
+		if leased != 1 || waiting != 1 || newest <= due[0].ID {
+			t.Fatalf("while the first read is running, found %d leased and %d waiting rows, with newest ID %d after %d", leased, waiting, newest, due[0].ID)
+		}
+		successor = newest
+		t.Logf("first finalized read leased, successor %d waiting", successor)
+		return nil, errors.New("the first finalized delivery read lost its connection")
+	}))
+	if err := firstRead.runRow(ctx, due[0]); err != nil {
+		t.Fatal(err)
+	}
+	if leased, waiting, newest := finalizedReads(); successor == 0 || leased != 0 || waiting != 1 || newest != successor {
+		t.Errorf("after the first finalized read failed, found %d leased and %d waiting rows, newest ID %d, want only waiting successor %d",
+			leased, waiting, newest, successor)
+	} else {
+		t.Logf("after the first finalized read failed, only successor %d remained", successor)
+	}
 	await("newer-merge-now-visible", reason(45, fourthMerge, second))
+	outboxClockAdvance += 2 * time.Minute
 	apply(intake.DaemonBooted{Boot: 5}, "boot-after-newer-merge")
 	applyFinalized(later)
 	await("replayed-newer-merge")
