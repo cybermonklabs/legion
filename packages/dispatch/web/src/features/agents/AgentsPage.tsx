@@ -109,7 +109,6 @@ import {
   AGENT_GROUP_LABELS,
   AGENT_GROUPS,
   type AgentGroup,
-  everyGroupOpen,
   GROUP_FILTER_LABELS,
   groupAgents,
 } from "./agent-groups";
@@ -135,6 +134,7 @@ import {
   leaveAgentComposer,
   useAgentsKeymap,
 } from "./keyboard";
+import { type ListSection, stateSections } from "./logic/agent-sections";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
 import { BroadcastFoot } from "./ui/BroadcastFoot";
@@ -639,9 +639,9 @@ function AgentRow({
   pinned: boolean;
   rolesOpen: boolean;
   onRolesOpen: (open: boolean) => void;
-  /** The group the row is listed under, which `keyboard.ts` reads to find that group's
+  /** The section the row is listed under, which `keyboard.ts` reads to find that section's
    *  heading (`data-agent-section`). */
-  section: AgentGroup;
+  section: string;
   pod: AgentPodRow | undefined;
   selected: boolean;
   /** Replies to this session the reader has not read, from the viewer's agent state. The page
@@ -1189,10 +1189,12 @@ function SelectionHeader({
   );
 }
 
-/** One item of the page's list: a group's heading, or a session's row under it. */
+/** One item of the page's list: a section's heading, or a session's row under it. */
 type ListItem =
-  | { kind: "group"; key: string; group: AgentGroup }
-  | { kind: "row"; key: string; group: AgentGroup; agent: Agent };
+  | { kind: "heading"; key: string; section: ListSection }
+  | { kind: "row"; key: string; section: ListSection; agent: Agent };
+
+type SectionFolds = Readonly<Record<string, boolean>>;
 
 /** How tall a row nothing has measured is taken to be: a collapsed row at `md`. It gives the
  *  list a scrollbar before a row is drawn and decides how many rows the first paint draws;
@@ -1636,18 +1638,12 @@ export function AgentsPage(): ReactNode {
   const words = searchWords(filters.search);
   const matches = (agent: Agent, group: AgentGroup) =>
     matchesFilters(agent, group, filters, words, issueKeysBySession.get(agent.session_id) ?? []);
-  // Each group's rows that the filters match: the heading's count, and what it hides.
-  const matchingIn: Record<AgentGroup, Agent[]> = {
-    active: grouped.active.filter((agent) => matches(agent, "active")),
-    idle: grouped.idle.filter((agent) => matches(agent, "idle")),
-    "needs-you": grouped["needs-you"].filter((agent) => matches(agent, "needs-you")),
-    quiet: grouped.quiet.filter((agent) => matches(agent, "quiet")),
-  };
-  // The rows the filters match, in the order the page shows them - group by group. Select-all
+  const sections = stateSections(grouped, matches);
+  // The rows the filters match, in the order the page shows them - section by section. Select-all
   // ticks this set in order and the composer names the selection in tick order, so a set ordered
   // any other way (the registry's own, say) would name the recipients in an order the reader
   // never sees, and send them in it.
-  const matching = AGENT_GROUPS.flatMap((group) => matchingIn[group]);
+  const matching = sections.flatMap((section) => section.matching);
   /** The row a pin was made from while it held focus, and where that row stood among the rows the
    *  list drew, until the render that moves it. A pin no longer moves a row out of its group
    *  (D3), but it does move it within one - pinned rows come first - and React moves its node,
@@ -1680,21 +1676,23 @@ export function AgentsPage(): ReactNode {
   };
   // Every group is open on every load and collapses only while this page stays mounted. A
   // search opens them all, since searching is how a reader finds a session they cannot see:
-  // while a query is present the groups read `searchGroups`, reset to open each time a search
+  // while a query is present the groups read `searchFolds`, reset to open each time a search
   // starts, and clearing the query hands them back to the reader's own state, untouched by the
   // search.
-  const [openGroups, setOpenGroups] = useState(everyGroupOpen);
+  const [folds, setFolds] = useState<SectionFolds>({});
   const searching = search.trim() !== "";
-  const [searchGroups, setSearchGroups] = useState(everyGroupOpen);
+  const [searchFolds, setSearchFolds] = useState<SectionFolds>({});
   const [wasSearching, setWasSearching] = useState(searching);
   if (searching !== wasSearching) {
     setWasSearching(searching);
-    if (searching) setSearchGroups(everyGroupOpen);
+    if (searching) setSearchFolds({});
   }
-  const shown = searching ? searchGroups : openGroups;
-  const toggleGroup = (group: AgentGroup) => {
-    const set = searching ? setSearchGroups : setOpenGroups;
-    set((open) => ({ ...open, [group]: !open[group] }));
+  const shown = searching ? searchFolds : folds;
+  const isOpen = (section: ListSection) => shown[section.id] ?? true;
+  const toggleSection = (section: ListSection) => {
+    const open = !isOpen(section);
+    const set = searching ? setSearchFolds : setFolds;
+    set((current) => ({ ...current, [section.id]: open }));
   };
   const listRef = useRef<HTMLElement>(null);
   // Which rows are open, and which the reader has ever opened. The page holds both rather than
@@ -1725,19 +1723,19 @@ export function AgentsPage(): ReactNode {
    *  one `focusedRow` already holds - a focus inside that row named it, and a focus outside the
    *  list since left the name standing. */
   const [focusAsked, setFocusAsked] = useState<{ readonly sessionID: string } | null>(null);
-  // One list, keyed by session, with each group's heading as an item between the rows - the
+  // One list, keyed by session, with each section's heading as an item between the rows - the
   // Inbox's pattern (`Inbox.tsx`) - of which the window draws a part. A row that moves from one
-  // group to another moves within the one parent, so React moves its node instead of remounting
+  // section to another moves within the one parent, so React moves its node instead of remounting
   // it: nothing a row holds is ever handed from one instance to another. One flat array, not one
-  // per group: each array in the children is a slot of its own, and a row changing slots would
+  // per section: each array in the children is a slot of its own, and a row changing slots would
   // remount.
-  const items: ListItem[] = AGENT_GROUPS.flatMap((group) => [
-    { group, key: `group:${group}`, kind: "group" as const },
-    ...(shown[group] ? matchingIn[group] : []).map((agent) => ({
+  const items: ListItem[] = sections.flatMap((section) => [
+    { key: `group:${section.id}`, kind: "heading" as const, section },
+    ...(isOpen(section) ? section.matching : []).map((agent) => ({
       agent,
-      group,
       key: agent.session_id,
       kind: "row" as const,
+      section,
     })),
   ]);
   const kept = new Set(openedRows);
@@ -1749,8 +1747,8 @@ export function AgentsPage(): ReactNode {
         setFocusAsked({ sessionID });
       },
       items: items.map((item) =>
-        item.kind === "group"
-          ? { group: item.group, kind: "fold" as const }
+        item.kind === "heading"
+          ? { group: item.section.id, kind: "fold" as const }
           : { id: item.key, kind: "row" as const }
       ),
     },
@@ -1798,7 +1796,7 @@ export function AgentsPage(): ReactNode {
     if (focused !== row && !focusOnDocument()) return;
     if (focused !== target) target?.focus();
   }, [pinned]);
-  const agentRow = (agent: Agent, group: AgentGroup, hidden: boolean) => (
+  const agentRow = (agent: Agent, section: ListSection, hidden: boolean) => (
     <AgentRow
       agent={agent}
       expanded={expandedRows.has(agent.session_id)}
@@ -1814,40 +1812,41 @@ export function AgentsPage(): ReactNode {
       onRolesOpen={openedRoles.stateFor(agent.session_id).onOpenChange}
       pinned={pinned.includes(agent.session_id)}
       rolesOpen={openedRoles.stateFor(agent.session_id).open}
-      section={group}
+      section={section.id}
       selected={selected.has(agent.session_id)}
       pod={pods.rows.get(agent.session_id)}
       unreadReplies={agentStates[agent.session_id]?.unread_replies ?? 0}
       waitingOnAgent={waitingOnAgentBySession.get(agent.session_id) ?? 0}
     />
   );
-  // A row the reader has opened that the list no longer holds - its group is closed, or the
+  // A row the reader has opened that the list no longer holds - its section is closed, or the
   // filters exclude it - stays mounted and hidden among the drawn items, in the same parent and
   // under the same key, so a fold and a filter discard no draft, as a scroll discards none. Its
   // item is the same element a drawn one is, so a row moving between the two is moved rather
   // than remounted, and hidden with its row, so it is no item a screen reader counts.
-  const keptAside = AGENT_GROUPS.flatMap((group) =>
-    grouped[group]
-      .filter((agent) => kept.has(agent.session_id) && !(shown[group] && matches(agent, group)))
+  const listed = new Set(items.map((item) => item.key));
+  const keptAside = sections.flatMap((section) =>
+    section.agents
+      .filter((agent) => kept.has(agent.session_id) && !listed.has(agent.session_id))
       .map((agent) => (
         <li className="absolute inset-x-0" hidden key={agent.session_id}>
-          {agentRow(agent, group, true)}
+          {agentRow(agent, section, true)}
         </li>
       ))
   );
   // A heading or a row, which the windowed box draws at the place it measured for it.
   const renderItem = (item: ListItem) =>
-    item.kind === "group" ? (
+    item.kind === "heading" ? (
       <GroupHeading
-        agents={matchingIn[item.group]}
+        agents={item.section.matching}
         counted={groupingAnswered}
-        expanded={shown[item.group]}
-        group={item.group}
-        onToggle={() => toggleGroup(item.group)}
+        expanded={isOpen(item.section)}
+        group={item.section.group}
+        onToggle={() => toggleSection(item.section)}
         selected={selected}
       />
     ) : (
-      agentRow(item.agent, item.group, false)
+      agentRow(item.agent, item.section, false)
     );
 
   // The skeleton holds until a first read of the list settles (`useAgentRows`) and while the
