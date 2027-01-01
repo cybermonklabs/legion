@@ -17,6 +17,8 @@
 -- this release can neither settle the row under the older rule nor keep it claimed from this
 -- release's loss scan (ci_receipt_version_rule). Tables are locked in the order live writers take
 -- them: what the CI intake writes before its position, then ci_event_positions, then ci_event_gaps.
+set local lock_timeout = '1s';
+
 alter table ci_lane_controls add column published_at timestamptz;
 
 alter table ci_receipt_debts add column status_created_at timestamptz;
