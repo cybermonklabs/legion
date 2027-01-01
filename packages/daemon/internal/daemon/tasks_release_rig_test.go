@@ -44,6 +44,8 @@ const releaseTitle = "Task left mid-walk at the upgrade"
 const releaseBeforeStartTotals = `{"generation": 0, "live": false, "fromZero": 0}`
 
 type leftIssue struct {
+	beforeUpgrade *upgradeHook
+
 	source            string
 	task              string
 	steps             []string
@@ -121,6 +123,9 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	r.specs[created.Key] = spec
 	r.seedLeft(created, parent, spec)
 	r.seedReadmission()
+	if left.beforeUpgrade != nil {
+		left.beforeUpgrade.run(r)
+	}
 	if _, err := st.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
 	}
