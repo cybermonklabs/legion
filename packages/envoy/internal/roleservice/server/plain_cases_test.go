@@ -559,20 +559,9 @@ func (p *programs) claim(t *testing.T, caller *session, holder, role string) (ep
 	return claim.HolderEpoch
 }
 
-// silence ages the holder's stored registration, by which alone the listener judges its state.
 func (p *programs) silence(t *testing.T, holder *session, role string, age time.Duration, state string) {
 	t.Helper()
-	sessions, err := p.stream.KeyValue(bus.SessionBucket)
-	require.NoError(t, err)
-	entry, err := sessions.Get(holder.identity)
-	require.NoError(t, err)
-	var record map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(entry.Value(), &record))
-	record["updated_at"] = json.RawMessage(strconv.FormatInt(time.Now().Add(-age).UnixMilli(), 10))
-	aged, err := json.Marshal(record)
-	require.NoError(t, err)
-	_, err = sessions.Update(holder.identity, aged, entry.Revision())
-	require.NoError(t, err)
+	bustest.AgeRegistration(t, p.stream, holder.identity, age)
 	testwait.Until(t, "the listener to read "+holder.identity+" as "+state, func() (string, bool) {
 		status, body := p.call(t, p.open, http.MethodGet, "/v1/roles/"+role, nil)
 		var refusal listenerwire.RoleRefusal

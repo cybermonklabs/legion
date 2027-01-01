@@ -3,6 +3,7 @@ package testnats
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,6 +34,8 @@ const (
 
 // LateAnswer is how long a server waits before it says that JetStream has no leader.
 const LateAnswer = 500 * time.Millisecond
+
+const stateSubjects = "$JS.API.STREAM.INFO."
 
 // LeaderlessMember stands between a client and its server as a member of one stream's copies that had a write
 // error does: it stays in the group, knows no leader and answers at once. It answers for the stream's state
@@ -67,7 +70,7 @@ func StartLeaderlessMemberAs(t testing.TB, own, target, stream string) *Leaderle
 		answering      *Answering
 		answer         func(leaders []byte) ([]byte, error)
 	}{
-		{"$JS.API.STREAM.INFO." + stream, "test.leaderless.state." + stream, &m.states, m.stateWithoutLeader},
+		{stateSubjects + stream, "test.leaderless.state." + stream, &m.states, m.stateWithoutLeader},
 		{"$JS.API.STREAM.MSG.GET." + stream, "test.leaderless.read." + stream, &m.reads, func([]byte) ([]byte, error) { return []byte(Unavailable), nil }},
 	} {
 		if _, err := conn.Subscribe(question.asked, func(request *natsgo.Msg) {
@@ -111,6 +114,20 @@ func (m *LeaderlessMember) Answers(states, reads Answering) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.states, m.reads, m.asked = states, reads, map[string]int{}
+}
+
+// StatesAsked is how many questions for the stream's state or its list of subjects have come since the last
+// Answers.
+func (m *LeaderlessMember) StatesAsked() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	total := 0
+	for question, asked := range m.asked {
+		if strings.HasPrefix(question, stateSubjects) {
+			total += asked
+		}
+	}
+	return total
 }
 
 // HoldsNewest has the member's state hold the newest write too.

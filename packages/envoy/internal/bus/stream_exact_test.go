@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type streamAnswers struct {
@@ -44,10 +46,76 @@ func TestAnExactReadPreservesStoredBytesAndTime(t *testing.T) {
 	require.Equal(t, uint64(7), got.Value.Seq)
 }
 
+// NATS checks no more than the length of a header block, so a client can have a message stored whose header nobody can
+// decode.
+func TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const stream = "BROKEN_HEADERS"
+	url := testnats.URL(t)
+	conn := testnats.Connect(t, url)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{"broken.>"}, Storage: nats.MemoryStorage})
+	require.NoError(t, err)
+	api := bus.JetStreamAPI{Requests: conn}
+	for _, row := range []struct{ name, subject, block string }{
+		{"a line without a colon", "broken.line", "NATS/1.0\r\nName value\r\n\r\n"},
+		{"no version", "broken.version", "Name: value\r\n\r\n"},
+		{"no empty line at the end", "broken.end", "NATS/1.0\r\nName: value\r\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before, err := js.StreamInfo(stream)
+			require.NoError(t, err)
+			testnats.PublishHeaderBlock(t, url, "", row.subject, []byte(row.block), []byte("body"))
+			stored := testwait.Until(t, "the message to be stored", func() (nats.StreamState, bool) {
+				info, err := js.StreamInfo(stream)
+				if err != nil {
+					return nats.StreamState{}, false
+				}
+				return info.State, info.State.LastSeq > before.State.LastSeq
+			})
+
+			ctx := testwait.Context(t)
+			got, err := bus.ReadExactValue(ctx, api, stream, stored.LastSeq)
+			require.ErrorIs(t, err, bus.ErrBrokenHeader)
+			require.Equal(t, stored.LastSeq, got.Value.Seq)
+			require.Equal(t, row.subject, got.Value.Subject)
+			require.Equal(t, "body", string(got.Value.Data))
+			require.Equal(t, row.block, string(got.Value.Header))
+			require.Equal(t, stored.LastTime, got.Value.StoredAt)
+
+			record, err := bus.LastValue(ctx, api, stream, row.subject, "test")
+			require.ErrorIs(t, err, bus.ErrBrokenHeader)
+			require.Zero(t, record)
+			record, err = bus.NextValue(ctx, api, stream, row.subject, stored.LastSeq)
+			require.ErrorIs(t, err, bus.ErrBrokenHeader)
+			require.Zero(t, record)
+		})
+	}
+}
+
 func TestStreamInfoMustComeFromTheLeader(t *testing.T) {
 	answers := &streamAnswers{t: t, replies: []string{`{"config":{"name":"S","metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":9},"cluster":{"leader":"n2","replicas":[{"name":"n2"}]}}`}}
 	_, err := bus.ReadStreamInfo(t.Context(), bus.JetStreamAPI{Requests: answers}, "S")
 	require.Error(t, err)
+}
+
+func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
+	const other = `{"config":{"name":"S_OTHER","metadata":{"envoy_stream_id":"store-b"}},"state":{"last_seq":9},"cluster":{"leader":"n1"}}`
+	for name, read := range map[string]func(bus.JetStreamAPI) error{
+		"state": func(api bus.JetStreamAPI) error {
+			_, err := bus.ReadStreamInfo(t.Context(), api, "S")
+			return err
+		},
+		"index": func(api bus.JetStreamAPI) error {
+			_, err := bus.ListSubjects(t.Context(), api, "S", "s.>")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorContains(t, read(bus.JetStreamAPI{Requests: &streamAnswers{t: t, replies: []string{other}}}), "S_OTHER")
+		})
+	}
 }
 
 func TestANewestReadingCannotReturnAnotherSubject(t *testing.T) {
@@ -65,6 +133,7 @@ func TestTheRawExactReadSendsOnlyTheNumber(t *testing.T) {
 	}{
 		"stored":      {`{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`, nil, 0},
 		"missing":     {`{"error":{"code":404,"err_code":10037,"description":"no message found"}}`, bus.ErrNoMessage, 0},
+		"unreadable":  {`{"error":{"code":500,"err_code":10051,"description":"could not open the block"}}`, bus.ErrNoMessage, 0},
 		"substituted": {`{"message":{"subject":"s.a","seq":8,"data":"eA=="}}`, bus.ErrWrongSequence, 8},
 	} {
 		t.Run(name, func(t *testing.T) {

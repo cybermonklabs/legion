@@ -13,13 +13,14 @@ go_library(
 
 go_test(
     name = "kvpublish_test",
-    size = "small",  # keep
+    size = "small",
     srcs = [
+        "confirmation_test.go",
         "headers_test.go",
-        "kvpublish_test.go",
     ],
-    embed = [":kvpublish"],
+    data = glob(["testdata/**"]),
     deps = [
+        ":kvpublish",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_nats_go//:nats_go",
