@@ -25,6 +25,9 @@ func TestASessionReadsTheReferenceOfACICopy(t *testing.T) {
 		{"recorded/merge_group-checks_requested.json", native.CIReference{
 			Repository: "scrubbed-login-1/octo-repo", HeadSHA: "2ffea6db159f6b6c47a24e778fb9ef40cf6b1c7d", Kind: "merge_group", Action: "checks_requested",
 		}},
+		{"pull-request-dequeued.json", native.CIReference{
+			Repository: "example-org/example-repo", HeadSHA: "2222222222222222222222222222222222222222", Kind: "pull_request", Action: "dequeued", ObjectID: 42,
+		}},
 	} {
 		t.Run(row.want.Kind, func(t *testing.T) {
 			t.Parallel()

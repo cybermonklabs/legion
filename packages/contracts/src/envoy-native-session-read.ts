@@ -16,6 +16,9 @@ import {
   word,
 } from "./envoy-native-session-call";
 import { checked, number, objectText, quoted } from "./envoy-native-text";
+import { GITHUB_CI_KIND, GITHUB_TOPIC_PREFIX } from "./subject";
+
+export { UnreadableSessionAnswer } from "./envoy-native-session-call";
 
 /**
  * A CI event in a mailbox, and the call by which a session gets its text. The mailbox holds only a reference:
@@ -33,8 +36,9 @@ export const SESSION_READ_VERB = "read";
  */
 export const SESSION_READ_ONE_STATUSES = ["message", "too_large", "ended", "not_for_you"] as const;
 /** The subject of a CI event, which ends in the event's action. */
-export const CI_REFERENCE_SUBJECT_PATTERN =
-  /^notifications\.github\.[^.]+\.[^.]+\.ci\.[^.]+\.([^.]+)$/;
+export const CI_REFERENCE_SUBJECT_PATTERN = new RegExp(
+  `^${GITHUB_TOPIC_PREFIX.replaceAll(".", "\\.")}[^.]+\\.[^.]+\\.${GITHUB_CI_KIND}\\.[^.]+\\.([^.]+)$`
+);
 /** A repository's name with its owner. */
 export const CI_REFERENCE_REPOSITORY_PATTERN = /^[^/]+\/[^/]+$/;
 
@@ -75,7 +79,7 @@ export interface SessionReadOneRequest {
 /** A message of the log, outside any mailbox. */
 export interface SessionStoredMessage extends SessionMessageContent {
   readonly log_seq: bigint;
-  readonly kind: "message" | "too_large";
+  readonly kind: "message";
   readonly message_id: string;
 }
 
@@ -174,6 +178,7 @@ export function encodeSessionReadOneRequest(request: SessionReadOneRequest): str
   return checked(text, decodeSessionReadOneRequest);
 }
 
+/** Throws an `UnreadableSessionAnswer` where only the request's id can be read. A session counts that answer as `ended`. */
 export function decodeSessionReadOneAnswer(
   body: string | Uint8Array
 ): SessionCallAnswer<SessionReadOneResult> {
@@ -185,7 +190,7 @@ export function decodeSessionReadOneAnswer(
       status,
       message: {
         log_seq: count(message, "log_seq"),
-        kind: message.oneOf("kind", ["message", "too_large"]),
+        kind: message.oneOf("kind", ["message"]),
         message_id: messageId(message),
         ...readMessageContent(message),
       },

@@ -39,8 +39,9 @@ type SessionReadOneRequest struct {
 }
 
 // SessionReadOneResult is what became of a read of one message. Status is a SessionReadOneStatus constant or a later
-// release's word, which a session counts as SessionReadOneStatusEnded. Message is SessionReadOneStatusMessage's alone. It
-// lies in no mailbox, so its Session, Seq, Before, LogID, ListSeq and HandledElsewhere are neither read nor written.
+// release's word, which a session counts as SessionReadOneStatusEnded. Message is SessionReadOneStatusMessage's alone, and
+// of the kind SessionMailCopyKindMessage. It lies in no mailbox, so its Session, Seq, Before, LogID, ListSeq,
+// HandledElsewhere and Fault are neither read nor written.
 type SessionReadOneResult struct {
 	Status  string
 	Message *SessionMailCopy
@@ -120,7 +121,8 @@ func EncodeSessionReadOneRequest(c SessionReadOneRequest) ([]byte, error) {
 	return checked(newMarkObject().text("request_id", c.RequestID).object("one", one).bytes(), DecodeSessionReadOneRequest)
 }
 
-// DecodeSessionReadOneAnswer reads the answer to a read of one message.
+// DecodeSessionReadOneAnswer reads the answer to a read of one message. Where only the request's id can be read, it gives
+// that RequestID alone beside the error. A session counts that answer as SessionReadOneStatusEnded.
 func DecodeSessionReadOneAnswer(raw []byte) (SessionCallAnswer[SessionReadOneResult], error) {
 	return decodeSessionAnswer("session read answer", raw, func(result *recordReader) SessionReadOneResult {
 		read := SessionReadOneResult{Status: result.sessionWord("status")}
@@ -128,7 +130,7 @@ func DecodeSessionReadOneAnswer(raw []byte) (SessionCallAnswer[SessionReadOneRes
 			m := result.object("message", result.fields["message"])
 			read.Message = &SessionMailCopy{
 				LogSeq:    m.integerWithin("log_seq", 1, JSONSequenceMax),
-				Kind:      m.word("kind", []string{SessionMailCopyKindMessage, SessionMailCopyKindTooLarge}),
+				Kind:      m.word("kind", []string{SessionMailCopyKindMessage}),
 				MessageID: m.digest("message_id"),
 			}
 			m.sessionContent(read.Message)
