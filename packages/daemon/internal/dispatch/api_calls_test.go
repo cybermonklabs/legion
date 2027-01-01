@@ -149,9 +149,10 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"UploadArtifact": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return errorOf(c.UploadArtifact(ctx, callIssue, "notes.md", "# Notes"))
+			return errorOf(c.UploadArtifact(ctx, callIssue, "notes.md", "# Notes", "key"))
 		},
-		routes: []string{"POST /api/v2/issues/{key}/artifacts"},
+		refusals: keyedRefusals,
+		routes:   []string{"POST /api/v2/issues/{key}/artifacts"},
 	},
 	"Approval": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {

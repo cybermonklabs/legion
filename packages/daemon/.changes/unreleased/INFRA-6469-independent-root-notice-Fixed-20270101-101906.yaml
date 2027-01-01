@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A done issue that is the root of its own tree reopens from its listing again when a stop notice
+  reaches it after a person's move back to todo that the daemon missed: the issue worker takes that
+  notice at once, as the workflow spends it on a done tree root, instead of leaving it to wait for a
+  re-admission that the listing holds until the notice is taken.
+time: 2027-01-01T10:19:05Z
+custom:
+    Issue: INFRA-6469
