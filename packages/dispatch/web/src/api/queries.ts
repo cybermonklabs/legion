@@ -510,12 +510,15 @@ export const inboxThreadsQuery = () =>
 export const dismissedThreadsQuery = () =>
   infiniteQueryOptions({
     queryKey: [...inboxThreadsKey, "dismissed"],
-    queryFn: ({ pageParam }) =>
-      api.listMyReplies({
-        kind: INBOX_THREAD_KINDS,
-        state: "dismissed",
-        ...(pageParam === undefined ? {} : { cursor: pageParam }),
-      }),
+    queryFn: ({ pageParam, signal }) =>
+      api.listMyReplies(
+        {
+          kind: INBOX_THREAD_KINDS,
+          state: "dismissed",
+          ...(pageParam === undefined ? {} : { cursor: pageParam }),
+        },
+        signal
+      ),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last: MyRepliesResponse) => last.next_cursor,
   });
@@ -825,7 +828,8 @@ export const myAnswersQuery = () =>
   infiniteQueryOptions({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }),
+    queryFn: ({ pageParam, signal }) =>
+      api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }, signal),
     queryKey: ["me", "answers"],
   });
 

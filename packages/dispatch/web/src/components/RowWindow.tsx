@@ -174,7 +174,7 @@ export function useRowWindow({
     drawn: false,
     of: undefined,
   });
-  const send = useCallback(function send(event: PagingEvent): void {
+  const send = useCallback(function send(event: PagingEvent, continues = false): void {
     const before = paging.current;
     const stepped = pagingStep(before, event);
     paging.current = stepped.state;
@@ -185,7 +185,7 @@ export function useRowWindow({
       if (read === undefined) {
         send({ cursor: request, id, of, outcome: "failed", type: "settled" });
       } else {
-        read(request, of).then(
+        read(request, of, continues).then(
           (outcome) => send({ cursor: request, id, of, outcome, type: "settled" }),
           () => send({ cursor: request, id, of, outcome: "failed", type: "settled" })
         );
@@ -194,7 +194,7 @@ export function useRowWindow({
     if (pagingShown(paging.current) !== pagingShown(before)) rerender();
   }, []);
   const observe = useCallback(
-    function observe(): void {
+    function observe(continues = false): void {
       const live = latest.current?.live.read();
       if (live === undefined) return;
       const drawn =
@@ -214,14 +214,17 @@ export function useRowWindow({
       ) {
         return;
       }
-      send({
-        cursor: live.cursor,
-        drawn,
-        of: live.of,
-        query: live.query,
-        replaced,
-        type: "observed",
-      });
+      send(
+        {
+          cursor: live.cursor,
+          drawn,
+          of: live.of,
+          query: live.query,
+          replaced,
+          type: "observed",
+        },
+        continues
+      );
     },
     [send]
   );
@@ -233,15 +236,16 @@ export function useRowWindow({
       if (landedPages !== undefined && landedPages > loadedPages.current) {
         loadedPages.current = landedPages;
       }
-      queueMicrotask(observe);
+      queueMicrotask(() => observe());
     });
   }, [liveKey, observe]);
   useEffect(() => {
     if (after === undefined) return;
     const lastRow = list.current?.querySelector(`:scope > [data-index="${keys.length - 1}"]`);
     const drawn = readAhead && lastRow != null && lastRow.getBoundingClientRect().height > 0;
+    const { cursor, of } = committed.current;
     committed.current = { cursor: after.cursor, drawn, of: after.population };
-    observe();
+    observe(of === after.population && cursor !== after.cursor);
   });
 
   const items = virtualizer.getVirtualItems();

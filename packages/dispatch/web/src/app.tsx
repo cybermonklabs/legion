@@ -34,6 +34,7 @@ import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-accoun
 import { useLiveSocketPill } from "./api/live-socket";
 import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
+import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
@@ -107,6 +108,7 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
+import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
@@ -1137,6 +1139,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                 </PageDrawings>
               </Suspense>
             </ErrorBoundary>
+            <PlaceAfterBack main={mainRef} pathname={location.pathname} />
             {}
             <MountedLiveViews
               collapsed={agentColumnHidden}
@@ -1236,8 +1239,9 @@ export function signOutQuestion(unsent: readonly string[], unanswered = false): 
 async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): Promise<void> {
   const writes = writesOf(queryClient);
   const held = writes.heldSignOut(login);
-  const signedInNow = async () =>
-    api.whoAmI().then(
+  const same = sameRead();
+  const signedInNow = () =>
+    same(() => api.whoAmI()).then(
       (user) => user.login,
       (error: unknown) => (isNoIdentity(error) ? null : login)
     );
@@ -1251,7 +1255,7 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   if (who === null) writes.dropLogin(login);
   else if (who === login) writes.releaseUnsettled(login, held);
   else writes.release(login, held);
-  if (who !== login) void askSignInAgain(queryClient);
+  if (who !== login) void same(() => askSignInAgain(queryClient));
 }
 
 export function AuthGate(): ReactNode {
@@ -1295,8 +1299,9 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
-      changed: () => void askSignInAgain(queryClient),
-      holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
+      changed: () => void readingAs(backgroundRead(), () => askSignInAgain(queryClient)),
+      holderGone: (gone) =>
+        void readingAs(backgroundRead(), () => heldWritesOfGoneHolder(queryClient, gone)),
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);
         identifyBrowserUser(undefined, signedOut);
