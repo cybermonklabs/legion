@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
+import { apiPath } from "./api-path";
 import type { WalkRoutePath } from "./two-builds-routes";
 
 export interface ReviewSeed {
@@ -51,10 +52,19 @@ function wideLayout(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) >= WIDE_LAYOUT_MIN_PX;
 }
 
-export function inboxApprovalDrawn(page: Page): Locator {
+export function inboxAnswerFootDrawn(page: Page): Locator {
   return page
     .getByTestId("inbox-pane")
-    .filter({ has: page.getByTestId("pane-approval-question") })
+    .locator("[data-held-foot]")
+    .filter({ has: page.locator("[data-ask-answer], [data-ask-box-controls]") });
+}
+
+export function inboxApprovalCardDrawn(page: Page): Locator {
+  return page
+    .getByTestId("inbox-pane")
+    .locator("article[data-ask-card]")
+    .filter({ has: page.locator("[data-ask-question]") })
+    .locator("[data-inbox-approval-content]")
     .getByRole("article", { exact: true, name: "Document" })
     .filter({ hasText: /\S/ });
 }
@@ -92,10 +102,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       const heading = page.getByRole("heading", { level: 1, name: /^Inbox( \d+)?$/ });
       const wideEnoughForPane = wideLayout(page);
       return wideEnoughForPane
-        ? [
-            heading,
-            page.getByRole("button", { name: "Skip to the answer" }).or(inboxApprovalDrawn(page)),
-          ]
+        ? [heading, inboxAnswerFootDrawn(page).first().or(inboxApprovalCardDrawn(page).first())]
         : [
             heading
               .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))
@@ -327,6 +334,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     path: (seed) => `/projects/${seed.project}/documents`,
     pattern: "/projects/:key/documents",
     ready: (page) => [page.locator("#project-documents-panel").getByRole("listitem").first()],
+  },
+  {
+    kind: "reviewed",
+    layers: ["scan"],
+    name: "project-finished",
+    path: (seed) => `/projects/${seed.project}/finished`,
+    pattern: "/projects/:key/finished",
+    ready: (page) => [page.getByRole("table", { exact: true, name: "Finished issues" })],
   },
   {
     kind: "reviewed",
@@ -588,12 +603,8 @@ const INBOX_COUNT_PENDING = "[data-inbox-count-pending]";
 
 function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
-  return (
-    pathname === "/api/v1/credential-requests" ||
-    pathname === "/api/v2/me/inbox" ||
-    pathname === "/auth/whoami" ||
-    pathname.startsWith("/api/v1/me/")
-  );
+  const path = apiPath(pathname) ?? "";
+  return path === "credential-requests" || path.startsWith("me/") || pathname === "/auth/whoami";
 }
 
 type InFlightRequests = () => Promise<readonly string[]>;

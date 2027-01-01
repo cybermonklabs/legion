@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -158,7 +160,7 @@ func (w CommandWitness) ReadPlan(t *testing.T, path string) goingplan.Plan {
 
 func (w CommandWitness) Propose(t *testing.T, words string, changes ...agentwire.PlanChange) (string, agentwire.Client) {
 	t.Helper()
-	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words}, "")
+	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: words}, "")
 	apitest.RequireCommandStatus(t, "start command run", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
 	client, request := E4Lease(t, w.Server, id)
@@ -229,7 +231,7 @@ func (f CommandDocumentFixture) Document(t *testing.T) CommandDocumentState {
 	path := strings.ReplaceAll(goingtools.Document, "{id}", f.Artifact)
 	res := apitest.DispatchRequest(t, f.Alice, http.MethodGet, path+"?include=text", nil, "")
 	apitest.RequireCommandStatus(t, "read live spec and its version history count", res, http.StatusOK)
-	got := apitest.DecodeBody[core.ArtifactV2ForTest](t, res)
+	got := apitest.DecodeBody[documentkit.ArtifactV2ForTest](t, res)
 	if got.ID != f.Artifact || got.Markdown == nil || got.LatestVersion == nil || got.VersionCount < 1 {
 		t.Fatalf("read did not find the seeded versioned spec: %s", res.Body)
 	}

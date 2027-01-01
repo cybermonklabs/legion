@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,12 +19,14 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -54,7 +57,8 @@ func TestTheShutdownWritesEveryQueuedAccessLine(t *testing.T) {
 	registry := metrics.New()
 	log := &logtest.Buffer{}
 	stderr := &gatedWriter{gate: make(chan struct{}), log: log}
-	lines := accesslog.NewLines(stderr, accesslog.NewLineCounter(registry, accesslog.LinesMetric, "Access lines"), queuedWriteCap, queuedByteCap)
+	outcomes := accesslog.NewLineCounter(registry, accesslog.LinesMetric, "Access lines")
+	lines := accesslog.NewLines(stderr, logging.NewCloudHandler(stderr), outcomes, queuedWriteCap, queuedByteCap)
 	t.Cleanup(func() {
 		stderr.open()
 		lines.Close(accessDrainBound)
@@ -73,8 +77,11 @@ func TestTheShutdownWritesEveryQueuedAccessLine(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, server, startServing(t.Context(), cancel, server, listener), documentService, database.Pool,
-			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), lines)
+		_, err := serveUntilStopped(ctx, cancel, startServing(t.Context(), cancel, server, listener), nil, func(time.Time) {}, shutdownPlan{
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server, documents: documentService, pool: database.Pool, stopAdmission: func() {},
+			running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0), lines: lines,
+		})
 		served <- err
 	}()
 	cancel()
@@ -197,7 +204,6 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 	result := encodedBody(t, map[string]string{"check": "c-pipe", "verdict": "fail", "commit": strings.Repeat("c", 40)})
 	answered, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
-	dropped := diagnosticLinesMetric + `{outcome="` + accesslog.LineDropped + `"}`
 	dryRuns := func(phase string) {
 		t.Helper()
 		t.Logf("dry-run round: %s", phase)
@@ -216,8 +222,8 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 		}
 	}
 	dryRuns("with the pipe full, before any notification")
-	for batch := 1; metricSample(t, scrapeMetrics(t, p), dropped) == 0; batch++ {
-		if _, err := database.Pool.Exec(answered, `select pg_notify('dispatch_test_hooks', n::text) from generate_series(1, 1024) n`); err != nil {
+	for batch := 1; metricSample(t, scrapeMetrics(t, p), droppedDiagnosticLines) == 0; batch++ {
+		if _, err := database.Pool.Exec(answered, sendNotificationsDispatchLogs); err != nil {
 			t.Fatalf("send Dispatch notifications it logs: %v", err)
 		}
 		dryRuns(fmt.Sprintf("after notification batch %d", batch))
@@ -227,7 +233,14 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 	p.Terminate(t)
 	abandoned := accesslog.LinesMetric + `{outcome="` + accesslog.LineAbandoned + `"}`
 	counted := testwait.Until(t, "/metrics to count the access lines the stop abandoned", func() (float64, bool) {
-		count := metricSample(t, scrapeMetrics(t, p), abandoned)
+		answer, err := p.trySendWithin(testwait.Context(t), http.MethodGet, "/metrics", "", nil)
+		if errors.Is(err, io.EOF) || errors.Is(err, unix.ECONNRESET) {
+			return 0, false
+		}
+		if err != nil || answer.status != http.StatusOK {
+			t.Fatalf("read /metrics while Dispatch stops: status %d (%v), want 200: %s", answer.status, err, answer.body)
+		}
+		count := metricSample(t, string(answer.body), abandoned)
 		return count, count > 0
 	})
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url("/api/v1/issues/"+issue), nil)
@@ -275,7 +288,7 @@ func TestABlockedLogPipeHoldsNoGitHubCall(t *testing.T) {
 		permissions: map[string]string{"contents": "read", "metadata": "read"}})
 	stderr := &gatedWriter{gate: make(chan struct{}), log: &logtest.Buffer{}}
 	t.Cleanup(stderr.open)
-	state := &startupState{diagnostics: accesslog.NewLines(stderr, nil, queuedWriteCap, queuedByteCap)}
+	state := &startupState{diagnostics: accesslog.NewLines(stderr, slog.NewTextHandler(stderr, nil), nil, queuedWriteCap, queuedByteCap)}
 	counter := state.countGitHubCalls()
 	client := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
 	testwait.Returns(t, "GitHub calls behind a checkpoint, with standard error held", func() {
@@ -384,11 +397,12 @@ func TestAStopPastItsExitBudgetWaitsForNoBlockedLogLine(t *testing.T) {
 				defer stderr.open()
 				registry := metrics.New()
 				outcomes := accesslog.NewLineCounter(registry, diagnosticLinesMetric, diagnosticLinesHelp)
+				warn := slog.NewTextHandler(stderr, nil)
 				began := time.Now()
 				state := &startupState{
 					log:          &switchedLines{},
-					diagnostics:  accesslog.NewLines(stderr, outcomes, queuedWriteCap, queuedByteCap),
-					stopReport:   accesslog.NewLines(stderr, outcomes, queuedWriteCap, queuedByteCap),
+					diagnostics:  accesslog.NewLines(stderr, warn, outcomes, queuedWriteCap, queuedByteCap),
+					stopReport:   accesslog.NewLines(stderr, warn, outcomes, queuedWriteCap, queuedByteCap),
 					exitDeadline: began.Add(row.exitDeadline),
 				}
 				for _, lines := range []*accesslog.Lines{state.diagnostics, state.stopReport} {

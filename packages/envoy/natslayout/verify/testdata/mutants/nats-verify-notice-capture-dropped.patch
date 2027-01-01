@@ -5,19 +5,11 @@
 # must fail: TestTheClosedListHoldsOnlyCapturedFamilies
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -16,7 +16,6 @@
- 
- 	"github.com/sjawhar/envoy/internal/bus"
- 	"github.com/sjawhar/envoy/internal/intake/stores"
--	"github.com/sjawhar/envoy/listenerwire/native"
- 	"github.com/sjawhar/envoy/natscred"
- 	"github.com/sjawhar/envoy/natsgrant"
- 	"github.com/sjawhar/envoy/natslayout"
-@@ -197,7 +196,7 @@
+@@ -196,7 +196,7 @@
  		for _, stream := range a.JetStream.Streams {
  			switch store, ok := declared[stream]; {
  			case stream == bus.Stream:
--				in.Captures[stream] = append(bus.StreamCarriedSubjects(), native.NoticePrefix+">")
+-				in.Captures[stream] = bus.StreamCapturableSubjects()
 +				in.Captures[stream] = bus.StreamCarriedSubjects()
  			case strings.HasPrefix(stream, kvStream):
  				in.Captures[stream] = []string{kvKeys + strings.TrimPrefix(stream, kvStream) + ".>"}

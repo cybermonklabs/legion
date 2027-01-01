@@ -24,7 +24,7 @@ import (
 // leases' account, gives it more values than fit without flow control and then a new one; it puts a
 // copy of role mail, reads it and purges it by its subject and sequence; it writes a group's record
 // and reads it; and the server tells it when its login ends. Its publish of the role mailboxes'
-// barrier, a direct get of a session's projects in fan-out's state, and a direct get of a group's record and a consumer
+// barrier, a direct get of a session's newest value in fan-out's state, and a direct get of a group's record and a consumer
 // on that bucket are refused by its grant, and the last two also have no way out of the role
 // account for a client there that may send any request.
 func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
@@ -46,9 +46,9 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 			bucket := createIn(t, side(groups), groups, groupKeys+">")
 			fanoutSide := side(fanoutStream)
 			createIn(t, fanoutSide, fanoutStream, fanoutKeys+">")
-			projects, err := native.ProjectsKey("owner", "ses_a")
+			newest, err := native.FanoutRowKey(0, "ses_a")
 			require.NoError(t, err)
-			storeOn(t, fanoutSide, fanoutKeys+projects, "secret")
+			storeOn(t, fanoutSide, fanoutKeys+newest, "secret")
 			c, err := service(t, r.s.url, natsgrant.KindRoleStorage, "", "")
 			require.NoError(t, err, "the auth service refused the storage identity")
 			require.Equal(t, natslayout.RoleAccount, r.s.account(t, c.Conn))
@@ -105,9 +105,9 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 				requireNoRespondersTo(t, wide.Conn, create, body)
 				require.False(t, consumerExists(t, bucket, "layout"))
 			})
-			t.Run("projects", func(t *testing.T) {
-				requireRefusedPublish(t, c, fanoutStreamGet+"."+fanoutKeys+projects, "", nil)
-				requireRefusedPublish(t, c, "$JS.API.STREAM.MSG.GET."+fanoutStream, "", []byte(`{"last_by_subj":"`+fanoutKeys+projects+`"}`))
+			t.Run("newest", func(t *testing.T) {
+				requireRefusedPublish(t, c, fanoutStreamGet+"."+fanoutKeys+newest, "", nil)
+				requireRefusedPublish(t, c, "$JS.API.STREAM.MSG.GET."+fanoutStream, "", []byte(`{"last_by_subj":"`+fanoutKeys+newest+`"}`))
 			})
 			t.Run("login", func(t *testing.T) {
 				msg, err := c.Request(natsgrant.LoginSubject, nil, testwait.UntilGiveUp(t))

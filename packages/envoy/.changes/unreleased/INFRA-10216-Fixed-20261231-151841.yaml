@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The `merge-window` pass now also renews a GitHub token that has ended or is about to end where it groups repositories by installation and before it reads back the checks at each head whose write got no clear answer, and holds a repository whose token has ended inside a stored mint retry time until that time, though the one mint at the give-way bound still goes out. The named check publisher now renews its token before it reads back a check and before each check that it creates or updates, and answers a refused renewal with its error and retry time at once. Before, such a repository's checks could go out before the merge-group checks of its installation, a read back could be refused with a 401, the publisher's later checks could be refused with a 401, and a refused renewal before a read back could be answered without its retry time.
+time: 2026-12-31T15:18:41Z
+custom:
+  Issue: INFRA-10216

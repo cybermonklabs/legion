@@ -6,7 +6,7 @@ body: |-
   - A `permissions` user that copies the daemon's entries keeps the right until its copy is taken again.
   - The daemon's release and this one can come in any order. A daemon of an earlier release under the new login logs `NATS refused the daemon a permission` once at each sign-in and works on.
   - A pin move to this release replaces the VM of a `gcp:NatsHub` with a `daemon: true` user once, with its outage. A clustered hub reloads its users and rolls no pod.
-  - The listener still publishes the reports. No program of this repository reads them.
+  - The listener still publishes the reports. No Legion daemon reads them.
 time: 2026-12-30T08:15:00Z
 custom:
   Issue: INFRA-9626

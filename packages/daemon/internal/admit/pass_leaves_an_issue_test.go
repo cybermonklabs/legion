@@ -132,7 +132,7 @@ func TestAPassThatLeavesAnIssueOwesTheNextPass(t *testing.T) {
 			done: func(t *testing.T, pool *pgxpool.Pool, key string) bool { return issue(t, pool, key).Tree == tree },
 		},
 		{
-			name: "a quiet tree that the controller hears of", issue: stands,
+			name: "a quiet tree that its root's architect hears of", issue: stands,
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				registerController(t, pool)
 				seedSlottedInPhase(t, pool, testProject, stands, "A", phase.Implementing, nil)
@@ -143,7 +143,7 @@ func TestAPassThatLeavesAnIssueOwesTheNextPass(t *testing.T) {
 			},
 			done: func(t *testing.T, pool *pgxpool.Pool, key string) bool {
 				var told int
-				if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'controller_notice'
+				if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'notice'
 					and payload->>'kind' = 'tree-stalled' and issue = $1`, key).Scan(&told); err != nil {
 					t.Fatalf("read the notices of %s: %v", key, err)
 				}

@@ -13,10 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -126,7 +125,7 @@ func TestAWriteOfAResolvedCommentBuildsItsRefreshEventFromTheWrite(t *testing.T)
 		{name: "the delete of a resolved comment", body: "", absent: []string{claim},
 			make: func(t *testing.T, rig *testserver.AnchorRig) model.Comment {
 				comment := rig.Comment(t, claim, "beta", nil)
-				rig.Post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
+				apitest.RequireTaken(t, "resolve the comment", apitest.PutCommentState(t, rig.Handler, comment.ID, "resolved", "alice"), http.StatusOK)
 				return comment
 			},
 			run: func(t *testing.T, rig *testserver.AnchorRig, id string) {
@@ -135,7 +134,7 @@ func TestAWriteOfAResolvedCommentBuildsItsRefreshEventFromTheWrite(t *testing.T)
 		{name: "the delete of a rejected suggestion", body: "", absent: []string{"Suggested.", replaceWith},
 			make: func(t *testing.T, rig *testserver.AnchorRig) model.Comment {
 				suggestion := rig.Suggestion(t, "beta", replaceWith, nil)
-				rig.Post(t, "reject the suggestion", "/api/v1/comments/"+suggestion.ID+"/reject", map[string]any{})
+				apitest.RequireTaken(t, "reject the suggestion", apitest.PutCommentState(t, rig.Handler, suggestion.ID, "rejected", "alice"), http.StatusOK)
 				return suggestion
 			},
 			run: func(t *testing.T, rig *testserver.AnchorRig, id string) {
@@ -144,11 +143,11 @@ func TestAWriteOfAResolvedCommentBuildsItsRefreshEventFromTheWrite(t *testing.T)
 		{name: "the edit of a resolved comment", body: rewritten, absent: []string{claim},
 			make: func(t *testing.T, rig *testserver.AnchorRig) model.Comment {
 				comment := rig.Comment(t, claim, "beta", nil)
-				rig.Post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
+				apitest.RequireTaken(t, "resolve the comment", apitest.PutCommentState(t, rig.Handler, comment.ID, "resolved", "alice"), http.StatusOK)
 				return comment
 			},
 			run: func(t *testing.T, rig *testserver.AnchorRig, id string) {
-				rig.PostPatch(t, "edit the resolved comment's body", "/api/v1/comments/"+id, map[string]any{"body": rewritten})
+				rig.PostPatch(t, "edit the resolved comment's body", "/api/v2/comments/"+id, map[string]any{"body": rewritten})
 			}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
@@ -218,11 +217,7 @@ func TestDeleteCommentKeepsEachReplysTextAndPlace(t *testing.T) {
 
 	apitest.DeleteThreadComment(t, handler, root.ID, "alice")
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+root.ID, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read the deleted thread: status=%d body=%s", response.Code, response.Body.String())
-	}
-	read := apitest.DecodeBody[core.CommentReadForTest](t, response)
+	read := apitest.ReadCommentThread(t, handler, root.ID)
 	if read.Comment.Body != "" || read.Comment.DeletedAt == nil {
 		t.Fatalf("the deleted root reads as %#v, want an empty body with the mark", read.Comment)
 	}
@@ -233,11 +228,7 @@ func TestDeleteCommentKeepsEachReplysTextAndPlace(t *testing.T) {
 		t.Fatalf("the reply carries the deleted mark %#v, which belongs to the root alone", read.Replies[0].DeletedAt)
 	}
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("list the issue's comments: status=%d body=%s", listed.Code, listed.Body.String())
-	}
-	comments := apitest.DecodeBody[[]model.Comment](t, listed)
+	comments := apitest.ListIssueComments(t, handler, issue.Key)
 	if len(comments) != 2 || comments[0].ID != root.ID || comments[1].ID != reply.ID {
 		t.Fatalf("the issue's comments = %#v, want the deleted root in its place with the reply after it", comments)
 	}
@@ -264,8 +255,8 @@ func TestDeleteCommentFailsEachPendingMentionAttempt(t *testing.T) {
 	`, comment.ID).Scan(&state, &failure); err != nil {
 		t.Fatalf("read the attempt after the delete: %v", err)
 	}
-	if state != "failed" || failure != api.DeletedPostDeliveryErrorForTest {
-		t.Fatalf("the attempt reads %q / %q, want failed with %q", state, failure, api.DeletedPostDeliveryErrorForTest)
+	if state != "failed" || failure != conversations.DeletedPostDeliveryErrorForTest {
+		t.Fatalf("the attempt reads %q / %q, want failed with %q", state, failure, conversations.DeletedPostDeliveryErrorForTest)
 	}
 
 	receipts := apitest.IssueEventsOfType(t, handler, issue.Key, "comment.delivery")
@@ -282,7 +273,7 @@ func TestDeleteCommentFailsEachPendingMentionAttempt(t *testing.T) {
 		t.Fatalf("decode the comment.delivery receipt: %v", err)
 	}
 	if payload.CommentID != comment.ID || payload.Target != "session:s1" ||
-		payload.State != "failed" || payload.Error != api.DeletedPostDeliveryErrorForTest {
+		payload.State != "failed" || payload.Error != conversations.DeletedPostDeliveryErrorForTest {
 		t.Fatalf("the receipt says %#v, want the failed attempt with its error", payload)
 	}
 }
@@ -295,10 +286,10 @@ func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 		"body": "the session's own comment", "actor": apitest.SessionActor(),
 	}, "")
 
-	person := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+agents.ID, nil, "alice")
+	person := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+agents.ID, nil, "alice")
 	requireNotAuthor(t, "a person deletes a session's comment", person, "comment", "delete",
 		"session session-0123456789abcdef", "person alice")
-	other := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+agents.ID, map[string]any{
+	other := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+agents.ID, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
 	requireNotAuthor(t, "another session deletes it", other, "comment", "delete",
@@ -308,7 +299,7 @@ func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 	}
 
 	apitest.DeleteThreadComment(t, handler, agents.ID, "")
-	again := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+agents.ID, map[string]any{
+	again := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+agents.ID, map[string]any{
 		"actor": apitest.SessionActor(),
 	})
 	if again.Code != http.StatusConflict || !strings.Contains(again.Body.String(), `"code":"POST_DELETED"`) {
@@ -544,7 +535,7 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 				}
 				readRaw := func() string {
 					t.Helper()
-					response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
+					response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID, nil, "alice")
 					if response.Code != http.StatusOK {
 						t.Fatalf("read comment: status=%d body=%s", response.Code, response.Body.String())
 					}
@@ -704,7 +695,7 @@ func TestADeletedAcceptedSuggestionLeavesNoPartOfItsBodyInTheDocumentRead(t *tes
 		"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
 		"suggestion": map[string]string{"replace_with": "slow"},
 	}, "alice")
-	accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
+	accepted := apitest.PutCommentState(t, handler, comment.ID, "accepted", "alice")
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
@@ -726,15 +717,15 @@ func TestAKeyedReplayAfterTheDeleteGivesNoPartOfTheBody(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Replay a resolve of a deleted comment", "before")
 	const phrase = "zarquonkeyedresolve"
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Resolve me, " + phrase + "."}, "alice")
-	target := "/api/v1/comments/" + comment.ID + "/resolve"
-	first := apitest.KeyedRequest(t, handler, http.MethodPost, target, map[string]any{}, "alice", "resolve-then-delete")
+	target, resolved := "/api/v2/comments/"+comment.ID+"/state", map[string]any{"state": "resolved"}
+	first := apitest.KeyedRequest(t, handler, http.MethodPut, target, resolved, "alice", "resolve-then-delete")
 	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), phrase) {
 		t.Fatalf("the first resolve: status=%d body=%s, want 200 with the body, so this row can fail", first.Code, first.Body.String())
 	}
 
 	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
 
-	again := apitest.KeyedRequest(t, handler, http.MethodPost, target, map[string]any{}, "alice", "resolve-then-delete")
+	again := apitest.KeyedRequest(t, handler, http.MethodPut, target, resolved, "alice", "resolve-then-delete")
 	if strings.Contains(again.Body.String(), phrase) {
 		t.Fatalf("the repeat of the key after the delete (status %d) gives the deleted comment's text %q: %s",
 			again.Code, phrase, again.Body.String())
@@ -748,14 +739,14 @@ func TestAKeyedRelatedCheckRepeatedAfterTheDeleteGivesNoSnippetOfThePost(t *test
 	const phrase = "zarquonquokkatelemetry"
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": phrase + " calibration drifted overnight."}, "alice")
 	check := map[string]any{"title": phrase + " calibration", "keywords_only": true}
-	first := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/related", check, "alice", "related-then-delete")
+	first := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/projects/TEST/related-searches", check, "alice", "related-then-delete")
 	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), phrase) {
 		t.Fatalf("the first check: status=%d body=%s, want 200 with a snippet of the comment, so this row can fail", first.Code, first.Body.String())
 	}
 
 	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
 
-	again := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/related", check, "alice", "related-then-delete")
+	again := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/projects/TEST/related-searches", check, "alice", "related-then-delete")
 	if strings.Contains(again.Body.String(), phrase) {
 		t.Fatalf("the repeat of the check's key after the delete (status %d) gives the deleted comment's text %q: %s",
 			again.Code, phrase, again.Body.String())
@@ -785,7 +776,7 @@ func TestAKeyedDocumentRenameRepeatedAfterTheDeleteGivesNoVersionNamedAfterTheBo
 		"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": notes.Artifact.Slug, "quote": "alpha"},
 		"suggestion": map[string]string{"replace_with": "omega"},
 	}, "alice")
-	if accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice"); accepted.Code != http.StatusOK {
+	if accepted := apitest.PutCommentState(t, handler, comment.ID, "accepted", "alice"); accepted.Code != http.StatusOK {
 		t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
 	target := "/api/v1/artifacts/" + notes.Artifact.ID
@@ -809,7 +800,7 @@ func TestAKeptRefusalRepeatedAfterTheDeleteOfThePostItNamesIsTheSameRefusal(t *t
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A refusal naming a parent that is then deleted", "before")
 	parent := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A parent of one paragraph."}, "alice")
-	target := "/api/v1/issues/" + issue.Key + "/comments"
+	target := "/api/v2/issues/" + issue.Key + "/comments"
 	reply := map[string]any{"body": "A reply to a block the parent lacks.", "reply_to": parent.ID, "reply_to_block": "b9"}
 	first := apitest.KeyedRequest(t, handler, http.MethodPost, target, reply, "alice", "refusal-then-delete")
 	if first.Code != http.StatusBadRequest || !strings.Contains(first.Body.String(), "INVALID_COMMENT") {

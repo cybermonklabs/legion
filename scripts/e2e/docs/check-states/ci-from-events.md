@@ -2,7 +2,7 @@
 
 Run `CHECK_STATES_E2E_CASES=ci-from-events bash scripts/e2e/check-states.sh`.
 
-The check states settler, both results routes and the daemon's read of an issue's results take a CI job's result only from Dispatch's CI record, which only its CI intake writes, from the CI lane described below, and never from GitHub (case group `ci-from-events`):
+The check states settler and both results routes take a CI job's result only from Dispatch's CI record, which only its CI intake writes, from the CI lane described below, and never from GitHub (case group `ci-from-events`):
 a terminal failure delivered whole reaches the lane and is published no, and both results routes read it failed, with no read of the head from GitHub;
 a run whose suite and workflow run arrive later reads unread until they do, and the suite's fact, as the delivery's copy or the CI repair's answer on the lane, marks the head's states owed, so the pass follows;
 a head no CI event reached is published unknown for `read_failed`, never yes, and the routes say the record holds no row of the head;
@@ -14,7 +14,7 @@ Each row waits for its states on the `check.state_changed` events Dispatch appen
 
 The group's issues are filed in `acme/widgets`, and the daemon runs over the fake runtime; no agent runs.
 Each row drives one issue of its own, whose Verification document holds `k3`, a `before_merge` check whose `ci_check` names `acme-unit`, and its one pull request; every webhook goes to the real listener.
-Each row reads `k3` at its head five ways: the state Dispatch published on the broker, Dispatch's `check_states`, `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` with the agent token, and the daemon's own client (`dispatch.HTTPClient.IssueResults`, the read the daemon's close makes).
+Each row reads `k3` at its head four ways: the state Dispatch published on the broker, Dispatch's `check_states`, and `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` with the agent token.
 The stand-in attributes each request as [CI results from the record](./ci-results-from-record.md) says.
 The CI lane is three streams, and Dispatch's CI intake reads each with a durable of its own.
 The listener publishes its copies of GitHub's deliveries on `ENVOY_CI_COPIES` (`envoy.ci.copies.<owner>.<repo>.<event>.<action>`, with a status's state in place of an action, durable `dispatch-ci`) and its receipt of each copy on `ENVOY_CI_RECEIPTS` (`envoy.ci.receipts.…` with the same tokens, durable `dispatch-ci-receipts`).

@@ -96,6 +96,20 @@
   },
   {
     "step": "containment",
+    "kind": "dispatch-listener",
+    "user": "service",
+    "publish": [
+      "$JS.API.INFO",
+      "$JS.API.STREAM.NAMES",
+      "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+      "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
+    ],
+    "subscribe": ["_INBOX.>"],
+    "publish_deny": [],
+    "subscribe_deny": []
+  },
+  {
+    "step": "containment",
     "kind": "edge-listener",
     "user": "service",
     "publish": [

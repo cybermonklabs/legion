@@ -19,9 +19,6 @@ func (r Route) Method() string { return r.Route.Method }
 // Pattern is the whole pattern the route is served at.
 func (r Route) Pattern() string { return r.Route.Pattern }
 
-// Ref is the reference of the declaration the route was mounted from.
-func (r Route) Ref() RouteRef { return r.Route.Ref }
-
 // Policy is the route's policy, each field its declaration leaves at its zero value taken from its
 // module's defaults.
 func (r Route) Policy() Policy { return r.Route.Policy().WithDefaults(r.Defaults) }
@@ -33,9 +30,5 @@ func (r Route) Handled() bool { return r.Route.Handler != nil }
 func (r Route) HandlerKey() HandlerKey { return r.Route.HandlerKey }
 
 func (route ApiRoute) Policy() Policy {
-	policy := route.RouteRow.policy()
-	policy.ResultsScope = route.ResultsScope
-	policy.ApproveOnly, policy.ApproveApprovalAsks = route.ApproveOnly, route.ApproveApprovalAsks
-	policy.Delegation, policy.DelegationState = route.Delegation, route.DelegationState
-	return policy
+	return route.RouteRow.policy()
 }

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The second and third save of a kind on a database connection spend less time on planning. The functions that store each row's project now plan their statements once in a connection, not anew at each of the first runs. In a measurement such a message took a fifth to a third less time. These functions also no longer read a whole table after it has grown from a few rows.
+time: 2026-12-31T06:00:00Z
+custom:
+  Issue: INFRA-10022

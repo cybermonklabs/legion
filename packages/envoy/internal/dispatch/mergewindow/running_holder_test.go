@@ -14,10 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -58,8 +58,8 @@ type holderRig struct {
 	*verdictRig
 	t         *testing.T
 	a, b      string
-	runs      map[string]cistore.Check
-	id        cistore.Check
+	runs      map[string]cirecord.Check
+	id        cirecord.Check
 	firstRead time.Time
 }
 
@@ -86,7 +86,7 @@ func holderStart(more ...holderRun) holderRead {
 
 func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 	t.Helper()
-	r := &holderRig{verdictRig: newVerdictRig(t), t: t, runs: map[string]cistore.Check{}}
+	r := &holderRig{verdictRig: newVerdictRig(t), t: t, runs: map[string]cirecord.Check{}}
 	h := r.h
 	if opts.freezeClock {
 		h.Clock = clocktest.New(h.Clock.Now().Truncate(time.Microsecond))
@@ -143,14 +143,14 @@ func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 
 func (r *holderRig) read(n int, head string, in holderRead) {
 	r.t.Helper()
-	state := cistore.State{Number: strconv.Itoa(n), Checks: map[string]cistore.Check{}}
-	byName := map[string][]cistore.Check{}
+	state := cirecord.State{Number: strconv.Itoa(n), Checks: map[string]cirecord.Check{}}
+	byName := map[string][]cirecord.Check{}
 	for _, run := range in.runs {
 		key := fmt.Sprintf("%s %s %d", head, run.name, run.app)
 		check, held := r.runs[key]
 		if !held || run.rerun {
 			r.id.CheckRunID++
-			check = cistore.Check{Name: run.name, CheckRunID: r.id.CheckRunID, AppID: strconv.FormatInt(run.app, 10)}
+			check = cirecord.Check{Name: run.name, CheckRunID: r.id.CheckRunID, AppID: strconv.FormatInt(run.app, 10)}
 		}
 		check.Status, check.Conclusion = run.status, run.conclusion
 		check.ObservedAt = r.h.Clock.Now().UTC().Format(time.RFC3339Nano)
@@ -158,24 +158,24 @@ func (r *holderRig) read(n int, head string, in holderRead) {
 		byName[run.name] = append(byName[run.name], check)
 	}
 	for name, checks := range byName {
-		slices.SortFunc(checks, func(x, y cistore.Check) int { return int(x.CheckRunID) - int(y.CheckRunID) })
+		slices.SortFunc(checks, func(x, y cirecord.Check) int { return int(x.CheckRunID) - int(y.CheckRunID) })
 		newest := checks[len(checks)-1]
 		state.Checks[name] = newest
 		for _, other := range checks[:len(checks)-1] {
 			if state.ChecksByApp == nil {
-				state.ChecksByApp = map[string]map[string]cistore.AppRun{}
+				state.ChecksByApp = map[string]map[string]cirecord.AppRun{}
 			}
 			if state.ChecksByApp[name] == nil {
-				state.ChecksByApp[name] = map[string]cistore.AppRun{}
+				state.ChecksByApp[name] = map[string]cirecord.AppRun{}
 			}
-			state.ChecksByApp[name][other.AppID] = cistore.AppRun{CheckRunID: other.CheckRunID, Status: other.Status, Conclusion: other.Conclusion, ObservedAt: other.ObservedAt}
+			state.ChecksByApp[name][other.AppID] = cirecord.AppRun{CheckRunID: other.CheckRunID, Status: other.Status, Conclusion: other.Conclusion, ObservedAt: other.ObservedAt}
 		}
 	}
 	for context, s := range in.statuses {
 		if state.Statuses == nil {
-			state.Statuses = map[string]cistore.Status{}
+			state.Statuses = map[string]cirecord.Status{}
 		}
-		state.Statuses[context] = cistore.Status{Context: context, State: s, CreatedAt: r.h.Clock.Now().UTC().Format(time.RFC3339Nano)}
+		state.Statuses[context] = cirecord.Status{Context: context, State: s, CreatedAt: r.h.Clock.Now().UTC().Format(time.RFC3339Nano)}
 	}
 	record := cievents.Head{Suites: []cievents.Suite{{ID: 1, AppID: holderActions, AppSlug: "github-actions",
 		Workflow: &cievents.Workflow{Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: 1,
@@ -297,7 +297,7 @@ func (r *holderRig) readResultsInProductionOf(verification string) {
 	}); err != nil {
 		r.t.Fatalf("record ACME-1's owner acceptance at #1's head: %v", err)
 	}
-	gate := api.NewGateReader(core.Deps{Store: r.h.Store, Attributor: delivery.NewAttributor(), CIEvidence: r.h.CI, Docs: holderDocuments{id: id, text: verification}}, nil)
+	gate := apiMoveDelivery.NewGateReader(core.Deps{Store: r.h.Store, Attributor: delivery.NewAttributor(), CIEvidence: r.h.CI, Docs: holderDocuments{id: id, text: verification}}, nil)
 	r.h.Evaluator.Bot.(mergebot.View).Bot.Results = gate.ResultsAt
 }
 

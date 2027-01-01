@@ -1,0 +1,25 @@
+# nats-monitored-accounts-ask-an-earlier-start-whether-it-is-ready: a server is asked whether it is ready before it is asked who it is, so the answer can be of an earlier start than its accounts.
+# package: ./natscensus/
+# must fail: TestLiveAccountsAreReadFromTheMonitoringPort
+--- a/packages/envoy/natscensus/accounts_monitor.go
++++ b/packages/envoy/natscensus/accounts_monitor.go
+@@ -89,6 +89,9 @@
+ }
+ 
+ func (m monitor) read(ctx context.Context) (read ServerAccounts, peers []peer, err error) {
++	if err = m.ready(ctx); err != nil {
++		return ServerAccounts{}, nil, err
++	}
+ 	first, err := m.varz(ctx)
+ 	if err != nil {
+ 		return ServerAccounts{}, nil, err
+@@ -111,9 +114,6 @@
+ }
+ 
+ func (m monitor) whileReady(ctx context.Context) (accounts map[string]json.RawMessage, peers []peer, err error) {
+-	if err = m.ready(ctx); err != nil {
+-		return nil, nil, err
+-	}
+ 	if accounts, err = m.details(ctx); err != nil {
+ 		return nil, nil, err
+ 	}

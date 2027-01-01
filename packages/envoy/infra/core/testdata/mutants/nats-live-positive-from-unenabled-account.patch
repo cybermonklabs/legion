@@ -3,16 +3,16 @@
 # must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -240,7 +240,7 @@
+@@ -248,7 +248,7 @@
  	}
  
  	info := jsAPI + "INFO"
--	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
-+	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, IntakeAccount} {
+-	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, MoveToolAccount} {
++	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, IntakeAccount, MoveToolAccount} {
  		b.service(JetStreamAccount, account, info, readResponse)
  	}
  
-@@ -275,7 +275,7 @@
+@@ -277,7 +277,7 @@
  		}
  		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
  		for _, read := range natsgrant.DispatchControlReads() {

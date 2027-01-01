@@ -361,7 +361,7 @@ def tree_read(path, field, attempts=30):
 def main():
     global COOKIE
     COOKIE = sign_in("alice")
-    status, made = call("POST", "/api/v1/projects", {"key": "TSTB", "name": "Leading marks"})
+    status, made = call("POST", "/api/v2/projects", {"key": "TSTB", "name": "Leading marks"})
     if not check("create project", status in (200, 201), f"{status} {made}"):
         return 1
     status, issue = call("POST", "/api/v1/issues", {"project": "TSTB", "title": "Leading marks"})
@@ -711,7 +711,7 @@ import urllib.parse
 import reads as r
 
 r.COOKIE = r.sign_in("alice")
-status, project = r.call("POST", "/api/v1/projects", {"key": "SNIP", "name": "Snippet cuts"})
+status, project = r.call("POST", "/api/v2/projects", {"key": "SNIP", "name": "Snippet cuts"})
 if not r.check("create snippet project", status == 201, str(project)):
     raise SystemExit(1)
 status, issue = r.call("POST", "/api/v1/issues", {"project": "SNIP", "title": "Content mark snippets"})
@@ -780,7 +780,7 @@ def main():
     alice = r.sign_in("alice")
     bob = r.sign_in("bob")
     r.COOKIE = alice
-    status, made = r.call("POST", "/api/v1/projects", {"key": "FLN", "name": "First lines", "default_assignee": "alice"})
+    status, made = r.call("POST", "/api/v2/projects", {"key": "FLN", "name": "First lines", "default_assignee": "alice"})
     if not r.check("create project", status in (200, 201), str(made)[:300]):
         return 1
     status, issue = r.call("POST", "/api/v1/issues", {"project": "FLN", "title": "First lines of marked texts"})
@@ -929,7 +929,7 @@ def seed_issue(project, label, marked, cut, current=False):
 
 def main():
     r.COOKIE = r.sign_in("alice")
-    status, made = r.call("POST", "/api/v1/projects", {"key": "DCUT", "name": "Outline cut marks", "default_assignee": "alice"})
+    status, made = r.call("POST", "/api/v2/projects", {"key": "DCUT", "name": "Outline cut marks", "default_assignee": "alice"})
     if not r.check("create project", status in (200, 201), str(made)[:300]):
         return 1
     issues = [i for i in (seed_issue("DCUT", f"{'marked' if m else 'plain'}/{c}", m, c)

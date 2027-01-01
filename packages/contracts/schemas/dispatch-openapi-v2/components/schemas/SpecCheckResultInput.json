@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "check": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "observed": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "commit",
+    "check",
+    "verdict"
+  ],
+  "type": "object"
+}

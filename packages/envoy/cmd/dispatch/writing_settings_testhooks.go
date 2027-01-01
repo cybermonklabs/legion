@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -19,7 +20,10 @@ type writingTestSettings struct {
 
 type modelGroupTestSettings struct {
 	StandIn bool
+	Effort  string
 }
+
+func (g modelGroupTestSettings) effort(effort string) string { return cmp.Or(g.Effort, effort) }
 
 func (g modelGroupTestSettings) standInToken() func(context.Context) (string, error) {
 	if !g.StandIn {
@@ -65,9 +69,9 @@ func resolveWritingTestSettings(env settingValues, cfg *writingSettings, problem
 	return standIn
 }
 
-func refuseTestModelQuotas(cfg writingSettings, refuse func(spec modelGroupSpec, group modelGroup, ceiling, deployment string)) {
-	for _, name := range slices.Sorted(maps.Keys(cfg.TestModels)) {
-		group := cfg.TestModels[name]
+func (s writingTestSettings) refuseTestModelQuotas(refuse func(spec modelGroupSpec, group modelGroup, ceiling, deployment string)) {
+	for _, name := range slices.Sorted(maps.Keys(s.TestModels)) {
+		group := s.TestModels[name]
 		spec := testModelSpec(group.Kind)
 		refuse(spec, group, spec.prefix+"TOKENS_PER_MINUTE", testModelsSetting)
 	}

@@ -2,6 +2,7 @@
 title: Dispatch agents
 parent: dispatch-server
 depends_on:
+  clock: build
   contracts: build
   dispatch-api: build
   dispatch-asks: build
@@ -18,6 +19,7 @@ depends_on:
 paths:
   - packages/envoy/internal/dispatch/sessionanswers
   - packages/envoy/internal/dispatch/agentstream
+  - packages/envoy/internal/dispatch/acpview
   - packages/envoy/internal/dispatch/podview
   - packages/envoy/internal/dispatch/model/agents_model.go
   - packages/envoy/internal/dispatch/api/apicode/agents_codes.go
@@ -25,9 +27,9 @@ paths:
   - packages/envoy/cmd/dispatch/settings_pod_view.go
   - packages/envoy/cmd/dispatch/settings_pod_view_test.go
   - packages/envoy/cmd/dispatch/boot_config_agents.go
-  - packages/envoy/internal/dispatch/api/deps_agents.go
+  - packages/envoy/internal/dispatch/api/access/deps_agents.go
   - packages/envoy/internal/dispatch/api/core/deps_agents.go
-  - packages/envoy/internal/dispatch/api/server_agents_state.go
+  - packages/envoy/internal/dispatch/api/access/server_agents_state.go
   - packages/envoy/internal/dispatch/api/core/server_agents_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_agents.go
 ---
