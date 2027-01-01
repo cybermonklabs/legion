@@ -9,12 +9,14 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
+import { accessSensitiveReads } from "../../api/event-refresh";
 import {
   artifactBlocksQuery,
   issueQuery,
   issueStepsQuery,
   issueTimelineQuery,
 } from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
   ArtifactApproval,
@@ -1267,6 +1269,68 @@ test("when the answer has work the chart draws where the place stood, in the sam
   expect(screen.getByTestId("plan-timeline")).toBe(box);
   await waitFor(() => expect(box.querySelector('[data-timeline-task="t1"]')).not.toBeNull());
   expect(screen.queryByRole("status", { name: "Timeline loading" })).toBeNull();
+});
+
+test("a timeline read again after the connection is lost keeps its place and height with its one loading line, and no other loading look opens above the text", async () => {
+  const user = userEvent.setup();
+  const again = Promise.withResolvers<IssueTimeline>();
+  const read = timelineRead([timelineTask("t1")]);
+  let answer = Promise.resolve(read);
+  const { client, getIssueTimeline } = renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
+    children: <p data-testid="plan-text">How CORE-1 is built.</p>,
+    timeline: () => answer,
+  });
+  const drawn = await chart();
+  const row = await waitFor(() => {
+    const found = drawn.querySelector<HTMLElement>(
+      '[data-timeline-task="t1"] [data-timeline-track]'
+    );
+    if (found === null) throw new Error("the chart draws no row t1");
+    return found;
+  });
+  const measured = spyOn(drawn, "getBoundingClientRect").mockReturnValue(
+    DOMRect.fromRect({ height: 320, width: 900 })
+  );
+  try {
+    await user.click(row);
+    const before = getIssueTimeline.mock.calls.length;
+    answer = again.promise;
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(getIssueTimeline.mock.calls.length).toBeGreaterThan(before));
+    await waitFor(() => expect(drawn.querySelector("[data-timeline-task]")).toBeNull());
+    expect(screen.getByRole("region", { name: TIMELINE_WORDS.chart })).toBe(drawn);
+    expect(within(drawn).getByRole("status").textContent).toBe(TIMELINE_WORDS.loading);
+    expect(drawn.style.minHeight).toBe("320px");
+    expect(screen.queryByRole("status", { name: "Timeline loading" })).toBeNull();
+    expect(timelinePlace()).toBeNull();
+    await answerWith(again, read);
+    await waitFor(() => expect(drawn.querySelector('[data-timeline-task="t1"]')).not.toBeNull());
+  } finally {
+    measured.mockRestore();
+  }
+});
+
+test("a timeline read again after an answer that took the chart away opens no chart and no place while it runs again", async () => {
+  const again = Promise.withResolvers<IssueTimeline>();
+  let answer = Promise.resolve(timelineRead([timelineTask("t1")]));
+  const { client, getIssueTimeline } = renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
+    timeline: () => answer,
+  });
+  const drawn = await chart();
+  await waitFor(() => expect(drawn.querySelector('[data-timeline-task="t1"]')).not.toBeNull());
+  answer = Promise.resolve(timelineRead());
+  await act(() => client.refetchQueries({ queryKey: issueTimelineQuery("CORE-1").queryKey }));
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: TIMELINE_WORDS.chart })).toBeNull()
+  );
+  const before = getIssueTimeline.mock.calls.length;
+  answer = again.promise;
+  act(() => refreshQueries(client, accessSensitiveReads));
+  await waitFor(() => expect(getIssueTimeline.mock.calls.length).toBeGreaterThan(before));
+  expect(screen.queryByRole("region", { name: TIMELINE_WORDS.chart })).toBeNull();
+  expect(screen.queryByText(TIMELINE_WORDS.loading)).toBeNull();
+  expect(timelinePlace()).toBeNull();
+  await answerWith(again, timelineRead());
 });
 
 function notes(): Artifact {

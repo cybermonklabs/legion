@@ -22,7 +22,7 @@ export function useChartPlaceHeld(issueKey: string, plan: Artifact | undefined):
   const client = useQueryClient();
   const timeline = useQuery(issueTimelineQuery(issueKey));
   const blocks = useQuery({ ...artifactBlocksQuery(plan?.id ?? ""), enabled: plan !== undefined });
-  const answered = timeline.data !== undefined || timeline.isError || timeline.errorUpdateCount > 0;
+  const answered = timeline.data !== undefined || timeline.isFetched;
   if (answered) return false;
   const issue = client.getQueryData<IssueDetails>(heldIssueQuery(client, issueKey).queryKey);
   if (issue === undefined || !noWorkBesideThePlan(issue)) return true;

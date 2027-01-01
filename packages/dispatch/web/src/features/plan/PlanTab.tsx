@@ -253,11 +253,12 @@ function usePlanChart(issueKey: string, artifact: Artifact | undefined): PlanCha
   const issue = client.getQueryData<IssueDetails>(heldIssueQuery(client, issueKey).queryKey);
   const own = useMemo(() => ownDocumentRefs(issue, artifact), [artifact, issue]);
   const failed = timeline.data === undefined && (timeline.isError || timeline.errorUpdateCount > 0);
-  const shown = timeline.data === undefined ? failed : showsWork(timeline.data, own);
   const [drawn, setDrawn] = useState(false);
   const box = useCallback((element: HTMLDivElement | null) => {
-    if (element !== null) setDrawn(true);
+    setDrawn(element !== null);
   }, []);
+  const again = timeline.data === undefined && timeline.isFetched && drawn;
+  const shown = timeline.data === undefined ? failed || again : showsWork(timeline.data, own);
   const pending = shown ? !drawn : timeline.data === undefined && !failed;
   return { box, pending, shown };
 }
