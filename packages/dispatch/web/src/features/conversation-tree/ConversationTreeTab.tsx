@@ -98,16 +98,13 @@ import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
+import { useClosedIssueLines } from "./useClosedIssueLines";
 import { type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
-
-function placeOf(element: HTMLElement | null): number | undefined {
-  return element === null ? undefined : element.getBoundingClientRect().top;
-}
 
 function scrollerOf(element: HTMLElement): HTMLElement | null {
   const box = whatScrolls(element);
@@ -155,7 +152,7 @@ function ReadersTree({
     (line: Line, edit: FrozenEdit, answer: unknown) => edited.current(line, edit, answer),
     []
   );
-  const lines = useTreeLines({
+  const keptLines = useTreeLines({
     issueKey,
     login: reader,
     onCreated,
@@ -164,6 +161,7 @@ function ReadersTree({
     readAt: read.readAt,
     treeNow,
   });
+  const lines = useClosedIssueLines(issueKey, keptLines, isClosed, read);
   const { drop, leave: leaveLine, reopen: reopenLine, write: writeLine } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);
@@ -484,7 +482,7 @@ function ReadersTree({
       const { list: drawn, visible: shownNow } = anchorState.current;
       if (before === undefined || drawn === null || !shownNow) return;
       const element = document.getElementById(rowDomId(before.id));
-      const top = placeOf(element);
+      const top = element?.getBoundingClientRect().top;
       if (element === null || top === undefined || drawn.getClientRects().length === 0) return;
       const moved = top - before.top;
       if (Math.abs(moved) < 1) return;
@@ -536,7 +534,7 @@ function ReadersTree({
                 .find((child) => child.getBoundingClientRect().bottom > 0)
                 ?.getAttribute(ROW_ATTRIBUTE);
       const element = id == null ? null : document.getElementById(rowDomId(id));
-      const top = placeOf(element);
+      const top = element?.getBoundingClientRect().top;
       const box = element === null ? null : scrollerOf(element);
       anchor.current =
         id == null || top === undefined ? undefined : { box, id, scroll: box?.scrollTop ?? 0, top };
