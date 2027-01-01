@@ -18,27 +18,27 @@ import (
 )
 
 type inflightCredit struct {
-	seq       uint64
-	authors   map[string]model.Actor
-	lastActor *model.Actor
-	consumed  bool
+	seq        uint64
+	authors    map[string]model.Actor
+	lastActor  *model.Actor
+	askAuthors map[string]model.Actor
+	consumed   bool
 }
 
 type UpdateCredit struct {
-	service    *Service
-	room       string
-	state      *roomState
-	record     *inflightCredit
-	hold       *roomHold
-	askAuthors map[string]model.Actor
-	done       bool
+	service *Service
+	room    string
+	state   *roomState
+	record  *inflightCredit
+	hold    *roomHold
+	done    bool
 }
 
 func (credit *UpdateCredit) takeAskAuthors() map[string]model.Actor {
 	if credit == nil {
 		return nil
 	}
-	return credit.askAuthors
+	return credit.record.askAuthors
 }
 
 func (credit *UpdateCredit) take() (authors map[string]model.Actor, lastActor *model.Actor, include bool) {

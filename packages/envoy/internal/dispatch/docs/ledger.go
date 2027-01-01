@@ -70,7 +70,7 @@ type Ledger struct {
 	blockIndexes    map[string]refs.BlockIndex
 	owedAuthors     map[string]map[string]model.Actor
 	owedRows        map[string]queuedOwedRow
-	askAuthors      map[string]map[string]model.Actor
+	askAuthors      map[string]map[string]queuedAskAuthor
 	closing         []preparedClose
 	owners          map[string]artifactOwner
 	lockedOwners    map[string]lockedOwner
@@ -260,18 +260,23 @@ func (l *Ledger) queuedOwedRows(rooms []string, lastActor *model.Actor, setLastA
 	}
 }
 
-func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Actor) {
+type queuedAskAuthor struct {
+	actor    model.Actor
+	replaces bool
+}
+
+func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Actor, replaces bool) {
 	if l.askAuthors == nil {
-		l.askAuthors = make(map[string]map[string]model.Actor, 1)
+		l.askAuthors = make(map[string]map[string]queuedAskAuthor, 1)
 	}
 	queued := l.askAuthors[artifactID]
 	if queued == nil {
-		queued = make(map[string]model.Actor, len(authors))
+		queued = make(map[string]queuedAskAuthor, len(authors))
 		l.askAuthors[artifactID] = queued
 	}
 	for block, actor := range authors {
-		if _, recorded := queued[block]; !recorded {
-			queued[block] = actor
+		if _, recorded := queued[block]; replaces || !recorded {
+			queued[block] = queuedAskAuthor{actor: actor, replaces: replaces}
 		}
 	}
 }
@@ -1009,7 +1014,18 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 		if err := recordLatestEditSource(ctx, l.tx, artifactID, write.actor); err != nil {
 			return err
 		}
-		if err := recordAskAuthors(ctx, l.tx, artifactID, writtenAskAuthors(write)); err != nil {
+		if err := l.carryStoredAskAuthors(ctx, write); err != nil {
+			return err
+		}
+		kept, anew := writtenAskAuthors(write)
+		var plan appendPlan
+		if err := queueAskAuthors(ctx, l.tx, &plan, askAuthorsStatement, artifactID, kept); err != nil {
+			return err
+		}
+		if err := queueAskAuthors(ctx, l.tx, &plan, chosenAskAuthorsStatement, artifactID, anew); err != nil {
+			return err
+		}
+		if err := plan.send(ctx, l.tx); err != nil {
 			return err
 		}
 	}
@@ -1025,13 +1041,36 @@ func seededAskAuthors(seed ledgerSeed) map[string]model.Actor {
 	return authors
 }
 
-func writtenAskAuthors(write *liveWrite) map[string]model.Actor {
-	authors := make(map[string]model.Actor, len(write.addedAskBlockIDs)+len(write.carriedAskAuthors))
+func writtenAskAuthors(write *liveWrite) (kept, anew map[string]model.Actor) {
+	kept, anew = make(map[string]model.Actor, len(write.carriedAskAuthors)), make(map[string]model.Actor, len(write.newAskBlockIDs))
 	for id := range write.addedAskBlockIDs {
-		authors[id] = *write.actor
+		if _, written := write.newAskBlockIDs[id]; written {
+			anew[id] = *write.actor
+		} else {
+			kept[id] = *write.actor
+		}
 	}
-	maps.Copy(authors, write.carriedAskAuthors)
-	return authors
+	maps.Copy(kept, write.carriedAskAuthors)
+	return kept, anew
+}
+
+func (l *Ledger) carryStoredAskAuthors(ctx context.Context, write *liveWrite) error {
+	var recorded map[string]model.Actor
+	for minted, previous := range write.renamedAskBlockIDs {
+		if _, named := write.carriedAskAuthors[minted]; named || !storableID(previous) {
+			continue
+		}
+		if recorded == nil {
+			var err error
+			if recorded, err = transactionRecordedAskAuthors(ctx, l.tx, write.artifactID); err != nil {
+				return err
+			}
+		}
+		if author, stored := recorded[previous]; stored {
+			mergeInto(&write.carriedAskAuthors, map[string]model.Actor{minted: author})
+		}
+	}
+	return nil
 }
 
 func (l *Ledger) releasedAuthors() map[string]map[string]struct{} {

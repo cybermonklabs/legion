@@ -183,6 +183,19 @@ func (state *roomState) observeMoreAskBlocks(ids map[string]struct{}, author *mo
 	return state.observeAskBlocks(known, author)
 }
 
+func (state *roomState) forgetStoredAskAuthors() {
+	unstored := map[string]struct{}{}
+	for _, record := range state.inflight {
+		for id := range record.askAuthors {
+			unstored[id] = struct{}{}
+		}
+	}
+	maps.DeleteFunc(state.askAuthors, func(id string, _ model.Actor) bool {
+		_, held := unstored[id]
+		return !held && storableID(id)
+	})
+}
+
 type askBlockSources struct {
 	observed map[string]struct{}
 	authors  map[string]model.Actor
@@ -256,7 +269,7 @@ func queueAskAuthors(ctx context.Context, tx pgx.Tx, plan *appendPlan, statement
 	for _, block := range blocks {
 		queued[block] = authors[block]
 	}
-	ledger.queuedAskAuthors(room, queued)
+	ledger.queuedAskAuthors(room, queued, statement == chosenAskAuthorsStatement)
 	return nil
 }
 
@@ -310,9 +323,9 @@ func transactionRecordedAskAuthors(ctx context.Context, tx pgx.Tx, room string) 
 		return nil, err
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		for block, actor := range ledger.askAuthors[room] {
-			if _, held := recorded[block]; !held {
-				recorded[block] = actor
+		for block, queued := range ledger.askAuthors[room] {
+			if _, held := recorded[block]; queued.replaces || !held {
+				recorded[block] = queued.actor
 			}
 		}
 	}

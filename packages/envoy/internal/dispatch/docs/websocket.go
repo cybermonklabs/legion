@@ -749,13 +749,17 @@ func soleWriter(state *roomState) (sole *model.Actor, ambiguous bool) {
 }
 
 func (s *Service) observeAskBlocksForUpdate(room string, asks readAsks, origin any) map[string]model.Actor {
+	state := s.lockState(room)
+	defer s.unlockState(room, state)
+	_, remote := origin.(*remoteUpdateOrigin)
+	if remote {
+		state.forgetStoredAskAuthors()
+	}
 	if asks.ids == nil {
 		return nil
 	}
-	state := s.lockState(room)
-	defer s.unlockState(room, state)
 	var author *model.Actor
-	if _, remote := origin.(*remoteUpdateOrigin); remote {
+	if remote {
 		author = nil
 	} else if sole, ambiguous := soleWriter(state); ambiguous {
 		author = new(SettlementActor)
@@ -787,9 +791,9 @@ func (s *Service) creditContentChange(room string, origin any, hold *roomHold, a
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	record := connectedCreditLocked(state)
-	record.seq = state.creditSeq.Add(1)
+	record.seq, record.askAuthors = state.creditSeq.Add(1), askAuthors
 	state.inflight[record.seq] = record
-	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold, askAuthors: askAuthors}
+	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold}
 }
 
 func (s *Service) unchangedCredit(room string, origin any, hold *roomHold) *UpdateCredit {
