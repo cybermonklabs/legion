@@ -2841,6 +2841,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The holder's epoch does not prove that nothing has changed since the registration was judged, because a session that claims again keeps it.
   The service can also carry a release out as late as `roleservice.ActLimit` after it was asked.
   So the worker reads the session's entry at its leader before the release, and looks at the role again for that long after it, and until a look gets an answer.
+  It asks who holds the role with a right to the role's project, because the service can refuse to tell a session without one of its own hold.
   Where the entry names the project and nobody holds the role, it claims the role for the session again.
   That claim is a soft one, so a newer process of the session or another session that took the role meanwhile keeps it, and a role that the session releases itself is looked at no more.
   A release through another listener shows in the lease, because each grant raises the epoch and a release keeps it: a free role with a later epoch than the worker released was given up since, and is looked at no more either.
