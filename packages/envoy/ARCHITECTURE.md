@@ -704,10 +704,11 @@ The four share one module, which pins their dependency versions, and one image; 
   A failed or rolled-back commit publishes no room signal.
 
 - A writer of events hands them to the broker once, all of them in one call, as soon as its transaction has committed (`Publish` or `Committed`), because the broker takes that moment as their commit time.
-  A writer with work to do between the two reads `CommitReturned` right after the commit and passes that time to `PublishAt`; a write through the documents' ledger has it as `Ledger.CommittedAt`.
+  A writer with work to do between the two, or with several calls to make, reads `CommitReturned` right after the commit and passes that one time to each `PublishAt`; a write through the documents' ledger has it as `Ledger.CommittedAt`.
   A later time makes their live deliveries look faster than they were, or leaves them untimed (`events.LiveDelivery`).
   Each process sends its events' commit times to every process on one Postgres channel until it is told to stop: a send that the database does not answer gives its connection back late, which the shutdown would read as an answer.
   It makes one last send once its requests have drained, before its pools close and by the exit deadline, since a drain still commits events.
+  A start that fails through `exitBoot` makes it too, before the process exits.
 
 - A schema-dependent document write step returns all of its decisions before it changes shared state.
   `docs.UnderWriteSchema` checks the schema after the step and runs the whole step again as often as an install overtakes it, discarding each overtaken result and its staged effects.
@@ -924,6 +925,12 @@ The four share one module, which pins their dependency versions, and one image; 
 - At its start the server gives the Go runtime a memory limit of three quarters of its container's (`memorybudget.SetGoLimit`), and `GOMEMLIMIT` wins over it.
   Without it, the runtime does not know the container's limit, and lets the heap grow to twice what is live even past that.
   The shares of the caches and of the open documents follow the container's memory, or `GOMEMLIMIT` where it is set, and never this limit.
+
+- Stored display trees and version-text shortcuts carry the effective schema's content digest, never a process-local serial.
+  The key of a display tree is the text's sum qualified by that digest, so a process finds only the trees that its own schema made, also while two builds serve side by side.
+  The background passes over a document compare the digest of its stored version too: a version that another schema made, or that names none (an empty digest), is read back where its text differs from the document's.
+  An edit and the carry of an approval compare the texts alone.
+  The rows that a process keeps of a comment list hold display trees, so they are kept under the block schema that was served before the list was read.
 
 - A process's open documents are held to `DISPATCH_OPEN_DOCUMENTS_LIMIT` (`internal/dispatch/docs/roomlimit.go`).
   Without that setting, the limit is a quarter of the process's memory limit, or 1 GiB where it has none, because the Go heap grows to about twice what is live before a collection and the caches need room beside it.
