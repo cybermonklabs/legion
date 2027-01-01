@@ -1,7 +1,7 @@
-# nats-session-path-member-without-dispatch-has-no-word: without Dispatch to ask, nobody tells the kind of a person, though the broker names the domains of its Workspace.
-# package: ./internal/cipher/oauth/
-# must fail: TestTheRightsSayWhoIsLimited/no-dispatch
-# must fail: TestTheRightsSayWhoIsLimited/no-dispatch-elsewhere
+# nats-people-without-dispatch-have-no-word: without Dispatch to ask, nobody tells the kind of a person, though the broker names the domains of its Workspace.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestMembersGoByTheAddressOnlyWithoutDispatch/no-dispatch-and-a-colleague
+# must fail: TestMembersGoByTheAddressOnlyWithoutDispatch/no-dispatch-and-an-outsider
 --- a/packages/envoy/internal/cipher/projectaccess/member.go
 +++ b/packages/envoy/internal/cipher/projectaccess/member.go
 @@ -39,7 +39,7 @@
