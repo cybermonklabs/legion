@@ -78,6 +78,8 @@ func (*Client) replyWaitBeginsForTest() {}
 
 func (*Client) beforeConfirmedPublishForTest(context.Context) {}
 
+func (*Client) beforeArmForTest(string) {}
+
 func (*Client) afterInstallForTest(*nats.Conn) {}
 
 func (*Client) beforeFailedReleaseForTest() {}
