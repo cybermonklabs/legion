@@ -4,7 +4,7 @@ import { render } from "@testing-library/react";
 import { assembleTree, type MapEntry, treeMap } from "./assemble";
 import { TreeMap } from "./TreeMap";
 import { READER, treeNode } from "./tree-fixtures";
-import { stateWord } from "./tree-words";
+import { stateWord, TREE_WORDS } from "./tree-words";
 
 function entryAt(depth: number): MapEntry {
   return {
@@ -36,6 +36,28 @@ test("each entry stands sixteen pixels in for each step, with a guide for each l
         `the guides of the entry ${depth} steps in`
       ).toEqual(Array.from({ length: steps }, (_, level) => `${10 + 16 * level}px`));
       for (const guide of guides) expect(guide.getAttribute("aria-hidden")).toBe("true");
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an entry's count of requirements carries no tooltip and is named by its words, in the entry's name too", () => {
+  const entries = [
+    { ...entryAt(0), requirements: 2 },
+    { ...entryAt(1), requirements: 1 },
+  ];
+  const view = render(<TreeMap current={undefined} entries={entries} onPick={() => {}} />);
+  try {
+    expect(view.container.querySelectorAll("[title]")).toHaveLength(0);
+    for (const entry of entries) {
+      const link = view.getByRole("link", {
+        name: `${entry.words} ${TREE_WORDS.requirements(entry.requirements)}`,
+      });
+      expect(link.getAttribute("data-tree-map")).toBe(entry.id);
+      expect(
+        view.getByRole("img", { name: TREE_WORDS.requirements(entry.requirements) }).textContent
+      ).toBe(String(entry.requirements));
     }
   } finally {
     view.unmount();
