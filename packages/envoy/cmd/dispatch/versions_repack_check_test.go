@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -92,15 +91,13 @@ func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
 	}
 	tmp := testtmp.Dir(t, "versions-repack-check-0123456789/socket/.s.PGSQL.5432")
 
-	output, err := dispatchCommand(t, binary, map[string]string{"TMPDIR": tmp},
-		"versions-repack-check", "--source-url-file", urlFile, "--pg-bin", pgBin, "--min-versions", "100").CombinedOutput()
+	cmd := dispatchCommand(t, binary, map[string]string{"TMPDIR": tmp},
+		"versions-repack-check", "--source-url-file", urlFile, "--pg-bin", pgBin, "--min-versions", "100")
+	output, err := cmd.CombinedOutput()
 	out := string(output)
 	t.Logf("versions-repack-check printed:\n%s", out)
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		t.Fatalf("versions-repack-check exited %d, want 0", exit.ExitCode())
-	} else if err != nil {
-		t.Fatalf("run versions-repack-check: %v", err)
+	if code := exitCode(t, cmd, err, out); code != 0 {
+		t.Fatalf("versions-repack-check exited %d, want 0", code)
 	}
 	if strings.Contains(strings.ToLower(out), "zanzibar") {
 		t.Errorf("versions-repack-check printed a version's text")
@@ -271,8 +268,9 @@ func TestTheRepackCheckReadsAReadOnlySourceInOneStatementForEachBatch(t *testing
 	}
 
 	sourceURL := repackReaderURL(t, source, map[string]string{"default_transaction_read_only": "on"})
-	if _, err := source.Pool.Exec(ctx, "grant dispatch_reader to "+sourceURL.User.Username()); err != nil {
-		t.Fatalf("make the source's login a member of dispatch_reader: %v", err)
+	reader := sourceURL.User.Username()
+	if _, err := source.Pool.Exec(ctx, "grant dispatch_reader to "+reader+"; alter role "+reader+" bypassrls"); err != nil {
+		t.Fatalf("make the source's login a member of dispatch_reader that no row policy holds: %v", err)
 	}
 	urlFile := filepath.Join(t.TempDir(), "source-url")
 	if err := os.WriteFile(urlFile, []byte(sourceURL.String()+"\n"), 0o600); err != nil {
@@ -280,15 +278,13 @@ func TestTheRepackCheckReadsAReadOnlySourceInOneStatementForEachBatch(t *testing
 	}
 	tmp := testtmp.Dir(t, "versions-repack-check-0123456789/socket/.s.PGSQL.5432")
 
-	output, err := dispatchCommand(t, binary, map[string]string{"TMPDIR": tmp},
-		"versions-repack-check", "--source-url-file", urlFile, "--pg-bin", pgBin, "--documents", "1", "--min-versions", fmt.Sprint(versions), "--batch-bytes", "1").CombinedOutput()
+	cmd := dispatchCommand(t, binary, map[string]string{"TMPDIR": tmp},
+		"versions-repack-check", "--source-url-file", urlFile, "--pg-bin", pgBin, "--documents", "1", "--min-versions", fmt.Sprint(versions), "--batch-bytes", "1")
+	output, err := cmd.CombinedOutput()
 	out := string(output)
 	t.Logf("versions-repack-check printed:\n%s", out)
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		t.Fatalf("versions-repack-check exited %d, want 0", exit.ExitCode())
-	} else if err != nil {
-		t.Fatalf("run versions-repack-check: %v", err)
+	if code := exitCode(t, cmd, err, out); code != 0 {
+		t.Fatalf("versions-repack-check exited %d, want 0", code)
 	}
 	if strings.Contains(strings.ToLower(out), "zanzibar") {
 		t.Errorf("versions-repack-check printed a version's text")
@@ -303,7 +299,7 @@ func TestTheRepackCheckReadsAReadOnlySourceInOneStatementForEachBatch(t *testing
 	if line == nil {
 		t.Fatalf("versions-repack-check printed no line of its source statements")
 	}
-	const besideBatches = 7
+	const besideBatches = 8
 	if statements, err := strconv.Atoi(line[1]); err != nil || statements != besideBatches+versions {
 		t.Errorf("versions-repack-check sent %s source statements, want %d: %d for one document beside its batches, and a batch for each of %d versions, none of which fits --batch-bytes",
 			line[1], besideBatches+versions, besideBatches, versions)

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -303,14 +302,11 @@ func storageCutoverRequireAttribution(t *testing.T, builds *twoBuilds, number in
 
 func storageCutoverRequireTailCommand(t *testing.T, builds *twoBuilds, binary twoBuildExecutable) {
 	t.Helper()
-	command := exec.CommandContext(t.Context(), binary.path, "merge-window-tail", storageCutoverRepo)
-	command.Dir = t.TempDir()
-	command.Env = []string{
-		"DATABASE_URL=" + builds.databaseURL(t),
-		"DISPATCH_MERGE_WINDOW_REPOS=" + storageCutoverRepo,
-		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS=" + storageCutoverRepo + "=2",
-	}
-	output, err := runTwoBuildCommand(t, binary, command)
+	output, err := runTwoBuildCommand(t, binary, dispatchCommand(t, binary.path, map[string]string{
+		"DATABASE_URL":                     builds.databaseURL(t),
+		"DISPATCH_MERGE_WINDOW_REPOS":      storageCutoverRepo,
+		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": storageCutoverRepo + "=2",
+	}, "merge-window-tail", storageCutoverRepo))
 	if err != nil {
 		t.Fatalf("%s merge-window-tail: %v: %s", binary.path, err, output)
 	}
