@@ -52,7 +52,9 @@ func TestARowWrittenBetweenTwoFilesOfTheReleaseEndsWithTheLastKeys(t *testing.T)
 			}
 			migrateAbove(t, database, stampsStand, latestVersion)
 			changeRow(t, database, unpauseKeyFill)
-			fillRowSecurityKeys(t, database)
+			if stage.before != "" {
+				fillRowSecurityKeys(t, database)
+			}
 			for _, name := range tables {
 				rows := countRowSecurityRows(t, database, name, rowSecurityExpectedKeyDifferenceSQL(rowSecurityMetadataOf(t, name)))
 				if stale := slices.Contains(stage.stale, name); (rows != 0) != stale {
