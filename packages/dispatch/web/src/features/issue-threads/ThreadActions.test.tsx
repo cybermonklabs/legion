@@ -29,7 +29,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery } from "../refs/reference-target";
-import { ConversationPin, useThreadActions } from "./ThreadActions";
+import { ConversationPin, NewThreadPane, useThreadActions } from "./ThreadActions";
 
 const ISSUE = "CORE-1";
 const READ = commentBody as unknown as CommentRead;
@@ -1026,4 +1026,29 @@ test("a suggestion whose text the pane cannot place in its document shows its re
   expect(root.querySelector("del")?.textContent).toBe("Mirror 1");
   expect(root.querySelector("ins")?.textContent).toBe("Mirror 2");
   expect(diff.getByRole("button", { name: "Reject suggestion" })).toBeTruthy();
+});
+
+test("New thread opens on Comment, Message draws the agent chooser and the message box, and Close shuts it", async () => {
+  const user = userEvent.setup();
+  const onClose = jest.fn();
+  spyOn(api, "getIssueCollaborators").mockResolvedValue({
+    agents: [],
+    issue_key: ISSUE,
+    legion_registry: "ok",
+    people: [],
+  });
+  render(
+    <QueryClientProvider client={seeded(ROOT, { closed_at: null })}>
+      <MemoryRouter>
+        <NewThreadPane issueKey={ISSUE} onClose={onClose} onSent={() => undefined} />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  expect(screen.getByRole("button", { name: "Comment" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.queryByRole("listbox", { name: "Agent" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Message" }));
+  expect(screen.getByRole("listbox", { name: "Agent" })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "Message" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

@@ -4,39 +4,39 @@ import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
-import { ApiError, api } from "../../../api/client";
-import type { DeliveryCapability, Message } from "../../../api/types";
+import { ApiError, api } from "../../api/client";
+import type { DeliveryCapability, Message } from "../../api/types";
 import {
   heldField,
   heldOrDisabled,
   heldPress,
   useHeldThroughAnswer,
-} from "../../../components/held-press";
-import { inputMethodKey } from "../../../hooks/inputMethodKey";
-import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
-import { useSending } from "../../../hooks/useSending";
-import { pageComposer, pageFailedText, pageLineField, pageSend } from "../../../theme/classes";
-import { pageMutedText } from "../../../theme/shell-classes";
-import { composerNameOf } from "../../conversation/composer-names";
-import { deliveryModesOf } from "../../conversation/delivery";
-import { deliveryPlan } from "../../conversation/send-request";
-import { resetTextareaHistory, useTextareaHistory } from "../../conversation/textarea-history";
-import { textareaListNewline } from "../../conversation/textarea-list-keys";
-import { textareaListKey } from "../../conversation/textarea-list-tab";
-import { useUnsentDrafts } from "../../conversation/unsent-drafts";
+} from "../../components/held-press";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useSending } from "../../hooks/useSending";
+import { pageComposer, pageFailedText, pageLineField, pageSend } from "../../theme/classes";
+import { pageMutedText } from "../../theme/shell-classes";
+import { composerNameOf } from "../conversation/composer-names";
+import { deliveryModesOf } from "../conversation/delivery";
+import { deliveryPlan } from "../conversation/send-request";
+import { resetTextareaHistory, useTextareaHistory } from "../conversation/textarea-history";
+import { textareaListNewline } from "../conversation/textarea-list-keys";
+import { textareaListKey } from "../conversation/textarea-list-tab";
+import { useUnsentDrafts } from "../conversation/unsent-drafts";
+import { authorText, pageChrome } from "../issue-page/page-structure";
+import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../issue-page/page-words";
 import {
   type AgentRow,
   addressNames,
   registeredAgent,
   useAgentStates,
-} from "../../refs/agent-registry";
-import { partyOfAddress } from "../../refs/party-mention";
-import { roleHolders } from "../../refs/role-holders";
-import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote-reply";
-import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
-import { useKeyedWrite } from "../../writes/useKeyedWrite";
-import { authorText, pageChrome } from "../page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
+} from "../refs/agent-registry";
+import { partyOfAddress } from "../refs/party-mention";
+import { roleHolders } from "../refs/role-holders";
+import { ownWords, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
+import { type ThreadMessage, threadMessageWrite } from "../threads/thread-message-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 
 export interface MessageAddress {
   readonly inReplyTo?: string;

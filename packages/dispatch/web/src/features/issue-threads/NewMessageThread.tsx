@@ -2,18 +2,18 @@ import { Listbox, ListboxOption, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
 
-import { issueCollaboratorsQuery } from "../../../api/queries";
-import type { Message, MessageDeliveryMode } from "../../../api/types";
-import { SearchBox } from "../../../components/SearchBox";
-import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
-import { plainDelivery } from "../../conversation/delivery";
-import { useCachedAgentText } from "../../refs/AgentName";
-import { useAgentRows } from "../../refs/agent-registry";
-import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../../refs/party-options";
-import { DetailAndSeen } from "../../refs/RefPickerList";
-import { EVENT_FRESH } from "../../refs/reference-queries";
-import { authorText, pageChrome } from "../page-structure";
-import { THREADS_WORDS } from "../page-words";
+import { issueCollaboratorsQuery } from "../../api/queries";
+import type { Message, MessageDeliveryMode } from "../../api/types";
+import { SearchBox } from "../../components/SearchBox";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
+import { plainDelivery } from "../conversation/delivery";
+import { authorText, pageChrome } from "../issue-page/page-structure";
+import { THREADS_WORDS } from "../issue-page/page-words";
+import { useCachedAgentText } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
+import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../refs/party-options";
+import { DetailAndSeen } from "../refs/RefPickerList";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { MessageBox } from "./MessageBox";
 
 interface Party {
@@ -21,7 +21,7 @@ interface Party {
   readonly delivery: MessageDeliveryMode;
 }
 
-export function NewThread({
+export function NewMessageThread({
   issueKey,
   onSent,
 }: {
