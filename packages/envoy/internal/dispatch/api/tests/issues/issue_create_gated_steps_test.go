@@ -21,12 +21,12 @@ func TestASessionsIssueCreateBesideTheDaemonsBootPublishOfGatedStepsIsCreated(t 
 	held := apitest.NewHeldStatement(t, "update projects set gated_steps")
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: held})
 	const project = "HANDOVER"
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": project, "name": "A person's handover"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
-		map[string]any{"repo": "acme/widgets"}, "alice"); response.Code != http.StatusOK {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/"+project,
+		map[string]any{"default_repository": "acme/widgets"}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("make acme/widgets the project's default repository: status=%d body=%s", response.Code, response.Body.String())
 	}
 

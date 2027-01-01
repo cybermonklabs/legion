@@ -3,7 +3,6 @@
 package apirefusal
 
 import (
-	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -32,23 +31,5 @@ func Relay(w http.ResponseWriter, status int, body []byte) {
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
 		slog.Warn("dispatch: write json failed", LogFields(err)...)
-	}
-}
-
-// WithViolationReport is ctx with report as the receiver of each violation a write for the
-// request it belongs to makes, which the writer calls beside its route's Report. The route's
-// Report hears every request the route serves at once; this hears the one request, so a test that
-// sends it learns of that request's violations alone.
-func WithViolationReport(ctx context.Context, report func(Violation)) context.Context {
-	return context.WithValue(ctx, violationReportKey{}, report)
-}
-
-type violationReportKey struct{}
-
-func init() {
-	requestReport = func(ctx context.Context, violation Violation) {
-		if receive, _ := ctx.Value(violationReportKey{}).(func(Violation)); receive != nil {
-			receive(violation)
-		}
 	}
 }

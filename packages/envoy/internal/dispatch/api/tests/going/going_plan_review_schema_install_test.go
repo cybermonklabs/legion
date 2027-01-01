@@ -4,8 +4,6 @@ package going_test
 
 import (
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -17,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const gateOpensAt, gateOpensLater = "North gate opens at eight.", "North gate opens at nine."
@@ -44,33 +41,26 @@ var documentRows = []struct {
 }
 
 // An approval previews its row's document change again, so two installs can overtake it as they
-// overtake any read of a document. The plan then still waits, and the same approval is taken once
-// no install lands.
+// overtake any read of a document. It is taken as it is with no install.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnApprovalWhosePreviewTwoInstallsOvertakeAnswers503(t *testing.T) {
+func TestAnApprovalWhosePreviewTwoInstallsOvertakeIsTaken(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	for _, row := range documentRows {
 		t.Run(row.tool, func(t *testing.T) {
-			var approve func() *httptest.ResponseRecorder
-			overtaken := testwait.Until(t, "an approval that two installs overtook", func() (*httptest.ResponseRecorder, bool) {
-				w := newHeaderCommandWitness(t)
-				issue := apitest.CreateInteractionIssue(t, w.Alice, apitest.CommandWitnessProject, "Harbour access plan",
-					gateOpensAt+"\n"+strings.Repeat("\nA line of the plan.\n", 2000))
-				path, _ := w.Propose(t, "Change the opening time of the north gate.",
-					agentwire.PlanChange{Tool: row.tool, Arguments: apitest.CommandJSON(t, row.arguments(t, w.Alice, issue.Key, issue.PrimaryArtifactID))})
-				plan := w.ReadPlan(t, path)
-				approve = func() *httptest.ResponseRecorder {
-					return w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true})
-				}
-				response := apitest.WhileSchemasInstall(t, approve)
-				return response, response.Code != http.StatusOK
-			})
-			apitest.RequireSchemaOvertook(t, "the approval", overtaken, docs.ErrSchemaChangedDuringRead)
-			approved := approve()
-			apitest.RequireTaken(t, "the same approval with no install", approved, http.StatusOK)
-			if plan := apitest.DecodeBody[goingplan.Plan](t, approved); plan.State != "approved" {
-				t.Errorf("the same approval with no install left the plan %q, want it approved: %s", plan.State, approved.Body)
+			w := newHeaderCommandWitness(t)
+			issue := apitest.CreateInteractionIssue(t, w.Alice, apitest.CommandWitnessProject, "Harbour access plan", gateOpensAt+"\n\nA line of the plan.\n")
+			path, _ := w.Propose(t, "Change the opening time of the north gate.",
+				agentwire.PlanChange{Tool: row.tool, Arguments: apitest.CommandJSON(t, row.arguments(t, w.Alice, issue.Key, issue.PrimaryArtifactID))})
+			plan := w.ReadPlan(t, path)
+			runs := apitest.InstallAtSchemaRun(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			approved := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true})
+			if runs.Load() < 3 {
+				t.Fatalf("the approval ran %d previews, want a third after the second install", runs.Load())
+			}
+			apitest.RequireTaken(t, "the approval two installs overtook", approved, http.StatusOK)
+			if left := apitest.DecodeBody[goingplan.Plan](t, approved); left.State != "approved" {
+				t.Errorf("the approval two installs overtook left the plan %q, want it approved: %s", left.State, approved.Body)
 			}
 		})
 	}

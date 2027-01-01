@@ -48,6 +48,9 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 		if api.RouteRefusalPolicyForTest(route) == nil {
 			t.Errorf("%s %s is held to no refusal policy", route.Method, route.Pattern)
 		}
+		if route.AtSecondAddress() {
+			continue
+		}
 		if core.ApiRouteV2BoundForTest(route) {
 			rows[route.Method+" "+route.Pattern] = route
 		} else {

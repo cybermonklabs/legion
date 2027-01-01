@@ -54,18 +54,9 @@ func (s *Server) QueueLoggedEventOn(
 	return nil
 }
 
-func (s *Server) queueItemReferences(ctx context.Context, tx pgx.Tx, queue WriteQueue, writer model.Actor, kind refs.ItemKind, itemID, body string, source refs.PendingSource, at time.Time, cites bool, read *itemReads) (model.ReferenceChanges, error) {
-	ctx = queue.ReadContext(ctx)
-	changes, write, err := s.PlanPendingItem(ctx, tx, writer, kind, itemID, body, source, at, cites, read)
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	return changes, queue.Queue(write)
-}
-
 func (s *Server) PlanPendingItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, body string,
-	source refs.PendingSource, at time.Time, cites bool, read *itemReads,
+	source refs.PendingSource, at time.Time, cites bool, read *ItemReads,
 ) (model.ReferenceChanges, writequeue.Step, error) {
 	return s.PlanItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, cites, nil, nil, read)
 }
@@ -81,7 +72,7 @@ func (s *Server) PlanItemWrite(
 	cites bool,
 	carried *refs.CarriedEdit,
 	edited func(found []text.Ref) []refs.Target,
-	read *itemReads,
+	read *ItemReads,
 ) (model.ReferenceChanges, writequeue.Step, error) {
 	index, err := read.itemIndex(ctx, tx, kind, itemID)
 	if err != nil {
@@ -124,21 +115,21 @@ func (s *Server) PlanItemWrite(
 	}, nil
 }
 
-type itemReads struct {
-	index refs.ItemIndex
-	held  []refs.Target
+type ItemReads struct {
+	Index refs.ItemIndex `json:"-" dispatch:"private"`
+	Held  []refs.Target  `json:"-" dispatch:"private"`
 }
 
-func (r *itemReads) itemIndex(ctx context.Context, tx pgx.Tx, kind refs.ItemKind, itemID string) (refs.ItemIndex, error) {
+func (r *ItemReads) itemIndex(ctx context.Context, tx pgx.Tx, kind refs.ItemKind, itemID string) (refs.ItemIndex, error) {
 	if r != nil {
-		return r.index, nil
+		return r.Index, nil
 	}
 	return refs.ReadItemIndex(ctx, tx, kind, itemID)
 }
 
-func (r *itemReads) heldTargets(ctx context.Context, tx pgx.Tx, fromKind, fromID string) ([]refs.Target, error) {
+func (r *ItemReads) heldTargets(ctx context.Context, tx pgx.Tx, fromKind, fromID string) ([]refs.Target, error) {
 	if r != nil {
-		return r.held, nil
+		return r.Held, nil
 	}
 	return refs.HeldTargets(ctx, tx, fromKind, fromID)
 }

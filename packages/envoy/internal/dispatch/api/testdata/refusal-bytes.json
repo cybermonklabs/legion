@@ -57,20 +57,6 @@
       "pull_request": 6997
     }
   },
-  "v1/architecture-source-access": {
-    "status": 409,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/projects/CORE/architecture-sources/legion/missing\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/missing: the GitHub App is not installed\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
   "v1/architecture-source-sync-access": {
     "status": 409,
     "content_type": "application/json",
@@ -1274,33 +1260,15 @@
       "pull_request": 10744
     }
   },
-  "v1/result-check-run-not-shown": {
-    "status": 403,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"CHECK_RUN_NOT_SHOWN\",\"error\":\"GitHub refuses Dispatch the read of check run 97 of example-org/example-repo, as it refuses a check run the App cannot see or that does not exist, so this token's run is not proven: the result is refused, and a write again is refused the same\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
   "v1/result-check-run-unreadable": {
     "status": 503,
     "content_type": "application/json",
     "headers": {
       "Link": [
-        "\u003c/api/v2\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/projects/ACME/spec-check-results\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"CHECK_RUN_UNREADABLE\",\"error\":\"GitHub did not answer the read of check run 97 of example-org/example-repo, so the result was not judged; write it again\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
+    "body": "{\"code\":\"CHECK_RUN_UNREADABLE\",\"error\":\"Dispatch does not have a readable record of check run 98 of example-org/example-repo. Submit the result again.\"}\n"
   },
   "v1/result-linked-read-unreadable": {
     "status": 502,
@@ -1324,7 +1292,7 @@
         "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 6997
@@ -1492,6 +1460,16 @@
       ]
     },
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#answer_not_kept\",\"title\":\"Answer Not Kept\",\"status\":201,\"detail\":\"Dispatch answered 201 to this request, but that answer is not kept, since it was larger than the 1048576 bytes a key keeps: the request wrote nothing, so it may be sent again under a new Idempotency-Key\",\"code\":\"ANSWER_NOT_KEPT\",\"error\":\"Dispatch answered 201 to this request, but that answer is not kept, since it was larger than the 1048576 bytes a key keeps: the request wrote nothing, so it may be sent again under a new Idempotency-Key\"}\n"
+  },
+  "v2/architecture-source-access": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#source_access\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"Dispatch cannot read branch main of legion/missing: the GitHub App is not installed\",\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/missing: the GitHub App is not installed\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
   },
   "v2/artifact-deleted": {
     "status": 410,
@@ -2213,7 +2191,7 @@
     "status": 403,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 6997

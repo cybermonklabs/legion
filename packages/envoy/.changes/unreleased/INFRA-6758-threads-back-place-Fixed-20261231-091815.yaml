@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  On a phone the back arrow of a thread in an issue's Threads tab brings back the list where the reader left it, or at the top of the page for a thread opened by its address. The page then moves only as far as the thread's row needs to show whole above Jump to latest. A second quick tap on the arrow does nothing more.
+time: 2026-12-31T09:18:15Z
+custom:
+  Issue: INFRA-6758

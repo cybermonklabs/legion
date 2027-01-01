@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package apirefusal_test
 
 import (

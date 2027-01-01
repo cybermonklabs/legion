@@ -1,4 +1,4 @@
-"""Build and test the live proofs' control patches (scripts/e2e/docs/control-patches.md).
+"""Build and test the live proofs' control patches.
 
 go_control_test: one control patch of a driver, applied to a copy of the Go package it mutates and
 compiled, with no run. A driver's control mutates a private copy of the tree and builds it before
