@@ -88,7 +88,7 @@ func (r *expiryStopRig) awaitFloorRead(t *testing.T, record *relayRecord) {
 
 func (r *expiryStopRig) endRelay(t testing.TB) {
 	t.Helper()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	testwait.Eventually(t, "the session's relay to end", func() bool { return r.relays.expiryRelay(r.sessionID, r.stream) == nil })
 }
 
@@ -362,7 +362,7 @@ func TestAStopKeepsWhatARelaySawTheSessionAnswer(t *testing.T) {
 			if row.repaired {
 				r.deps.consumers.beforeDeleteRepair = func(string) { r.answersAndEnds(record, read) }
 			}
-			gone := r.deps.consumers.deleteConsumer(testwait.Context(t), r.deps, r.sessionID, nil)
+			gone := r.deps.consumers.deleteConsumer(testwait.Context(t), r.deps, r.sessionID, nil, nil)
 			if !sent.Load() || gone != row.gone {
 				t.Fatalf("UNKNOWN: the consumer's delete was sent: %t, and the consumer is gone: %t, want %t", sent.Load(), gone, row.gone)
 			}
@@ -1061,7 +1061,7 @@ func TestAStopKeepsWhatARelaySawBeforeTheFirstRead(t *testing.T) {
 	delivery.creates[r.sessionID] = creating
 	delivery.createsMu.Unlock()
 	deleted := make(chan bool, 1)
-	go func() { deleted <- delivery.deleteConsumer(testwait.Context(t), r.deps, r.sessionID, nil) }()
+	go func() { deleted <- delivery.deleteConsumer(testwait.Context(t), r.deps, r.sessionID, nil, nil) }()
 	testwait.Eventually(t, "the delete to wait for the create in flight", func() bool {
 		return strings.Contains(r.harness.logs.String(), "session consumer delete waits for the create")
 	})
@@ -1136,7 +1136,7 @@ func TestAStopKeepsWhatARelaySawWhileTheConnectionWasDown(t *testing.T) {
 			cutMainConnection(t, hold, client)
 			gone := false
 			returned := sessionLockLetGo(t, &r.deps.consumers.locks, client, r.sessionID, func() {
-				gone = r.deps.consumers.deleteConsumer(testwait.Context(t), r.deps, r.sessionID, nil)
+				gone = r.deps.consumers.deleteConsumer(testwait.Context(t), r.deps, r.sessionID, nil, nil)
 			})
 			if row.starts {
 				run := &relayRun{sessionID: r.sessionID}
@@ -1225,7 +1225,7 @@ func TestAStopCountsNoRemovedMessageAsAnswered(t *testing.T) {
 			}
 			if row.gone {
 				r.unregister(t)
-				r.relays.setOwned(false)
+				r.relays.clearOwned(nil)
 				r.awaitRecords(t)
 				beside = r.relayBeside(t, lost, next)
 			}
@@ -1237,7 +1237,7 @@ func TestAStopCountsNoRemovedMessageAsAnswered(t *testing.T) {
 			defer evidence.release()
 			if row.ended {
 				r.unregister(t)
-				r.relays.setOwned(false)
+				r.relays.clearOwned(nil)
 				r.awaitRecords(t, others...)
 			}
 			if row.older {
@@ -1270,7 +1270,7 @@ func TestAStopKeepsWhatOnlyAReplacedRelayWaitedFor(t *testing.T) {
 	evidence := r.relays.watchStop(r.sessionID)
 	defer evidence.release()
 	r.unregister(t)
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	r.awaitRecords(t)
 	later := r.relayStarts(t)
 	if err := r.harness.client.JS().DeleteMsg(bus.Stream, lost); err != nil {
@@ -1303,7 +1303,7 @@ func (r *expiryStopRig) returnsDuringItsStop(t *testing.T) {
 		}
 		again.Store(true)
 	}
-	if end := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, r.sessionID, nil); end != consumerHeld || !again.Load() {
+	if end := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, r.sessionID, nil, nil); end != consumerHeld || !again.Load() {
 		t.Fatalf("UNKNOWN: the stop ended as %d, want %d, and the session registered again after the delete's read: %t", end, consumerHeld, again.Load())
 	}
 }
@@ -1423,7 +1423,7 @@ func TestAStopSaysThatADamagedRecordKeepsAnAnswerItHeard(t *testing.T) {
 		r.answersAndEnds(record, read)
 		damaged.Store(true)
 	}
-	if gone := r.deps.consumers.deleteConsumer(testwait.Context(t), r.deps, r.sessionID, nil); !gone || !damaged.Load() {
+	if gone := r.deps.consumers.deleteConsumer(testwait.Context(t), r.deps, r.sessionID, nil, nil); !gone || !damaged.Load() {
 		t.Fatalf("UNKNOWN: the consumer is gone: %t, and its session's record was damaged: %t", gone, damaged.Load())
 	}
 	if said := strings.Count(r.harness.logs.String(), untaken); said != 1 {
