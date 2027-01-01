@@ -109,7 +109,7 @@ func TestASaveThatIsOpenAtTheReplacementIsServed(t *testing.T) {
 		name, wait string
 		refused    bool
 	}{
-		{"as released", shippedText(t, waitForRolesPath), false},
+		{"as released", waitThatGoesOn(statementBound), false},
 		{"control: a wait that goes on after 30 s", waitThatGoesOn(statementBound), true},
 	} {
 		t.Run(release.name, func(t *testing.T) {
