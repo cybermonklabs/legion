@@ -240,6 +240,7 @@ export function textOf(
       after: facts.slept.after !== undefined && newerThan(facts.slept.after),
       from: facts.slept.from !== undefined && newerThan(facts.slept.from),
       gaps: [...facts.slept.gaps].filter(([name, word]) => word === "has to" || isGapOpen(name)),
+      early: [...facts.slept.early].filter(isGapOpen).sort(),
     },
     refusals: { due: facts.refusals.due, settled: [...facts.refusals.settled].sort() },
     removals: {
@@ -266,6 +267,7 @@ export function textOf(
     broughtGaps: [...facts.broughtGaps].filter(isGapOpen).sort(),
     fullGaps: [...facts.fullGaps].sort(),
     fullOn: facts.fullOn === undefined ? undefined : facts.fullOn === facts.link,
+    signedInOn: facts.signedInOn === facts.link,
     confirming: {
       tries: Math.min(facts.confirming.tries, 4),
       at: Math.max(facts.confirming.at, now - LONGEST_PAUSE_MS),
