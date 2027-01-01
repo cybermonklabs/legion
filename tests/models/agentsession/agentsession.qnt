@@ -633,7 +633,7 @@ module agentsession {
   // transitions are row updates of that reservation, not events of their own.
   action reserveLaunch(c: str): bool = all {
     P::reserveLaunch(c),
-    log' = log.append(oLaunchRow(c, P::instance.get(P::currentInc), 0)),
+    log' = log.append(oLaunchRow(c, P::launchInstance(c), 0)),
     startList' = startList,
   }
   action dupReserveLaunch(t: Process): bool = all { P::dupReserveLaunch(t), keepHistory }
@@ -2499,6 +2499,50 @@ module agentsession {
       .then(exCrashWith(false, Set()))
       .expect(P::physicalLive == Set() and P::EmptyAfterChallenge and P::NoLaunchAfterSeal and P::Holds)
       .then(reserveLaunch("c2").fail())
+
+  action reaperGroupStopped = init
+    .then(acquire("d1"))
+    .then(reserveLaunch(""))
+    .then(claimLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+    .then(handoffLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+    .then(stopRequest)
+    .then(cgroupRetired(1, 1))
+    .then(confirmDrained(1, 1))
+    .then(cgroupKill(1, 1))
+    .then(cgroupObserveEmpty(1, 1))
+    .then(cgroupEnded(1, 1))
+    .then(deliverCgroupReportOne(P::cgroupReceipt(1, 1)))
+    .then(childrenComplete)
+    .then(tryComplete("d1"))
+    .then(completeStop("d1", 1))
+    .expect(P::Inv and Agrees and not(P::stopPending) and P::retired.contains(1))
+
+  run retiredReaperInstanceRefusesClaimTest = reaperGroupStopped
+    .then(reserveLaunch(""))
+    .expect(P::Inv and Agrees and P::reservedLaunch.contains({ call: "", inc: 1, generation: 2, instance: 2 }))
+    .then(claimLaunch({ call: "", inc: 1, generation: 2, instance: 1 }).fail())
+
+  run continuedReaperUsesFreshInstanceTest = reaperGroupStopped
+    .then(reserveLaunch(""))
+    .expect(all {
+      val receipt = log[log.length() - 1]
+      receipt.kind == "launch_reserved" and receipt.inc == 1 and receipt.generation == 2 and receipt.instance == 2,
+    })
+    .then(claimLaunch({ call: "", inc: 1, generation: 2, instance: 2 }))
+    .then(handoffLaunch({ call: "", inc: 1, generation: 2, instance: 2 }))
+    .expect(all {
+      P::Inv, Agrees, P::instance.get(1) == 2,
+      P::cgroupKilled.exists(r => r.inc == 1 and r.instance == 1),
+      P::physicalLive == Set({ call: "", inc: 1, generation: 2, instance: 2 }),
+    })
+
+  run retiredInstanceRefusesCallReservationTest = reaperGroupStopped
+    .then(clientSend("u1"))
+    .then(gwCommit("u1"))
+    .then(startTurn("d1"))
+    .then(replyWith("d1", Set("c1")))
+    .expect(P::Inv and Agrees and P::retired.contains(1) and P::planned("c1") and not(P::finished("c1")))
+    .then(reserveLaunch("c1").fail())
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the

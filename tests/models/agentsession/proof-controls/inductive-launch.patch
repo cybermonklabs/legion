@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -415,7 +415,7 @@
+@@ -418,7 +418,7 @@
        badLaunch' = (badLaunch or sealedAdmission(currentInc)),
      },
      lastStart' = lastStart,

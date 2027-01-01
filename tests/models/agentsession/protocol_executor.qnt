@@ -397,13 +397,16 @@ module protocol_executor {
   // incarnation, the generation and the cgroup instance it may fork into, and it advances the
   // evidence watermark, so a report whose cutoff predates it cannot settle the session. An empty
   // call names a reaper or helper launch, which has no planned call and no start record.
+  // When the current instance is retired, an empty-call reservation selects a fresh instance.
+  def launchInstance(c: str): int =
+    if (c == "") nextInstance(currentInc) else instance.get(currentInc)
   action reserveLaunch(c: str): bool = all {
     c == "" or CALLS.contains(c),
     // The finite bound on admissions per incarnation: the watermark stays inside its range.
     lastReserve.get(currentInc) < CALLS.size(),
-    not(stopPending),
+    not(stopPending), c == "" or not(retired.contains(currentInc)),
     canSpawn(currentInc),
-    val tkt = { call: c, inc: currentInc, generation: nextGeneration(currentInc), instance: instance.get(currentInc) }
+    val tkt = { call: c, inc: currentInc, generation: nextGeneration(currentInc), instance: launchInstance(c) }
     all {
       not(reservedLaunch.contains(tkt)),
       // A call admission comes from a Run of a call the log planned; a reaper or helper launch
@@ -422,7 +425,7 @@ module protocol_executor {
     currentInc' = currentInc, gen' = gen, reaperAlive' = reaperAlive,
     usedGenerations' = usedGenerations, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
     fenced' = fenced, callInc' = callInc, callGeneration' = callGeneration, callInstance' = callInstance,
-    physicalLive' = physicalLive, instance' = instance, retired' = retired,
+    physicalLive' = physicalLive, instance' = instance.set(currentInc, launchInstance(c)), retired' = retired.exclude(Set(currentInc)),
     retirements' = retirements,
     cgroupKilled' = cgroupKilled, cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
     badStopComplete' = badStopComplete, badRetiredStart' = badRetiredStart,
