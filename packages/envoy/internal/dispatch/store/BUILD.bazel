@@ -57,6 +57,20 @@ _TABLE_CLASSES = [
 _OWN_SERVER = ["TestContentSchemaProducersGrantOnlyNamedReaderColumns"]
 
 # keep
+_ONE_SOURCE = [
+    "TestEachCopiedColumn",
+    "TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges",
+    "TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet",
+    "TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst",
+    "TestOneSourceFactsPassWhereBothSidesAgree",
+    "TestOneSourceFactsRefuseAFixedSnapshot",
+    "TestOneSourceFactsRefusedWhereOneSideChangesAlone",
+    "TestOneSourceFactsStartNoFunctionForAnotherItem",
+    "TestOneSourceFactsStopTheMigrationAtARowThatDiffers",
+    "TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow",
+]
+
+# keep
 _GENERATED_SQL = [
     "TestContentRowSecurityMigrationMatchesRegistry",
     "TestEveryFixedKeyTableHasNoMutableProtectionSource",
@@ -124,7 +138,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _OWN_SERVER + _GENERATED_SQL + _CALIBRATION + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _OWN_SERVER + _GENERATED_SQL + _CALIBRATION + _ONE_SOURCE + [
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
@@ -291,6 +305,22 @@ go_test_part(
     shared = True,
     tags = ["cpu:3"],
     tools = ["postgresql_server"],
+)
+
+# keep
+go_test_part(
+    name = "store_one_source_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_ONE_SOURCE),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
 )
 
 # keep

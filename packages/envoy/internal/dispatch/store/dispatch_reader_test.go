@@ -40,6 +40,7 @@ var readerFormerReplayGrants = []string{
 var dispatchReaderNeverRead = slices.Concat([]string{
 	"agent_read_tokens.token_hash",
 	"agent_tokens.token_hash",
+	"comment_send_request_keys.send_request_key",
 	"github_connections.access_token",
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",
@@ -90,7 +91,7 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key", "comment_send_request_keys.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
 
 // readerSessionMoveLegacyColumns are the columns of 20261224082125_session_move_legacy_receipt that
 // only 20261230035003_dispatch_reader_session_move_legacy_columns grants, so fresh version order

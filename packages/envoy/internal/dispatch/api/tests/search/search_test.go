@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -819,7 +819,7 @@ func TestFirstTermSkipsOperators(t *testing.T) {
 	}
 	for query, want := range cases {
 		t.Run(query, func(t *testing.T) {
-			if got := apiMoveSearch.FirstTermForTest(query); got != want {
+			if got := apisearch.FirstTermForTest(query); got != want {
 				t.Fatalf("firstTerm(%q) = %q, want %q", query, got, want)
 			}
 		})

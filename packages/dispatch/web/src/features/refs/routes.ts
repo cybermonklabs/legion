@@ -183,7 +183,7 @@ export function isProjectRoute(
   );
 }
 
-function agentArtifactRoute(
+export function agentArtifactRoute(
   session: string,
   slug: string,
   versionValue: string | null | undefined

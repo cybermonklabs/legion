@@ -312,8 +312,7 @@ func (r errorReceipt) ofAttempt(delivery, event string) string {
 	on := event + ".type in (" + QuoteLiterals(r.events) + ") and coalesce(" + event + ".payload ->> 'comment_id', " + event + ".payload ->> 'message_id') = " + delivery + "." + r.post + "::text" +
 		" and " + event + ".payload ->> 'attempt' = " + delivery + ".attempt::text"
 	if r.post == "comment_id" {
-		on += " and case " + event + ".type when 'comment.delivery' then " + event + ".payload ->> 'target' = " + delivery + ".target" +
-			" else exists (select from public.messages moved where moved.id = " + delivery + ".comment_id and moved.target = " + delivery + ".target) end"
+		on += " and coalesce(" + event + ".payload ->> 'target', " + delivery + ".target) = " + delivery + ".target"
 	}
 	return on
 }

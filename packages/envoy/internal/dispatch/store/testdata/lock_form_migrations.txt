@@ -3,10 +3,6 @@
 # TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each beside a holder of its tables. A migration
 # that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
 20261225194950_issue_row_security.up.sql
-20261230170000_comments_direct_posts.up.sql
-20261230200008_comments_broadcast_id_fkey.up.sql
-20261230200016_comments_moved.up.sql
-20261230200017_comments_answer_target.up.sql
 20261229080002_delivery_pull_request_deploys.up.sql
 20261229080003_merge_bot_queue_read_entries.up.sql
 20261229080004_repository_columns_other.up.sql
@@ -149,9 +145,13 @@
 20261230170000_comments_direct_posts.up.sql
 20261230194435_merge_window_base_rewritten_at.up.sql
 20261230194436_merge_window_owed_moves_uncertain.up.sql
+20261230200008_comments_broadcast_id_fkey.up.sql
+20261230200016_comments_moved.up.sql
+20261230200017_comments_answer_target.up.sql
 20261230225800_file_text_search_owed_closed.up.sql
 20261231001709_document_blocks_left_to_fill.up.sql
 20261231044551_controller_feeds.up.sql
+20261231073900_agent_token_revoked_by.up.sql
 20261231190000_worker_tables_closed.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
 20270101054500_insert_pass.up.sql

@@ -1035,6 +1035,53 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 - A batch of the key fill carries conditions that are always true, because PostgreSQL expects half a percent of the table for a range of blocks and would read the sources whole at each batch (`fillRows`).
 - No migration names a table of `RowSecurityClasses` that only marks a fill that has ended, because another migration can drop it first.
 
+## Columns that repeat a fact of the graph
+
+`graph_nodes` and `graph_tuples` hold each fact once.
+A table repeats one only where a list, a limit, a foreign key or the row's protection needs it in the row.
+`statedColumns` in [`one_source_test.go`](one_source_test.go) says of each column of these tables what it is, and `TestEachCopiedColumn` fails on a column that has no class there.
+
+Three parts of the database keep such a column, and all three call the first:
+
+- **The derivation**, such as `going_request_copies`, takes the id of a row and returns its repeated values from the graph.
+  It takes only a node of its own source, so a node has a row in one table at most.
+  No other SQL works one out, so one change of a rule changes the fill, the guard and the migrations together.
+
+- **The fill**, a trigger named `item_fill`, puts the derivation's value in a column that the insert leaves null.
+  A value that the statement gives stays, because a server of the release before gives each value itself.
+  PostgreSQL runs the triggers of a table by name, and `zz_row_security_stamp` makes the row's protection keys from the filled values, so the fill's name must sort before it.
+
+- **The guard**, constraint triggers on the table and on `graph_nodes` and `graph_tuples`, compares the row with the derivation at the end of the transaction, and refuses a row that differs or has no node.
+  It waits for the end because a server of the release before can write a row before its node.
+  It first takes a lock on the item's id, and reads the row and the graph in the next statements.
+  Each transaction that changes one side runs the guard after its change and keeps that lock until it ends, so the second of two such transactions sees what the first left.
+  The lock is on the id, because neither the row nor the node can stand for it: one that is not committed yet is invisible to another transaction, and a lock on one that another transaction replaces meanwhile holds nothing.
+  The guard locks neither of them, so it waits for another guard alone.
+  It refuses a transaction that is not `READ COMMITTED`, because under a fixed snapshot the next statement does not see what another transaction committed.
+  On the two tables of the graph the condition stands in the trigger's `when`, because every save writes them, and PostgreSQL calls and queues nothing where it is false.
+
+To add such a column, in two migrations:
+
+1. Add it to the result columns of the derivation, to the assignments of the fill, and to the comparison and the message of the guard.
+   PostgreSQL gives a function no other result columns in place, so drop the derivation and create it again with the column.
+   Replace the functions of the fill and the guard in place.
+
+2. Start the guard for every column that the derivation newly reads, also for one that only picks the fact that counts, such as `seq`.
+   PostgreSQL cannot change the `when` of a constraint trigger in place, and dropping the trigger stops the reads of its table.
+   So keep the trigger that is there, and create one more update trigger beside it, with a name of its own and a `when` that compares the new columns.
+   The fill's trigger can be replaced in place, with the new column in its `when`.
+
+3. Take the locks of the tables that get a trigger in one statement with `nowait`, in a mode that lets reads go on.
+
+4. Compare every row with the graph in the second file, in one statement and with no lock that stops a write: the guard judges each write from the commit of the first file on.
+   The file stops at a row that differs and lists each one.
+   Repair nothing there: a row that differs is a defect of a writer.
+
+5. State the column as `derived` in `statedColumns`, and let the server write null for it after the node.
+
+The guard refuses a row that a test writes by hand without a node.
+`storetest/facts` runs the statement and makes the graph follow the rows in the same transaction; its `RowWithoutFacts` stores a row that the guard refuses, for a test whose subject is such a row.
+
 ## Statement classes
 
 `ClassOf` says from a statement's text alone what the statement does to rows: it reads, locks, writes, copies in, or writes only the tables of a request's own bookkeeping.
@@ -1258,7 +1305,6 @@ The index of a whole document version has `wholeVersionStatementTimeout`, becaus
 Begin a transaction with that bound only where none of its lock waits must stay unbounded, as in a document's settlement and the block-index reconciliation.
 Their lock waits end at the same bound.
 The settlement that shutdown starts for an open document ends sooner: it has at most `ShutdownDrainBudget`, and waits only 100 ms for the document's cursor lock.
-`wholeVersionStatementTimeout` is more than three times the longest hold of a document's owner lock measured, 44 s, by a block-index pass.
 Every other transaction of the server bounds the index alone, so that its lock waits keep the bound they had.
 Queue `refs.ClearExcerpts` after the index gives its bound back, because it waits for row locks.
 

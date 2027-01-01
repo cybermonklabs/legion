@@ -1109,7 +1109,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := DeletedPostReplyRefusal(r.Context(), tx, comment, input); err != nil {
+	if err := DeletedPostReplyRefusal(r.Context(), tx, comment, input, actor, roleReply); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -1430,9 +1430,12 @@ func (s *Server) followUpOf(
 	return ResentFollowUp(ctx, tx, comment, answer, *input.Body, actor)
 }
 
-// DeletedPostReplyRefusal refuses an answer or an error report to a deleted post, but for one its
-// attempt already holds, which is answered as stored.
-func DeletedPostReplyRefusal(ctx context.Context, q core.Queryer, comment model.Comment, input CommentReplyInput) error {
+// DeletedPostReplyRefusal refuses each answer and error report to a deleted post but one that repeats
+// what its attempt holds, by a session that may answer the attempt. Another session gets the same
+// refusal whatever the attempt holds.
+func DeletedPostReplyRefusal(
+	ctx context.Context, q core.Queryer, comment model.Comment, input CommentReplyInput, actor model.Actor, roleReply core.RoleHolderReply,
+) error {
 	if comment.DeletedAt == nil {
 		return nil
 	}
@@ -1442,8 +1445,9 @@ func DeletedPostReplyRefusal(ctx context.Context, q core.Queryer, comment model.
 			select from comment_deliveries
 			where comment_id = $1 and target = coalesce($2, target) and attempt = $3::bigint
 			  and (reply_id is not null or state = 'failed' and error = $4)
+			  and (session_id = $5 or target = $6)
 		)
-	`, comment.ID, input.Target, input.Attempt, input.Error).Scan(&stored); err != nil {
+	`, comment.ID, input.Target, input.Attempt, input.Error, actor.ID, roleReply.Route()).Scan(&stored); err != nil {
 		return err
 	}
 	if !stored {

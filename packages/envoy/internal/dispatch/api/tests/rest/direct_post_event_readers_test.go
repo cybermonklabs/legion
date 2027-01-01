@@ -110,7 +110,7 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 				apitest.RequireDirectRefusal(t, "bob's read of the private project's comment", bob.read(t, "/api/v2/comments/"+hidden), http.StatusNotFound, "COMMENT_NOT_FOUND", "")
 				apitest.SeedExec(t, rig.Database, "the filled session pairs", `insert into session_projects_filled default values`)
 				apitest.SeedExec(t, rig.Database, "S's act in the private project", `insert into session_projects (session_id, project_key) values ($1, 'PREV')`, apitest.DirectSession)
-				if err := access.TieSession(ctx, rig.Database.Pool, apitest.DirectSession, apitest.BrokerTestPerson); err != nil {
+				if _, err := access.TieSession(ctx, rig.Database.Pool, apitest.DirectSession, apitest.BrokerTestPerson, access.ProofHeld); err != nil {
 					t.Fatalf("tie S to alice: %v", err)
 				}
 			}

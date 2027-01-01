@@ -216,7 +216,7 @@ func BlockIndexOwedDescription(what, naming string) string {
 		what, BlockIndexOwedRetryAfter, naming)
 }
 
-const BlockIndexOwedResolved = "the document and that version, but for a decision or a reading whose node the store holds, not gone, and the caller may see, which answers that node: a write of more than 2,000 blocks states one for each decision and reading its version holds. A block the caller may not see, of a document the caller may see, is that 409, as a block the document does not hold is, and once the document is indexed both answer as a block nobody holds"
+const BlockIndexOwedResolved = "the document and that version, but for a decision or a reading whose node the store holds, not gone, and the caller may see, which answers that node: a write that leaves its blocks to be indexed later states one for each decision and reading its version holds. A block the caller may not see, of a document the caller may see, is that 409, as a block the document does not hold is, and once the document is indexed both answer as a block nobody holds"
 
 func ThreadPageDescription(entries, filters string) string {
 	return fmt.Sprintf("?order=activity answers one page of the issue's threads in place of the list, {threads, before, remaining}: the thread with the newest last activity first, and of two with the same last activity the one with the larger id first. %[3]s A row's last_activity_at is the newest time an entry of the thread was written, cut to whole microseconds and written in UTC with six fractional digits; a deleted entry counts and an edit does not. ?limit= is how many threads a page holds at most, an integer from 1 to %[1]d, and %[2]d without it. before is the position of the page's last thread, <last_activity_at>,<id>, and null when no thread follows; ?before= with that value answers the threads that follow the position, in the same order, and a thread written in during a walk moves above it. remaining is the exact number of threads that follow the page under the same filters, counted in the same read, and is 0 only when before is null. ?author= keeps the threads that hold an entry that actor wrote: a person's login, matched with no regard to case, or a session id, matched exactly; remaining counts under it. %[4]s Without ?order= the route answers its list. Each refusal is 400 INVALID_QUERY, names the parameter and the values it takes, and answers no thread: ?limit=, ?before=, ?author= or ?person= without ?order=activity, an order other than activity, a limit that is not an integer from 1 to %[1]d, a before that is not a position this API wrote, an empty author, a person value the route does not take, and any of order, limit, before, author and person given twice.",
@@ -251,6 +251,12 @@ func patternThenMethod(leftPattern, leftMethod, rightPattern, rightMethod string
 func byPatternThenMethod(left, right RouteDecl) int {
 	return patternThenMethod(left.Pattern, left.Method, right.Pattern, right.Method)
 }
+
+var PointerIndexOwedDescription = fmt.Sprintf("Dispatch can index the blocks of a new document version later than it "+
+	"writes that version. If a write adds a pointer, such as serves, to a block that this index does not hold yet, or "+
+	"holds with an older type that the pointer cannot name, the route returns 409 BLOCK_INDEX_OWED. A pointer that no "+
+	"later index can make valid is 400 instead. The 409 names the document, its version and the block, and it has Retry-After: %d. "+
+	"The route writes nothing. After that time, send the write again as a new request.", BlockIndexOwedRetryAfter)
 
 func ByRowPatternThenMethod(left, right RouteRow) int {
 	return patternThenMethod(left.Pattern, left.Method, right.Pattern, right.Method)

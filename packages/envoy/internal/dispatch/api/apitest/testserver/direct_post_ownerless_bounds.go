@@ -58,7 +58,7 @@ func (rig *DirectPostRig) PrivateConversations(t *testing.T) string {
 			t.Fatalf("seed the private project's session rows (%s): %v", statement, err)
 		}
 	}
-	if err := access.TieSession(ctx, rig.Database.Pool, apitest.DirectSession, apitest.BrokerTestPerson); err != nil {
+	if _, err := access.TieSession(ctx, rig.Database.Pool, apitest.DirectSession, apitest.BrokerTestPerson, access.ProofHeld); err != nil {
 		t.Fatalf("tie S to alice: %v", err)
 	}
 	return private

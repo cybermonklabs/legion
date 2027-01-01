@@ -2,7 +2,6 @@ package usecases
 
 import (
 	"context"
-	apiMoveContext "context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -13,8 +12,8 @@ import (
 )
 
 var (
-	_ = core.DeclareCapabilityJudge("POST /api/v2/messages/{id}/replies", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeMessageReply(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("POST /api/v2/messages/{id}/replies", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeMessageReply(arg0, arg1, arg2, arg3)
 	}, access.JudgeReadsTargets)
 )
 
@@ -50,8 +49,28 @@ func (s *Server) judgeCommentReply(
 	if err != nil {
 		return nil, err
 	}
-	if err := conversations.DeletedPostReplyRefusal(ctx, q, comment, input); err != nil {
+	mentions, err := (&conversations.Server{Server: s.Server}).LoadCommentMentions(ctx, q, []string{comment.ID})
+	if err != nil {
 		return nil, err
+	}
+	target, err := conversations.AnsweredTargetOf(ctx, mentions[comment.ID], input.Target)
+	var attempt model.CommentDelivery
+	if err == nil {
+		attempt, err = conversations.AnsweredAttempt(ctx, q, conversations.AnsweredAttemptSelect, comment.ID, target, input.Attempt)
+	}
+	missing, err := conversations.DeferredRefusal(err)
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := conversations.DeferredRefusal(conversations.DeletedPostReplyRefusal(ctx, q, comment, input, actor, core.RoleHolderReply{}))
+	switch {
+	case err != nil:
+		return nil, err
+	case deleted != nil && missing == nil && !conversations.AttemptIsFor(core.Deref(attempt.SessionID), actor.ID):
+		return core.RuleAtCallOf(apicode.PostDeleted,
+			"the post is deleted, and only the Envoy listener says whether this session may repeat an answer that the attempt holds"), nil
+	case deleted != nil:
+		return nil, deleted
 	}
 	var planned error
 	if input.Body != nil && comment.DeletedAt == nil {
@@ -59,17 +78,8 @@ func (s *Server) judgeCommentReply(
 			return nil, err
 		}
 	}
-	mentions, err := (&conversations.Server{Server: s.Server}).LoadCommentMentions(ctx, q, []string{comment.ID})
-	if err != nil {
-		return nil, err
-	}
-	target, err := conversations.AnsweredTargetOf(ctx, mentions[comment.ID], input.Target)
-	if err != nil {
-		return nil, err
-	}
-	attempt, err := conversations.AnsweredAttempt(ctx, q, conversations.AnsweredAttemptSelect, comment.ID, target, input.Attempt)
-	if err != nil {
-		return nil, err
+	if missing != nil {
+		return nil, missing
 	}
 	intentNamesActor, err := conversations.CommittedIntentNamesSession(ctx, q, attempt, actor.ID)
 	if err != nil {

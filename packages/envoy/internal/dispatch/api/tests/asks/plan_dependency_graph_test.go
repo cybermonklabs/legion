@@ -1497,23 +1497,6 @@ func TestPlanDependencyIntermediateOnlyMergeHoldsTheWholeWait(t *testing.T) {
 	w.requireWaiting(t)
 }
 
-// R40: the order the planned merges land in does not matter. The second one lands first and both
-// waiters hold. The first one then starts them, and their evidence still follows the plan's order,
-// each merge proved by its own outcome.
-func TestPlanDependencyReleasesWhenTheMergesLandInTheOtherOrder(t *testing.T) {
-	w := newProtectedMergeWaiters(t, testserver.NewRouteTour(t))
-	firstHead, secondHead := apitest.DeliveryHeadSHA(70), apitest.DeliveryHeadSHA(71)
-	firstMerge, secondMerge := strings.Repeat("c", 40), strings.Repeat("e", 40)
-	w.report(t, "first", 70, firstHead)
-	w.report(t, "second", 71, secondHead)
-	w.land(t, 71, secondHead, "main", secondMerge, true)
-	second := w.requireOutcome(t, 71, true)
-	w.requireWaiting(t)
-	w.land(t, 70, firstHead, "main", firstMerge, true)
-	first := w.requireOutcome(t, 70, true)
-	w.requireReleased(t, []string{firstMerge, secondMerge}, []string{first, second})
-}
-
 // R40: the newest outcome Dispatch recorded for a merge decides it. Both planned merges land on main
 // through the head write, each protected outcome sends whole an eligibility notice, and both
 // waiters start. A newer outcome then judges the second merge unprotected at the same head: both

@@ -152,6 +152,9 @@ func TestARetryOfAnUrgentAttemptCarriesNoUrgency(t *testing.T) {
 			if state := testserver.AwaitAttemptSettled(t, database, message.ID, "", 2); state != "sent" {
 				t.Fatalf("retry = attempt 2 %s, want it sent", state)
 			}
+			if testserver.ReadMessageDelivery(t, database, message.ID, 2).Duplicate {
+				t.Fatal("attempt 2 is marked duplicate, want a send of its own")
+			}
 			want := apitest.ResumeSend{Key: model.CommentMentionIdempotencyKey(message.ID, "session:s1", "steer", 2), Target: "s1"}
 			if sends := listener.Answered(); len(sends) != 1 || sends[0] != want {
 				t.Fatalf("retry sent %#v, want exactly %#v", sends, want)
