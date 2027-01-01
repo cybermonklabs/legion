@@ -1245,7 +1245,7 @@ func KeepClaimStop(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, err
 const claimStopKeepsWait = claimStopHolds + ` and not exists (select 1 from outbox o
 	where o.issue = claims.issue and o.id > greatest(claims.stopped_start_row, 0) and o.kind = 'supervise' and o.payload->>'op' = 'start'
 		and coalesce(o.payload->>'waitId', '') = '' and coalesce(o.payload->>'news', '') <> 'true'
-		and coalesce(nullif(o.payload->>'claim', ''), 'legion-' || claims.project || '-' || lower(o.issue) || '-' || (o.payload->>'role')) = claims.token)`
+		and coalesce(o.payload->>'claim', 'legion-' || claims.project || '-' || lower(o.issue) || '-' || (o.payload->>'role')) = claims.token)`
 
 // ClaimStopKeepsWait says whether a stop of the claim holds and the outbox has no start of it after that stop. Such a start
 // ends the stop once it runs, and it can need the admission slot that the issue gave up for the wait. The start that brings
