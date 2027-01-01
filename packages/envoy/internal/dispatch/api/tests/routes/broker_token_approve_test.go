@@ -152,10 +152,10 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 		t.Run("refused "+name, func(t *testing.T) {
 			target := strings.ReplaceAll(apitest.RouteProbePath(route.Pattern), "{email}", member)
 			body := map[string]string{"member_kind": "full"}
-			if route.Method == http.MethodDelete {
+			if name == "DELETE /api/v2/members/{email}" {
 				// A removal answers its status only for a registration, which an administrator's
 				// PUT makes, whichever row ran first.
-				registered := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPut, target, body, "", ""), apitest.BrokerTestPerson))
+				registered := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPut, "/api/v2/members/"+member, body, "", ""), apitest.BrokerTestPerson))
 				if registered.Code != http.StatusOK {
 					t.Fatalf("register %s from %s's browser: %d %s, want 200", member, apitest.BrokerTestPerson, registered.Code, registered.Body.String())
 				}
