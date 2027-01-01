@@ -37,19 +37,33 @@ func (s *searchSampler) availability() []searchAvailability {
 				scopeCount += row.Searches
 			}
 		}
+		type trial struct {
+			searchDraw
+			searches int
+		}
+		var cells []trial
+		for _, cell := range p.Joint {
+			cells = append(cells, trial{searchDraw{searchCell: cell.searchCell, Kinds: "all"}, cell.Searches})
+		}
+		if p.Quotes != nil {
+			scopeCount += p.Quotes.searches(scope)
+			for _, row := range p.Quotes.Searches {
+				cells = append(cells, trial{searchDraw{searchCell: searchCell{Scope: row.Scope, Form: searchFormQuotes, Words: row.Outside, Class: row.Class}, Kinds: row.Kinds}, row.Searches})
+			}
+		}
 		if scopeCount == 0 {
 			continue
 		}
 		result := searchAvailability{Scope: scope, TrialsPerCell: trials}
-		for i, cell := range p.Joint {
+		for i, cell := range cells {
 			if cell.Scope != scope {
 				continue
 			}
 			r := rand.New(rand.NewPCG(uint64(i+1), 157))
-			weight := float64(cell.Searches) / float64(scopeCount*trials)
+			weight := float64(cell.searches) / float64(scopeCount*trials)
 			shortfalls := map[string]*searchShortfall{}
 			for range trials {
-				actual := s.fill(r, searchDraw{searchCell: cell.searchCell, Kinds: "all"}, float64(cell.Searches))
+				actual := s.fill(r, cell.searchDraw, float64(cell.searches))
 				reason := actual.Replaced
 				if actual.Missing != "" {
 					reason = actual.Missing
@@ -93,6 +107,9 @@ func searchAvailabilityLine(rows []searchAvailability) string {
 
 func (s *searchSampler) writePreparedPlan(dir string) (*searchRecord, error) {
 	s.pools.availability = s.availability()
+	if s.input.Profile.Quotes != nil {
+		s.pools.phraseRows = s.phraseRows()
+	}
 	record := newSearchLedger(s.input).record(s.pools)
 	bytes, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
