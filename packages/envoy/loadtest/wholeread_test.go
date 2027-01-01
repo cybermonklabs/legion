@@ -363,12 +363,13 @@ func TestTheV1TenfoldMixReadsEachListAsOftenAsItsSizeAsks(t *testing.T) {
 // Tenth's corpus, its variables as the Job's v1_counts sets them. It answers one row for each form
 // of the mix and no other but its checks, which are 0; and a Dispatch built from this tree, read by
 // the load client as the load reads it, answers each form whole with as many issues. Its listener
-// lists one session, which one open issue is routed to and which acted in a public project, so each
-// reader of the mix sees it. One project is private, as in Tenfold's seed (writePrivateProject), and
-// one of its open issues is routed to a role nobody holds: a person's own token does not see it, so
-// the count of a form read with a token leaves its issues out, and one that does not is too high. The
-// label and the priority the mix writes out are those of Tenfold's corpus, whose run checks them.
-// Each check fails once another value matches more issues.
+// lists one session, which one open issue is routed to. It is none of the corpus's sessions, since a
+// session that acted in the private project is hidden from a person's own token, and it acted in a
+// public project, so each reader of the mix sees it. One project is private, as in Tenfold's seed
+// (writePrivateProject), and one of its open issues is routed to a role nobody holds: a person's own
+// token does not see it, so the count of a form read with a token leaves its issues out, and one that
+// does not is too high. The label and the priority the mix writes out are those of Tenfold's corpus,
+// whose run checks them. Each check fails once another value matches more issues.
 func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -381,7 +382,7 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reached := issuelistseed.ID("session", 0)
+	reached := issuelistseed.ID("reached session", 0)
 	for _, routed := range []struct{ route, private string }{{"session:" + reached, "<>"}, {"role:held-by-nobody", "="}} {
 		tag, err := db.Pool.Exec(ctx, "update issues set route = $1 where key = (select key from issues where closed_at is null and project_key "+
 			routed.private+" $2 order by key limit 1)", routed.route, private.Key)
@@ -390,9 +391,6 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 		}
 	}
 	if _, err := db.Pool.Exec(ctx, "insert into session_projects (session_id, project_key) values ($1, $2)", reached, corpus.LargestProject); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Pool.Exec(ctx, "insert into session_projects_filled default values on conflict do nothing"); err != nil {
 		t.Fatal(err)
 	}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
