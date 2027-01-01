@@ -62,6 +62,7 @@ go_library(
         "routes_versions.go",
         "server.go",
         "server_embedding.go",
+        "server_embedding_testhooks.go",
         "server_questions_state.go",
         "v2_lenses.go",
         "v2_logs.go",
