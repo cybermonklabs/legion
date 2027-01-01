@@ -288,7 +288,7 @@ exports_files(
     ],
 )
 
-_AIRLOCK_MUTANTS_APPLY_PARTS = 4
+_AIRLOCK_MUTANTS_APPLY_PARTS = 8
 
 # keep
 [

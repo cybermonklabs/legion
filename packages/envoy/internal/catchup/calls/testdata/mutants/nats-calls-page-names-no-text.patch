@@ -1,0 +1,13 @@
+# nats-calls-page-names-no-text: a page counts none of the texts that it reads.
+# package: ./internal/catchup/calls/
+# must fail: TestAQuestionStandsUntilItsCopyHasComeOrEnded
+--- a/packages/envoy/internal/catchup/calls/mail.go
++++ b/packages/envoy/internal/catchup/calls/mail.go
+@@ -253,7 +253,6 @@
+ 	}
+ 	m.copies, m.bytes = native.SessionMailPageMaxCopies, mailrules.AnswerMaxBytes
+ 	m.walker = *m.settings.Walker
+-	m.walker.Took = m.counts
+ 	page := m.store.OpenMailboxPage(at.Mailboxes)
+ 	entries, cancel := m.settings.Clock.WithDeadline(ctx, m.began.Add(readsFor))
+ 	defer cancel()
