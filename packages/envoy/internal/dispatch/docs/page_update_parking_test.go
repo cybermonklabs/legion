@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -25,23 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func openGuardedPageRoom(t *testing.T, invalid bool) (*Service, string, *statusFramePage, *statusFramePage, guardedHistory, *storetest.LockedLog) {
-	t.Helper()
-	f := makeGuardedHistory(t, invalid)
-	logs, logger := testLogger(slog.LevelWarn)
-	database := storetest.Open(t)
-	room := createDocument(t, database, "Earlier.")
-	appendUpdates(t, NewPgVersioned(database), room, f.base)
-	service := newTestServiceOnTo(t, database, logger)
-	service.settle = time.Hour
-	server := newTestServer(t, service)
-	a := dialWritableStatusFramePage(t, server.URL, room)
-	a.handshake()
-	b := dialWritableStatusFramePage(t, server.URL, room)
-	b.handshake()
-	return service, room, a, b, f, logs
-}
 
 type inflightGuardedRefusal struct {
 	database                *store.Store
@@ -172,7 +157,7 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 		t.Fatal("the append stored the already-refused client with a fresh marker")
 	}
 
-	if err := service.srv.CloseRoom(room, true); err != nil {
+	if err := service.srv.closeRoom(context.Background(), room, true); err != nil {
 		t.Fatal(err)
 	}
 	drainToGiveUp(t, service)
@@ -291,7 +276,7 @@ func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 					t.Fatal(e)
 				}
 			case "restart load":
-				if e := s.srv.CloseRoom(room, true); e != nil {
+				if e := s.srv.closeRoom(context.Background(), room, true); e != nil {
 					t.Fatal(e)
 				}
 				appendUpdates(t, NewPgVersioned(s.store), room, f.predecessor)
@@ -343,7 +328,7 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 			}
 			if mode == "restart-between-park-and-P" {
 				waitForLandedAppends(t, s, room)
-				if e := s.srv.CloseRoom(room, true); e != nil {
+				if e := s.srv.closeRoom(context.Background(), room, true); e != nil {
 					t.Fatal(e)
 				}
 				logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -461,14 +446,6 @@ func requireRefusedUpdateClose(t *testing.T, page *statusFramePage, answered int
 	}
 	if slices.Contains(page.statuses[answered:], 1) {
 		t.Fatalf("the refused frame's socket received SyncStatus %v after its %d earlier ones, want no 1", page.statuses[answered:], answered)
-	}
-}
-
-func requireRefusalMessage(t *testing.T, page *statusFramePage, client crdt.ClientID, clock uint64) {
-	t.Helper()
-	want := fmt.Sprintf("%s[[%d,%d]]", contracts.DocumentUpdateRefusedMessagePrefix, uint64(client), clock)
-	if !slices.Contains(page.stateless, want) {
-		t.Fatalf("the refused frame's socket read the stateless messages %q, want %q", page.stateless, want)
 	}
 }
 

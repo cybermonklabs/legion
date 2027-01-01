@@ -17,10 +17,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -186,7 +187,7 @@ func (s stateAt) String() string {
 }
 
 func (s stateAt) same(other stateAt) bool {
-	return s.state == other.state && s.reason == other.reason && s.ciCase == other.ciCase && api.SameStringSetForTest(s.roles, other.roles)
+	return s.state == other.state && s.reason == other.reason && s.ciCase == other.ciCase && delivery.SameStringSetForTest(s.roles, other.roles)
 }
 
 func wantBoth(t *testing.T, what string, rig *testserver.CheckStatesRig, route http.Handler, check, repo, head, ownRepo string, want stateAt) {
@@ -358,8 +359,8 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 		status, conclusion string
 		want               stateAt
 	}{
-		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
-		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
+		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseNotCompletedForTest}},
+		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseNotCompletedForTest}},
 		{"completed", "success", stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}},
 		{"completed", "neutral", stateAt{state: "no", reason: "no_result", ciCase: "neutral"}},
 		{"completed", "skipped", stateAt{state: "no", reason: "no_result", ciCase: "skipped"}},
@@ -454,8 +455,8 @@ func TestTheSettlersCIStateAtEachOpenHeadIsTheResultsRoutesSubjectStateInLegacyM
 		status, conclusion string
 		want               stateAt
 	}{
-		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
-		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
+		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseNotCompletedForTest}},
+		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseNotCompletedForTest}},
 		{"completed", "success", stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}},
 		{"completed", "neutral", stateAt{state: "no", reason: "no_result", ciCase: "neutral"}},
 		{"completed", "skipped", stateAt{state: "no", reason: "no_result", ciCase: "skipped"}},

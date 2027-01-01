@@ -84,9 +84,9 @@ func TestStoredOperatorEndKeyCAS(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	client := serverClient(t, uri)
-	const stream = "OPERATOR_END_KEYS"
+	const stream = "CONDITIONAL_WRITES"
 	js := client.JS()
-	if _, err := js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{"ends.>"}, Storage: nats.FileStorage}); err != nil {
+	if _, err := js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{"writes.>"}, Storage: nats.FileStorage}); err != nil {
 		t.Fatalf("create %s: %v", stream, err)
 	}
 	ctx := testwait.Context(t)
@@ -99,7 +99,7 @@ func TestStoredOperatorEndKeyCAS(t *testing.T) {
 		{name: "leading_zeroes", zero: "0000", padding: strings.Repeat("0", 64)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			subject := "ends." + row.name + ".op"
+			subject := "writes." + row.name
 			publish := func(expectation string, data []byte) (*nats.PubAck, error) {
 				msg := nats.NewMsg(subject)
 				msg.Header.Set(nats.ExpectedLastSubjSeqHdr, expectation)

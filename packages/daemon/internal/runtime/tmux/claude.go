@@ -11,8 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
+// ClaudeLaunch names the programs of a Claude Code launch. Adapter and SkillInstaller are those of a
+// run whose launcher speaks to Claude Code itself.
 type ClaudeLaunch struct {
 	Binary, PluginDir, Bun string
+	Adapter                []string
+	SkillInstaller         string
 }
 
 func NewClaudeLauncher(launch ClaudeLaunch) Launcher {

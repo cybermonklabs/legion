@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package outbox
 
 import (
@@ -40,10 +42,10 @@ const (
 	// write's commit, before the relay's first act on the intent.
 	killAtFirstRelay = "the relay's first call"
 	// killAfterSend: the listener has answered the relay's send, and its settle has not run
-	// (Outbox.afterIntentSend).
+	// (depsHooks.afterIntentSend).
 	killAfterSend = "afterIntentSend"
 	// killAfterSettle: the relay's settle has committed, and the batch's record has not run
-	// (Outbox.afterIntentSettle).
+	// (depsHooks.afterIntentSettle).
 	killAfterSettle = "afterIntentSettle"
 )
 
@@ -103,8 +105,8 @@ func TestAKillAfterTheOutcomeSendsNothingMore(t *testing.T) {
 
 // killTheRelay is the parent's run of one kill test, named test: a person's comment mentioning
 // s-kill is written through this test's API server, with no relay running, and commits its intent.
-// A copy of this binary (docs/testing.md, "A Go test that starts a copy of its own test binary":
-// -test.run names test alone, which reads its marker) runs an API server and an outbox of its own
+// A copy of this binary
+// (-test.run names test alone, which reads its marker) runs an API server and an outbox of its own
 // over the same database and the same stand-in listener, whose relay sends the copy SIGKILL at
 // point. The parent then runs a fresh relay. The stand-in applies the listener's rule, one stored
 // copy per agent.<session>.<idempotency key> and a repeat answered duplicate, and wantSends is
@@ -214,9 +216,9 @@ func relayUntilKilled(t *testing.T, encoded string) {
 	})
 	switch marker.Point {
 	case killAfterSend:
-		outbox.afterIntentSend = kill
+		outbox.deps.afterIntentSend = kill
 	case killAfterSettle:
-		outbox.afterIntentSettle = kill
+		outbox.deps.afterIntentSettle = kill
 	}
 	t.Cleanup(runOn(t, outbox))
 	testwait.Receive(t, "the copy's relay to reach its kill point, "+marker.Point, make(chan struct{}))

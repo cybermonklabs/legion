@@ -14,6 +14,7 @@ const (
 	telemetryNotConfiguredNote  = "telemetry not configured"
 	telemetryPrivateProjectNote = "This board shows no time per stage and no averages, because the project is private."
 	telemetryPrivateCardsNote   = "This board shows no time per stage for a card of a private project."
+	telemetryFailedNote         = "telemetry read failed"
 )
 
 type telemetryStatus struct {
@@ -21,7 +22,7 @@ type telemetryStatus struct {
 	Note  *string `json:"note"`
 }
 
-func telemetryStatusOf(reader *telemetry.Reader, private, privateCards bool, err error) telemetryStatus {
+func telemetryStatusOf(reader *telemetry.Reader, private, privateCards, misses bool, err error) telemetryStatus {
 	switch {
 	case reader == nil:
 		note := telemetryNotConfiguredNote
@@ -30,7 +31,10 @@ func telemetryStatusOf(reader *telemetry.Reader, private, privateCards bool, err
 		note := telemetryPrivateProjectNote
 		return telemetryStatus{State: telemetryNotConfigured, Note: &note}
 	case err != nil:
-		note := "telemetry read failed: " + err.Error()
+		note := telemetryFailedNote
+		if !misses {
+			note += ": " + err.Error()
+		}
 		return telemetryStatus{State: telemetryFailed, Note: &note}
 	case privateCards:
 		note := telemetryPrivateCardsNote

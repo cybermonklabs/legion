@@ -23,19 +23,22 @@ var (
 )
 
 type outputChecker struct {
-	root, apiPath string
-	ctx           build.Context
-	fset          *token.FileSet
-	baseline      types.Importer
-	exports       map[string]string
-	staged        map[string][]string
-	changes       fileChanges
-	overlay       map[string]*types.Package
-	unchanged     map[string]bool
-	failed        map[string]error
-	stack         []string
-	faults        []error
-	blocked       []error
+	apiPath               string
+	moduleDir, modulePath string // the whole module where the API is part of one, else the API alone
+	ctx                   build.Context
+	fset                  *token.FileSet
+	baseline              types.Importer
+	exports               map[string]string
+	staged                map[string][]string
+	changes               fileChanges
+	overlay               map[string]*types.Package
+	unchanged             map[string]bool
+	moved                 map[string]bool // whether importsMoved holds, by package path
+	failed                map[string]error
+	imports               map[string][]string
+	stack                 []string
+	faults                []error
+	blocked               []error
 }
 
 func (l *loader) checkOutput(root string, output fileChanges) error {
@@ -55,21 +58,34 @@ func (l *loader) checkOutput(root string, output fileChanges) error {
 		return io.NopCloser(bytes.NewReader(src)), nil
 	}
 
-	staged := map[string][]string{l.path: nil}
+	apiPath := (&pkg{path: l.path}).apiPath()
+	check := &outputChecker{
+		apiPath: apiPath, moduleDir: root, modulePath: apiPath, ctx: ctx, fset: l.fset,
+		staged: map[string][]string{l.path: nil}, changes: output,
+		overlay: map[string]*types.Package{}, unchanged: map[string]bool{}, moved: map[string]bool{}, failed: map[string]error{},
+		imports: map[string][]string{},
+	}
+	l.imports = check.imports
+	if dir, module, ok := moduleOf(root, apiPath); ok {
+		check.moduleDir, check.modulePath = dir, module
+	}
 	existing := map[string]bool{}
 	for name := range output {
 		if !outputGoFile(name) {
 			continue
 		}
-		rel, err := filepath.Rel(root, filepath.Dir(name))
+		rel, err := filepath.Rel(check.moduleDir, filepath.Dir(name))
 		if err != nil || !filepath.IsLocal(rel) {
 			continue
 		}
-		path := l.path
+		path := check.modulePath
 		if rel != "." {
 			path += "/" + filepath.ToSlash(rel)
 		}
-		staged[path] = append(staged[path], name)
+		check.staged[path] = append(check.staged[path], name)
+		if !check.inAPI(path) {
+			continue
+		}
 		if path != l.path && l.exports[path] == "" {
 			if _, err := os.Stat(name); err == nil {
 				existing[path] = true
@@ -84,12 +100,25 @@ func (l *loader) checkOutput(root string, output fileChanges) error {
 		}
 	}
 
-	check := &outputChecker{
-		root: root, apiPath: l.path, ctx: ctx, fset: l.fset,
-		baseline: l.importer(), exports: l.exports, staged: staged, changes: output,
-		overlay: map[string]*types.Package{}, unchanged: map[string]bool{}, failed: map[string]error{},
+	check.baseline, check.exports = l.importer(), l.exports
+	paths := map[string]bool{}
+	for path := range check.staged {
+		paths[path] = l.module || check.inAPI(path)
 	}
-	for _, path := range sorted(staged) {
+	if l.module {
+		// A package that the move does not change can still use a name that is gone.
+		for path := range l.exports {
+			moved, err := check.importsMoved(path)
+			if err != nil {
+				return err
+			}
+			paths[path] = paths[path] || moved
+		}
+	}
+	for _, path := range sorted(paths) {
+		if !paths[path] {
+			continue // checked where a package of the API imports it
+		}
 		_, err := check.Import(path)
 		if err != nil && err != errOutputIncomplete && (err != errOutputNoGoFiles || path == l.path) {
 			check.faults = append(check.faults, fmt.Errorf("%s: %w", path, err))
@@ -109,25 +138,92 @@ func (c *outputChecker) Import(path string) (*types.Package, error) {
 		return nil, fmt.Errorf("import cycle: %s -> %s", strings.Join(c.stack[start:], " -> "), path)
 	}
 
-	rel := "."
-	if path != c.apiPath {
-		var local bool
-		rel, local = strings.CutPrefix(path, c.apiPath+"/")
-		if !local || c.unchanged[path] {
-			return c.importBaseline(path)
-		}
-	}
-	dir, err := filepath.Localize(rel)
+	moved, err := c.importsMoved(path)
 	if err != nil {
-		return nil, fmt.Errorf("invalid API package path %q: %w", path, err)
+		return nil, err
+	}
+	if !moved || path != c.apiPath && c.unchanged[path] {
+		return c.importBaseline(path)
+	}
+	dir, err := c.sourceDir(path)
+	if err != nil {
+		return nil, err
 	}
 	c.stack = append(c.stack, path)
 	defer func() { c.stack = c.stack[:len(c.stack)-1] }()
-	pkg, err := c.checkPackage(path, filepath.Join(c.root, dir))
+	pkg, err := c.checkPackage(path, dir)
 	if err != nil {
 		c.failed[path] = err
 	}
 	return pkg, err
+}
+
+func (c *outputChecker) inAPI(path string) bool {
+	return path == c.apiPath || strings.HasPrefix(path, c.apiPath+"/")
+}
+
+func (c *outputChecker) sourceDir(path string) (string, error) {
+	rel := strings.TrimPrefix(strings.TrimPrefix(path, c.modulePath), "/")
+	if rel == "" {
+		return c.moduleDir, nil
+	}
+	dir, err := filepath.Localize(rel)
+	if err != nil {
+		return "", fmt.Errorf("invalid package path %q: %w", path, err)
+	}
+	return filepath.Join(c.moduleDir, dir), nil
+}
+
+// importsMoved says whether the package is of the API, is rewritten, or imports such a package. Its
+// export data from before the move then names types that the moved API no longer has.
+func (c *outputChecker) importsMoved(path string) (bool, error) {
+	if _, staged := c.staged[path]; staged || c.inAPI(path) {
+		return true, nil
+	}
+	if path != c.modulePath && !strings.HasPrefix(path, c.modulePath+"/") {
+		return false, nil
+	}
+	if moved, known := c.moved[path]; known {
+		return moved, nil
+	}
+	c.moved[path] = false
+	dir, err := c.sourceDir(path)
+	if err != nil {
+		return false, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !outputGoFile(entry.Name()) {
+			continue
+		}
+		if match, err := c.ctx.MatchFile(dir, entry.Name()); err != nil {
+			return false, fmt.Errorf("%s: %w", path, err)
+		} else if !match {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, entry.Name()), nil, parser.ImportsOnly|parser.SkipObjectResolution)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", path, err)
+		}
+		for _, spec := range file.Imports {
+			dependency, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				return false, fmt.Errorf("%s: %w", path, err)
+			}
+			moved, err := c.importsMoved(dependency)
+			if err != nil {
+				return false, err
+			}
+			if moved {
+				c.moved[path] = true
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func (c *outputChecker) importBaseline(path string) (*types.Package, error) {
@@ -155,6 +251,7 @@ func (c *outputChecker) checkPackage(path, dir string) (*types.Package, error) {
 				continue
 			}
 			seen[dependency] = true
+			c.imports[path] = append(c.imports[path], dependency)
 			if _, err := c.Import(dependency); err != nil {
 				incomplete = true
 				pos := c.fset.Position(spec.Path.Pos())
@@ -183,10 +280,9 @@ func (c *outputChecker) checkPackage(path, dir string) (*types.Package, error) {
 			c.faults = append(c.faults, fmt.Errorf("%s: %w", path, err))
 		},
 	}
-	pkg, err := conf.Check(path, c.fset, files, nil)
-	if err != nil {
-		return nil, errOutputIncomplete
-	}
+	// Error keeps each fault, so a package with one still serves those that import it: one run then
+	// shows the faults of all of them.
+	pkg, _ := conf.Check(path, c.fset, files, nil)
 	c.overlay[path] = pkg
 	return pkg, nil
 }

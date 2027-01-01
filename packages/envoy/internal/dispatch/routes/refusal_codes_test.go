@@ -181,12 +181,13 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 		}
 	})
 
-	t.Run("an unknown path under each API version", func(t *testing.T) {
+	t.Run("an unknown path outside /api/v1", func(t *testing.T) {
 		handler, _ := newTestRouter(t)
+		const index = "GET /api/v2 lists every route"
 		for _, test := range []struct{ path, code, hint string }{
-			{"/api/v2/does-not-exist", "NO_ROUTE", "GET /api/v2 lists every route"},
-			{"/api/v1/does-not-exist", "NOT_FOUND", "GET /api/v1 lists every route"},
-			{"/v1/issues", "NOT_FOUND", "GET /api/v1 lists every route"},
+			{"/api/v2/does-not-exist", "NO_ROUTE", index},
+			{"/api/internal/does-not-exist", "NO_ROUTE", "GET /api/internal/openapi describes every call"},
+			{"/v1/issues", "NOT_FOUND", index},
 		} {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test"+test.path, nil))

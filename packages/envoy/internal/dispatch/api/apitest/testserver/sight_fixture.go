@@ -5,9 +5,13 @@ package testserver
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -24,11 +28,68 @@ type SightFixture struct {
 	HiddenChild, SeenWaiting  string
 	HiddenSession, HiddenFile string
 	HiddenHandoff             string
+	HiddenLinks               []string
+	OwnRuns                   []string
 	WalkValues, seenValues    map[string]string
 	WalkMarkers               []string
 	WalkReadAs                map[string]TourCaller
 	RunReport                 SightRunReport
+	Planted                   []SightPlanted
+	PlantedIDs                map[string][]string
+	DriveValues               map[string]string
+	WalkCalls                 map[string][]apitest.SightCall
+	walked, whilePublic       time.Time
+	HiddenAgent, SeenAgent    TourCaller
+	SeenMore                  []apitest.ProjectFixture
+	RoleHolders               sync.Map
+	Typed                     []string
+	nobodys, nobodysEach      *strings.Replacer
+	nobodysAgents             int
 	HiddenNoLonger            func(t *testing.T)
+	kinds                     map[string][]string
+}
+
+type SightPlanted struct{ Word, What, Where string }
+
+const (
+	SightHiddenSessionTitle = "An agent at work planted05sessiontitle"
+	SightHiddenAgentSession = "session-of-control-in-HIDDEN"
+	SightHiddenAgentTitle   = "An agent of the member planted90sessiontitle"
+	SightSeenAgentSession   = "session-of-control-in-SEEN"
+)
+
+func (f *SightFixture) Plant(word, what, where string) string {
+	f.Planted = append(f.Planted, SightPlanted{Word: word, What: what, Where: where})
+	f.WalkMarkers = append(f.WalkMarkers, word)
+	return " Hidden words " + word
+}
+
+func (f *SightFixture) PlantOf(kind, word, what, where string) string {
+	if f.kinds == nil {
+		f.kinds = map[string][]string{}
+	}
+	f.kinds[kind] = append(f.kinds[kind], word)
+	return f.Plant(word, what, where)
+}
+
+func (f *SightFixture) OfKind(kind string) []string {
+	values := f.kinds[kind]
+	switch kind {
+	case "agent", "collaborator":
+		values = append([]string{f.HiddenSession}, f.PlantedIDs["session"]...)
+	case "item":
+		agents := f.OfKind("agent")
+		_, ids := f.hiddenIDs()
+		for _, marker := range f.WalkMarkers {
+			if uuid.Validate(marker) == nil {
+				ids = append(ids, marker)
+			}
+		}
+		values = slices.DeleteFunc(ids, func(id string) bool { return slices.Contains(agents, id) })
+	case "broadcast", "definition":
+		values = append([]string{f.DriveValues[kind]}, f.PlantedIDs[kind]...)
+	}
+	return slices.DeleteFunc(slices.Clone(values), func(value string) bool { return value == "" })
 }
 
 type SightRunReport struct {
@@ -56,19 +117,29 @@ func NewSightFixtureServing(t *testing.T, register RegisterServer) *SightFixture
 
 func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture)) *SightFixture {
 	t.Helper()
-	fixture := &SightFixture{Rig: rig, HiddenSession: apitest.SightHiddenSession, WalkValues: map[string]string{}, seenValues: map[string]string{}}
+	fixture := &SightFixture{Rig: rig, HiddenSession: apitest.SightHiddenSession, WalkValues: map[string]string{}, seenValues: map[string]string{},
+		PlantedIDs: map[string][]string{}, DriveValues: map[string]string{}, WalkCalls: map[string][]apitest.SightCall{}}
+	plant := func(string, string, string) string { return "" }
+	file := "HIDDEN.png"
+	if seed != nil {
+		plant = fixture.Plant
+		file = "HIDDEN planted04file.png"
+		fixture.Plant("planted04file", "the name of a file of the hidden agent's conversation", "artifacts, session "+apitest.SightHiddenSession)
+		SeedMember(t, rig.Database, rig.Deps, apitest.SightOutsider, "full", "")
+		SeedMember(t, rig.Database, rig.Deps, apitest.SightControl, "full", "")
+	}
 	fixture.Seen = SeedProject(t, rig, apitest.SightSeen, "Seen")
-	fixture.Hidden = SeedCheckResult(t, rig, SeedProject(t, rig, apitest.SightHidden, "Hidden"))
-	fixture.HiddenChild = apitest.CreatedIssue(t, "file HIDDEN's child of SEEN's issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": apitest.SightHidden, "title": "A HIDDEN child", "parent": fixture.Seen.Issue, "force": true})).Key
-	fixture.SeenWaiting = apitest.CreatedIssue(t, "file SEEN's issue blocked by HIDDEN's", rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
+	fixture.Hidden = seedCheckResultWith(t, rig, seedProjectWith(t, rig, apitest.SightHidden, "Hidden", plant), plant)
+	fixture.HiddenChild = apitest.CreatedIssue(t, "file HIDDEN's child of SEEN's issue", rig.AsPerson(t, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": apitest.SightHidden, "title": "A HIDDEN child" + plant("planted11child", "the title of a hidden child of a visible issue", "a HIDDEN issue under SEEN's first issue"), "parent": fixture.Seen.Issue, "force": true})).Key
+	fixture.SeenWaiting = apitest.CreatedIssue(t, "file SEEN's issue blocked by HIDDEN's", rig.AsPerson(t, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": apitest.SightSeen, "title": "Waiting on another", "blocked_by": []string{fixture.Hidden.Issue}, "force": true})).Key
 	apitest.SeedExec(t, rig.Database, "label HIDDEN's issue", `update issues set labels = array['HIDDEN''s label'] where key = $1`, fixture.Hidden.Issue)
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		insert into artifacts (session_id, slug, name, kind, created_by)
-		values ($1, 'hidden-png', 'HIDDEN.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+		values ($1, 'hidden-png', $2, 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
 		returning id::text
-	`, apitest.SightHiddenSession).Scan(&fixture.HiddenFile); err != nil {
+	`, apitest.SightHiddenSession, file).Scan(&fixture.HiddenFile); err != nil {
 		t.Fatalf("store HIDDEN's session's file: %v", err)
 	}
 	apitest.SeedExec(t, rig.Database, "place the session in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
@@ -76,6 +147,7 @@ func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture))
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	if seed != nil {
 		seed(fixture)
+		fixture.whilePublic = time.Now().UTC()
 	}
 	ctx := context.Background()
 	by := model.Actor{Kind: "user", ID: "alice"}
@@ -109,7 +181,7 @@ func (f *SightFixture) Value(route core.ApiRouteForTest, wildcard string, of api
 			return f.HiddenSession
 		}
 	case "key":
-		if route.ProjectOf == core.ProjectPathProjectForTest {
+		if strings.Contains(route.Pattern, "/projects/{key}") {
 			return of.Key
 		}
 		return of.Issue
@@ -138,11 +210,13 @@ func (f *SightFixture) Value(route core.ApiRouteForTest, wildcard string, of api
 		}
 		return f.Lookup(`select slug from artifacts where id::text = $1`, of.Document)
 	case "block_id":
-		return f.Lookup(`select block_id from document_blocks where artifact_id::text = $1 order by block_id limit 1`, of.Document)
+		return f.Lookup(`select block_id from document_blocks where artifact_id::text = $1 order by parent_block_id is null, position, block_id limit 1`, of.Document)
 	case "number":
 		return "1"
 	case "phase":
 		return apitest.SightHandoffPhase
+	case "login":
+		return "alice"
 	}
 	return "x"
 }

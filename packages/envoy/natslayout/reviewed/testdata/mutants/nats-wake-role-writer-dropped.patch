@@ -1,0 +1,13 @@
+# nats-wake-role-writer-dropped: the reviewed project wake row loses the role service named by the protected-family contract.
+# package: ./natslayout/reviewed/
+# must fail: TestTheWakeRowsNameEachWriter
+--- a/packages/envoy/natslayout/reviewed/families.json
++++ b/packages/envoy/natslayout/reviewed/families.json
+@@ -266,6 +266,6 @@
+   {
+     "pattern": "notifications.legion.*.wake",
+-    "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"],
++    "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout"],
+     "except": [],
+     "class": "may-join",
+     "writer_accounts": {

@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "login": {
+      "type": "string"
+    },
+    "name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "login",
+    "name"
+  ],
+  "type": "object"
+}
