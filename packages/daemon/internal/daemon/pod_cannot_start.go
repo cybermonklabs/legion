@@ -93,7 +93,7 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 	what := "starts of the pod failed in a row"
 	if f.Frozen {
 		source, of, key, since = podFrozeSource, f.Issue+"/", f.PodUID, f.At.Add(-podFreezesCountFor)
-		what = "pods of the issue did not answer within a day, so the daemon ended them"
+		what = "pods of the issue stopped answering within a day, and the daemon ends each such pod"
 	}
 	if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and starts_with(event_id, $2) and processed_at <= $3`, source, of, since); err != nil {
 		return err

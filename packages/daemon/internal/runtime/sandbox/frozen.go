@@ -39,6 +39,9 @@ func frozen(pod *corev1.Pod) bool {
 		ready.LastTransitionTime.After(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time)
 }
 
+// endedForSilence closes the word that the Sandbox keeps of the end, so that the next daemon knows it too.
+const endedForSilence = ", so the daemon ended the pod"
+
 type frozenEnd struct{ ownEnd }
 
 func (e frozenEnd) meanToEnd(_ context.Context, r *Runtime, _ *sandbox) {
@@ -48,11 +51,11 @@ func (e frozenEnd) meanToEnd(_ context.Context, r *Runtime, _ *sandbox) {
 // endFrozenPod records the pod before it ends it, because no later look finds a pod that was ended. A second
 // record of the same pod counts nothing.
 func (r *Runtime) endFrozenPod(ctx context.Context, s *sandbox, pod *corev1.Pod) (*sandbox, error) {
-	end := fmt.Errorf("the launcher of pod %s on node %s did not answer, so the daemon ended the pod", pod.Name, pod.Spec.NodeName)
-	if err := r.recordPodFailure(ctx, s, pod, "", true, end); err != nil {
+	silent := fmt.Errorf("the launcher of pod %s on node %s did not answer", pod.Name, pod.Spec.NodeName)
+	if err := r.recordPodFailure(ctx, s, pod, "", true, silent); err != nil {
 		return nil, fmt.Errorf("record that it did not answer: %w", err)
 	}
-	ended, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd{uid: pod.UID, end: end.Error()}})
+	ended, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd{uid: pod.UID, end: silent.Error() + endedForSilence}})
 	if err != nil {
 		return nil, err
 	}

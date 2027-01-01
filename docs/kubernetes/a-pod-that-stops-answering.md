@@ -48,7 +48,7 @@ It does so after `launch_failure_limit` failures of one of these kinds:
 
 - Starts of one agent in a row that failed because of the pod: the old pod did not go, no new pod came, the pod ended before its launcher ran, or its launcher did not answer in time.
 
-- Pods of the issue that the daemon ended within a day because they did not answer.
+- Pods of the issue that stopped answering within a day. The daemon ends each such pod.
 
 The notice names the issue, the pod with its UID, the node, the number of failures and the last error.
 The daemon keeps the notice until a controller is there.
@@ -56,6 +56,8 @@ It sends no second one for the issue before one of the issue's agents was ready 
 
 An update whose old pod does not go is not counted itself.
 The next start of an agent waits for the same pod, and that failure counts.
+
+A start that fails while the daemon cannot read the pods from Kubernetes is not counted, because the pod can be well.
 
 A failure of one agent in a pod that runs and answers never counts here.
 The architect hears of that one, as before.

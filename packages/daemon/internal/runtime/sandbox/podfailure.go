@@ -12,9 +12,9 @@ import (
 )
 
 // podFailed tells the daemon of a failed start of an issue's pod. The start has failed also when the daemon
-// cannot record it.
+// cannot record it. While the daemon does not see the pods, it cannot say that one failed.
 func (r *Runtime) podFailed(ctx context.Context, s *sandbox, pod *corev1.Pod, of claim.Token, cause error) {
-	if errors.Is(cause, context.Canceled) {
+	if errors.Is(cause, context.Canceled) || r.callersInStep() != nil {
 		return
 	}
 	ctx, cancel := call(context.WithoutCancel(ctx))
