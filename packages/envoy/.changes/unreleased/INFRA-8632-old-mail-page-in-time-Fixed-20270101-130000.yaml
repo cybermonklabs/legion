@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  In Envoy's read service, a `mail` that one replica hands on to the reader of old mail gets a page
+  also where several mailboxes wait for old mail at once. The reading took all of the call's time,
+  so no page came, and the case `reader_silent` was counted although the reader worked. A copy given
+  again that no NATS server can read any more now leaves the session's record at once, and not only
+  once its 72 hours are over. Lost mail of a move whose time is the start of 1970 no longer makes
+  each page of its session invalid.
+time: 2027-01-01T13:00:00Z
+custom:
+  Issue: INFRA-8632
