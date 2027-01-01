@@ -323,7 +323,10 @@ func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
 			{"an update of every word", update, []any{"changed", wordsOf("new", words)}, 2 * words},
 			{"a delete", remove, []any{"changed"}, 2 * words},
 		} {
-			exec(`savepoint before`)
+			before, err := tx.Begin(ctx)
+			if err != nil {
+				t.Fatalf("%s, %s at the analyze: begin a savepoint: %v", mode, seen, err)
+			}
 			scannedBefore, fetchedBefore := reads()
 			exec(row.statement, row.args...)
 			scanned, fetched := reads()
@@ -331,7 +334,9 @@ func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
 				t.Errorf("%s under %s, %s at the analyze, read %d rows of search_word_counts by scans of the table and fetched %d by its key, want 0 and %d",
 					row.name, mode, seen, scanned, fetched, row.fetched)
 			}
-			exec(`rollback to savepoint before`)
+			if err := before.Rollback(ctx); err != nil {
+				t.Fatalf("%s, %s at the analyze: roll back %s: %v", mode, seen, row.name, err)
+			}
 		}
 	}
 	for _, mode := range explaintest.PlanCacheModes {

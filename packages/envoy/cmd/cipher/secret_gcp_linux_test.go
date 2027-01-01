@@ -328,7 +328,7 @@ func TestGcloudThroughAFileCapabilityEndsWhenAgentSecretsIsKilled(t *testing.T) 
 		if os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatalf("the test runs as uid %d, not as root of its user namespace, so it cannot give a launcher a file capability: its Bazel target needs the requires-fakeroot tag, which only linux-sandbox honours", os.Geteuid())
 		}
-		t.Skip("give a launcher a file capability as root of a user namespace: run under unshare --map-root-user")
+		t.Skip("the machine lacks root of a user namespace: give a launcher a file capability as root of a user namespace: run under unshare --map-root-user")
 	}
 	self, err := os.ReadFile(os.Args[0])
 	if err != nil {

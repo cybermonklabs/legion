@@ -135,7 +135,7 @@ export const FOUND_CONTROLS: readonly Control[] = [
   only(
     "208 a new connection ends the pause of the reads that name a mailbox",
     /^calls: a call that has heard of another mailbox goes again before its pause \(mail\)/,
-    ["session-elsewhere.ts", '    one.kind === "mail" ? one : {', "    now < 0 ? one : {"]
+    ["session-elsewhere.ts", '(one.kind === "mail" ? one : {', '(one.kind === "none" ? one : {']
   ),
   only(
     "209 the first read of a connection waits for the pause of those that name a mailbox",

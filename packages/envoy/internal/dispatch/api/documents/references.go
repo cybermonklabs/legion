@@ -37,7 +37,7 @@ func (s *Server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := core.ArtifactReferencesRead{
+	answer := ArtifactReferencesRead{
 		Outgoing:     seenOutgoing(r.Context(), outgoing),
 		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
 	}

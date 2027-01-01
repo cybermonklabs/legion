@@ -51,6 +51,11 @@ These work on every page.
 | `Shift+S` | Toggle the sidebar (wide screens) |
 | `Shift+M` | Toggle the margin (wide screens, on a page with a document) |
 
+The navigation column shows the shortcut when you focus a link. Use **Enter** on a section
+heading to fold or expand it. Dispatch remembers that choice in this browser for your account.
+Open **Dispatch** at the top of the column to visit your profile or sign out. **Escape**
+closes the account menu and returns focus to **Dispatch**.
+
 ## Panels
 
 On the Inbox page, in the Inbox drawer and on the Agents page, `Shift+F` opens the **Filter**
@@ -179,16 +184,18 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `l` | Edit labels |
 | `e` | Edit the title |
 | `Shift+P` | Pin or unpin the issue |
-| `t s` | Spec tab |
-| `t k` | Verification tab |
-| `t p` or `t e` | Plan tab |
+| `t s` | Spec view |
+| `t k` | Verification view |
+| `t p` or `t e` | Plan view |
+| `t d` | Decisions view |
 | `t c` | Conversation tab |
 | `t h` | Children tab |
 | `t a` | Artifacts tab |
 | `t v` | Activity tab |
-| `t d` | Decisions tab |
 | `t o` | Collaborators tab |
 | `Escape` | Back out of the focused status or priority |
+
+The four view keys open that view of the Conversation tab from any tab.
 
 `0` – `3` and `Shift+P` do nothing while focus is in an ask's card or on a checkbox or option,
 where the key belongs to that control.

@@ -23,11 +23,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -182,7 +186,7 @@ func TestASessionThatARequestNamesIsChargedOnceTheServerAcceptsIt(t *testing.T) 
 		judged := httptest.NewRecorder()
 		handler.ServeHTTP(judged, check())
 		testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "POST "+apitest.CapabilityChecksPath), judged)
-		if answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, judged); answer.Decision != "allowed" {
+		if answer := apitest.DecodeBody[requestkit.CapabilityCheckAnswerForTest](t, judged); answer.Decision != "allowed" {
 			t.Fatalf("the check answered %d %s, want the close allowed", judged.Code, judged.Body)
 		}
 		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "token", http.StatusOK)
@@ -343,8 +347,8 @@ func TestASessionThatARequestNamesIsChargedOnceTheServerAcceptsIt(t *testing.T) 
 // A resolve by the session that asked, or by a token without the person scope, is charged to the
 // session its body names, whatever the session parameter names. A refused resolve or reword is
 // charged to the session that the parameter names. A session id longer than the access line keeps is
-// stored, and charged, cut as the line cuts it. A keyed write whose gate refuses the session it names
-// is charged to its credential.
+// stored, and charged, cut to that length, and each line of its write shows it masked and then cut. A
+// keyed write whose gate refuses the session it names is charged to its credential.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog).
 func TestARefusedOrResolvingKeyedWriteIsChargedAlikeAtBothCalls(t *testing.T) {
@@ -403,29 +407,36 @@ func TestARefusedOrResolvingKeyedWriteIsChargedAlikeAtBothCalls(t *testing.T) {
 		})
 	}
 
-	t.Run("both calls of a refused keyed upload whose body names a session longer than the line keeps", func(t *testing.T) {
-		rig := newSharesRig(t)
-		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload names an overlong session", "A spec")
-		overlong := strings.Repeat("s", 1024)
-		upload := func() *http.Request {
-			req := chargedRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", "agent-token",
-				map[string]any{"name": "", "content": "# Notes\n", "actor": map[string]any{"kind": "session", "id": overlong}})
-			req.Header.Set("Idempotency-Key", "a-keyed-upload-by-an-overlong-session")
-			return req
-		}
-		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusBadRequest)
-		measured.Send(t, upload(), accesslog.ClipID(overlong))
-		var kept string
-		if err := stored.Pool.QueryRow(context.Background(),
-			`select left(charged_session, 1000) from request_keys where idempotency_key = $1`, "a-keyed-upload-by-an-overlong-session").Scan(&kept); err != nil {
-			t.Fatalf("read the session stored with the key: %v", err)
-		}
-		if kept != accesslog.ClipID(overlong) {
-			t.Fatalf("the key keeps %d or more bytes of the session it was charged to, want the %d the line and the share keep", len(kept), len(accesslog.ClipID(overlong)))
-		}
-		measured.Send(t, upload(), accesslog.ClipID(overlong))
-	})
+	longest, upToAToken := strings.Repeat("s", 1024), strings.Repeat("s", 230)+" "
+	for name, session := range map[string]struct{ id, shown string }{
+		"longer than the line keeps":           {longest, longest[:256]},
+		"with a token across the 256-byte cut": {upToAToken + credentialformtest.Named(t, "a classic GitHub token").Text, upToAToken + credentialform.Mark},
+	} {
+		t.Run("both calls of a refused keyed upload whose body names a session "+name, func(t *testing.T) {
+			rig := newSharesRig(t)
+			handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
+			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload names an overlong session", "A spec")
+			measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusBadRequest)
+			for _, call := range []string{"first", "second"} {
+				upload := chargedRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", "agent-token",
+					map[string]any{"name": "", "content": "# Notes\n", "actor": map[string]any{"kind": "session", "id": session.id}})
+				upload.Header.Set("Idempotency-Key", "a-keyed-upload-by-an-overlong-session")
+				measured.Send(t, upload, session.id[:256])
+				lines := apitest.AccessLines(t, rig.logged)
+				if got := accesslogtest.Field(lines[len(lines)-1], "caller"); got != session.shown {
+					t.Errorf("the line of the %s call shows the caller %q, want %q", call, got, session.shown)
+				}
+				var kept string
+				if err := stored.Pool.QueryRow(context.Background(),
+					`select left(charged_session, 1000) from request_keys where idempotency_key = $1`, "a-keyed-upload-by-an-overlong-session").Scan(&kept); err != nil {
+					t.Fatalf("read the session stored with the key: %v", err)
+				}
+				if kept != session.id[:256] {
+					t.Fatalf("after the %s call the key keeps %d or more bytes of the session it was charged to, want the 256 the share keeps", call, len(kept))
+				}
+			}
+		})
+	}
 
 	t.Run("both calls of a keyed role-holder write its daemon gate refuses, by the shared token naming a session", func(t *testing.T) {
 		rig := newSharesRig(t)
@@ -932,7 +943,7 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 
 	t.Run("a replay that cannot read whether a delete ended its answer", func(t *testing.T) {
 		rig := newSharesRig(t)
-		ended := &failedQuery{sql: api.AnswerEndedQueryForTest}
+		ended := &failedQuery{sql: requestkit.AnswerEndedQueryForTest}
 		rig.options.Store = tracedStore(t, ended)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload whose replay fails", "A spec")
@@ -996,8 +1007,8 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 			lost.armed.Store(true)
 			defer lost.armed.Store(false)
 			repeat(t, change(), http.StatusConflict)
-			if got := lost.taken.Load(); got != api.KeyedClaimTriesForTest {
-				t.Errorf("the repeat lost %d take-overs, want all its %d tries", got, api.KeyedClaimTriesForTest)
+			if got := lost.taken.Load(); got != requestkit.KeyedClaimTriesForTest {
+				t.Errorf("the repeat lost %d take-overs, want all its %d tries", got, requestkit.KeyedClaimTriesForTest)
 			}
 		})
 		for _, next := range []struct {

@@ -7,7 +7,7 @@ import { imageAttr, imageSchema, linkAttr, linkSchema } from "@milkdown/preset-c
 import { extendListItemSchemaForTask } from "@milkdown/preset-gfm";
 import type { Schema } from "@milkdown/prose/model";
 import { type BlockSchema, type HostBlockRenderer, typedBlockSpecs } from "./block-schema";
-import { dispatchHrefAttribute } from "./dispatch-links";
+import { dispatchHref, dispatchHrefAttribute } from "./dispatch-links";
 import { dispatchAskSpec } from "./dispatch-marks";
 import { codeBlockSpecExt } from "./editor/schema/code-block-ext";
 import { frontmatterSpec } from "./editor/schema/frontmatter";
@@ -89,7 +89,7 @@ function nativeDispatchLinkSchema(resolve: NativeLinkPath) {
       ],
       toDOM(mark, inline) {
         const output = draw(mark, inline);
-        const reference = dispatchHrefAttribute(mark.attrs.href)["data-dispatch-href"];
+        const reference = dispatchHref(mark.attrs.href);
         const path = reference === undefined ? undefined : resolve(reference);
         if (path === undefined || !Array.isArray(output)) return output;
         const attrs: unknown = output[1];

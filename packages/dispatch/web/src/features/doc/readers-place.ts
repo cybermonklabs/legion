@@ -250,6 +250,14 @@ function boxesThatScroll(element: HTMLElement): (HTMLElement | null)[] {
   return boxes;
 }
 
+export function placingRoom(element: HTMLElement): Pick<DOMRect, "bottom" | "top"> {
+  const ports = boxesThatScroll(element).map(placingPort);
+  return {
+    bottom: Math.min(window.innerHeight, ...ports.map((port) => port.bottom)),
+    top: Math.max(0, ...ports.map((port) => port.top)),
+  };
+}
+
 export function placeInView(
   element: HTMLElement,
   options?: { readonly block?: ScrollLogicalPosition }

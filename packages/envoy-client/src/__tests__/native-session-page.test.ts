@@ -190,12 +190,17 @@ test("RD8: a page that has come answers each try of its read, so bad_request to 
   expect(beat(rig, known(2n)).calls("mail")).toHaveLength(reads + 1);
 });
 
-describe("rule 2: once a page has come and no read is out, the pause of a useless answer to another try of it is over", () => {
-  const paused = () => {
+describe("rule 11: once a page has come, the pause of a useless answer to another try of its read is over", () => {
+  const tries = () => {
     const rig = beat(idle(), known(2n));
     const [older, middle, newest] = [0, 5_000, 15_000].map((ms) => rig.advance(ms).last("mail"));
     if (older === undefined || middle === undefined || newest === undefined)
       throw new Error("reads");
+    return { rig, older, middle, newest };
+  };
+
+  const paused = () => {
+    const { rig, older, middle, newest } = tries();
     answerTo(rig, newest, { result: page([], 2n, { mailbox_id: "m9" }) });
     return { rig, older, middle, sent: rig.calls("mail").length };
   };
@@ -207,10 +212,19 @@ describe("rule 2: once a page has come and no read is out, the pause of a useles
     expect(rig.calls("mail")).toHaveLength(sent + 1);
   });
 
-  test("so the next page is asked for once the last try has its answer too", () => {
+  test("so the next page is asked for at once, and only once where the last try has the same page", () => {
     const { rig, older, middle, sent } = paused();
     answerTo(rig, older, { result: page([], 1n, { more: true }) });
-    expect(rig.calls("mail")).toHaveLength(sent);
+    expect(rig.calls("mail")).toHaveLength(sent + 1);
+    answerTo(rig, middle, { result: page([], 1n, { more: true }) });
+    expect(rig.calls("mail")).toHaveLength(sent + 1);
+  });
+
+  test("also where that answer comes after the page, once the last try has its own", () => {
+    const { rig, older, middle, newest } = tries();
+    answerTo(rig, older, { result: page([], 1n, { more: true }) });
+    answerTo(rig, newest, { result: page([], 2n, { mailbox_id: "m9" }) });
+    const sent = rig.calls("mail").length;
     answerTo(rig, middle, { result: page([], 1n, { more: true }) });
     expect(rig.calls("mail")).toHaveLength(sent + 1);
   });

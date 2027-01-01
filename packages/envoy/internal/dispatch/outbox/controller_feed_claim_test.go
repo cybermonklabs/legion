@@ -85,7 +85,7 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	t.Helper()
 	const holder, previous = "ses_claim_wakes_feed", "ses_claim_wakes_previous"
 	seed, public := testnats.User(t)
-	grant := natsgrant.FamilyDeny(natsgrant.Dispatch("claim-wake-test", natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
+	grant := natsgrant.FamilyDeny(natsgrant.Dispatch("claim-wake-test", natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},

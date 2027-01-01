@@ -14,7 +14,7 @@ import (
 // error, or from no answer at all.
 //
 // Where the caller's own ctx ended as well, context.Canceled or context.DeadlineExceeded is joined
-// to the error, so both read with errors.Is. The agent's answer is the reason: a Resume that is
+// to the error, so both read with errors.Is. The agent's answer is the reason: a Load that is
 // both ErrNoSession and context.Canceled was refused, and sending it again changes nothing. Read
 // the named error first, and the cancellation only where there is none.
 var (
@@ -27,10 +27,10 @@ var (
 	// It is joined with context.Canceled or context.DeadlineExceeded. Those without ErrNotSent
 	// mean that the call was under way, and what the agent did with it is unknown.
 	ErrNotSent = errors.New("acpclient: nothing was sent, because the context had ended")
-	// ErrNotOffered answers Resume or Load where the agent's initialize answer does not offer
+	// ErrNotOffered answers Load where the agent's initialize answer does not offer
 	// that method. Nothing is sent.
 	ErrNotOffered = errors.New("acpclient: the agent does not offer this method")
-	// ErrNoSession answers Resume or Load where the agent does not hold the session.
+	// ErrNoSession answers Load where the agent does not hold the session.
 	ErrNoSession = errors.New("acpclient: the agent does not hold this session")
 	// ErrBusy answers Prompt where the agent refused it because a turn runs.
 	ErrBusy = errors.New("acpclient: a turn is running")

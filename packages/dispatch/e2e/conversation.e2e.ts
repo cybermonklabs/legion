@@ -134,8 +134,8 @@ test("Conversation owns the route, lists one card per message newest first, and 
     await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
     await tabs.getByRole("tab", { name: "Conversation" }).focus();
     await page.keyboard.press("ArrowLeft");
-    await expect(tabs.getByRole("tab", { name: "Plan", selected: true })).toBeFocused();
-    await expect(page.getByRole("tabpanel", { name: "Plan" })).toBeVisible();
+    await expect(tabs.getByRole("tab", { name: "Dashboard", selected: true })).toBeFocused();
+    await expect(page.getByRole("tabpanel", { name: "Dashboard" })).toBeVisible();
 
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
@@ -862,7 +862,9 @@ test("a retracted ask takes a reply in its thread, drawn under the ask", async (
     const writeReply = askTurn.getByRole("button", { exact: true, name: "Write a reply" });
     await expect(writeReply).toBeVisible();
     await writeReply.click();
-    await askTurn.getByRole("textbox", { name: "Reply" }).fill("Noted. What replaced it?");
+    await askTurn
+      .getByRole("textbox", { name: "Reply" })
+      .pressSequentially("Noted. What replaced it?");
     await askTurn.getByRole("button", { exact: true, name: "Reply" }).click();
 
     const replies = askTurn.getByRole("region", { name: "Replies" }).locator("li");

@@ -39,23 +39,21 @@ func TestTheEdgeWritesSessionRecordsAlone(t *testing.T) {
 
 			_, err = store.Write(ctx, "ses_edge_selection", consumernames.Record{Start: 1}, 0)
 			require.NoError(t, err, "write a session's record")
-			durableErrs := map[string]error{}
 			for _, key := range []string{"durable." + bus.ListenerDurable(machine), "durable." + bus.ListenerDurable("other-machine")} {
-				_, durableErrs[key] = store.Write(ctx, key, consumernames.Record{Start: 1}, 0)
+				_, err := store.Write(ctx, key, consumernames.Record{Start: 1}, 0)
+				if tc.edge {
+					require.ErrorIs(t, err, bus.ErrPublishDenied, key)
+				} else {
+					require.NoError(t, err, "control: the listener can write %s", key)
+				}
 			}
 			over, replayErr := store.EndReplay(ctx, func(string) bool { return false })
 			state, err := adminStore.State(ctx)
 			require.NoError(t, err)
 			if tc.edge {
-				for key, err := range durableErrs {
-					require.ErrorIs(t, err, bus.ErrPublishDenied, key)
-				}
 				require.ErrorIs(t, replayErr, bus.ErrPublishDenied, "the selection bucket sentinel")
 				require.Equal(t, uint64(4), state.ReplayFrom, "the denied writes left the sentinel unchanged")
 				return
-			}
-			for key, err := range durableErrs {
-				require.NoError(t, err, "control: the listener can write %s", key)
 			}
 			require.NoError(t, replayErr)
 			require.True(t, over)

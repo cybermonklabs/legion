@@ -60,7 +60,7 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 		}
 		copied = contracts.GitHubCICopyWithoutBody(envelope, reference)
 	}
-	repo, named, err := ciFrameRepository([]byte(copied.Payload))
+	repo, named, err := copyrules.CIRepository([]byte(copied.Payload))
 	if err != nil || !named || !strings.EqualFold(repo, reference.Repository.FullName) {
 		return msg, absent, nil
 	}
