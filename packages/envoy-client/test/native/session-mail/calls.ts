@@ -2,11 +2,13 @@ import {
   decodeHeartbeatRequest,
   decodeSessionListRequest,
   decodeSessionMailRequest,
+  decodeSessionReadOneRequest,
   decodeSessionReceiptRequest,
   decodeSessionRefuseRequest,
   encodeHeartbeatAnswer,
   encodeSessionListAnswer,
   encodeSessionMailAnswer,
+  encodeSessionReadOneAnswer,
   encodeSessionReceiptAnswer,
   encodeSessionRefuseAnswer,
   type HeartbeatMail,
@@ -23,6 +25,7 @@ import { Lists } from "./lists";
 import { Mailbox } from "./mailbox";
 import { PAGE_WAIT_MS, Page } from "./page";
 import { readFrom } from "./recovery-view";
+import { StoredRead } from "./stored-read";
 import type { Call, Connection, Verb } from "./types";
 import type { ServiceView } from "./view";
 import { readable, scopeOf } from "./wire";
@@ -51,6 +54,8 @@ export class Calls {
         return encodeSessionReceiptAnswer(answer);
       case "refuse":
         return encodeSessionRefuseAnswer(answer);
+      case "read":
+        return encodeSessionReadOneAnswer(answer);
     }
   }
 
@@ -76,6 +81,8 @@ export class Calls {
         return this.#receipt(call, connection, request_id);
       case "refuse":
         return this.#refuse(call, connection, request_id);
+      case "read":
+        return this.#read(call, connection, request_id);
     }
   }
 
@@ -243,6 +250,17 @@ export class Calls {
       request_id,
       result: { status: isRead ? this.mailbox.refuse(rights, request) : "not_here" },
     });
+  }
+
+  #read(call: Call, connection: Connection, request_id: string): string {
+    const request = readable(decodeSessionReadOneRequest, call.request.body);
+    const fail = (code: SessionCallRefusal) => this.refusal("read", request_id, code);
+    if (request === undefined) return fail({ code: "bad_request" });
+    const { id } = this.ledger.state.mailboxes;
+    if (request.copy !== undefined && request.copy.mailbox_id !== id)
+      return fail({ code: "other_mailbox", mailbox_id: id });
+    const result = new StoredRead(this.ledger, connection.session).answer(request);
+    return encodeSessionReadOneAnswer({ request_id, result });
   }
 
   #heartbeat(call: Call, connection: Connection, request_id: string, unknown?: number): string {
