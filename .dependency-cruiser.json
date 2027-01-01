@@ -380,6 +380,7 @@
           "^packages/dispatch/web/src/features/refs/date-mention\\.ts$",
           "^packages/dispatch/web/src/features/refs/file-address\\.ts$",
           "^packages/dispatch/web/src/features/refs/github-snippets\\.ts$",
+          "^packages/dispatch/web/src/features/refs/issue-key-parts\\.ts$",
           "^packages/dispatch/web/src/features/refs/issue-reference-name\\.ts$",
           "^packages/dispatch/web/src/features/refs/kind-icons\\.tsx$",
           "^packages/dispatch/web/src/features/refs/known-sessions\\.ts$",

@@ -4,6 +4,7 @@ import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_NO_MODEL_CONFIGURED,
   GOING_ERROR_SEARCH_FAILED,
+  GOING_EVENT_CHANGED,
   GOING_EVENT_END,
   GOING_EVENT_ERROR,
   GOING_EVENT_ITEM,
@@ -11,7 +12,7 @@ import {
   GOING_EVENT_TEXT,
   GOING_EVENT_WAIT,
 } from "@legion/contracts";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -251,7 +252,7 @@ test("an issue link in the answer table takes the current router to the issue", 
   }
 });
 
-test("an answer the server replaced shows only the answer that took its place, and says so", () => {
+test("an answer the server replaced shows only the answer that took its place, with no note of the replacement", () => {
   draw(
     answerOf([
       text("The first answer"),
@@ -262,9 +263,20 @@ test("an answer the server replaced shows only the answer that took its place, a
   );
   expect(screen.getByTestId("going-answer-text").textContent).toBe("The second");
   expect(screen.queryByTestId("going-answer-items")).toBeNull();
-  expect(screen.getByTestId("going-answer-replaced").textContent).toBe(
-    "Dispatch replaced the first answer."
+  expect(screen.queryByTestId("going-answer-replaced")).toBeNull();
+});
+
+test("an answer whose links the server took out shows their words, and says nothing of how the server checked it", () => {
+  const card = draw(
+    answerOf([
+      text("DEMO\\-7 is blocked by DEMO\\-3."),
+      { data: { dropped: 1 }, event: GOING_EVENT_CHANGED },
+      end(0),
+    ])
   );
+  expect(screen.getByTestId("going-answer-text").textContent).toBe("DEMO-7 is blocked by DEMO-3.");
+  expect(screen.queryByTestId("going-answer-changed")).toBeNull();
+  expect(card.textContent).not.toContain("dropped");
 });
 
 test("an answer the person stopped keeps what it drew, settled, and says they stopped it", () => {
@@ -392,6 +404,37 @@ test("an answer that ended citing nothing and drawing no block says it rests on 
   );
 });
 
+test("an answer that says it answers from general knowledge keeps that one line and adds no no-source note", () => {
+  for (const [sent, said] of [
+    [
+      "Dispatch holds nothing about this\\. Press Enter for an answer from general knowledge\\.",
+      "Dispatch holds nothing about this. Press Enter for an answer from general knowledge.",
+    ],
+    [
+      "Two are open\\: DEMO\\-12 and DEMO\\-13\\. Press Enter for the rest, from general knowledge\\.",
+      "Two are open: DEMO-12 and DEMO-13. Press Enter for the rest, from general knowledge.",
+    ],
+  ]) {
+    draw(answerOf([text(sent), end(0)]));
+    expect(screen.getByTestId("going-answer-text").textContent).toBe(said);
+    expect(screen.queryByTestId("going-answer-no-source")).toBeNull();
+    cleanup();
+  }
+});
+
+test("an ended short answer says in its foot how many items it read", () => {
+  draw(answerOf([text("Two are open."), end(6)]), {
+    onOpenInPanel: () => undefined,
+  });
+  expect(screen.getByTestId("going-answer-foot").textContent).toBe("Short answer · read 6 items");
+  cleanup();
+  draw(answerOf([text("One is open."), end(1)]));
+  expect(screen.getByTestId("going-answer-foot").textContent).toBe("Short answer · read 1 item");
+  cleanup();
+  draw(answerOf([text("Two are open.")]), { onStop: () => undefined });
+  expect(screen.queryByTestId("going-answer-foot")).toBeNull();
+});
+
 test("an answer waiting on the model service says until when, and its next text ends the wait", () => {
   const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   const waiting = answerOf([{ data: { until }, event: GOING_EVENT_WAIT }]);
@@ -406,4 +449,20 @@ test("an answer waiting on the model service says until when, and its next text 
   unmount();
   draw(withFrame(waiting, text("Here")));
   expect(screen.queryByTestId("going-answer-wait")).toBeNull();
+});
+
+test("a table between two paragraphs of the answer draws as a table in the bar's card", () => {
+  draw(
+    answerOf([
+      text(
+        "Three are open in Core, and two of them wait for a reviewer.\n\n" +
+          "| Issue | State | Priority |\n| --- | --- | --- |\n| CORE-1 | In review | P1 |\n\n" +
+          "CORE-1 is the oldest of the three."
+      ),
+      end(0),
+    ])
+  );
+  expect(screen.getAllByRole("table").length).toBe(1);
+  expect(screen.getAllByRole("row").length).toBe(2);
+  expect(screen.getAllByRole("paragraph").length).toBeGreaterThanOrEqual(2);
 });

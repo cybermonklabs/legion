@@ -7,7 +7,6 @@ import {
   GOING_ERROR_SERVER_BUSY,
   GOING_ERROR_SERVER_RESTARTED,
 } from "@legion/contracts/going";
-import { Sign } from "@legion/design/forms";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
@@ -20,11 +19,12 @@ import {
   linkHoverText,
   linkText,
   pressClearanceAbove,
+  surfaceBg,
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { ItemChip } from "../../refs/ItemChip";
+import { issueKeyParts } from "../../refs/issue-key-parts";
 import { MarkdownBody } from "../../refs/MarkdownBody";
-import { issueKeyPattern } from "../../refs/page-routes";
 import { nodeRouteFromHref } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
@@ -58,19 +58,10 @@ function note(kind: string, words: string, role?: "status" | "alert"): ReactNode
   );
 }
 
-function changedText(dropped: number): string {
-  return dropped === 1
-    ? "the answer changed: a link was dropped"
-    : `the answer changed: ${dropped} links, images or tags were dropped`;
-}
-
-const WRITTEN_KEY = new RegExp(`(?<![\\w-])(${issueKeyPattern})(?![\\w-])`, "u");
-
 function writesKey(text: string, key: string): boolean {
-  return text
-    .replace(/\\(.)/gu, "$1")
-    .split(WRITTEN_KEY)
-    .some((part, index) => index % 2 === 1 && part === key);
+  return issueKeyParts(text.replace(/\\(.)/gu, "$1")).some(
+    (part) => part.issue && part.text === key
+  );
 }
 
 function issueOf(href: string): string | undefined {
@@ -130,19 +121,20 @@ export function ShortAnswerPanel({
   useLayoutEffect(() => onPaint?.(), [onPaint]);
   const stale = presentation?.stale === true;
   const onOpenInPanel = presentation?.onOpenInPanel;
-  const actions = onStop !== undefined || onOpenInPanel !== undefined;
+  const foot = answer.state === "ended" ? footWords(answer) : undefined;
+  const actions = onStop !== undefined || onOpenInPanel !== undefined || foot !== undefined;
   const answering = !stale && !answerSettled(answer);
   return (
     <section
       aria-busy={answering}
       aria-label="Answer"
-      className={`shrink-0 border-b ${borderDefault}`}
+      className={`shrink-0 rounded-lg border ${borderDefault} ${surfaceBg}`}
       data-run={answer.runId}
       data-state={stale ? "stale" : answer.state}
       data-testid="going-answer"
     >
       <div
-        className={`max-h-[28vh] overflow-y-auto px-3 pt-3 text-sm ${actions ? "pb-1" : "pb-3"}`}
+        className={`max-h-[28vh] overflow-y-auto px-3 pt-2 text-sm ${actions ? "pb-1" : "pb-2"}`}
         data-testid="going-answer-body"
       >
         {presentation?.namesWords === true ? (
@@ -165,7 +157,14 @@ export function ShortAnswerPanel({
         </AnswerBody>
       </div>
       {actions ? (
-        <div className={`flex justify-end gap-2 px-3 pt-1 pb-3 ${pressClearanceAbove}`}>
+        <div
+          className={`flex flex-wrap items-center justify-end gap-2 px-3 pt-1 pb-3 ${pressClearanceAbove}`}
+        >
+          {foot === undefined ? null : (
+            <p className={`mr-auto text-xs ${textMutedOnSurface}`} data-testid="going-answer-foot">
+              {foot}
+            </p>
+          )}
           {onStop === undefined ? null : (
             <Button
               data-testid="going-answer-stop"
@@ -193,6 +192,25 @@ export function ShortAnswerPanel({
   );
 }
 
+function footWords(answer: GoingAnswer): string | undefined {
+  if (answer.end === undefined) return undefined;
+  const { items } = answer.end;
+  const read = items === 0 ? "no items" : items === 1 ? "1 item" : `${items} items`;
+  return `Short answer · read ${read}`;
+}
+
+const GENERAL_KNOWLEDGE = [
+  "Press Enter for an answer from general knowledge.",
+  "Press Enter for the rest, from general knowledge.",
+];
+
+const ESCAPED_PUNCTUATION = /\\([!-/:-@[-`{-~])/gu;
+
+function answersFromGeneralKnowledge(markdown: string): boolean {
+  const said = markdown.replace(ESCAPED_PUNCTUATION, "$1");
+  return GENERAL_KNOWLEDGE.some((sentence) => said.includes(sentence));
+}
+
 function AnswerBody({
   answer,
   children,
@@ -207,7 +225,10 @@ function AnswerBody({
   const follow = useFollowInPlace();
   const wait = useWaitWords(!stale && !answerSettled(answer) ? answer.waitingUntil : undefined);
   const restsOnNothing =
-    answer.end?.items === 0 && (children === undefined || children === null) && !answer.none;
+    answer.end?.items === 0 &&
+    (children === undefined || children === null) &&
+    !answer.none &&
+    !answersFromGeneralKnowledge(answer.text);
   const inText = useMemo(
     () =>
       answer.items
@@ -230,28 +251,19 @@ function AnswerBody({
           ? note("status", "Answering…", "status")
           : null}
         {answer.text === "" ? null : (
-          <div className="flex gap-2">
-            <span
-              aria-hidden="true"
-              className={`shrink-0 text-sm ${textMutedOnSurface}`}
-              data-testid="going-answer-mark"
-            >
-              <Sign sign="agent" />
-            </span>
-            <div
-              className={`line-clamp-3 min-w-0 flex-1 ${stale ? textMutedOnSurface : textPrimaryOnSurface}`}
-              data-testid="going-answer-text"
-            >
-              <MarkdownBody
-                chips
-                knownIssueKeys={inText}
-                markdown={answer.text}
-                referenceText={inText.join(" ")}
-                softBreaks="line"
-                surface="agent-turn-text"
-                taskComments={WHOLE_TEXT}
-              />
-            </div>
+          <div
+            className={`line-clamp-3 min-w-0 ${stale ? textMutedOnSurface : textPrimaryOnSurface}`}
+            data-testid="going-answer-text"
+          >
+            <MarkdownBody
+              chips
+              knownIssueKeys={inText}
+              markdown={answer.text}
+              referenceText={inText.join(" ")}
+              softBreaks="line"
+              surface="agent-turn-text"
+              taskComments={WHOLE_TEXT}
+            />
           </div>
         )}
         {children}
@@ -289,8 +301,6 @@ function AnswerBody({
           {wait === undefined ? null : note("wait", wait, "status")}
           {answer.none ? note("none", "no answer found", "status") : null}
           {answer.cut === undefined ? null : note("cut", `answer cut to ${answer.cut} words`)}
-          {answer.changed === undefined ? null : note("changed", changedText(answer.changed))}
-          {answer.replaced ? note("replaced", "Dispatch replaced the first answer.") : null}
           {restsOnNothing ? note("no-source", "This answer rests on no source.") : null}
           {answer.state === "stopped"
             ? note(

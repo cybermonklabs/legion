@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { useNamedScrollers } from "../../components/scroll-box-names";
+import { AgoWords } from "./dispatch-time";
 import { ItemChip } from "./ItemChip";
 import type { TransformReferenceAnchors } from "./markdown-anchors";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
@@ -28,7 +29,7 @@ import { StandaloneParagraphClassifier } from "./standalone-paragraphs";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import { drawnTree, type TaskCommentScope } from "./task-comments";
 import { isSessionMessage, type TextSource } from "./text-references";
-import { TIME_LINK_ATTRIBUTE, timeLinkIssue } from "./time-link";
+import { TIME_AGO_ATTRIBUTE, TIME_LINK_ATTRIBUTE, timeLinkIssue } from "./time-link";
 import { UnfurlRead } from "./Unfurl";
 import {
   type BeforeMarkdownAttach,
@@ -43,6 +44,7 @@ interface IssueChip {
   readonly hover: string | undefined;
   readonly issue: string;
   readonly key: string;
+  readonly titled: boolean;
 }
 
 const NO_CHIPS: readonly IssueChip[] = [];
@@ -185,9 +187,19 @@ function* replaceBlockInSlices(
 
 const CLOSING_PUNCTUATION = /^[.,;:!?…)\]}"'”’]+/u;
 
+const POSSESSIVE = /^['’]s(?![\p{L}\p{N}])/u;
+
+function possessiveAfter(anchor: HTMLElement): boolean {
+  const after = anchor.nextSibling;
+  return after instanceof Text && POSSESSIVE.test(after.data);
+}
+
 function holdPunctuation(anchor: HTMLElement): HTMLElement {
   const after = anchor.nextSibling;
-  const closing = after instanceof Text ? CLOSING_PUNCTUATION.exec(after.data)?.[0] : undefined;
+  const closing =
+    after instanceof Text
+      ? (POSSESSIVE.exec(after.data)?.[0] ?? CLOSING_PUNCTUATION.exec(after.data)?.[0])
+      : undefined;
   if (!(after instanceof Text) || closing === undefined) {
     return anchor;
   }
@@ -252,6 +264,26 @@ function timeLinkAnchors(element: HTMLElement): ReferenceAnchor[] {
     });
   }
   return anchors;
+}
+
+interface AgoTime {
+  readonly at: string;
+  readonly host: HTMLElement;
+}
+
+const NO_AGO_TIMES: readonly AgoTime[] = [];
+
+function agoTimes(element: HTMLElement): readonly AgoTime[] {
+  const times: AgoTime[] = [];
+  for (const time of element.querySelectorAll<HTMLElement>(`time[${TIME_AGO_ATTRIBUTE}]`)) {
+    const at = time.getAttribute("datetime");
+    if (at === null || timeLinkIssue(time.textContent?.trim() ?? "") !== undefined) {
+      continue;
+    }
+    time.replaceChildren();
+    times.push({ at, host: time });
+  }
+  return times.length === 0 ? NO_AGO_TIMES : times;
 }
 
 function inBodyOrder(first: ReferenceAnchor, second: ReferenceAnchor): number {
@@ -362,7 +394,9 @@ function PaintedBody({
   const gathered = useReadsTogether() !== undefined;
   const drawChips = chips && hostLinksReferences(host);
   const [chipAnchors, setChipAnchors] = useState<readonly IssueChip[]>(NO_CHIPS);
+  const [agoAnchors, setAgoAnchors] = useState<readonly AgoTime[]>(NO_AGO_TIMES);
   const takeIssueLinks = useCallback<TransformReferenceAnchors>((element, anchors) => {
+    setAgoAnchors(agoTimes(element));
     const timed = timeLinkAnchors(element);
     const links = timed.length === 0 ? anchors : [...anchors, ...timed].sort(inBodyOrder);
     const chipped = new Set<string>();
@@ -382,13 +416,15 @@ function PaintedBody({
         reference.anchor.removeAttribute("data-dispatch-authored-link");
         reference.anchor.replaceChildren();
         const time = reference.anchor.closest<HTMLElement>(`[${TIME_LINK_ATTRIBUTE}]`);
+        const held = time?.textContent === "" ? time : reference.anchor;
         chips.push({
           anchor: reference.anchor,
           hover: time?.getAttribute("title") ?? undefined,
           issue: reference.route.key,
           key: reference.key,
+          titled: !possessiveAfter(held),
         });
-        markChipLine(holdPunctuation(time?.textContent === "" ? time : reference.anchor));
+        markChipLine(holdPunctuation(held));
       }
     }
     setChipAnchors(chips.length === 0 ? NO_CHIPS : chips);
@@ -427,9 +463,14 @@ function PaintedBody({
   );
   useHoldReadsTogether(drawnReferences !== references);
   const chipPortals = drawChips
-    ? chipAnchors.map(({ anchor, hover, issue, key }) =>
-        createPortal(<ItemChip hover={hover} issue={issue} />, anchor, key)
-      )
+    ? [
+        ...chipAnchors.map(({ anchor, hover, issue, key, titled }) =>
+          createPortal(<ItemChip hover={hover} issue={issue} titled={titled} />, anchor, key)
+        ),
+        ...agoAnchors.map(({ at, host }, index) =>
+          createPortal(<AgoWords at={at} />, host, `ago:${index}:${at}`)
+        ),
+      ]
     : null;
   useNamedScrollers(blockRoot, { enabled: namesScrollers && !inline });
   const links = (
