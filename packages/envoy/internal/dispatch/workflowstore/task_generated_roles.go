@@ -525,13 +525,13 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 		}
 		included[task.ID] = true
 		for _, input := range plan.sameIssueNeeds(task) {
-			if !workflow.SeparatelyMerges(input) {
+			if input.ChildIssue == "" && !workflow.SeparatelyMerges(input) {
 				add(input)
 			}
 		}
 		if task.ProducesWork() {
 			for _, id := range task.Attests {
-				if input, ok := byID[id]; ok && input.ProducesWork() && !workflow.SeparatelyMerges(input) {
+				if input, ok := byID[id]; ok && input.ChildIssue == "" && input.ProducesWork() && !workflow.SeparatelyMerges(input) {
 					add(input)
 				}
 			}

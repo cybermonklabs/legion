@@ -1923,6 +1923,57 @@ func TestPlanDependencyRefusesAMergeThatItsCheckWaitsOnByAFullReference(t *testi
 	})
 }
 
+// A later version of the same plan can change accept from a review to an acceptance and keep its
+// needs. As a review that attests nothing, accept checks no merge, so its need of the task of
+// another issue that needs the join is no cycle. As an acceptance that needs runner's review, it
+// checks the merge of the join, which then waits for itself, and Dispatch refuses the version.
+// Control: a version that changes accept from a review to a test, which checks no merge either.
+func TestPlanDependencyRefusesAVersionThatMakesAReviewAnAcceptanceOfTheMergeItWaitsOn(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	tour := testserver.NewRouteTour(t)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	for _, tc := range []struct {
+		name    string
+		role    string
+		refused bool
+	}{
+		{name: "accept becomes an acceptance", role: "acceptance", refused: true},
+		{name: "control: accept becomes a test", role: "tester"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			producer := testserver.NewDependencyPlanIssue(t, tour, "api", "runner", "join", "runner-review", "accept")
+			consumer := testserver.NewDependencyPlanIssue(t, tour, "next")
+			tasks := func(role string, needs ...string) []map[string]any {
+				return []map[string]any{
+					{"id": "api", "role": "implementer", "merges": false},
+					{"id": "runner", "role": "implementer", "merges": false},
+					{"id": "join", "role": "joiner", "merges": true, "needs": []string{"api"}, "attests": []string{"runner"}},
+					{"id": "runner-review", "role": "reviewer", "attests": []string{"runner"}},
+					{"id": "accept", "role": role, "needs": append([]string{"runner-review"}, needs...)},
+				}
+			}
+			apitest.WantStatus(t, "select the join and the checks of runner", tour.Serve(producer.Selection(t, uuid.NewString(), 2, tasks("reviewer")...)), http.StatusOK)
+			apitest.WantStatus(t, "select a task of another issue that needs the join", tour.Serve(consumer.Selection(t, uuid.NewString(), 2,
+				apitest.GraphTask("next", producer.Need("join")))), http.StatusOK)
+			plan := uuid.NewString()
+			apitest.WantStatus(t, "select the review that waits on the other issue", tour.Serve(producer.Selection(t, plan, 3,
+				tasks("reviewer", consumer.Need("next"))...)), http.StatusOK)
+			producer.Plan = plan
+			apitest.EditToVersion(t, tour.Handler, producer.Issue.Document, 2, map[string]any{
+				"op": "replace", "find": "Carry out accept.", "with": "Carry out the revised accept.",
+			})
+			got := tour.Serve(producer.VersionSelection(t, plan, 3, 2, tasks(tc.role, consumer.Need("next"))...))
+			if !tc.refused {
+				apitest.WantStatus(t, "select the version that makes accept a test", got, http.StatusOK)
+				producer.AssertSelectedVersion(t, 2)
+				return
+			}
+			apitest.AssertPlanDependencyRefusal(t, got, "cycle")
+			producer.AssertSelectedVersion(t, 1)
+		})
+	}
+}
+
 func TestSameBlockPlanSelectionsKeepOriginalChildExecution(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	child := testserver.NewDependencyPlanIssue(t, tour, "work")

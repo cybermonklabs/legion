@@ -9,8 +9,11 @@ body: |-
   plan where a check of a merge waits for the delivery of that merge, a wait that never ends, also
   where the check names its waits by full address and where the wait runs through a task of another
   issue. Across issues the plan check now counts an acceptance, and it no longer counts the checks
-  of an input that merges by itself, as the merge gate does not wait for them. A plan of that shape
-  that Dispatch stored before this fix still waits until someone writes a new version of the plan.
+  of an input that merges by itself, as the merge gate does not wait for them. The plan check also
+  runs where a new version of the same plan makes a review an acceptance. The merge of a join no
+  longer holds a task that a child issue does, so the merger of a join that needs such a task no
+  longer waits for an independent pass of it, which no attempt can give. A plan of that shape that
+  Dispatch stored before this fix still waits until someone writes a new version of the plan.
 time: 2027-01-01T11:37:10Z
 custom:
   Issue: INFRA-4843

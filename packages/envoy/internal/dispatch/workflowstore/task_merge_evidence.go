@@ -551,11 +551,11 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	passed := make(map[string]bool, len(contributors))
 	unproved := make(map[string]string)
 	var missing []MissingEvidence
-	planned := PlanTask(producer.Definition)
-	if task := w.Plan.TaskByKey(producer.TaskKey); task != nil {
-		planned = *task
+	plannedChecks := w.MergePlanChecks(*w.Plan.TaskByKey(producer.TaskKey))
+	contributed := make(map[string]bool, len(contributors))
+	for _, task := range w.Plan.Tasks {
+		contributed[task.ID] = contributors[task.TaskKey()] != nil
 	}
-	plannedChecks := w.MergePlanChecks(planned)
 	for _, task := range w.Plan.Tasks {
 		if !task.Checking() {
 			continue
@@ -568,7 +568,8 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 		if task.Role == RoleAcceptance {
 			if w.Plan.Group != "owner-alone" && (a == nil || a.LatestLaunch() == nil || a.LatestLaunch().Placement == nil ||
 				a.LatestLaunch().Placement.PullRequest != number || !strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) &&
-				!slices.ContainsFunc(plannedChecks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) {
+				!slices.ContainsFunc(plannedChecks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) &&
+				!acceptanceNeedsMerge(w.Plan, task, contributed) {
 				continue
 			}
 			pass, err := carries(a, false)

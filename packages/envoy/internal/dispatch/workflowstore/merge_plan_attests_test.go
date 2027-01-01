@@ -110,6 +110,44 @@ func TestTheMergeOfAJoinHoldsTheWorkItAttestsAndTheChecksOfThatWork(t *testing.T
 	}
 }
 
+// A task that a child issue does merges in the child issue, and the join's attempt holds no input of
+// it, so the merge of a join that needs the task or attests it holds none of its work and none of
+// its checks. Control: the same task done in this issue.
+func TestTheMergeOfAJoinHoldsNoWorkThatAChildIssueDoes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		child      string
+		join       PlanTask
+		wantWork   []string
+		wantChecks []string
+	}{
+		{name: "the join needs runner", child: "LEG-2", join: mergePlanTask("join", "joiner", new(true), []string{"api", "runner"}), wantWork: []string{"api", "join"}},
+		{name: "the join attests runner", child: "LEG-2", join: mergePlanTask("join", "joiner", new(true), []string{"api"}, "runner"), wantWork: []string{"api", "join"}},
+		{name: "control: this issue does runner", join: mergePlanTask("join", "joiner", new(true), []string{"api", "runner"}), wantWork: []string{"api", "runner", "join"}, wantChecks: []string{"runner-review", "accept"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runner := mergePlanTask("runner", "implementer", nil, nil)
+			runner.ChildIssue = tc.child
+			plan := &Plan{Issue: "LEG-1", Tasks: []PlanTask{
+				mergePlanTask("api", "implementer", new(false), nil),
+				runner,
+				mergePlanTask("runner-review", "reviewer", nil, nil, "runner"),
+				tc.join,
+				mergePlanTask("accept", RoleAcceptance, nil, []string{"runner-review"}),
+			}}
+			work, checks := mergePlanTasks(plan, tc.join)
+			if got := planTaskIDs(work); !slices.Equal(got, tc.wantWork) {
+				t.Errorf("the merge of the join holds work %v, want %v", got, tc.wantWork)
+			}
+			if got := planTaskIDs(checks); !slices.Equal(got, tc.wantChecks) {
+				t.Errorf("the merge of the join has checks %v, want %v", got, tc.wantChecks)
+			}
+		})
+	}
+}
+
 // An acceptance that needs the review of the merged work by the review's full reference, as a plan
 // written straight to Dispatch can name it, checks the merge as one that names the review's id
 // does. Control: a full reference to a task of another issue is no check of this merge.
