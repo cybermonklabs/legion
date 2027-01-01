@@ -1030,7 +1030,11 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 	first := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, first)
 	form, arguments := issueRowReadForm(ctx, key, parts.Progress)
-	first.Queue(issuekit.IssueRowStatements[form], arguments...).QueryRow(func(row pgx.Row) error {
+	statement := issuekit.IssueRowStatements[form]
+	if form.AtCut && ctx.Value(issueReadSharedAncestryKey{}) != nil {
+		statement = issuekit.IssueRowStatementsWithSharedHistoricalAncestry[form]
+	}
+	first.Queue(statement, arguments...).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := form.Scan(row)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
@@ -1722,4 +1726,10 @@ type IssuePullRequest struct {
 type IssueOpenAsk struct {
 	displaymodel.ShapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
+}
+
+type issueReadSharedAncestryKey struct{}
+
+func WithSharedHistoricalAncestryProbe(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueReadSharedAncestryKey{}, struct{}{})
 }
