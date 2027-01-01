@@ -1291,7 +1291,7 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 		}
 	}
 
-	refused := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/broadcasts", token, map[string]any{
+	refused := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/broadcasts", token, map[string]any{
 		"body": "To every session.",
 	}))
 	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != http.StatusForbidden || refusal.Code != "OAUTH_SCOPE_REQUIRED" {

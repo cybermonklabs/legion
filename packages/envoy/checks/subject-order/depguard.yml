@@ -3115,7 +3115,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/upkeep/legion_outage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
       - {linters: [depguard], path: "internal/dispatch/upkeep/legion_outage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/upkeep/mixed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/apitest' is"}
-      - {linters: [depguard], path: "internal/dispatch/upkeep/mixed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/upkeep/testhelpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
       - {linters: [depguard], path: "internal/dispatch/upkeep/testhelpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/versions/pass_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}

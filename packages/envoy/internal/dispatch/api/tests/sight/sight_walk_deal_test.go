@@ -292,7 +292,7 @@ func sightDealRows() ([]string, []core.ApiRouteForTest) {
 	}
 	add("/api/v1/search")
 	add("/api/v2/search-results")
-	add("/api/v1/projects/{key}/related")
+	add("/api/v2/related-check-stats")
 	add("/api/v1/me/issues")
 	add("/api/v2/search-records")
 	names := make([]string, len(routes))

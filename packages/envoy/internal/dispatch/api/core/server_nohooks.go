@@ -16,8 +16,6 @@ type TestHooks struct{}
 // On reports whether the server serves its test hooks, which no server of the production build does.
 func (TestHooks) On() bool { return false }
 
-func (TestHooks) skipsStoredRoster() bool { return false }
-
 type serverTestHooks struct{}
 
 func (*serverTestHooks) RunBeforeDeliveryCommit(context.Context, pgx.Tx, DeliveryWrite) error {
@@ -34,15 +32,13 @@ func (*serverTestHooks) BeforeMessageCommit(context.Context, pgx.Tx, model.Messa
 
 func (*serverTestHooks) AfterDeliveryCommitForAPI(context.Context, DeliveryWrite) {}
 
-func (*serverTestHooks) AfterIssueLoadForAPI(context.Context, string) {}
-
 func (*serverTestHooks) RunAfterControllerAdmitted(context.Context) {}
 
 func (*serverTestHooks) RunAfterRepeatFoundInFlight() {}
 
 func (*serverTestHooks) RunAfterKeptSuccessWithheld(*http.Request) {}
 
-func (*serverTestHooks) RunAfterStatusChangeStep(context.Context, int) {}
+func (*serverTestHooks) afterDecodedWriteStep() {}
 
 func (*serverTestHooks) RunBeforeUpgradeWait() {}
 
