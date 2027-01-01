@@ -17,19 +17,18 @@ import (
 )
 
 // SettleIssueBeforeClose settles the documents of an open issue before a write closes it. A
-// document that does not settle holds up no close. It returns FenceRefusal alone, with which the
-// close ends.
-func (s *Server) SettleIssueBeforeClose(ctx context.Context, issueKey string) error {
+// document that does not settle holds up no close. Where the Legion fence refuses a settlement,
+// the close reads that from FenceRefusal.
+func (s *Server) SettleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
-		return nil
+		return
 	}
 	if _, open, err := core.IssueStatus(ctx, issueKey, core.PooledOwnerRead(s.Deps.Store.Pool)); err != nil || !open {
-		return core.FenceRefusal(ctx)
+		return
 	}
 	if err := s.Deps.Docs.SettleIssueDocuments(store.AsideFromRequest(ctx), issueKey); err != nil {
 		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
 	}
-	return core.FenceRefusal(ctx)
 }
 
 func (s *Server) prepareWithdrawal(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, issueKey string, actor model.Actor) (*asking.Withdrawal, error) {

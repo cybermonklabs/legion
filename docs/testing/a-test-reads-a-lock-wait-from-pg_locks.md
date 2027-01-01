@@ -26,6 +26,10 @@ The other `storetest` helpers that read a lock wait name their backends too:
   The runner holds the migration key, session-level, on the connection it applies a migration on, for as long as that migration waits for a lock, and no other session of a test's database holds it.
   A second session that asks for a row the holder has locked waits on the first waiter's tuple lock, so `pg_blocking_pids` names the first waiter and not the holder; `waitingBehind` walks the queue past it.
 
+A test that must hold or fail the writes of one server alone gives that server's pool an identity of its own in `application_name` (`store.SessionName`), and its trigger and its waits match that name.
+They read the backend's process id again at each look.
+A pool replaces a connection that it loses, and a hold on the old process id then never fires: the write goes on, and the test fails with words that point at the product.
+
 The daemon's `testpg.WaitsBehindTheBarrier` watches a writer wait behind the exclusive project barrier, then cancels the writer, releases the barrier and waits for the writer to return.
 `testpg.ReturnsUnheld` checks that a writer returns with no barrier held; an ordinary refusal still counts as a return.
 A writer's panic fails the test in either check, whatever the check returns, so no control can pass on a panic.
