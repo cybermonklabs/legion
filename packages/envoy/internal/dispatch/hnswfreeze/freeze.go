@@ -45,6 +45,8 @@ type Worker struct {
 	LockWait    time.Duration
 	Logger      *slog.Logger
 	inventoried bool
+	// rest, when positive, stands in for cleanRest in a test of this package.
+	rest time.Duration
 }
 
 // lockTimeout is the VACUUM's lock_timeout: LockWait when a test set it, else LockTimeout.
@@ -91,12 +93,14 @@ const catalog = `select c.oid, n.nspname, c.relname,
 func (w *Worker) Pass(ctx context.Context) {
 	var report string
 	var target string
+	var locked bool
 	config := w.Pool.ConfigNamed("HNSW freeze").ConnConfig
 	config.RuntimeParams["application_name"] = w.Pool.SessionName(ApplicationName)
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		if target != "" && strings.HasPrefix(notice.Message, "finished vacuuming \""+target+"\": index scans: ") {
 			report = notice.Message
 		}
+		locked = locked || notice.Code == pgerrcode.LockNotAvailable
 	}
 	dial, cancel := context.WithTimeout(ctx, connectionTimeout)
 	conn, err := pgx.ConnectConfig(dial, config)
@@ -162,6 +166,7 @@ func (w *Worker) Pass(ctx context.Context) {
 		return
 	}
 	ordinary = true
+	var froze []uint32
 	for _, t := range tables {
 		if t.Age <= threshold {
 			continue
@@ -186,6 +191,7 @@ func (w *Worker) Pass(ctx context.Context) {
 			w.log().Error("dispatch: HNSW freeze", append(fields, "outcome", "error", "error", err)...)
 			continue
 		}
+		froze = append(froze, t.OID)
 		fields = append(fields, "outcome", "done", "age_after", result.age,
 			"relfrozenxid", result.xid, "cutoff", heap.cutoff, "cutoff_age", heap.cutoffAge,
 			"index_scans", heap.scans)
@@ -202,6 +208,15 @@ func (w *Worker) Pass(ctx context.Context) {
 		w.log().Info("dispatch: HNSW freeze inventory", "threshold", threshold, "tables", string(encoded))
 		w.inventoried = true
 	}
+	if ctx.Err() != nil || conn.IsClosed() {
+		return
+	}
+	cleaned := w.cleanMeaningGraphs(ctx, conn, froze, func(t table) (string, bool, error) {
+		target, report, locked = database+"."+t.Schema+"."+t.Name, "", false
+		_, err := runVacuum(ctx, conn, cleanCommand, t, w.lockTimeout())
+		return report, locked, err
+	})
+	ordinary = ordinary && cleaned
 }
 
 type frozen struct {
@@ -215,6 +230,10 @@ type frozen struct {
 }
 
 func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (result frozen, err error) {
+	return runVacuum(ctx, conn, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `, t, wait)
+}
+
+func runVacuum(ctx context.Context, conn *pgx.Conn, command string, t table, wait time.Duration) (result frozen, err error) {
 	if err = ctx.Err(); err != nil {
 		return
 	}
@@ -229,7 +248,7 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (r
 	if err = conn.QueryRow(ctx, "select set_config('lock_timeout', $1, false), "+pgmigrate.ClearTimeoutsSQL, lockTimeoutSetting(wait)).Scan(&result.lockTimeout, nil, nil); err != nil {
 		return
 	}
-	_, err = conn.Exec(ctx, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `+pgx.Identifier{t.Schema, t.Name}.Sanitize())
+	_, err = conn.Exec(ctx, command+pgx.Identifier{t.Schema, t.Name}.Sanitize())
 	if ctx.Err() != nil || conn.IsClosed() {
 		if err == nil {
 			if err = ctx.Err(); err == nil {

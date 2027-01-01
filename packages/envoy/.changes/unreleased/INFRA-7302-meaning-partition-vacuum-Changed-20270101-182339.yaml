@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  PostgreSQL's autovacuum of a partition of `meaning_vectors` starts at 5% dead rows, not at 20%:
+  the partition pass sets `autovacuum_vacuum_scale_factor = 0.05` on every partition, old and new. The
+  hourly HNSW freeze pass of a worker also vacuums each of these partitions that holds 150 dead rows
+  or more and has had no vacuum for 20 hours, and each one that it has just frozen, one after the
+  other and with the cost settings of an autovacuum. Until such a vacuum, a group of about 150 deleted
+  vectors near one topic can hide that topic from a search by meaning. Each vacuum writes the log line
+  `dispatch: meaning graph vacuum`.
+time: 2027-01-01T18:23:39Z
+custom:
+    Issue: INFRA-7302

@@ -1799,6 +1799,14 @@ It includes `threshold` and `tables`.
 That inventory includes below-threshold heaps, deduplicates multiple indexes and is `[]` when empty.
 Below-threshold heaps get no run line.
 
+After the freezes, the same pass vacuums partitions of `meaning_vectors` with their indexes, on the same connection and one after the other.
+It takes each partition that holds 150 dead rows or more and on which no VACUUM has ended for 20 hours, and each one that it has just frozen, since the freeze leaves dead entries in the graphs.
+It begins with the smallest partition, so a deploy that cuts a long vacuum off costs no other partition its own.
+The largest partition does not depend on this step, because its `autovacuum_vacuum_scale_factor` of 5% starts PostgreSQL's own autovacuum.
+The command is `VACUUM (INDEX_CLEANUP ON, SKIP_LOCKED, PARALLEL 0, PROCESS_TOAST FALSE, VERBOSE)`, with the cost settings of an autovacuum.
+A partition that another session holds locked waits for a later pass.
+Each vacuum gets a `dispatch: meaning graph vacuum` line with `table`, `dead_rows`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `verbose` and, when it is done, `index_scans`.
+
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
 `DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT` sets the VACUUM's `lock_timeout` in whole milliseconds, at most `30s`, in place of the 30 seconds above.
