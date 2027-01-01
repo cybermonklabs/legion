@@ -14,9 +14,9 @@
 -- one more step, because that release writes the notices this file deletes. Earlier daemons cannot
 -- decode a design-gate-overdue notice. One of these rows on retry backoff makes the earlier
 -- daemon's GET /legion/v1/state fail for the whole project: the state read decodes every waiting
--- architect notice, not just the notices it displays. So with every daemon stopped, after the
--- runbook's step 2 and before its step 5 runs the ways back
--- (docs/kubernetes/the-ways-back-a-rollback-runs.md), with <PROJECT> the project key from
+-- architect notice, not just the notices it displays. So with every daemon stopped,
+-- before the ways back,
+-- with <PROJECT> the project key from
 -- legion.yaml, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, run:
 --   delete from outbox
 --   where project = '<PROJECT>'

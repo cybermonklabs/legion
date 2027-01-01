@@ -111,6 +111,11 @@ const FOUND: readonly (readonly [string, string, string])[] = [
     "epoch: a repeated claim by force takes role b from a holder that came after the host's word",
   ],
   [
+    "names another epoch at the next try of a claim by force",
+    "the holder changes/claim b 4, answer_unreadable",
+    "epoch: a claim of b by force names another epoch than the try before it",
+  ],
+  [
     "claims under the name of another process",
     "start with waiting mail/as it stands",
     "what a call states: a claim of a names the process another",

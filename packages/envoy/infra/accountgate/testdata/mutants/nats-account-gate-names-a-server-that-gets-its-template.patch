@@ -1,0 +1,14 @@
+# nats-account-gate-names-a-server-that-gets-its-template: the error about servers that the roll leaves out names one that the StatefulSet just gives its pod template.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWaitsForTheServersThatNothingHolds
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -157,7 +157,7 @@
+ 		return nil, false, err
+ 	}
+ 	if len(last.free) > 0 {
+-		return nil, false, fmt.Errorf("%s: %s lack its pod template, or would lose it in a restart, and neither the stack's setting of the roll nor an entry of the ConfigMap %s holds them, so their accounts cannot be compared", g.name(), namesOf(last.stuck()), topology.LackingServers)
++		return nil, false, fmt.Errorf("%s: %s lack its pod template, or would lose it in a restart, and neither the stack's setting of the roll nor an entry of the ConfigMap %s holds them, so their accounts cannot be compared", g.name(), namesOf(last.free), topology.LackingServers)
+ 	}
+ 	if len(last.lacking) == 0 {
+ 		return last.hub, false, nil

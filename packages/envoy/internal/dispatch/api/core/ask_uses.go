@@ -46,15 +46,32 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 	if !facts.Opened {
 		return store.OwnerLock{}, fmt.Errorf("ask %q has no event", facts.ID)
 	}
-	if write == asking.ToRewordInRun {
+	if write == asking.ToStartRun || write == asking.ToRewordInRun {
 		lock, _, _, err := HoldOwner(ctx, tx, owner, RefusesDeleted)
-		return lock, err
+		if err != nil || write == asking.ToStartRun {
+			return lock, err
+		}
+		return lock, claimAskBlock(tx, facts)
 	}
 	if write == asking.ToReword && facts.BlockArtifactID != nil {
 		s.PauseContentWrite(ctx, *facts.BlockArtifactID)
 	}
 	lock, _, err := HoldOwnerForWrite(ctx, tx, owner, RefusedWhenClosed)
-	return lock, err
+	if err != nil || write == asking.ToHandOn {
+		return lock, err
+	}
+	return lock, claimAskBlock(tx, facts)
+}
+
+func claimAskBlock(tx pgx.Tx, facts asks.Facts) error {
+	if facts.BlockArtifactID == nil {
+		return nil
+	}
+	return store.ClaimDocument(tx, facts.Owner(), *facts.BlockArtifactID)
+}
+
+func (s askServer) ClaimQuoted(ctx context.Context, tx pgx.Tx, owner asking.Owner, quote *model.AnchorInput) error {
+	return s.claimAnchorDocument(ctx, tx, OwnerOf(owner.IssueKey, owner.ArtifactID), quote)
 }
 
 func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
@@ -133,6 +150,33 @@ func (s askServer) Quote(
 
 func (s askServer) Mention(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, write threads.Write, people []string, named *[]string) error {
 	return queuePersonMentions(ctx, tx, ledger, write, people, nil, named)
+}
+
+// AskRecovery is what the answer to the opening of an ask holds beside the ask's row, kept for a
+// repeat of the request. It names the ask's issue or document, so that the key takes its project.
+type AskRecovery struct {
+	AskID      string                    `json:"ask_id"`
+	Issue      *PointIssue               `json:"issue,omitempty"`
+	ArtifactID *string                   `json:"artifact_id,omitempty"`
+	Under      string                    `json:"under,omitempty"`
+	People     []string                  `json:"people,omitempty"`
+	Advice     *displaymodel.WriteAdvice `json:"advice,omitempty"`
+	Actor      *model.Actor              `json:"actor,omitempty"`
+}
+
+// Opened is the ask that the point keeps, with what its first answer held beside it.
+func (p AskRecovery) Opened() asking.Written {
+	return asking.Written{Ask: asks.Ask{ID: p.AskID}, People: p.People, Advice: p.Advice, Under: p.Under, Sent: p.Actor}
+}
+
+func (s askServer) KeepOpened(ctx context.Context, b *store.WriteBatch, opened asking.Written) error {
+	point := AskRecovery{AskID: opened.Ask.ID, Under: opened.Under, People: opened.People, Advice: opened.Advice, Actor: opened.Sent}
+	if key := opened.Ask.IssueKey; key != nil {
+		point.Issue = &PointIssue{Key: *key}
+	} else {
+		point.ArtifactID = opened.Ask.ArtifactID
+	}
+	return QueueRequestKeyRecovery(ctx, b, point)
 }
 
 func (s askServer) ReviewRequested(

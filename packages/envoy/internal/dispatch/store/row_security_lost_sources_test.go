@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -147,6 +148,7 @@ func TestAMarkedRowTakesItsSourcesKeysOnceTheSourceIsThere(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, rule=%t", name, ruled), func(t *testing.T) {
 				t.Parallel()
 				database, classes := openLateLinkStore(t)
+				facts.LetRowsDiffer(t, database.Pool)
 				changeRow(t, database, insertHiddenIssue)
 				if !ruled {
 					stamp, err := classes.stampSQL("graph_tuples")
@@ -211,6 +213,7 @@ func TestAnItemThatIsCommittedDuringAStampLeavesItsRowClosed(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, classes := openLateLinkStore(t)
+			facts.LetRowsDiffer(t, database.Pool)
 			changeRow(t, database, insertHiddenIssue)
 			stamp, err := classes.stampSQL(table)
 			if err != nil {

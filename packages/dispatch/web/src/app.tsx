@@ -49,6 +49,7 @@ import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
+import { lineSavesAnswered, unsentLines } from "./features/conversation-tree/kept-lines";
 import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
@@ -961,7 +962,8 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       onSignOut={() => {
         if (askingTabs) return;
         setAskingTabs(true);
-        void signIns.unsentElsewhere(login).then((elsewhere) => {
+        const askTabs = () => signIns.unsentElsewhere(login);
+        void (lineSavesAnswered(login)?.then(askTabs) ?? askTabs()).then((elsewhere) => {
           setAskingTabs(false);
           const unsent = new Map<string, string>();
           for (const { key, label } of [
@@ -1277,9 +1279,10 @@ const signIns = new SignInChannel(
 );
 
 export function unsentChanges(rows: readonly Write[], login: string): UnsentChange[] {
-  return rows
+  const writes = rows
     .filter((row) => row.login === login && row.presentation !== "quiet" && row.status !== "made")
     .map((row) => ({ key: row.key, label: row.label }));
+  return [...writes, ...unsentLines(login)];
 }
 
 export function signOutQuestion(unsent: readonly string[], unanswered = false): string {

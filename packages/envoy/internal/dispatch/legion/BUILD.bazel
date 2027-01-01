@@ -7,6 +7,7 @@ go_library(
     name = "legion",
     srcs = [
         "apply.go",
+        "batch_projects.go",
         "board_rules.go",
         "client.go",
         "crowded.go",
@@ -53,6 +54,7 @@ go_test(
     name = "legion_test",
     timeout = "eternal",  # keep
     srcs = [
+        "batch_projects_test.go",
         "board_rules_test.go",
         "client_test.go",
         "crowded_hooks_test.go",
@@ -143,6 +145,7 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",

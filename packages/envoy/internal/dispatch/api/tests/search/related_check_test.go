@@ -111,6 +111,34 @@ func seedRelatedVectors(t *testing.T, database *store.Store, embedder embed.Embe
 	}
 }
 
+// TestAnAskInAListedProjectWhoseCountIsCutStillNamesItsRelatedItems: the live count of a listed
+// project ends at its own limit, well before the check's allowance, and the check goes on with words
+// that no count weighed.
+func TestAnAskInAListedProjectWhoseCountIsCutStillNamesItsRelatedItems(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Clock: clocktest.Held(), Store: apitest.ReopenForCutCounts(t, storetest.Open(t)),
+	})
+	apitest.CreateSuggestionProject(t, handler, "CUTASK")
+	related := apitest.CreateSearchIssue(t, handler, "CUTASK", "Zymurgy ledger totals", "")
+	owner := apitest.CreateSearchIssue(t, handler, "CUTASK", "Harbour rota", "")
+	apitest.DrainSearchItems(t, t.Context(), database)
+	if err := database.RecountSearchWordCounts(t.Context(), "CUTASK"); err != nil {
+		t.Fatalf("list CUTASK for a recount: %v", err)
+	}
+	apitest.CutListedCounts(t, database, "")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+owner+"/asks", map[string]any{
+		"question": "Which zymurgy ledger is right?",
+	}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create the ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	suggestions := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, response).Advice.Suggestions
+	if suggestions.Outcome != core.RelatedFoundForTest || apitest.RelatedIndex(suggestions.Related, related) != 0 {
+		t.Fatalf("suggestions = %+v, want %s found", suggestions, related)
+	}
+}
+
 // One word every item of the project shares and words only one item holds: the check searches
 // for the rare words, so it lists that one item and none of the thirty that share only the common
 // word. The old query ORed every word of the text and listed common-word matches beside it.
