@@ -115,6 +115,9 @@ For rollback, read the journal with `drain_ids=true`. The newest row (greatest `
 `drained`, give this drain's `drain_id`, and have an `intended_at` at or after the start of this drain.
 If the row for that ID predates this drain or a later row has superseded it, set `drain:<id>`
 with a fresh ID and record when the new drain starts.
+An image rollback below the release in which a member can leave a landing (the
+`landing_wait` column of `merge_bot_stagings` comes with it) also needs this drain to be done
+first: the release before does not read a member that left a landing, and tries to merge it.
 The two reads that show what is in flight take
 `?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
 `GET /api/v2/merge-bot/staging` and `GET /api/v2/merge-bot/journal`. Read them for each repository
@@ -1077,7 +1080,9 @@ successes on heads that did not merge. The next step reads the pull requests aga
 merge it finds against the tested head, as [a merge found done](#a-merge-found-done) says.
 While GitHub does not answer that read,
 the bot starts no other merge. Where GitHub did not merge it, the bot sends the call again a minute
-after the last one, then after 2, 4 and 8 minutes.
+after the last one, then after 2 and 4 minutes, and then each 8 minutes. After the second such call,
+once the landing has waited 10 minutes, that pull request leaves where the merge window's next group
+goes on without it, as any other member that the landing waits for does.
 
 If the bot cannot read a stack merge result because it has no recorded request, it reads the
 layers and their commits.

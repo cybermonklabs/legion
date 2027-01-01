@@ -3,7 +3,9 @@
 -- writes it and the staging page shows it.
 --
 -- Rollout: a column that is null rewrites no row, and the release before this one names its columns
--- in every insert. It does not read the column. The way back is an image rollback alone.
+-- in every insert. It does not read the column. The way back is an image rollback alone, once each
+-- repository in land mode has drained (merge-bot.md, "A repository leaves `land` through `drain`"):
+-- the release before does not read a member that left a landing, and tries to merge it.
 --
 -- merge_bot_stagings is a busy table (busy_tables.txt), so this file locks it alone, and
 -- 20270101100536_merge_bot_untold_layers adds the column of merge_bot_merges.

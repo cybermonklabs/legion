@@ -3,7 +3,9 @@
 -- staging tested. A told notice leaves the array.
 --
 -- Rollout: a column with a constant default rewrites no row, and the release before this one names
--- its columns in every insert. It does not read the column. The way back is an image rollback alone.
+-- its columns in every insert. It does not read the column. The way back is an image rollback alone,
+-- once each repository in land mode has drained (merge-bot.md, "A repository leaves `land` through
+-- `drain`"): the release before does not read a member that left a landing, and tries to merge it.
 --
 -- merge_bot_merges is a busy table (busy_tables.txt), so this file locks it alone, apart from
 -- 20270101100535_merge_bot_landing_wait.
