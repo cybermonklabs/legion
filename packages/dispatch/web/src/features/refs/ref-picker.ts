@@ -6,6 +6,7 @@ import type {
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { DisplayTree, SearchResultKind } from "../../api/types";
+import { issueNumber, issueProject } from "../../lib/issue-key";
 import { partyLink } from "./party-mention";
 import type { AgentStateWords } from "./SessionName";
 import type { TaskCommentScope } from "./task-comments";
@@ -142,14 +143,12 @@ function keyedIssue(
 ): boolean {
   if (row.kind !== "issue") return false;
   if (row.detail.replace(/-/gu, "").toLocaleLowerCase() === key) return true;
-  const dash = row.detail.lastIndexOf("-");
   return (
     number !== undefined &&
-    dash > 0 &&
-    Number(row.detail.slice(dash + 1)) === number &&
+    Number(issueNumber(row.detail)) === number &&
     (numberProject === undefined ||
       numberProject === "" ||
-      row.detail.slice(0, dash) === numberProject)
+      issueProject(row.detail) === numberProject)
   );
 }
 
