@@ -50,18 +50,6 @@ func TestResultPublicationKeepsCitationsAndMasksCredentials(t *testing.T) {
 		!strings.Contains(got, "from the CI run the check names.") {
 		t.Error("the publication line did not mask the run name")
 	}
-	// The parse of a Verification document joins a soft line break with a blank, so a token that a
-	// line break split stands in a check's text as two words. The control: the line of a reading,
-	// which keeps its line breaks, reads the two words apart and keeps both halves.
-	github := credentialstest.SecretOf("a GitHub token")
-	split := displaymodel.CheckBlock{BlockID: "c1", When: "before_merge", Text: "ran " + github[:20] + " " + github[20:] + " passed"}
-	if got := checkkit.CiVerdictLineForTest(split, "test", "pass", apitest.HeadCommit); strings.Contains(got, github[:20]) ||
-		strings.Contains(got, github[20:]) || !strings.HasSuffix(got, ". ran … passed") {
-		t.Errorf("the CI line of a check's text whose line break split a token = %q, want both halves left out", got)
-	}
-	if got := checkkit.LineText(split.Text); !strings.Contains(got, github[20:]) {
-		t.Errorf("the control: the line of the words %q leaves out the token's second half, so the test cannot fail", got)
-	}
 }
 
 func TestRecordedLineKeepsReferencesAndMasksCredentials(t *testing.T) {

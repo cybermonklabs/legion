@@ -56,32 +56,66 @@ func TestSpansFindsEachTokenOfARun(t *testing.T) {
 }
 
 // TestSpansFindsATokenThatAClosingMarkFollows: a token that a comma, a full stop, a bracket, a
-// colon, an emphasis or a mark beyond ASCII follows, at the end of a text or inside it, is found
-// whole, for the shapes whose gitleaks rule ends a token at a blank, a quote, a ; or the text's end
-// alone. A quote and a ; before the blank find it as written. The controls: gitleaks' scan of the
-// text as written misses the npm token before a comma, so the test can fail; and the same marks
-// after ordinary words find nothing.
+// colon, a slash, a &, a tag, an emphasis or a mark beyond ASCII follows, at the end of a text,
+// before a blank or before a word with no blank, and one that a _ glues to a word before it, is
+// found whole, for the shapes whose gitleaks rule ends a token at a blank, a quote, a ; or the
+// text's end alone (openEnded). The controls: gitleaks' own npm rule misses the token before a
+// comma and a word, so the test can fail; and the same marks after ordinary words find nothing.
 func TestSpansFindsATokenThatAClosingMarkFollows(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"an npm token", "a Hugging Face token", "a Stripe live key", "a Google API key", "a Groq API key"} {
 		token := credentialstest.SecretOf(name)
-		for _, after := range []string{",", ".", ")", "),", "]", ":", "!", "?", "*", "**", "|", "\u201d", "\u2026", "\u2014", "\u00a0", "';", "\""} {
-			for _, tail := range []string{"", " and it failed"} {
-				text := "used " + token + after + tail
-				if got, want := Spans(text), [][]int{{5, 5 + len(token)}}; !reflect.DeepEqual(got, want) {
-					t.Errorf("Spans = %v in %q after %s, want %v", got, after+tail, name, want)
+		for _, before := range []string{"used ", "k_", "a="} {
+			for _, after := range []string{",", ".", ")", "),", "]", "](x)", ":", "!", "?", "*", "**", "|", "/", "&b=1", "</b>", "\u201d", "\u2026", "\u2014", "\u00a0", "';", "\""} {
+				for _, tail := range []string{"", " and it failed", "next"} {
+					text := before + token + after + tail
+					if got, want := Spans(text), [][]int{{len(before), len(before) + len(token)}}; !reflect.DeepEqual(got, want) {
+						t.Errorf("Spans = %v in %q, want %v, for %s", got, before+"…"+after+tail, want, name)
+					}
 				}
 			}
 		}
 	}
-	npm := credentialstest.SecretOf("an npm token")
-	if got := spansAsWritten(detector(), "used "+npm+", and it failed"); got != nil {
-		t.Errorf("the control: gitleaks' rules find %v in the npm token before a comma as written, want none, so no copy is needed", got)
+	cfg, err := gitleaksConfig("")
+	if err != nil {
+		t.Fatalf("gitleaks' rules do not compile: %v", err)
 	}
-	for _, text := range []string{"used the registry, and it failed (twice).", "see [the notes]: **done**!", "ran \u201cmake\u201d \u2014 ok\u2026"} {
+	npm := credentialstest.SecretOf("an npm token")
+	if cfg.Rules["npm-access-token"].Regex.MatchString("used " + npm + ",next") {
+		t.Error("the control: gitleaks' own npm rule finds the token before a comma and a word, so the test cannot fail")
+	}
+	for _, text := range []string{"used the registry, and it failed (twice).", "see [the notes]: **done**!", "ran \u201cmake\u201d \u2014 ok\u2026", "set k_value=1&b=2/next"} {
 		if got := Spans(text); got != nil {
 			t.Errorf("the control: Spans = %v in %q, want none", got, text)
 		}
+	}
+}
+
+// TestSpansFindsEachCurlOptionOfALine: each value of a curl option that takes a credential is
+// found, also after an earlier one on its line, and the cluster of curl -oindex, which ends in the
+// letter of -x, takes no -b for its value. The control: a -b after another command is no cookie.
+func TestSpansFindsEachCurlOptionOfALine(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		text    string
+		secrets []string
+	}{
+		{"curl -u me:pw1 -b sid=c00k1e https://h", []string{"me:pw1", "sid=c00k1e"}},
+		{"curl -u me:pw1 --proxy-user you:pw2 https://h", []string{"me:pw1", "you:pw2"}},
+		{"curl -oindex -b sid=c00k1e https://h", []string{"sid=c00k1e"}},
+		{"curl -s -b 'sid=a b' -u me:pw1 --oauth2-bearer t0k3n https://h", []string{"sid=a b", "me:pw1", "t0k3n"}},
+	} {
+		var want [][]int
+		for _, secret := range row.secrets {
+			at := strings.Index(row.text, secret)
+			want = append(want, []int{at, at + len(secret)})
+		}
+		if got := Spans(row.text); !reflect.DeepEqual(got, want) {
+			t.Errorf("Spans = %v in %q, want %v", got, row.text, want)
+		}
+	}
+	if got := Spans("git checkout -b fix/session-cookie && git push -u origin fix"); got != nil {
+		t.Errorf("the control: Spans = %v in git's options, want none", got)
 	}
 }
 

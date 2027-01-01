@@ -11,10 +11,12 @@ body: |-
   password or a signature, an `Authorization` or `Cookie` header, the value of a curl option that
   takes a credential, an AWS secret access key or Azure account key after its name, a private
   key cut before its END line, and a Docker access token, a Groq API key, a Replicate API token
-  or a Supabase access token. The detector reads a text a second time with each mark that can
-  close a word (such as `,`, `.`, `)` or `:`) taken for a blank, so it also finds a token that
-  such a mark follows. The line also leaves out each token of a form Dispatch's logs mask
-  (`internal/credentialform`), and, in a check's text, a token that a line break split in two.
+  or a Supabase access token. Where a gitleaks rule ends a token at a blank, a quote, a `;` or
+  the text's end alone, the detector ends it at any character that is no ASCII letter or digit,
+  and lets it start after a `_`, so it also finds a token that a mark such as `,`, `.`, `)`, `:`,
+  `/` or `&` follows. It reads each curl option of a line that takes a credential, not the first
+  alone. The line also leaves out each token of a form Dispatch's logs mask
+  (`internal/credentialform`).
   Each run of such words leaves one `…` in its place. The detector reads the first 4 KiB of a
   text and hides the rest from the word that limit runs through. Dispatch no longer reads its
   projects' keys or its own hosts to write the line. A CI run is named by every word of its name,

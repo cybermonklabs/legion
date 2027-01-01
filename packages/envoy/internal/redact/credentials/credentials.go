@@ -42,8 +42,8 @@ var extraRules string
 // password (pass, proxy-pass, tlspassword, proxy-tlspassword) and a bearer token (oauth2-bearer). A
 // certificate's path and a proxy's host are hidden with the password, which costs little. curl
 // reads a long option by any prefix that names it alone and refuses one that names several, so a
-// prefix of one of these is read as it: by the curl-credential-option rule of credentials.toml,
-// which newDetector fills in from this list, and by CurlCredentialOption.
+// prefix of one of these is read as it: by the curl-credential-option rule of credentials.toml and
+// curlValuesAfter, which newDetector fills in from this list, and by CurlCredentialOption.
 var CurlCredentialLongOptions = []string{
 	"cookie", "user", "proxy-user", "proxy", "preproxy", "cert", "proxy-cert", "pass", "proxy-pass", "tlspassword",
 	"proxy-tlspassword", "oauth2-bearer",
@@ -63,6 +63,18 @@ func CurlCredentialOption(arg string) bool {
 	return slices.ContainsFunc(CurlCredentialLongOptions, func(option string) bool { return strings.HasPrefix(option, name) })
 }
 
+// curlOption is a curl option that takes a credential, after a blank: a cluster of short options
+// that ends in one of CurlCredentialShortOptions, or any prefix of one of CurlCredentialLongOptions
+// (--proxy-u reads as --proxy-user, as curl reads it), before a blank or =. curlValue is its value,
+// quoted or not. An unquoted value does not start with -, which starts the next option, so the
+// cluster of curl -oindex -b sid=… is no option of a proxy whose value is -b.
+const (
+	curlOption = `[ \t](?:-[A-Za-z]*[<curl-short-options>][ \t]*|--(?:<curl-long-options>)(?:[ \t]+|=))`
+	curlValue  = `(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s"'\x60-][^\s"'\x60]*))`
+)
+
+// curlOptionSlots fills the slots of credentials.toml's regexes in angle brackets: <curl-option>
+// with curlOption, whose own slots hold credentials.go's lists, and <curl-value> with curlValue.
 var curlOptionSlots = sync.OnceValue(func() *strings.Replacer {
 	seen := map[string]bool{}
 	var prefixes []string
@@ -78,10 +90,16 @@ var curlOptionSlots = sync.OnceValue(func() *strings.Replacer {
 	for i, prefix := range prefixes {
 		prefixes[i] = stdregexp.QuoteMeta(prefix)
 	}
-	return strings.NewReplacer(
+	option := strings.NewReplacer(
 		"<curl-long-options>", strings.Join(prefixes, "|"),
 		"<curl-short-options>", stdregexp.QuoteMeta(CurlCredentialShortOptions),
-	)
+	).Replace(curlOption)
+	return strings.NewReplacer("<curl-option>", option, "<curl-value>", curlValue)
+})
+
+// curlOptionValue is each curl option that takes a credential, with its value (curlValuesAfter).
+var curlOptionValue = sync.OnceValue(func() *stdregexp.Regexp {
+	return stdregexp.MustCompile(curlOptionSlots().Replace("<curl-option><curl-value>"))
 })
 
 var detector = sync.OnceValue(func() *detect.Detector {
@@ -93,16 +111,7 @@ var detector = sync.OnceValue(func() *detect.Detector {
 })
 
 func newDetector(extra string) (*detect.Detector, error) {
-	vp := viper.New()
-	vp.SetConfigType("toml")
-	if err := vp.ReadConfig(strings.NewReader(config.DefaultConfig + "\n" + curlOptionSlots().Replace(extra))); err != nil {
-		return nil, err
-	}
-	var raw config.ViperConfig
-	if err := vp.Unmarshal(&raw); err != nil {
-		return nil, err
-	}
-	cfg, err := raw.Translate()
+	cfg, err := gitleaksConfig(extra)
 	if err != nil {
 		return nil, err
 	}
@@ -111,6 +120,11 @@ func newDetector(extra string) (*detect.Detector, error) {
 	}
 	for id, rule := range cfg.Rules {
 		rule.Allowlists = nil
+		if id != "generic-api-key" && rule.Regex != nil {
+			if rule.Regex, err = openEnded(rule.Regex); err != nil {
+				return nil, fmt.Errorf("rule %s: %w", id, err)
+			}
+		}
 		cfg.Rules[id] = rule
 	}
 	allow := []struct{ rule, description, target, regex string }{
@@ -138,6 +152,54 @@ func newDetector(extra string) (*detect.Detector, error) {
 	d := detect.NewDetector(cfg)
 	d.IgnoreGitleaksAllow = true
 	return d, nil
+}
+
+// gitleaksConfig is gitleaks' default configuration with the rules of extra added, its slots
+// filled (curlOptionSlots), as gitleaks reads it.
+func gitleaksConfig(extra string) (config.Config, error) {
+	vp := viper.New()
+	vp.SetConfigType("toml")
+	if err := vp.ReadConfig(strings.NewReader(config.DefaultConfig + "\n" + curlOptionSlots().Replace(extra))); err != nil {
+		return config.Config{}, err
+	}
+	var raw config.ViperConfig
+	if err := vp.Unmarshal(&raw); err != nil {
+		return config.Config{}, err
+	}
+	return raw.Translate()
+}
+
+// gitleaksEnd is how most of gitleaks' rules end a token: before a blank, a quote, a backtick, a ;,
+// an escaped line break or the text's end. openEnd, which openEnded puts in its place, ends it
+// before any character that is no ASCII letter or digit.
+const (
+	gitleaksEnd = `(?:[\x60'"\s;]|\\[nr]|$)`
+	openEnd     = `(?:[^0-9A-Za-z]|$)`
+)
+
+// openEnded is expr with gitleaksEnd at its end replaced by openEnd, and a \b( at its start (after
+// an optional (?i)) by (?:\b|_)(. As gitleaks writes them, those rules miss a token that a comma, a
+// full stop, a bracket, a slash, a & or a tag follows with or without a blank after it (npm_…,
+// [npm_…](x), a=npm_…&b=1, npm_…</b>), and one that a _ glues to a word before it (k_npm_…). A
+// rule whose token may hold a - or a _ can now also end a token there, which hides the start of a
+// longer word: more, not less.
+func openEnded(expr *regexp.Regexp) (*regexp.Regexp, error) {
+	source := expr.String()
+	body := source
+	if rest, ok := strings.CutSuffix(body, gitleaksEnd); ok {
+		body = rest + openEnd
+	}
+	flags := ""
+	if rest, ok := strings.CutPrefix(body, "(?i)"); ok {
+		flags, body = "(?i)", rest
+	}
+	if rest, ok := strings.CutPrefix(body, `\b(`); ok {
+		body = `(?:\b|_)(` + rest
+	}
+	if flags+body == source {
+		return expr, nil
+	}
+	return stdregexp.Compile(flags + body)
 }
 
 const issueKeyAssignment = `^[^0-9A-Za-z_.-]?-{0,2}["']?(?i:issue|parent|epic|project)[_.-]?(?i:key)["']?[ \t]*[:=][ \t]*["']?[A-Z][A-Z0-9]*(?:-[0-9]+)?["']?$`
@@ -200,9 +262,7 @@ const ScanBytes = 4 << 10
 // the part of the match its rule captures (a URL's userinfo, an assignment's value), or the whole
 // match where the rule captures nothing (a private key). A text that holds a line break is scanned
 // again with its line breaks taken out, so a token a terminal wrapped across lines is found too,
-// at a span that runs over the break. A text that holds a mark that can close a word
-// (withoutClosingMarks) is scanned again with those marks taken for blanks, so a token that a
-// comma, a full stop or a bracket follows is found too.
+// at a span that runs over the break.
 //
 // Spans reads the first ScanBytes of a longer text as a cut text (CutSpans), and its last span runs
 // from the start of the word that cut runs through to the text's end: the rest is never read, so a
@@ -234,80 +294,13 @@ func withLastWord(text string, found [][]int) [][]int {
 }
 
 func spans(d *detect.Detector, text string) [][]int {
-	found := spansAsWritten(d, text)
-	if open, changed := withoutClosingMarks(text); changed {
-		found = append(found, spansAsWritten(d, open)...)
-	}
-	return merged(found)
-}
-
-func spansAsWritten(d *detect.Detector, text string) [][]int {
 	found := secretSpans(d, text)
 	if joined, at := withoutLineBreaks(text); at != nil {
 		for _, span := range secretSpans(d, joined) {
 			found = append(found, []int{at[span[0]], at[span[1]-1] + 1})
 		}
 	}
-	return found
-}
-
-// closingMarks are the ASCII marks that can close a word in prose or Markdown: a clause, a
-// sentence, a bracket, an emphasis (*, ~) or a table cell (|). A quote and a ; are none of them:
-// gitleaks' rules end a token at either already, and a blank in a quote's place would run a quoted
-// value on to the end of its line.
-const closingMarks = `),.:!?]}>*|~`
-
-// withoutClosingMarks is text with each run of closingMarks that ends a word, and each character
-// beyond ASCII that is a punctuation mark, a symbol or a space (an em dash, a closing quotation
-// mark, a …, a no-break space), replaced by blanks, one for each byte, and whether it replaced any.
-// Most of gitleaks' rules end a token at a blank, a quote, a ; or the text's end, so a token that
-// such a mark follows (used npm_…, and it failed) is not found as written. No token holds one of
-// these characters at its end, and the copy has text's length, so a span of it is the span of text.
-// It can lose an assignment's : (password: …), which the scan of text as written still reads.
-func withoutClosingMarks(text string) (string, bool) {
-	var open []byte
-	blank := func(from, to int) {
-		if open == nil {
-			open = []byte(text)
-		}
-		for i := from; i < to; i++ {
-			open[i] = ' '
-		}
-	}
-	for i := 0; i < len(text); {
-		r, size := utf8.DecodeRuneInString(text[i:])
-		if r >= utf8.RuneSelf && (unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r)) {
-			blank(i, i+size)
-		}
-		i += size
-	}
-	at := func(i int) byte {
-		if open != nil {
-			return open[i]
-		}
-		return text[i]
-	}
-	for end := len(text); end > 0; end-- {
-		if end < len(text) && !isBlank(at(end)) {
-			continue
-		}
-		start := end
-		for start > 0 && strings.IndexByte(closingMarks, at(start-1)) >= 0 {
-			start--
-		}
-		if start < end {
-			blank(start, end)
-			end = start + 1
-		}
-	}
-	if open == nil {
-		return text, false
-	}
-	return string(open), true
-}
-
-func isBlank(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+	return merged(found)
 }
 
 func withoutLineBreaks(text string) (joined string, at []int) {
@@ -340,7 +333,34 @@ func secretSpans(d *detect.Detector, text string) [][]int {
 	}
 	found := make([][]int, 0, len(findings))
 	for i := range findings {
-		found = append(found, secretSpan(d, text, lineStarts, &findings[i]))
+		span := secretSpan(d, text, lineStarts, &findings[i])
+		found = append(found, span)
+		if findings[i].RuleID == "curl-credential-option" && strings.HasPrefix(findings[i].Match, "curl") {
+			found = append(found, curlValuesAfter(text, span[1])...)
+		}
+	}
+	return found
+}
+
+// curlValuesAfter is the span of the value of each curl option that takes a credential in text,
+// from at to the end of its line. The curl-credential-option rule's match runs from the word curl
+// to the first such value, and the engine reads each byte of a text for one match of a rule, so it
+// finds no later one: curl -u me:pw -b sid=… would print the cookie.
+func curlValuesAfter(text string, at int) [][]int {
+	end := len(text)
+	if i := strings.IndexAny(text[at:], "\r\n"); i >= 0 {
+		end = at + i
+	}
+	var found [][]int
+	for _, match := range curlOptionValue().FindAllStringSubmatchIndex(text[at:end], -1) {
+		for g := 1; 2*g+1 < len(match); g++ {
+			if match[2*g] >= 0 {
+				if match[2*g+1] > match[2*g] {
+					found = append(found, []int{at + match[2*g], at + match[2*g+1]})
+				}
+				break
+			}
+		}
 	}
 	return found
 }

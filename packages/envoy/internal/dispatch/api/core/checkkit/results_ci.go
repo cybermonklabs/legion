@@ -1093,7 +1093,7 @@ func ciRunOfLine(name string) string {
 
 func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string) string {
 	line := fmt.Sprintf("- Check %s (%s): %s at %s, from %s.", check.BlockID, check.When, verdict, sha, ciRunOfLine(name))
-	tail := checkLineText(check.Text)
+	tail := LineText(check.Text)
 	if tail == "" {
 		return line
 	}

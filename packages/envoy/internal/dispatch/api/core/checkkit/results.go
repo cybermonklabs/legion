@@ -474,53 +474,6 @@ func LineText(s string) string {
 	return lineCut(lineWordsThrough(s, lineSpans(s), CheckResultReadingRunes))
 }
 
-// checkLineText is LineText of a check's text, whose words the parse of its document joined with
-// single blanks, also where the Markdown broke a line (pmdoc joins a soft line break with a space).
-// It reads each two words that follow each other also as one word (gluedPairs), so a token that a
-// line break split in two is found whole, as in a reading that keeps its line breaks. A glued word
-// that holds a credential the text as written already shows adds nothing: most rules run on past
-// the token into the word glued to it, which would hide that word too. So where the first part of
-// a split token is long enough to be found alone, the rest of the token prints.
-func checkLineText(s string) string {
-	found := lineSpans(s)
-	written := len(found)
-	for _, odd := range []bool{false, true} {
-		if glued, at := gluedPairs(s, odd); at != nil {
-			for _, span := range lineSpans(glued) {
-				from, to := at[span[0]], at[span[1]-1]+1
-				if !slices.ContainsFunc(found[:written], func(f []int) bool { return from < f[1] && f[0] < to }) {
-					found = append(found, []int{from, to})
-				}
-			}
-		}
-	}
-	return lineCut(lineWordsThrough(s, mergedSpans(found), CheckResultReadingRunes))
-}
-
-// gluedPairs is s with every other blank taken out: the first, the third and so on, or where odd
-// is true the second, the fourth and so on. Each two words of s that a blank parts are one word in
-// one of the two, with a blank on either side. at is the byte of s that each byte of glued is, and
-// nil where s has no such blank.
-func gluedPairs(s string, odd bool) (glued string, at []int) {
-	var b strings.Builder
-	at = make([]int, 0, len(s))
-	blanks := 0
-	for i := range len(s) {
-		if s[i] == ' ' {
-			blanks++
-			if (blanks%2 == 1) != odd {
-				continue
-			}
-		}
-		b.WriteByte(s[i])
-		at = append(at, i)
-	}
-	if len(at) == len(s) {
-		return s, nil
-	}
-	return b.String(), at
-}
-
 // lineSpans is the span of each credential in s that a line leaves out, in order and joined where
 // they overlap or touch: each credential the detector finds (credentials.Spans), and each token of
 // a form of credentialform, the forms Dispatch's logs and the broker's record mask, whose rules in
