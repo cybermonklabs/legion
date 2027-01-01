@@ -1,8 +1,8 @@
 diff --git a/packages/envoy/internal/fanout/notice/notice.go b/packages/envoy/internal/fanout/notice/notice.go
 --- a/packages/envoy/internal/fanout/notice/notice.go
 +++ b/packages/envoy/internal/fanout/notice/notice.go
-@@ -92,7 +92,11 @@
- // TakeUp says that c was unread at the takeover, whoever stored it. Its session can be woken a second
+@@ -95,7 +95,11 @@
+ // TakeUp says that c stood in its mailbox at the takeover, whoever stored it. It can wake a session a second
  // time for one absence.
  func (n *Notices) TakeUp(c Copy) {
 -	n.change(func(now time.Time) { n.schedule.waits(now, c) })
@@ -13,4 +13,4 @@ diff --git a/packages/envoy/internal/fanout/notice/notice.go b/packages/envoy/in
 +	})
  }
  
- // NothingWaits says that session has no unread copy, or that another session has replaced it.
+ // NothingWaits says that the mailbox of session has no unread copy.

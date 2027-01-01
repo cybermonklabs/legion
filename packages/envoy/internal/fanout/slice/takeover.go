@@ -68,6 +68,9 @@ type Takeover struct {
 	Entries        Entries
 	Lists          ListDecoder
 	Log, Mailboxes jetstream.JetStream
+	// Waits tells what the slice owes as far as it is known before a Runner can answer, each time that it is taken
+	// further or tries again: with the cause in Stopped while Take waits for one. It can be nil.
+	Waits func(Owing)
 }
 
 // Take claims a slice and reads what Run starts from. It reads nothing before the claim is answered: what a
@@ -91,10 +94,12 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	if err := start.readPlace(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
+	start.tell(d, "")
 	log, err := start.awaitSettings(ctx, cfg, d)
 	if err != nil {
 		return Start{}, err
 	}
+	start.tell(d, "")
 	start.LogTime = log.at.Add(-time.Since(start.Taken))
 	if start.Stores, err = settleLosses(ctx, cfg, d); err != nil {
 		return Start{}, err
@@ -105,6 +110,7 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	if err := start.awaitLook(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
+	start.tell(d, "")
 	start.dropEarlierStays()
 	if err := start.readAges(ctx, cfg, d); err != nil {
 		return Start{}, err

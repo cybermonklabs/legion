@@ -371,6 +371,7 @@ func (c *core) lost(name string, turn uint64) {
 
 func (c *core) markAged(s *session, unread look.Range) {
 	b := s.behind
+	c.r.count.endedByAge(unread)
 	onward := b.mark
 	onward.LogID, onward.LogSeq, onward.LogAt = c.logID, unread.Last+1, 0
 	goOn := func() {
@@ -429,6 +430,7 @@ func (s *Start) mayStop(ctx context.Context, cfg Config, d Takeover) (bool, erro
 }
 
 func (s *Start) await(ctx context.Context, cfg Config, d Takeover, cause string) error {
+	s.tell(d, cause)
 	says := s.Place.Stopped != nil && s.Place.Stopped.Cause == cause
 	may := false
 	if s.placed && !says {

@@ -137,6 +137,8 @@ type Dependencies struct {
 	Marked func(session string, mark native.FanoutBehind, turn uint64)
 	// Stored tells of a session's newest copy once its row is stored. It must not block either.
 	Stored func(session string, row native.FanoutRow)
+	// Wakes wakes the absent sessions. Without it the slice wakes nobody and owes no delivery_ready.
+	Wakes *Wakes
 	// ListChanged tells that an entry has changed the list of a session of the slice, or has made it the end of
 	// a replacement chain. It is called before the place can pass the entry, and must not block either.
 	ListChanged func(session string)
@@ -233,12 +235,18 @@ type Counts struct {
 	// MissingCopies are the numbers between the mailboxes' first and last at which their leader gave out no
 	// entry in twenty tries.
 	MissingCopies int64
+	// Refused are the copies that the mailboxes refused, each time again. Ended are the log messages that ended by
+	// their age before they were read: once for the slice, or once for each session behind.
+	Refused, Ended int64
 }
 
 type counters struct {
 	read, copies, covered, rows, olderRows, places, marks, marksEnded                      atomic.Int64
 	rowReads, rowsLost, passedNewer, looks, heldBack, missing, copyMissing, copyImpossible atomic.Int64
+	refused, ended                                                                         atomic.Int64
 }
+
+func (c *counters) endedByAge(unread look.Range) { c.ended.Add(int64(unread.Last - unread.First + 1)) }
 
 // Runner runs one slice for one claim.
 type Runner struct {
@@ -272,6 +280,7 @@ func (r *Runner) Counts() Counts {
 		Marks: r.count.marks.Load(), MarksEnded: r.count.marksEnded.Load(),
 		RowReads: r.count.rowReads.Load(), RowsLost: r.count.rowsLost.Load(), PassedNewer: r.count.passedNewer.Load(), Looks: r.count.looks.Load(),
 		HeldBack: r.count.heldBack.Load(), CopiesMissing: r.count.copyMissing.Load(), CopiesImpossible: r.count.copyImpossible.Load(), MissingCopies: r.count.missing.Load(),
+		Refused: r.count.refused.Load(), Ended: r.count.ended.Load(),
 	}
 }
 

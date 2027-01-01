@@ -35,6 +35,10 @@ type starting struct {
 func (st *starting) moved() bool { return st.list.Origin.From.LogID != "" }
 
 func (c *core) listRead(s *session, list StoredList, m route.Message, work *logWork) {
+	c.answering.resolve(s.name)
+	if list.Entry.Kind == route.EntryMoveBackEnd {
+		c.wakes.movedBack(s)
+	}
 	c.oweSubagentGap(s, list, m, work)
 	st := &starting{list: list, work: work}
 	change := list.Entry.Change
@@ -46,6 +50,7 @@ func (c *core) listRead(s *session, list StoredList, m route.Message, work *logW
 	case slices.ContainsFunc(s.starts, func(before *starting) bool { return before.list.Entry.Change == change }):
 		return
 	}
+	c.wakes.oweReady(s, list)
 	work.open++
 	s.starts = append(s.starts, st)
 	c.takeStart(s)
