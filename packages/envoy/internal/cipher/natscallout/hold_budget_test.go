@@ -101,7 +101,7 @@ func TestATimestampOnlyDispatchRollbackPreservesTheNewBrokersSavedHold(t *testin
 
 	rolledBack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","member_kind_as_of":%[2]q,"as_of":%[2]q}`,
+		_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","member_kind_as_of":%[2]q,"as_of":%[2]q,"held":false}`,
 			person, readAt.Format(time.RFC3339Nano))
 	}))
 	t.Cleanup(rolledBack.Close)
