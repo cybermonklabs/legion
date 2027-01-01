@@ -144,7 +144,7 @@ export const outOfDefaultProjectNames: readonly string[] = [
   ...busProjectNames,
 ];
 
-const busSpecNames: readonly string[] = ["answer-parties.bus"];
+const busSpecNames: readonly string[] = ["answer-parties.bus", "ask-take-back.bus"];
 
 export const busSpecPattern = new RegExp(
   `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`

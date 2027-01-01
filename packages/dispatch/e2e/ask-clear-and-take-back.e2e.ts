@@ -1,16 +1,19 @@
 /** @stack real A picked option clears before sending, so words alone go as a reply and record no
- *  answer; and the person who answered takes the answer back, which opens the ask again, tells the
- *  asker's session, and marks the answer taken back in the history and the answer ledger. */
+ *  answer; and the person who answered takes the answer back, which opens the ask again and marks
+ *  the answer taken back in the history and the answer ledger. What the asking session receives
+ *  is read off the bus in e2e/ask-take-back.bus.e2e.ts. */
 
-import { getSentMessages, setLiveSessions } from "./agents";
-import { getAsk, listMyAnswers } from "./api";
+import { baseUrl, createIssue, e2eAgentToken, getAsk, listMyAnswers, userHeaders } from "./api";
 import {
+  OPTIONS,
   openSurface,
+  PROJECT,
+  QUESTION,
   type Seeded,
   type Surface,
   seedProject,
   seedSurface,
-  TESTER,
+  tester,
 } from "./ask-card";
 import { DONE, inboxRow, openAnswered } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -46,12 +49,58 @@ const TAKE_BACK_SURFACES = ["the conversation", "Done", "the tree", "a document 
 
 type TakeBackSurface = (typeof TAKE_BACK_SURFACES)[number];
 
-const ANSWERED_ON: Record<TakeBackSurface, Surface> = {
+const ANSWERED_ON: Record<Exclude<TakeBackSurface, "the tree">, Surface> = {
   "a document block": "decision block",
   Done: "reading pane",
   "the conversation": "conversation",
-  "the tree": "conversation",
 };
+
+async function send(path: string, body: object, as: "agent" | "alice"): Promise<string> {
+  const headers =
+    as === "agent" ? { Authorization: `Bearer ${e2eAgentToken}` } : await userHeaders(as);
+  const response = await fetch(new URL(path, baseUrl), {
+    body: JSON.stringify(as === "agent" ? { actor: tester, ...body } : body),
+    headers: { ...headers, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.ok, `POST ${path}: ${await response.clone().text()}`).toBe(true);
+  return ((await response.json()) as { readonly id: string }).id;
+}
+
+async function seedTreeAsk(): Promise<Seeded> {
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: PROJECT,
+    title: "Flip audit",
+  });
+  const root = `dispatch://${issue.key}`;
+  const post = await send(
+    `/api/v2/issues/${issue.key}/comments`,
+    { body: "The ledger moves on Friday.", under: root },
+    "alice"
+  );
+  const askId = await send(
+    `/api/v2/issues/${issue.key}/asks`,
+    { options: OPTIONS, question: QUESTION, under: `${root}/comment/${post}` },
+    "agent"
+  );
+  return { artifactId: issue.primary_artifact_id, askId, issueKey: issue.key };
+}
+
+async function openQuestion(
+  page: Page,
+  where: TakeBackSurface,
+  seeded: Seeded,
+  width: number
+): Promise<Locator> {
+  if (where !== "the tree") return openCard(page, ANSWERED_ON[where], seeded, width);
+  await page.setViewportSize({ height: 900, width });
+  await page.goto(`/issues/${seeded.issueKey}/conversation?conversation=tree`);
+  const question = treeRow(page, `ask/${seeded.askId}`);
+  await expect(question.locator("[data-ask-answer]")).toBeVisible();
+  return question;
+}
 
 function treeRow(page: Page, id: string): Locator {
   return page.locator(`[data-tree-row="${id}"]`);
@@ -99,41 +148,6 @@ function askCardIn(page: Page, where: TakeBackSurface, askId: string): Locator {
     case "the conversation":
       return page.locator(`[data-ask-card="${askId}"] >> visible=true`).first();
   }
-}
-
-interface WithdrawnAnswer {
-  readonly selected?: readonly string[];
-  readonly text?: string | null;
-}
-
-interface RelayedFrame {
-  readonly event?: {
-    readonly payload?: { readonly id?: string; readonly withdrawn_answer?: WithdrawnAnswer };
-    readonly type?: string;
-  };
-}
-
-function withdrawnIn(payload: string, askId: string): WithdrawnAnswer | undefined {
-  let frame: RelayedFrame | null;
-  try {
-    frame = JSON.parse(payload) as RelayedFrame | null;
-  } catch {
-    return undefined;
-  }
-  const event = frame?.event;
-  if (event?.type !== "ask.opened" || event.payload?.id !== askId) return undefined;
-  return event.payload.withdrawn_answer;
-}
-
-async function withdrawalsTo(
-  session: string,
-  askId: string
-): Promise<{ selected: readonly string[] | undefined; text: string | null | undefined }[]> {
-  return (await getSentMessages()).flatMap((send) => {
-    if (send.target_session !== session || typeof send.payload !== "string") return [];
-    const withdrawn = withdrawnIn(send.payload, askId);
-    return withdrawn === undefined ? [] : [{ selected: withdrawn.selected, text: withdrawn.text }];
-  });
 }
 
 for (const width of WIDTHS) {
@@ -199,13 +213,12 @@ for (const width of WIDTHS) {
       browser,
     }, testInfo) => {
       await seedProject();
-      const surface = ANSWERED_ON[where];
-      const seeded = await seedSurface(surface);
-      await setLiveSessions([TESTER]);
+      const seeded =
+        where === "the tree" ? await seedTreeAsk() : await seedSurface(ANSWERED_ON[where]);
       const alice = await asUser(browser, "alice");
       try {
         const page = await alice.newPage();
-        const card = await openCard(page, surface, seeded, width);
+        const card = await openQuestion(page, where, seeded, width);
         await card.getByRole("radio", { name: /^Run it first/ }).check();
         await card.locator("[data-ask-answer]").fill(WORDS);
         await card.locator("[data-ask-action]").click();
@@ -253,9 +266,6 @@ for (const width of WIDTHS) {
         expect(rows.map((row) => [row.current, row.withdrawn_at !== undefined])).toEqual([
           [false, true],
         ]);
-        await expect
-          .poll(() => withdrawalsTo(TESTER.session_id, seeded.askId))
-          .toEqual([{ selected: ["Run it first"], text: WORDS }]);
 
         await page.goto(DONE);
         await expect(inboxRow(page, seeded.askId).locator("[data-done-unchangeable]")).toHaveText(

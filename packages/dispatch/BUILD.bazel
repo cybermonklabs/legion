@@ -1702,6 +1702,7 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + [
         "e2e/answer-parties.bus.e2e.ts",
+        "e2e/ask-take-back.bus.e2e.ts",
         ":layout_postgres_template",
     ],
     directory = "packages/dispatch",
