@@ -742,7 +742,7 @@ function framesWithEachFold(at: number): AgentStreamFrame[] {
 }
 
 // SLOW(>=2s): a sign-in on a touch screen, and a live view with five tool calls drawn at two widths.
-test('by touch, the "raw", the "result" and the "more subagents" of a tool call each take a 44 px press that covers no words and meets no other control, open and folded', async ({
+test('by touch, the "raw", the "result", the "more subagents" and the line of each subagent of a tool call each take a 44 px press that covers no words and meets no other control, open and folded', async ({
   browser,
 }) => {
   const session = await seedImporter(framesWithEachFold);
@@ -771,9 +771,12 @@ test('by touch, the "raw", the "result" and the "more subagents" of a tool call 
           if (open) await fold.tap();
           await expect(fold).toHaveAttribute("aria-expanded", `${open}`);
         }
-        for (const fold of folds) {
-          const [read] = await readPresses(fold);
-          if (read === undefined) throw new Error("no press was read");
+        const lines = calls.getByTestId("agent-subagent-line").getByRole("button");
+        await expect(lines).toHaveCount(open ? 13 : 9);
+        const reads = await readPresses(lines);
+        for (const fold of folds) reads.push(...(await readPresses(fold)));
+        expect(reads).toHaveLength(folds.length + (open ? 13 : 9));
+        for (const read of reads) {
           const where = `"${read.name}" at ${width} px, open: ${open}`;
           expect
             .soft(Math.min(read.press.height, read.press.width), `the press of ${where}`)

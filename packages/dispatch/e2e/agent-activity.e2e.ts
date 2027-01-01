@@ -18,6 +18,7 @@ import {
 import { listedSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
 import { frontLiveView } from "./live-views";
+import { readPresses } from "./press-areas";
 import { expectRunsPast } from "./scroll-box-stops";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -1040,6 +1041,57 @@ test("at 390 px a Subagents list open when the only subagent leaves keeps its ro
     await child.getByRole("button", { name: /^Back to / }).click();
     await expect(child).toHaveCount(0);
     await expect(view.getByRole("textbox")).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and a live view opened on a long turn at two widths
+test("by touch each subagent with a transcript takes a 44 px press over its whole row that meets no other row, in the pane and in the list a pill opens", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const startedAt = Date.now() - 60_000;
+  await publishAgentStreamFrame(agent.id, {
+    kind: "subagents",
+    seq: 3,
+    subagents: ["Map the relay", "Read its tests", "Write the page"].map((title, index) => ({
+      ...(index === 1 ? { activity: "Reading relay_test.go" } : {}),
+      agent: "task",
+      id: `child-${index}`,
+      startedAt,
+      state: "running" as const,
+      title,
+      transcriptCursor: `cursor-${index}`,
+    })),
+    v: 1,
+  });
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  const page = await context.newPage();
+  try {
+    for (const width of [1_440, 390]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(liveAddress(agent));
+      const view = frontLiveView(page);
+      await expectLongTurn(view);
+      if (width === 390) {
+        await view.getByRole("button", { name: "3 subagents · 3 running", exact: true }).tap();
+      }
+      const list =
+        width === 390
+          ? page.getByRole("dialog", { name: "Subagents" })
+          : view.getByRole("complementary", { name: "Activity" });
+      const rows = list.getByTestId("agent-subagent").getByRole("button");
+      await expect(rows).toHaveCount(3);
+      for (const { face, faults, name, press } of await readPresses(rows)) {
+        const where = `"${name}" at ${width} px`;
+        expect.soft(press.height, `the press of ${where}`).toBeGreaterThanOrEqual(44);
+        expect.soft(face.width, `the width of ${where}`).toBeGreaterThan(200);
+        expect.soft(faults, `what the press of ${where} lies over`).toEqual([]);
+      }
+    }
   } finally {
     await context.close();
   }
