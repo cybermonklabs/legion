@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A NUL character in a failed target's log line no longer holds a merge bot staging for 30 minutes. PostgreSQL's text holds no NUL, and a staging tested on GitHub Actions copies that log line into the departure of the member it names, so the write of its verdict failed at each step until the staging's time limit ended it, and the pull request whose test failed was not named. A departure now keeps each NUL of its log line as U+FFFD.
+time: 2026-12-31T08:18:00Z
+custom:
+  Issue: INFRA-7964
