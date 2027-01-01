@@ -318,9 +318,7 @@ func (t *taskwayRuns) readsIssuesOf(token claim.Token) {
 	t.mu.RLock()
 	read := t.readIssues
 	t.mu.RUnlock()
-	if read != nil {
-		read(token)
-	}
+	_ = read
 }
 
 // turnOf is the turn that the agent of a session runs now. It is empty for an agent that rests or is compacted, and for one
