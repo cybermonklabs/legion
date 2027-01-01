@@ -677,7 +677,8 @@ func windowJournalOf(t *testing.T, record map[string]any, id string) map[string]
 // splits at 02:50 on run 9003, of its second push, intended at 02:10, and the rules require ci and
 // lint from GitHub Actions at its commit. A check still running then, or one that failed only later,
 // is no failure the bot saw; an Actions check of the first push's branch (run 9002), and another
-// App's check or a status from before the second push, are not the push's.
+// App's check or a status from before the second push, are not the push's, and a re-run of the
+// first push's check that started later, before the verdict, does not hide the push's own.
 func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 	t.Parallel()
 	at := " at staging commit " + windowRedSHA
@@ -746,6 +747,9 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 		{"the failed ci ran for the first push", nil, and(checksAt9003("", "success"), func(c map[string]any) {
 			appendRun(c, windowCheckRun(79002, "ci", windowRedSHA, 15368, 9002, "completed", "failure", "2026-12-20T02:01:10Z", "2026-12-20T02:03:00Z"))
 		}), 1, noFailure("splits") + "listed check ci is absent" + at},
+		{"a re-run of the first push's ci before the verdict", nil, and(checksAt9003("failure", "success"), func(c map[string]any) {
+			appendRun(c, windowCheckRun(80002, "ci", windowRedSHA, 15368, 9002, "completed", "success", "2026-12-20T02:45:00Z", "2026-12-20T02:48:00Z"))
+		}), 0, "verdicts: passed 1, splits 1"},
 		{"another App's failure from before the push", nil, and(checksAt9003("success", "success"), func(c map[string]any) {
 			appendRule(c, "security-scan", 4242)
 			appendRun(c, windowCheckRun(90, "security-scan", windowRedSHA, 4242, 1, "completed", "failure", "2026-12-20T02:05:00Z", "2026-12-20T02:06:00Z"))
