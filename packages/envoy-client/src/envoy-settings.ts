@@ -1,4 +1,4 @@
-import { usesTokenFile } from "@legion/cipher-client/environment";
+import { type PathTrade, usesTokenFile } from "@legion/cipher-client/environment";
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { bearerCredential, bearerSource, fileBearer, type RequestCredential } from "./bearer";
@@ -25,8 +25,10 @@ import type { NatsServers } from "./nats-connection";
 import {
   NATS_AUTH_VAR,
   type NatsCredential,
+  type NatsTokenFunctions,
   NoSessionNamedError,
   sessionNatsCredential,
+  sharedTokenFunctions,
 } from "./nats-credential";
 import { readSecretFile } from "./secret-file";
 
@@ -231,9 +233,10 @@ async function natsCredential(
   section: EnvoyFileSettings,
   filePath: string,
   session: BrokerSessionName | undefined,
-  brokerOnly = false
+  brokerOnly = false,
+  tokens?: NatsTokenFunctions | undefined
 ): Promise<NatsCredential> {
-  if (brokerOnly) return sessionBrokerNatsCredential(env, session, NATS_AUTH_VAR);
+  if (brokerOnly) return sessionBrokerNatsCredential(env, session, NATS_AUTH_VAR, tokens);
   const named = nonEmpty(env.NATS_AUTH);
   const auth =
     named !== undefined
@@ -254,7 +257,7 @@ async function natsCredential(
     return { kind: "seed", seed };
   }
   if (auth?.value !== "broker") return { kind: "none" };
-  const credential = sessionBrokerNatsCredential(env, session, auth.source);
+  const credential = sessionBrokerNatsCredential(env, session, auth.source, tokens);
   if (named === undefined) {
     for (const list of [RELAY_LIST, NATIVE_LIST]) {
       requireFileServers(env, section, filePath, list, "NATS_AUTH=broker");
@@ -266,12 +269,13 @@ async function natsCredential(
 function sessionBrokerNatsCredential(
   env: EnvoyEnvironment,
   session: BrokerSessionName | undefined,
-  source: string
+  source: string,
+  tokens: NatsTokenFunctions | undefined
 ): NatsCredential {
   if (session === undefined) throw new NoSessionNamedError(source);
   const route = brokerRouteConfigured(env);
   if (!route.traded) throw new Error(`${source} is broker, but ${route.gap}`);
-  return { kind: "broker", broker: sessionNatsCredential(env, session, source) };
+  return { kind: "broker", broker: sessionNatsCredential(env, session, source, tokens) };
 }
 
 const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
@@ -311,6 +315,19 @@ function plainHttpOffMachine(url: string): string | undefined {
     : undefined;
 }
 
+export type RelayAlone = (input: {
+  readonly servers: NatsServers;
+  readonly named: NatsTokenFunctions;
+  readonly silent: NatsTokenFunctions;
+}) => NatsTokenFunctions;
+
+export function relayPath(env: EnvoyEnvironment, config: EnvoyConfig): PathTrade | undefined {
+  return config.kind === "read" &&
+    natsServers(env, config.envoy, config.path, NATIVE_LIST) === undefined
+    ? { paths: ["legacy"] }
+    : undefined;
+}
+
 export async function envoySettings(
   env: EnvoyEnvironment,
   config: EnvoyConfig,
@@ -318,6 +335,7 @@ export async function envoySettings(
     readonly nats?: boolean | undefined;
     readonly session?: BrokerSessionName | undefined;
     readonly codexThread?: string | undefined;
+    readonly relayAlone?: RelayAlone | undefined;
   } = {}
 ): Promise<EnvoySettings> {
   const { codexThread } = options;
@@ -330,6 +348,8 @@ export async function envoySettings(
   const namedUrl = nonEmpty(env.ENVOY_URL);
   const relayServers = natsServers(env, section, config.path, RELAY_LIST);
   const nativeServers = natsServers(env, section, config.path, NATIVE_LIST);
+  const { relayAlone } = options;
+  const path = relayAlone && relayPath(env, config);
   const natsSetting = (relayServers ?? nativeServers)?.setting;
   const addressed =
     namedUrl !== undefined ||
@@ -389,7 +409,7 @@ export async function envoySettings(
         if (codexThread !== undefined) return offWithError(route.gap);
         noBrokerRoute = route.gap;
       } else {
-        const broker = brokerCredential(env, session);
+        const broker = brokerCredential(env, session, undefined, path);
         credential = codexThread === undefined ? broker : bindCodexCredential(broker, codexThread);
       }
     } else {
@@ -417,7 +437,13 @@ export async function envoySettings(
           section,
           config.path,
           session,
-          codexThread !== undefined
+          codexThread !== undefined,
+          path &&
+            relayAlone?.({
+              servers: relayServers,
+              named: sharedTokenFunctions(env, session, path),
+              silent: sharedTokenFunctions(env, session),
+            })
         ),
         nativeServers,
       };
