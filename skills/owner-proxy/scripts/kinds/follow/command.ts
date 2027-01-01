@@ -3,12 +3,13 @@ import { registerCommand } from "../../lib/cli.ts";
 import { effectiveMode, loadConfig } from "../../lib/config.ts";
 import { recordDispatchCommittedUnattributed } from "../../lib/dispatch-committed-unattributed.ts";
 import { newEntry } from "../../lib/entry.ts";
-import { type ProxyFailure, proxySession, report } from "../../lib/failure-report.ts";
+import { type ProxyFailure, proxySession } from "../../lib/failure-report.ts";
 import { LedgerConflictError, openLedger } from "../../lib/ledger.ts";
 import { requireCurrentLedger } from "../../lib/lifecycle-location.ts";
+import { queueFailureForWake } from "../../lib/report-wake-queue.ts";
 import { registerDispatchDecisionObserver, registerOverdueWork } from "../../lib/wake-hooks.ts";
 import { readAsDispatchOwner } from "../dispatch/transport.ts";
-import { reconcileCommittedFollowReports } from "./committed-reports.ts";
+import { committedFollowFailure, reconcileCommittedFollowReports } from "./committed-reports.ts";
 import { requireDispatchSession } from "./identity.ts";
 import { inspectFollow } from "./inspect.ts";
 import { unknownFollowWrite } from "./keyed-recovery.ts";
@@ -38,18 +39,24 @@ async function followCommand(args: string[], configPath?: string) {
   const ledgerLocation = requireCurrentLedger(config);
   const ledger = openLedger(ledgerLocation);
   const session = proxySession();
-  async function readCurrent() {
+  function currentConfig() {
     const current = loadConfig(configPath);
     if (requireCurrentLedger(current) !== ledgerLocation)
       throw new Error("The follow-through ledger changed during the command");
-    return { current, records: await ledger.readDays() };
+    return current;
   }
 
-  async function reportOnce(failure: Omit<ProxyFailure, "at" | "session"> & { key: string }) {
-    const { current, records } = await readCurrent();
-    if (hasFollowNotice(records, failure.key)) return;
-    if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
-    await report(current, { ...failure, at: new Date().toISOString(), session });
+  async function readCurrent() {
+    return { current: currentConfig(), records: await ledger.readDays() };
+  }
+
+  async function queueNotice(failure: Omit<ProxyFailure, "at" | "session"> & { key: string }) {
+    const queued = await queueFailureForWake(currentConfig(), {
+      ...failure,
+      at: new Date().toISOString(),
+      session,
+    });
+    if (!queued) throw new Error("Could not queue the follow-through notice for report_to");
   }
 
   let reportingWrite = false;
@@ -81,15 +88,19 @@ async function followCommand(args: string[], configPath?: string) {
         },
         async reportCommitted(write) {
           reportingWrite = true;
-          if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
-          await recordDispatchCommittedUnattributed(ledger, { ...write, session });
+          try {
+            if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
+            await recordDispatchCommittedUnattributed(ledger, { ...write, session });
+          } finally {
+            await queueNotice(committedFollowFailure(write));
+          }
         },
         reportUnknown(write) {
           reportingWrite = true;
-          return reportOnce(unknownFollowWrite(write));
+          return queueNotice(unknownFollowWrite(write));
         },
         reportReadFailure({ decision, step }, error) {
-          return reportOnce(
+          return queueNotice(
             followReadFailure(
               decision.kind,
               decision.item,
@@ -122,13 +133,10 @@ async function followCommand(args: string[], configPath?: string) {
     if (entry) {
       const message = error instanceof Error ? error.message : String(error);
       try {
-        await requireDispatchSession(session);
-        await report(config, {
+        await queueNotice({
           type: "follow_failed",
           kind: entry.kind,
           item: entry.item,
-          session,
-          at: new Date().toISOString(),
           key: `follow_failed:${id}`,
           message,
         });
@@ -163,7 +171,10 @@ export function registerFollowCommand() {
         continue;
       const write = readFollowWrite(entry);
       if (!write) continue;
-      const failure = unknownFollowWrite(write);
+      const failure =
+        entry.state === "committed_unattributed"
+          ? committedFollowFailure({ ...write, key: `follow-through:${write.key}` })
+          : unknownFollowWrite(write);
       if (hasFollowNotice(state.records, failure.key)) continue;
       try {
         await state.report(failure);

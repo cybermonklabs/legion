@@ -1,6 +1,7 @@
 import { captureKeyedDispatchCreate, dispatchCreateKey } from "../../lib/commands.ts";
 import { proxySession } from "../../lib/failure-report.ts";
 import { object } from "../dispatch/shape.ts";
+import { guardedFollowWrite } from "./before-spawn.ts";
 import { dispatchNotificationText, type StoppedComment } from "./dispatch-delivery.ts";
 import {
   confirmFollowComment,
@@ -32,18 +33,15 @@ export const ownNotification: DispatchNotification = {
   session: proxySession,
   checkIdentity: requireDispatchSession,
   async post(path, body, key, beforeWrite) {
-    const result = await captureKeyedDispatchCreate(path, key, body, {
-      timeoutMs: 30_000,
-      keyedOutcome: true,
-      beforeWrite,
-    });
-    if (result.writeCancelled) return followWriteCancelled;
-    if (
-      result.dispatchRefusal ||
-      result.dispatchPostOmitted ||
-      result.code === 2 ||
-      result.code === 127
-    )
+    const result = await guardedFollowWrite(beforeWrite, (beforeSpawn) =>
+      captureKeyedDispatchCreate(path, key, body, {
+        timeoutMs: 30_000,
+        keyedOutcome: true,
+        beforeSpawn,
+      })
+    );
+    if (result === followWriteCancelled) return result;
+    if (result.dispatchRefusal || result.code === 2 || result.code === 77 || result.code === 127)
       throw new Error("Dispatch refused to run the follow-through write");
     try {
       const answer = object(JSON.parse(result.stdout));

@@ -3,6 +3,7 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDispatchInspector } from "../../../skills/owner-proxy/scripts/kinds/follow/dispatch.ts";
+import { captureFollowGitHubCommand } from "../../../skills/owner-proxy/scripts/kinds/follow/github-agent.ts";
 import { createGitHubFollow } from "../../../skills/owner-proxy/scripts/kinds/follow/github.ts";
 import {
   type FollowRecord,
@@ -527,7 +528,7 @@ function githubFixture(route: GitHubRoute, fixture: SourceFixture) {
       }
       throw new Error(`Unexpected GitHub fixture read ${path}`);
     },
-    async (command, { beforeWrite }) => {
+    async (command, { beforeSpawn }) => {
       if (
         command[2] === "graphql" &&
         command.includes("owner=example") &&
@@ -547,11 +548,10 @@ function githubFixture(route: GitHubRoute, fixture: SourceFixture) {
       }
       if (!command.includes("POST"))
         throw new Error(`Unexpected gh fixture command ${command.join(" ")}`);
-      if (beforeWrite && !(await beforeWrite()))
-        return { code: null, timedOut: false, stdout: "", stderr: "", writeCancelled: true };
+      await beforeSpawn?.();
       fixture.post({ path: command[6] ?? "", body: command[8]?.slice("body=".length), command });
       if (fixture.gate) {
-        const result = await captureCommand(
+        const result = await captureFollowGitHubCommand(
           [join(fixture.gate.directory, "gh"), ...command.slice(1)],
           fixture.gate.options
         );

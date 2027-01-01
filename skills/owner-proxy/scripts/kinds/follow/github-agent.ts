@@ -1,6 +1,9 @@
 import { captureCommand } from "../../lib/commands.ts";
+import { refuseDispatchDestination } from "../../lib/dispatch-visible-write.ts";
+import { githubVisibleWrite } from "../../lib/github-visible-write.ts";
 import { field, stringField } from "../../lib/json.ts";
 import { isolatedReportOrigin } from "../../lib/report-destination.ts";
+import { guardedFollowWrite } from "./before-spawn.ts";
 import { login } from "./github-source.ts";
 import { followWriteCancelled } from "./types.ts";
 
@@ -19,23 +22,45 @@ export interface AuditRefusal {
 
 type AuditLog = { pages: unknown; receipt: string } | { refusal: AuditRefusal };
 
+export const captureFollowGitHubCommand: typeof captureCommand = (cmd, options) =>
+  captureCommand(cmd, {
+    ...options,
+    async beforeSpawn() {
+      const write = githubVisibleWrite(cmd, options.env?.GH_HOST ?? process.env.GH_HOST);
+      const checkDestination = async () => {
+        if (!write) return;
+        const origin = isolatedReportOrigin(options.env);
+        if (!origin || write.hostname !== new URL(origin).host)
+          await refuseDispatchDestination(
+            write.destination,
+            `GitHub write to ${write.destination} requires the attested loopback hostname`
+          );
+      };
+      await checkDestination();
+      if (options.beforeSpawn) {
+        await options.beforeSpawn();
+        await checkDestination();
+      }
+    },
+  });
+
 export class AgentGitHub {
   private readonly hostname: string;
 
   constructor(
     readonly repository: string,
     readonly owner: string,
-    private command = captureCommand
+    private command = captureFollowGitHubCommand
   ) {
     const isolated = isolatedReportOrigin();
     this.hostname = isolated ? new URL(isolated).host : "github.com";
   }
 
-  private call(cmd: string[], beforeWrite?: () => Promise<boolean>) {
+  private call(cmd: string[], beforeSpawn?: () => Promise<void>) {
     return this.command([...api, ...cmd], {
       timeoutMs: 45_000,
       env: { ...process.env, GH_REPO: this.repository },
-      beforeWrite,
+      beforeSpawn,
     });
   }
 
@@ -85,21 +110,22 @@ export class AgentGitHub {
     beforeWrite?: () => Promise<boolean>
   ): Promise<unknown> {
     const input = body ? ["--raw-field", `body=${body.body}`] : [];
-    const result = await this.call(
-      [
-        "--hostname",
-        this.hostname,
-        "--method",
-        "POST",
-        `repos/${this.repository}${endpoint}`,
-        ...input,
-      ],
-      beforeWrite
+    const result = await guardedFollowWrite(beforeWrite, (beforeSpawn) =>
+      this.call(
+        [
+          "--hostname",
+          this.hostname,
+          "--method",
+          "POST",
+          `repos/${this.repository}${endpoint}`,
+          ...input,
+        ],
+        beforeSpawn
+      )
     );
-    if (result.writeCancelled) return followWriteCancelled;
-    if (result.dispatchRefusal || result.dispatchPostOmitted) {
-      const reason = result.dispatchRefusal?.reason ?? result.stderr;
-      throw new Error(`GitHub refused POST ${endpoint}: ${reason}`);
+    if (result === followWriteCancelled) return result;
+    if (result.dispatchRefusal) {
+      throw new Error(`GitHub refused POST ${endpoint}: ${result.dispatchRefusal.reason}`);
     }
     if (result.code !== 0 || result.timedOut) {
       const status = result.timedOut ? undefined : httpStatus(result.stderr);

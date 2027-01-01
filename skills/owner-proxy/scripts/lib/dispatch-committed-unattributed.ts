@@ -1,6 +1,6 @@
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import type { Ledger } from "./ledger.ts";
-import { appendActRunReport } from "./run-report-file.ts";
+import { appendRunReportOnce } from "./run-report-file.ts";
 
 const failureType = "dispatch_committed_unattributed";
 
@@ -43,5 +43,5 @@ export async function recordDispatchCommittedUnattributed(
     if (error !== duplicate || !existing) throw error;
     report = existing;
   }
-  await appendActRunReport(key, { ...report, type: failureType });
+  await appendRunReportOnce({ ...report, type: failureType, key, failure_key: key });
 }

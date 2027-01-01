@@ -41,9 +41,8 @@ function fixture(
       const response = responses[path];
       return response instanceof Response ? response.clone() : Response.json(response);
     },
-    async (cmd, { beforeWrite }) => {
-      if (beforeWrite && !(await beforeWrite()))
-        return { stdout: "", stderr: "", code: null, timedOut: false, writeCancelled: true };
+    async (cmd, { beforeSpawn }) => {
+      await beforeSpawn?.();
       const stdout = commands?.(cmd);
       if (stdout === undefined) throw new Error(`Unexpected gh command: ${cmd.join(" ")}`);
       return { stdout, stderr: "", code: 0, timedOut: false };
