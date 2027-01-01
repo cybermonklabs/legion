@@ -1506,6 +1506,29 @@ func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string,
 	return stored.Text, token, err
 }
 
+// UploadRefusal is the refusal that ReplaceText gives an upload for what it names of the document, its
+// count of deletes and its token, before it reads the upload's text. It writes nothing.
+func (s *Service) UploadRefusal(ctx context.Context, artifactID string, precondition *model.EditPrecondition) error {
+	deletes, err := DocumentDeletes(ctx, s.queryFrom(ctx), artifactID)
+	if err != nil {
+		return err
+	}
+	if err := refuseStaleContentAt(withCallerContent(ctx, s.safeDeleteHooks, precondition), deletes); err != nil || !precondition.ChecksContent() {
+		return err
+	}
+	_, token, err := s.TextWithToken(ctx, artifactID)
+	switch {
+	case errors.Is(err, ErrDocOutsideSchema):
+		return ErrPreconditionUnavailable
+	case err != nil || token == precondition.Document:
+		return err
+	}
+	return &ErrPreconditionFailed{
+		CurrentDocument: token,
+		Mismatches:      []model.EditPreconditionMismatch{{Scope: "document", Expected: precondition.Document, Current: &token}},
+	}
+}
+
 func (s *Service) TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error) {
 	stored, _, err := s.latestText(ctx, artifactID, false)
 	return stored, err
