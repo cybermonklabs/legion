@@ -8,7 +8,7 @@ import {
   readRoleLeaseHolder,
   roleLeaseHolderText,
 } from "./envoy-native-roles";
-import { roleMailboxSubject } from "./envoy-native-subjects";
+import { type AgentInputRefusalCase, roleMailboxSubject } from "./envoy-native-subjects";
 import {
   checked,
   compareUtf8,
@@ -127,7 +127,7 @@ export interface RoleReceiptRequest extends HeldRole {
 
 /** `reason` has the form of a dead letter's. */
 export interface RoleRefuseRequest extends RoleReceiptRequest {
-  readonly reason: { readonly kind: string; readonly case?: string };
+  readonly reason: { readonly kind: string; readonly case?: AgentInputRefusalCase };
 }
 
 export interface RoleReleaseRequest extends HeldRole {

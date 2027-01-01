@@ -8,21 +8,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 // joinedCarryEvidence is the gate's evidence for the joined task's carry of receipt, read from
 // the issue's current workflow snapshot.
-func JoinedCarryEvidence(t *testing.T, gate *apidelivery.GateReader, issue, receipt string) apidelivery.TaskGateResultForTest {
+func JoinedCarryEvidence(t *testing.T, gate *apiMoveDelivery.GateReader, issue, receipt string) apiMoveDelivery.TaskGateResultForTest {
 	t.Helper()
 	snapshot, err := api.ServerReadIssueWorkflowForTest(api.GateReaderSForTest(gate), t.Context(), issue)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := snapshot.TaskWorkflow
-	return *apidelivery.NewTaskGateResultForTest(apidelivery.TaskGateResultFieldsForTest{Snapshot: w, SourceTask: "join", Carried: []string{receipt},
+	return *apiMoveDelivery.NewTaskGateResultForTest(apiMoveDelivery.TaskGateResultFieldsForTest{Snapshot: w, SourceTask: "join", Carried: []string{receipt},
 		Basis: w.EvidenceBasis(mergewindowtest.Repo, apitest.SettlementPull, []string{receipt})})
 }
 

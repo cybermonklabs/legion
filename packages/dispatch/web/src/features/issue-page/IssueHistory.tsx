@@ -31,13 +31,11 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
-import { useFailedReadLine } from "../conversation/failed-read-line";
 import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
-import { EVENT_FRESH } from "../refs/reference-queries";
-import { standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { ENTRY_CONTROLS, focusIsLoose, focusOnDocument } from "../shell/roving";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { overlaps } from "../shell/viewport-watch";
@@ -69,7 +67,7 @@ import { comparePlaces, type HistoryPlace } from "./history-place";
 import { HistoryTasks } from "./history-tasks";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
@@ -482,7 +480,6 @@ export function IssueHistory({
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
   const logFailed = standsFailed(log);
-  const refreshFailed = useFailedReadLine("activity", historyLogKey(issueKey), log);
   const parts = [
     {
       failed: commentsFailed,
@@ -553,7 +550,6 @@ export function IssueHistory({
         {CONTROL_LABELS.history}
       </h2>
       {nextPageFailed ? null : failed}
-      {log.data === undefined ? null : refreshFailed}
       {parts.map((part) => (
         <HistoryReadLine {...part} heading={heading} key={part.unread} />
       ))}
@@ -608,11 +604,6 @@ export function IssueHistory({
             ))}
           </ol>
         </ViewportAnchor>
-      ) : null}
-      {listDrawn && days.length === 0 && !log.hasNextPage ? (
-        <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
-          {EMPTY_STATE_LINES.no_activity}
-        </p>
       ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (

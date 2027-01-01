@@ -130,15 +130,9 @@ func TestEachDispatchOperationRoundTripsItsVectors(t *testing.T) {
 		switch string(expected["outcome"]) {
 		case `"unavailable"`:
 			var unavailable *envoybus.ErrUnavailable
+			require.ErrorAs(t, callErr, &unavailable)
 			var reason string
 			require.NoError(t, json.Unmarshal(expected["reason"], &reason))
-			if reason == listenerwire.DispatchUnavailableMaybeStored {
-				var acted *envoybus.ErrMayHaveActed
-				require.ErrorAs(t, callErr, &acted)
-				require.NotErrorAs(t, callErr, &unavailable, "a send after this answer is no first one")
-				return
-			}
-			require.ErrorAs(t, callErr, &unavailable)
 			require.Equal(t, reason, unavailable.Reason)
 			return
 		case `"bad_request"`:
@@ -155,17 +149,14 @@ func TestEachDispatchOperationRoundTripsItsVectors(t *testing.T) {
 			return
 		}
 		require.NoError(t, callErr)
-		field := map[string]string{"interests_list": "interests", "interests_unfollow": "removed", "sessions_successors": "successors"}[request.Endpoint]
+		field := map[string]string{"interests_list": "interests", "interests_unfollow": "removed", "sessions_successors": "successors", "sessions_roles": "sessions"}[request.Endpoint]
 		want := answer.Body
-		switch whole := result.(type) {
-		case listenerwire.SendsResolveAnswer:
-			whole.RequestID = "req-1"
-			result = whole
-		case listenerwire.SessionsRolesAnswer:
-			whole.RequestID = "req-1"
-			result = whole
-		default:
+		if field != "" {
 			want = expected[field]
+		} else {
+			resolved := result.(listenerwire.SendsResolveAnswer)
+			resolved.RequestID = "req-1"
+			result = resolved
 		}
 		got, err := json.Marshal(result)
 		require.NoError(t, err)
@@ -176,16 +167,5 @@ func TestEachDispatchOperationRoundTripsItsVectors(t *testing.T) {
 	}
 	for _, row := range vectors.Answers {
 		t.Run("answers/"+row.Endpoint+"/"+row.Name, func(t *testing.T) { roundTrip(t, firstRequest[row.Endpoint], row, false) })
-	}
-}
-
-func TestAReadForAMoveRefusesAProject(t *testing.T) {
-	t.Parallel()
-	project := "TEST"
-	client := connectSessions(t, testnats.StartGranted(t).AdminURL, "")
-	for _, word := range []string{listenerwire.ResolveReadLiveMove, listenerwire.ResolveReadStoppedMove, listenerwire.ResolveReadStoppedMoveRegistration} {
-		_, err := client.Read(t.Context(), listenerwire.SendsResolveReadRequest{ReadOnly: word, SessionID: "ses_a", Project: &project})
-		var refused *envoybus.ErrBadRequest
-		require.ErrorAs(t, err, &refused, word)
 	}
 }

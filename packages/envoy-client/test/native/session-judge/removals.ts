@@ -26,8 +26,7 @@ export interface Removal {
 }
 
 /** @internal The number of the save that told a removal. Once an answer from after that no longer names the removal, a list may
- * still call it `saved`, and need not. The same holds where a `stored` still names what its own call has called saved, or where
- * another list than the stored one has named it last. It is owed again once a heartbeat or another list names it. */
+ * still call it `saved`, and need not. The same holds where a `stored` still names what its own call has called saved. */
 export interface Word {
   readonly savedAt: number;
   readonly isOwed: boolean;
@@ -82,15 +81,11 @@ export function hears(
     )
   );
   const due = [...removals.due];
-  const isOfOther = (topic: string) => {
-    const { logId, listSeq } = told.get(topic) ?? { logId: at.log_id, listSeq: at.list_seq };
-    return logId !== at.log_id || listSeq !== at.list_seq;
-  };
   const words = new Map(
     [...removals.words].flatMap(([topic, word]) => {
       const isBefore = sent.saves < word.savedAt;
       if (saved.includes(topic) && !isBefore)
-        return named.has(topic) || isOfOther(topic) ? [[topic, { ...word, isOwed: false }]] : [];
+        return named.has(topic) ? [[topic, { ...word, isOwed: false }]] : [];
       const isOwed = word.isOwed && (told.has(topic) || (isBefore && !added.includes(topic)));
       return [[topic, { ...word, isOwed }]];
     })
@@ -107,8 +102,6 @@ export function hears(
           at.list_seq !== null &&
           (known.logId !== at.log_id || (known.listSeq ?? -1n) < at.list_seq);
         told.set(topic, { ...known, ...(isLater ? from : {}), namedAt: count });
-        if (known.savedAt !== undefined && !saved.includes(topic))
-          words.set(topic, { savedAt: known.savedAt, isOwed: true });
         continue;
       }
       const removal = { id: count, namedAt: count, topic, reason, ...from };

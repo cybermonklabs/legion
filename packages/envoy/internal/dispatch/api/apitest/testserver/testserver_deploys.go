@@ -8,13 +8,9 @@ import (
 )
 
 type DeploysTestOptions struct {
-	DeployRecorderRows   core.DeployRecorderRows
-	DeployRecorderOrigin int64
+	DeployRecorderRows core.DeployRecorderRows
 }
 
 func deploysTestInput(options DeploysTestOptions) delivery.DeploysDepsInput {
-	return delivery.DeploysDepsInput{
-		DeployRecorderRows:   options.DeployRecorderRows,
-		DeployRecorderOrigin: options.DeployRecorderOrigin,
-	}
+	return delivery.DeploysDepsInput{DeployRecorderRows: options.DeployRecorderRows}
 }

@@ -21,13 +21,11 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { blockFragment } from "./block-reference";
-import { edgeCase } from "./edge-names";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
-import { referencesQuery } from "./reference-queries";
-import { standsFailed, useNewIssuePageFreshness } from "./reference-target";
+import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
 import {
   blockItem,
@@ -90,8 +88,7 @@ const CLAMP_LINES = 3;
 const CLAMP_CHARACTERS = 240;
 
 function edgeLabel(edge: GraphEdge): string {
-  const label = STRUCTURAL_LABELS[edgeCase(edge.kind, edge.node.kind)];
-  return label ?? NODE_LABELS[blockItem(edge.node)?.kind ?? edge.node.kind];
+  return STRUCTURAL_LABELS[edge.kind] ?? NODE_LABELS[blockItem(edge.node)?.kind ?? edge.node.kind];
 }
 
 function sourceLabel(edge: GraphEdge): string {

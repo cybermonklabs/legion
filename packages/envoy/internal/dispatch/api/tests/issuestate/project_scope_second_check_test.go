@@ -4,7 +4,6 @@ package issuestate_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -143,11 +142,11 @@ func TestAProjectThatTurnsPrivateBeforeAWorkflowRoutesOwnCheckAnswersItsDeclared
 	elsewhere := tour.Project(t)
 	steps := map[string]testserver.TourStep{}
 	for _, step := range testserver.TourSteps() {
-		if _, held := steps[step.Route()]; !held && step.Name == "" {
+		if _, held := steps[step.Route()]; !held {
 			steps[step.Route()] = step
 		}
 	}
-	for i, route := range []string{
+	for _, route := range []string{
 		"PUT /api/v2/issues/{key}/state",
 		"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
 		"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
@@ -174,7 +173,7 @@ func TestAProjectThatTurnsPrivateBeforeAWorkflowRoutesOwnCheckAnswersItsDeclared
 			if strings.HasPrefix(answer.Session, core.LegionDaemonSessionPrefixForTest) {
 				answer.Session = core.LegionDaemonSessionPrefixForTest + elsewhere
 			}
-			request.As = testserver.TourCaller{Token: fmt.Sprintf("%s-elsewhere-%d", request.As.Token, i), Broker: request.As.Broker}
+			request.As = testserver.TourCaller{Token: request.As.Token + "-elsewhere", Broker: request.As.Broker}
 			tour.BrokerSays(request.As.Token, answer)
 			switch route {
 			case "POST /api/v2/issues/{key}/tasks/{task}/take":

@@ -65,7 +65,7 @@ func startAuthService(t *testing.T, url string, keys testnats.CalloutKeys, servi
 	curve, err := nkeys.FromCurveSeed([]byte(keys.XKeySeed))
 	require.NoError(t, err)
 	grants := map[string]natsgrant.Permissions{
-		natsgrant.KindCatchupAnswer: askingForItsEnd(),
+		natsgrant.KindCatchupAnswer: natsgrant.CatchupAnswer(),
 		natsgrant.KindCatchupStore:  natsgrant.CatchupStore(),
 		string(sessionA):            sessionGrant(t, sessionA),
 	}

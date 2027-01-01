@@ -10,10 +10,10 @@ const (
 	IssueReadAtCutReadBound = issueReadAtCutStatementTimeout + httpanswer.OwnBoundMargin
 	priorityReadBound       = priorityReadStatementTimeout + httpanswer.OwnBoundMargin
 
-	IssueReadReadBound         = 90 * time.Second
+	issueReadReadBound         = 90 * time.Second
 	issueListingAtCutReadBound = 77 * time.Second
 
-	CheckResultsReadBound = 208 * time.Second
+	checkResultsReadBound = 208 * time.Second
 )
 
 func (s *Server) IssueStreamReadBound() time.Duration {

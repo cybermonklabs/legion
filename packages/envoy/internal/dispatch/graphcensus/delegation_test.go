@@ -10,15 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-func TestDelegatedCommentOwnerCensus(t *testing.T) {
+func TestDelegatedCommentOwnerCensusAndSizing(t *testing.T) {
 	writes := newAddressingWrites(t)
 	writes.createIssue(t, "CENS-1", 1, "U", model.Actor{Kind: "user", ID: "alice"})
 	owner := "Carol"
 	facts.LetRowsDiffer(t, writes.database.Pool)
 	for _, test := range []struct {
-		name   string
-		actor  model.Actor
-		people int
+		name    string
+		actor   model.Actor
+		aliases int
 	}{
 		{"delegated", model.Actor{Kind: "session", ID: "s-delegated", Proven: true, Owner: &owner,
 			Act: &model.ActorAct{Session: "legion-daemon:CENS", SessionProven: true}}, 1},
@@ -39,15 +39,24 @@ func TestDelegatedCommentOwnerCensus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := writes.database.Pool.Exec(t.Context(), `insert into comments (issue_key, author, body) values ('CENS-1', $1, 'Text only.')`, encoded); err != nil {
+			var id string
+			if err := writes.database.Pool.QueryRow(t.Context(), `insert into comments (issue_key, author, body) values ('CENS-1', $1, 'Text only.') returning id::text`, encoded).Scan(&id); err != nil {
 				t.Fatal(err)
+			}
+			var aliases int
+			if err := writes.database.Pool.QueryRow(t.Context(), sizingWritesWith+` select aliases from sized_comments where id = $1`, id).Scan(&aliases); err != nil {
+				t.Fatal(err)
+			}
+			if aliases != test.aliases {
+				t.Errorf("sizing owner aliases = %d, want %d", aliases, test.aliases)
 			}
 			var people int
 			if err := writes.database.Pool.QueryRow(t.Context(), `select count(*) from (`+actorPeople("$1::jsonb")+`) people (login) where user_threads_login(login) = 'carol'`, encoded).Scan(&people); err != nil {
 				t.Fatal(err)
 			}
-			if people != test.people {
-				t.Errorf("census owner people = %d, want %d", people, test.people)
+			wantPeople := test.aliases
+			if people != wantPeople {
+				t.Errorf("census owner people = %d, want %d", people, wantPeople)
 			}
 		})
 	}

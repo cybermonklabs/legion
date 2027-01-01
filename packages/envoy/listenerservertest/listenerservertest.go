@@ -80,8 +80,6 @@ type settings struct {
 	brokerURL     string
 	messageIDKey  string
 	flags         []string
-
-	dispatchEndpoints bool
 }
 
 // WithKeysFailing has the issuer answer every read of its key set with status from before the
@@ -201,10 +199,6 @@ func Start(t *testing.T, options ...Option) *Server {
 			t.Fatalf("write the listener's own account token: %v", err)
 		}
 		cmd.Env = append(cmd.Env, "ENVOY_AGENT_SECRETS_URL="+set.brokerURL, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+account, "ENVOY_PUBLIC_URL="+origin)
-	}
-	if set.dispatchEndpoints {
-		provisionDispatchEndpoints(t, natsURL)
-		cmd.Env = append(cmd.Env, "ENVOY_DISPATCH_ENDPOINTS=on")
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	transport := &http.Transport{}
@@ -367,39 +361,19 @@ func (s *Server) Register(t *testing.T, sessionID, title string, capabilities ..
 // place of the shared token.
 func (s *Server) RegisterAs(t *testing.T, present func(*http.Request), sessionID, title string, capabilities ...string) *Session {
 	t.Helper()
-	return s.register(t, present, listenerwire.SubscribeRequest{SessionID: sessionID, Dir: "/test/" + sessionID, Title: title, Topics: []string{}, Capabilities: capabilities})
-}
-
-// RegisterRequest is Register for a session that says more of itself than its title, such as the topics
-// it follows. Each request registers on consumer delivery, whatever it says of its delivery.
-func (s *Server) RegisterRequest(t *testing.T, request listenerwire.SubscribeRequest) *Session {
-	t.Helper()
-	return s.register(t, presentSharedToken, request)
-}
-
-func (s *Server) register(t *testing.T, present func(*http.Request), request listenerwire.SubscribeRequest) *Session {
-	t.Helper()
-	session := s.standIn(t, request.SessionID)
-	request.SelfSubscribed = true
-	request.Delivery = &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "listenerservertest-" + id.New()}
-	status, answer, err := s.callAs(testwait.Context(t), present, http.MethodPost, "/v1/interests/subscribe", request)
+	session := s.standIn(t, sessionID)
+	status, answer, err := s.callAs(testwait.Context(t), present, http.MethodPost, "/v1/interests/subscribe", map[string]any{
+		"session_id": sessionID, "self_subscribed": true, "topics": []string{}, "title": title,
+		"dir": "/test/" + sessionID, "capabilities": capabilities,
+		"delivery": map[string]any{"consumer": true, "epoch": "listenerservertest-" + id.New()},
+	})
 	if err != nil {
-		t.Fatalf("register %s on consumer delivery: %v", request.SessionID, err)
+		t.Fatalf("register %s on consumer delivery: %v", sessionID, err)
 	}
 	if status != http.StatusOK || !strings.Contains(string(answer), `"mode":"consumer"`) {
-		t.Fatalf("register %s on consumer delivery: status %d %s", request.SessionID, status, answer)
+		t.Fatalf("register %s on consumer delivery: status %d %s", sessionID, status, answer)
 	}
 	return session
-}
-
-// Deregister ends sessionID's registration through the listener's DELETE /v1/sessions, as its plugin does
-// at a clean stop. The session still answers the listener's probe until its stand-in closes (Session.Close).
-func (s *Server) Deregister(t testing.TB, sessionID string) {
-	t.Helper()
-	status, answer, err := s.call(testwait.Context(t), http.MethodDelete, "/v1/sessions/"+url.PathEscape(sessionID), nil)
-	if err != nil || status/100 != 2 {
-		t.Fatalf("deregister %s: status %d %s (%v)", sessionID, status, answer, err)
-	}
 }
 
 // Claim has sessionID claim role outright through the listener's POST /v1/roles/set, as a
@@ -446,7 +420,8 @@ func (s *Server) EndSession(t testing.TB, sessionID string) {
 	delete(s.stands, sessionID)
 	s.standMu.Unlock()
 	for _, stand := range stands {
-		stand.Close()
+		stand.closed.Store(true)
+		stand.conn.Close()
 	}
 	s.RemoveRegistration(t, sessionID)
 }
@@ -479,7 +454,8 @@ func (s *Server) RemoveRegistration(t testing.TB, sessionID string) {
 // names it.
 func (s *Server) Crash(t testing.TB, stand *Session) {
 	t.Helper()
-	stand.Close()
+	stand.closed.Store(true)
+	stand.conn.Close()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
@@ -594,7 +570,10 @@ const (
 func (s *Server) standIn(t *testing.T, sessionID string) *Session {
 	t.Helper()
 	stand := &Session{ID: sessionID, server: s, frames: make(chan Frame, 256), conn: testnats.Connect(t, s.natsURL)}
-	t.Cleanup(stand.Close)
+	t.Cleanup(func() {
+		stand.closed.Store(true)
+		stand.conn.Close()
+	})
 	s.standMu.Lock()
 	s.stands[sessionID] = append(s.stands[sessionID], stand)
 	s.standMu.Unlock()
@@ -618,13 +597,6 @@ func (s *Server) standIn(t *testing.T, sessionID string) *Session {
 		t.Fatalf("flush the stand-in's subscription: %v", err)
 	}
 	return stand
-}
-
-// Close stops the session's process: nothing answers the listener's probe of the session, and no frame
-// reaches it.
-func (stand *Session) Close() {
-	stand.closed.Store(true)
-	stand.conn.Close()
 }
 
 func (stand *Session) reply(t *testing.T, subject, word string) {

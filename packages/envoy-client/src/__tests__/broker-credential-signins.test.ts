@@ -31,7 +31,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { span } from "@legion/test-fixtures/wait";
 import { keyedLayer } from "../../test/keyed-layer";
-import { leastAnswerFor, problemAnswer } from "../../test/route-answers";
+import { leastAnswerFor } from "../../test/route-answers";
 import { forgetBrokerClients } from "../broker-credential";
 import { type DispatchEnvironment, dispatchSettings } from "../dispatch-config";
 import { DispatchClient, DispatchWriteUnsettledError } from "../dispatch-http";
@@ -477,17 +477,21 @@ test.each([
         asked.push({ authorization: request.headers.get("Authorization") ?? "", key });
         if (asked.length === 1) {
           await rm(signInPath(signins, (renewed as SignInRecord).person));
-          const refusal = problemAnswer(503, {
-            code: "ISSUE_CHECKS_CHANGED",
-            error:
-              "The inputs to the issue's Verification checks changed while Dispatch read them for the close. Retry the close.",
-            ...(child === undefined ? {} : { changed: [child] }),
-          });
-          refusal.headers.set("Idempotency-Key", key);
-          return refusal;
+          return Response.json(
+            {
+              code: "ISSUE_CHECKS_CHANGED",
+              error:
+                "The inputs to the issue's Verification checks changed while Dispatch read them for the close. Retry the close.",
+              changed: child === undefined ? [] : [child],
+            },
+            { status: 503, headers: { "Idempotency-Key": key } }
+          );
         }
         return Response.json(
-          { key: "DSP-1", status: "done", due_date: null },
+          {
+            issue: { key: "DSP-1", status: "done" },
+            changed: [{ key: "DSP-1", status: "done", parent: null }],
+          },
           { headers: { "Idempotency-Key": key } }
         );
       },
@@ -503,17 +507,17 @@ test.each([
     renewed = await signedIn(PERSON, { client_id: CLIENT_ID });
     await writeSignIn(signins, renewed);
 
-    const close = { status: "done", actor: { kind: "session", id: "ses_01a9" } } as const;
-    const sent: Promise<unknown> = {
-      include_children: () =>
-        client.changeIssueStatus("DSP-1", { ...close, include_children: true }),
-      unlink_children: () => client.changeIssueStatus("DSP-1", { ...close, unlink_children: true }),
-      "no option": () => client.updateIssue("DSP-1", close),
-    }[option]();
-    const error = await sent.then(
-      () => undefined,
-      (caught: unknown) => caught
-    );
+    const error = await client
+      .changeIssueStatus("DSP-1", {
+        status: "done",
+        ...(option === "include_children" ? { include_children: true } : {}),
+        ...(option === "unlink_children" ? { unlink_children: true } : {}),
+        actor: { kind: "session", id: "ses_01a9" },
+      })
+      .then(
+        () => undefined,
+        (caught: unknown) => caught
+      );
 
     const machine = broker.trades.find(
       (trade) => trade.form.get("subject_token_type") === SUBJECT_TOKEN_TYPE_KUBERNETES

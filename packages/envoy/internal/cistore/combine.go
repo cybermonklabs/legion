@@ -26,8 +26,6 @@ type pendingMutation struct {
 	status   string
 	note     string
 	heldOnly bool
-	ctx      context.Context
-	end      time.Time
 	done     chan combineOutcome
 }
 
@@ -50,13 +48,9 @@ func (s *Store) updateHeld(ctx context.Context, owner, repo, number, sha, status
 }
 
 func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string, own *pendingMutation) (changed bool, err error) {
-	own.end = s.clock.Now().Add(RecordWait)
-	if end, ends := ctx.Deadline(); ends && end.Before(own.end) {
-		own.end = end
-	}
+	lastBudget := s.clock.Now().Add(RecordWait - recordBudget)
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	own.ctx = ctx
 	key := Key(owner, repo, number, sha)
 	s.combineMu.Lock()
 	c := s.combiners[key]
@@ -79,15 +73,15 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 			return outcome.changed, outcome.err
 		}
 	}
-	if err := s.awaitGap(ctx, key, c); err != nil {
+	if err := s.awaitGap(ctx, key, lastBudget); err != nil {
 		s.combineMu.Lock()
 		s.passLeadLocked(key, c, own)
 		s.combineMu.Unlock()
 		s.queueChanged(key)
 		return false, err
 	}
-	changed, mayHaveCreated, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
-	if mayHaveCreated {
+	changed, created, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
+	if created {
 		s.takePendingJobs(ctx, owner, repo, number, sha)
 	}
 	return changed, err
@@ -117,24 +111,10 @@ func (s *Store) passLeadLocked(key string, c *keyCombiner, own *pendingMutation)
 
 func (s *Store) handOverLocked(key string, c *keyCombiner) {
 	if len(c.queue) > 0 {
-		c.queue[s.nextLead(c.queue)].done <- combineOutcome{lead: true}
+		c.queue[0].done <- combineOutcome{lead: true}
 		return
 	}
 	delete(s.combiners, key)
-}
-
-func (s *Store) nextLead(queue []*pendingMutation) int {
-	whole := s.clock.Now().Add(recordBudget)
-	most := 0
-	for i, pending := range queue {
-		if !pending.end.Before(whole) {
-			return i
-		}
-		if pending.end.After(queue[most].end) {
-			most = i
-		}
-	}
-	return most
 }
 
 func (s *Store) openGap(key string, took time.Duration) {
@@ -155,12 +135,14 @@ func (s *Store) openGap(key string, took time.Duration) {
 	})
 }
 
-func (s *Store) awaitGap(ctx context.Context, key string, c *keyCombiner) error {
+func (s *Store) awaitGap(ctx context.Context, key string, lastBudget time.Time) error {
 	s.combineMu.Lock()
 	gap := s.gaps[key]
-	firstEnd := slices.MinFunc(c.queue, func(a, b *pendingMutation) int { return a.end.Compare(b.end) }).end
 	s.combineMu.Unlock()
-	left := firstEnd.Add(-recordBudget).Sub(s.clock.Now())
+	if end, ends := ctx.Deadline(); ends && end.Add(-recordBudget).Before(lastBudget) {
+		lastBudget = end.Add(-recordBudget)
+	}
+	left := lastBudget.Sub(s.clock.Now())
 	if gap == nil || left <= 0 {
 		return ctx.Err()
 	}
@@ -175,7 +157,7 @@ func (s *Store) awaitGap(ctx context.Context, key string, c *keyCombiner) error 
 	return ctx.Err()
 }
 
-func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, mayHaveCreated bool, err error) {
+func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, created bool, err error) {
 	s.combineMu.Lock()
 	b := batch{pending: c.queue, changed: make([]bool, len(c.queue))}
 	c.queue = nil
@@ -188,36 +170,28 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 			written = fmt.Errorf("cistore: record write panicked: %v", recovered)
 		}
 		s.combineMu.Lock()
-		var handedBack []*pendingMutation
 		for i, pending := range b.pending {
-			switch {
-			case pending == own:
-			case b.gaveUp && pending.ctx.Err() == nil:
-				handedBack = append(handedBack, pending)
-			default:
+			if pending != own {
 				changed, failed := b.answer(i, written)
 				pending.done <- combineOutcome{err: failed, changed: changed}
 			}
 		}
-		c.queue = append(handedBack, c.queue...)
 		s.handOverLocked(key, c)
 		s.combineMu.Unlock()
-		s.queueChanged(key)
 		if recovered != nil {
 			panic(recovered)
 		}
 	}()
 	written = s.write(ctx, identity, &b)
 	ownChanged, err = b.answer(slices.Index(b.pending, own), written)
-	return ownChanged, b.mayHaveCreated, err
+	return ownChanged, b.created, err
 }
 
 type batch struct {
 	pending         []*pendingMutation
 	changed         []bool
-	mayHaveCreated  bool
+	created         bool
 	written         bool
-	gaveUp          bool
 	wasOverflowed   bool
 	fitHeadEvidence bool
 }

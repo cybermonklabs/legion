@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -83,7 +83,7 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 			select (select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1),
 			       exists (select 1 from public.messages m where m.id = $1)
 		`)
-	add(apitest.ClockRead, apiaccess.SelectNowQueryForTest)
+	add(apitest.ClockRead, apiMoveAccess.SelectNowQueryForTest)
 	for _, sql := range []string{apitest.BeginRead, apitest.BeginSnapshot, apitest.CommitRead, apitest.RollbackRead} {
 		add(sql, sql)
 	}

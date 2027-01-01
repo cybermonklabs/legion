@@ -1,5 +1,5 @@
 import type { SessionRefuseReason } from "@legion/contracts/envoy-native";
-import { isOfAnother, type Mailbox, shownAt, type Unfinished } from "./mailbox";
+import { type Mailbox, shownAt, type Unfinished } from "./mailbox";
 import type { SessionCopyReading } from "./read-session-copy";
 import { opened, type Pace, reconnect as reconnectPace } from "./session-waits";
 
@@ -56,9 +56,7 @@ export function numbered(
   return new Map(
     [...pending].flatMap(([id, refusal]) => {
       const spot = shownAt(mailbox, id);
-      return spot === undefined || isOfAnother(mailbox, id, spot.seq)
-        ? []
-        : [[id, { ...refusal, spot }]];
+      return spot === undefined ? [] : [[id, { ...refusal, spot }]];
     })
   );
 }

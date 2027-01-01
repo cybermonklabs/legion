@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -44,7 +43,6 @@ type referencesV2 struct {
 }
 
 func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
-	httpanswer.DeclareReadBound(w, referencesReadBound)
 	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -67,13 +65,11 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	edgeQuery.Since, edgeQuery.DependencyKind = positions.After, query.DependencyKind
-	edgeQuery.Kinds = edgeKindsToRead(edgeQuery.Kinds)
 	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
 	if !ok {
 		return
 	}
 	edges := answer.Edges
-	nameEdgesAsAsked(edges, query.Kind)
 	if positions.Before != nil {
 		edges = slices.DeleteFunc(edges, func(edge GraphEdgeRead) bool {
 			return edge.SourceSeq == nil || *edge.SourceSeq >= *positions.Before

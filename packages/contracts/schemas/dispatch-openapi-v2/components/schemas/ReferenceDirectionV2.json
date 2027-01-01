@@ -11,14 +11,7 @@
       ]
     },
     "mentions": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/PageOfReferenceSummaryRowV2"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/components/schemas/PageOfReferenceSummaryRowV2"
     }
   },
   "required": [

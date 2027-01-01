@@ -47,16 +47,15 @@ type fanoutVectors struct {
 }
 
 type fanoutHeaderValue struct {
-	MailboxID    string `json:"mailbox_id"`
-	Before       string `json:"before"`
-	LogSeq       string `json:"log_seq"`
-	LogID        string `json:"log_id"`
-	ListSeq      string `json:"list_seq"`
-	MessageID    string `json:"message_id"`
-	Kind         string `json:"kind"`
-	LogTime      string `json:"log_time"`
-	Change       string `json:"change"`
-	FirstSubject string `json:"first_subject"`
+	MailboxID string `json:"mailbox_id"`
+	Before    string `json:"before"`
+	LogSeq    string `json:"log_seq"`
+	LogID     string `json:"log_id"`
+	ListSeq   string `json:"list_seq"`
+	MessageID string `json:"message_id"`
+	Kind      string `json:"kind"`
+	LogTime   string `json:"log_time"`
+	Change    string `json:"change"`
 }
 
 type fanoutBodyVector struct {
@@ -281,7 +280,6 @@ func TestFanoutCopyHeaderEncodeRefusesTheSharedValues(t *testing.T) {
 		header := native.CopyHeader{
 			MailboxID: v.MailboxID, MailboxBefore: number(v.Before), LogSeq: number(v.LogSeq), LogID: v.LogID,
 			ListSeq: number(v.ListSeq), MessageID: v.MessageID, Kind: v.Kind, LogTime: logTime, Change: number(v.Change),
-			FirstSubject: v.FirstSubject,
 		}
 		if lines, err := header.Encode(); err == nil {
 			t.Errorf("%+v encoded as %v", header, lines)
@@ -710,7 +708,7 @@ func TestFanoutMaximumValues(t *testing.T) {
 			t.Errorf("sign %+v read back as %+v (%v, %v)", sign, got, err, decodeErr)
 		}
 	}
-	largest := native.CopyHeader{MailboxID: store, MailboxBefore: seq, LogSeq: seq, LogID: store, ListSeq: seq, MessageID: digest, Kind: native.SessionMailCopyKindProjectRemoved, LogTime: ns, Change: seq, FirstSubject: strings.Repeat("s", native.SubjectMaxBytes)}
+	largest := native.CopyHeader{MailboxID: store, MailboxBefore: seq, LogSeq: seq, LogID: store, ListSeq: seq, MessageID: digest, Kind: native.SessionMailCopyKindProjectRemoved, LogTime: ns, Change: seq}
 	gap := native.CopyHeader{MailboxID: store, MailboxBefore: seq, LogID: store, MessageID: digest, Kind: native.SessionLiveGap, Change: seq}
 	for _, h := range []struct {
 		value native.CopyHeader

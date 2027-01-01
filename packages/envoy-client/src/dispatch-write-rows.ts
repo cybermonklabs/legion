@@ -236,13 +236,6 @@ const checkResultRecorded = /* @__PURE__ */ lazySchema("checkResultRecorded", ()
 const checkResultDryRun = storesNothing(
   /* @__PURE__ */ lazySchema("checkResultDryRun", () => z.looseObject({ line: z.string() }))
 );
-const claimedIssue = /* @__PURE__ */ lazySchema("claimedIssue", () =>
-  writeObject({
-    status: issueFields.status,
-    claim: z.looseObject({ at: z.string() }).nullable(),
-    legion_managed_status: z.boolean().optional(),
-  })
-);
 
 export const WRITE_ROWS = {
   issue: /* @__PURE__ */ lazySchema("WRITE_ROWS.issue", () =>
@@ -273,8 +266,13 @@ export const WRITE_ROWS = {
   updateIssueComponents: /* @__PURE__ */ lazySchema("WRITE_ROWS.updateIssueComponents", () =>
     updatedIssue.extend({ components })
   ),
-  claimIssue: claimedIssue,
-  releaseIssueClaim: claimedIssue,
+  claimIssue: /* @__PURE__ */ lazySchema("WRITE_ROWS.claimIssue", () =>
+    writeObject({
+      status: issueFields.status,
+      claim: z.looseObject({ at: z.string() }).nullable(),
+      legion_managed_status: z.boolean().optional(),
+    })
+  ),
   changeIssueStatus: /* @__PURE__ */ lazySchema("WRITE_ROWS.changeIssueStatus", () =>
     writeObject({
       changed: z

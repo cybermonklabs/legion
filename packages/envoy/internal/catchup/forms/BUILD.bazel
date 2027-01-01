@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "forms",
     srcs = [
-        "handled.go",
         "list.go",
         "record.go",
     ],
@@ -24,7 +23,6 @@ go_test(
     name = "forms_test",
     size = "small",
     srcs = [
-        "handled_test.go",
         "list_test.go",
         "record_test.go",
     ],

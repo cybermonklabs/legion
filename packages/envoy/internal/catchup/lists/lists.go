@@ -51,27 +51,24 @@ type Settings struct {
 // Keeper holds what the calls and duties of one replica share. It holds no connection and no answer.
 type Keeper struct {
 	settings Settings
-	signIns  *logReads
-	others   *logReads
+	groups   groups
 	missing  *missing
+	last     chan struct{}
 
 	mu     sync.Mutex
 	placed [2]string
 }
 
 func NewKeeper(s Settings) *Keeper {
-	read := newReadGroups()
-	return &Keeper{settings: s, signIns: newLogReads(signInGroups, read), others: newLogReads(otherGroups, read), missing: newMissing(s.Clock)}
+	return &Keeper{settings: s, groups: newGroups(), missing: newMissing(s.Clock), last: make(chan struct{}, 1)}
 }
 
-// TryAgain says that nothing can be decided now. Whatever was written until then is right by itself. Crowded says that
-// others took what the call needed, and Group that it was the wait for a group of the log's numbers that took too long.
+// TryAgain says that nothing can be decided now. Whatever was written until then is right by itself.
 type TryAgain struct {
 	Why      string
 	Err      error
 	GapsFull bool
 	Crowded  bool
-	Group    bool
 }
 
 func (e *TryAgain) Error() string {
@@ -126,13 +123,8 @@ type State struct {
 	Base       *mailrules.LogPosition
 	BaseWrite  string
 	BaseLost   bool
-	// WritingList is the list that is being written, where Copy has one.
-	WritingList listentry.List
 	// Gap is the gap that this call has noted, as the record holds it.
 	Gap *mailrules.Gap
-	// Wrote says that the server has answered yes to the write that made this Record. It is false where nothing had to
-	// be written, and where only the stored bytes show that the write stands: another replica can have written the same.
-	Wrote bool
 
 	ask Ask
 }

@@ -152,7 +152,7 @@ func TestAFailureOfTheCutShowsNoText(t *testing.T) {
 func TestALimitedMemberGetsTheMailOfItsOwnSubagents(t *testing.T) {
 	t.Parallel()
 	limitedSuccessor := limited("INFRA")
-	limitedSuccessor.Addressed = []string{replaced}
+	limitedSuccessor.Replaced = []string{replaced}
 	for _, row := range []struct {
 		name, address string
 		reader        Reader
@@ -214,18 +214,17 @@ func TestASuccessorSeesWhomItReplacedAndNoMoreProjects(t *testing.T) {
 	for _, caller := range callers {
 		t.Run(caller.name, func(t *testing.T) {
 			t.Parallel()
-			judged := func(member Member, list PrivateList, published Copy, proved ...string) Verdict {
+			judged := func(member Member, list PrivateList, published Copy) Verdict {
 				reader := ReaderOf(reads, signIn, member)
-				reader.Addressed, reader.Replaced = []string{replaced}, proved
+				reader.Replaced = []string{replaced}
 				return Judge(reader, list, caller.copyOf(contracts.LegacyAgentSubject(replaced), published))
 			}
 			for _, member := range []Member{LimitedMember, FullMember} {
-				requireShown(t, judged(member, privListed, naming, replaced), Cut, nil, []string{replaced, "a plain reply"}, []string{other, "ask-of-priv", "PRIV"})
-				requireShown(t, judged(member, privListed, naming), Cut, nil, []string{"a plain reply"}, []string{replaced, other, "ask-of-priv", "PRIV"})
-				requireShown(t, judged(member, privListed, ofPriv, replaced), Withheld, nil, nil, nil)
+				requireShown(t, judged(member, privListed, naming), Cut, nil, []string{replaced, "a plain reply"}, []string{other, "ask-of-priv", "PRIV"})
+				requireShown(t, judged(member, privListed, ofPriv), Withheld, nil, nil, nil)
 			}
-			requireShown(t, judged(FullMember, listNotRead, naming, replaced), NotNow, nil, nil, nil)
-			requireShown(t, judged(FullMember, listNotRead, quoting, replaced), NotNow, nil, nil, nil)
+			requireShown(t, judged(FullMember, listNotRead, naming), NotNow, nil, nil, nil)
+			requireShown(t, judged(FullMember, listNotRead, quoting), NotNow, nil, nil, nil)
 		})
 	}
 }

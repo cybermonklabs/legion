@@ -10,7 +10,6 @@ import { api, isReadRefusal } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
 import { focusableIn } from "../../components/focus-place";
-import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
@@ -154,7 +153,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   });
 
   if (log.isPending) {
-    return <LoadingLine>Loading activity…</LoadingLine>;
+    return <p className={textMutedOnCanvas}>Loading activity…</p>;
   }
   if (log.isError && (log.data === undefined || (log.isRefetchError && isReadRefusal(log.error)))) {
     return (

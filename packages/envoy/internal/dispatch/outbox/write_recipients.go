@@ -70,9 +70,8 @@ func storedPayload(deps Deps, event model.Event, stored []byte) any {
 
 // SelectWriteDestinations reads where the stored events ids go, without publishing them. It reads
 // who holds each role within the context that envoy returns, every role at once, and the database
-// within ctx. It asks for that context only when an event goes to a role. An event with no recorded
-// recipients whose payload does not decode gives an error beside the destinations that are known,
-// its own and those of the other events.
+// within ctx. It asks for that context only when an event goes to a role. An event whose payload does not
+// decode gives an error beside the destinations that are known, its own and those of the other events.
 func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
 	items, err := readEvents(ctx, deps, ids)
 	if err != nil {
@@ -83,7 +82,7 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 	}
 	var failures []error
 	for _, item := range items {
-		if _, undecoded := item.event.Payload.(model.UndecodedEventPayload); undecoded && !item.marked {
+		if _, undecoded := item.event.Payload.(model.UndecodedEventPayload); undecoded {
 			failures = append(failures, fmt.Errorf("the payload of event %d (%s) does not decode, so whom else it reaches is unknown", item.event.ID, item.event.Type))
 		}
 		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil

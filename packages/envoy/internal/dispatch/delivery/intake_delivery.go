@@ -39,8 +39,9 @@ type intakeDelivery struct {
 	held            []*natsgo.Msg
 	released        bool
 	handBackAllowed bool
-	handBacks       duty.Work
-	everHandedBack  bool
+	publishing      int
+	published       chan struct{}
+	sealed          bool
 	sealedSignal    chan struct{}
 	settled         *atomic.Bool
 
@@ -271,7 +272,12 @@ func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) b
 	callNATS(d.tuning, "hand a message back for redelivery", func() (struct{}, error) {
 		defer func() {
 			written()
-			d.handBacks.Done()
+			d.mu.Lock()
+			d.publishing--
+			if d.publishing == 0 {
+				close(d.published)
+			}
+			d.mu.Unlock()
 		}()
 		if err := msg.NakWithDelay(after); err != nil {
 			return struct{}{}, err
@@ -288,34 +294,48 @@ const handBackSealed = "dispatch delivery: the intake has stopped or lost its ho
 func (d *intakeDelivery) admitHandBack() (written func(), admitted bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if !d.handBacks.Begin(1) {
+	if d.sealed {
 		return nil, false
 	}
-	d.everHandedBack = true
+	if d.publishing == 0 {
+		d.published = make(chan struct{})
+	}
+	d.publishing++
 	return d.nats.MarkUnconfirmed(), true
 }
 
 func (d *intakeDelivery) seal() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.handBacks.Stopped() {
+	if d.sealed {
 		return
 	}
-	d.handBacks.Stop()
+	d.sealed = true
 	close(d.sealedSignal)
 }
 
 func (d *intakeDelivery) handBacksLanded() <-chan struct{} {
 	if d == nil {
-		return new(duty.Work).Idle()
+		return closedLanded()
 	}
-	return d.handBacks.Idle()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.publishing == 0 {
+		return closedLanded()
+	}
+	return d.published
+}
+
+func closedLanded() <-chan struct{} {
+	landed := make(chan struct{})
+	close(landed)
+	return landed
 }
 
 func (d *intakeDelivery) handedBack() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.everHandedBack
+	return d.published != nil
 }
 
 func (d *intakeDelivery) mayHandBack() bool {

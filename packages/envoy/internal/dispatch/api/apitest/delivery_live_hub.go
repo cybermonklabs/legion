@@ -23,6 +23,11 @@ func NotifyChannel(t *testing.T, database *store.Store, channel, payload string)
 	}
 }
 
+type DeliveryFreshnessSnapshot struct {
+	LastEventAt, LastReconcileAt, LastError string
+	Unfetchable                             int
+}
+
 type SentFrame struct {
 	Frame any
 	At    time.Time
@@ -71,6 +76,9 @@ func withoutComputedAt(t *testing.T, body json.RawMessage) map[string]any {
 		t.Fatalf("decode body: %v", err)
 	}
 	delete(decoded, "computed_at")
+	if measures, ok := decoded["measures"].(map[string]any); ok {
+		delete(measures, "computed_at")
+	}
 	if numbers, ok := decoded["telemetry"].(map[string]any); ok {
 		delete(numbers, "window")
 	}
@@ -85,3 +93,14 @@ func RequireSameBody(t *testing.T, what string, got, want json.RawMessage) {
 }
 
 func Acquires(database *store.Store) int64 { return database.Pool.Stat().AcquireCount() }
+
+func LegionBodyProject(t *testing.T, body json.RawMessage) string {
+	t.Helper()
+	var shape struct {
+		Project string `json:"project"`
+	}
+	if err := json.Unmarshal(body, &shape); err != nil {
+		t.Fatalf("read the board body's project: %v", err)
+	}
+	return shape.Project
+}

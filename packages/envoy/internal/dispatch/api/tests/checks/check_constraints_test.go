@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestTheCheckRowsAgreeWithDeployProgram(t *testing.T) {
@@ -46,11 +45,11 @@ func TestTheCheckRowsAgreeWithDeployInput(t *testing.T) {
 		strings.Repeat("é", delivery.DeployFingerprintMaxForTest), strings.Repeat("é", delivery.DeployFingerprintMaxForTest+1))
 }
 
-func TestTheCheckRowsAgreeWithTheDeliveryModes(t *testing.T) {
+func TestTheCheckRowsAgreeWithValidDelivery(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	for _, check := range []string{"comment_mentions_delivery_check", "comment_deliveries_delivery_check", "message_deliveries_delivery_check"} {
-		holdStringCheckRows(t, db, check, "delivery", listenerwire.IsDeliveryMode, "btw", "aside", "steer", "", "Btw", "normal")
+		holdStringCheckRows(t, db, check, "delivery", conversationkit.ValidDeliveryForTest, "btw", "aside", "steer", "", "Btw", "normal")
 	}
 }
 

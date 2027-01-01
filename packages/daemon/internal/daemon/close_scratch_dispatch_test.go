@@ -12,9 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -88,15 +86,18 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
 	live := newRealServiceRigFor(t, project, nil, string(token))
-	session, epoch := live.claims(t, string(token))
-	conn := live.daemon(t, tokenAccount, true)
-	service, err := notify.NewRoleService(project, func() *nats.Conn { return conn })
+	session := live.holds(t, string(token))
+	inbox, err := live.admin.SubscribeSync(idleRigDeliverSubjectPrefix + session)
 	if err != nil {
 		t.Fatal(err)
 	}
-	publisher := notify.BySide(service, notify.New(live.listener.url, live.listener.bearer))
-	if holder, err := publisher.RoleHolder(ctx, string(token)); err != nil || holder.Session != session || holder.State != notify.StateLive || holder.Epoch != epoch {
-		t.Fatalf("the architect's live role holder = %+v, %v, want %s with epoch %d", holder, err, session, epoch)
+	t.Cleanup(func() { _ = inbox.Unsubscribe() })
+	if err := live.admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	publisher := notify.New(live.listener.url, live.listener.bearer)
+	if holder, err := publisher.RoleHolder(ctx, string(token)); err != nil || holder.Session != session || holder.State != notify.StateLive {
+		t.Fatalf("the architect's live role holder = %+v, %v, want %s", holder, err, session)
 	}
 
 	st := openOutboxStore(t, isolatedOutboxPool(t))
@@ -118,8 +119,6 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 		log: quietLogger(), requestClose: closes.request,
 	}
 	work.outboxWake.Store(runner)
-	held := native.HeldRole{Role: string(token), Project: project, HolderEpoch: epoch}
-	var after uint64
 
 	receive := func(t *testing.T, label string) []record.Notice {
 		t.Helper()
@@ -130,25 +129,22 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 		if sent, err := publisher.Publish(ctx, notify.RoleTopicPrefix+string(token), barrier, nil, "close-notice-"+label); err != nil || sent.Holder != session {
 			t.Fatalf("send barrier to %s after %s: %+v, %v", session, label, sent, err)
 		}
-		request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: held, After: after})
-		if err != nil {
-			t.Fatal(err)
-		}
-		page, err := native.DecodeRoleCatchupAnswer(live.calls(t, session, native.RoleCallVerbCatchup, request))
-		if err != nil || page.Result != native.RoleCatchupResultPage || page.More || page.GapAt != 0 {
-			t.Fatalf("read %s's role mailbox after %s: %+v, %v", session, label, page, err)
-		}
+		wait, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
 		var notices []record.Notice
-		for i, copy := range page.Copies {
+		for {
+			msg, err := inbox.NextMsgWithContext(wait)
+			if err != nil {
+				t.Fatalf("session %s did not receive the barrier after %s: %v", session, label, err)
+			}
+			if msg.Header.Get(idleRigProbeHeader) == "1" {
+				continue
+			}
 			var envelope idleRigEnvelope
-			if err := json.Unmarshal([]byte(copy.Body), &envelope); err != nil {
+			if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 				t.Fatalf("decode a message to %s: %v", session, err)
 			}
 			if envelope.PayloadSummary == barrier {
-				if i != len(page.Copies)-1 {
-					t.Fatalf("session %s received messages after the barrier for %s: %+v", session, label, page.Copies[i+1:])
-				}
-				after = page.Next
 				return notices
 			}
 			var notice record.Notice
@@ -157,8 +153,6 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 			}
 			notices = append(notices, notice)
 		}
-		t.Fatalf("session %s did not receive the barrier after %s: %+v", session, label, page)
-		return nil
 	}
 
 	var revision int64

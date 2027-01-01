@@ -84,7 +84,6 @@ export interface MarginSheetModel {
     openAskCount: number;
     pendingActionIds: ReadonlySet<string>;
     pinned: DispatchEvent[];
-    pinnedLoading: boolean;
     pinnedAsksStatus?: PinnedAsksStatus | undefined;
     pinnedConversations: PinnedConversationCard[];
     pinnedIds: string[];
@@ -167,7 +166,6 @@ export function MarginSheet({
       openAskCount,
       pendingActionIds,
       pinned,
-      pinnedLoading,
       pinnedAsksStatus,
       pinnedConversations,
       pinnedIds,
@@ -404,7 +402,6 @@ export function MarginSheet({
                   asksStatus={pinnedAsksStatus}
                   conversations={pinnedConversations}
                   events={pinned}
-                  eventsLoading={pinnedLoading}
                   onUnpin={actions.onUnpin}
                   onUnpinConversation={actions.onUnpinConversation}
                   pinnedIds={pinnedIds}

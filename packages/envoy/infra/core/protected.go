@@ -11,8 +11,7 @@ import (
 
 // RequiredDenySubjects are the four subjects every static user of a hub must be refused: the two
 // stream barriers, which only the held operator publishes, then both flow-control forms of the
-// store that every login level's record denies (natsgrant.FlowControlDenyForms). Each call returns
-// a list of its own.
+// context records (natsgrant.FlowControlDenyForms). Each call returns a list of its own.
 func RequiredDenySubjects() []string {
 	return append([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, natsgrant.FlowControlDenyForms()...)
 }

@@ -175,7 +175,9 @@ test("crossing the split width keeps the open item", async ({ browser }) => {
       await page.setViewportSize({ height: HEIGHT, width: wide });
       await page.goto("/?priority=P0,P1,P2,P3,none&type=question,decision,approval,reply");
       const box = page.getByRole("searchbox", { name: "Search asks" });
-      await expect(page.getByRole("button", { exact: true, name: "Filter · 9" })).toBeVisible();
+      const chips = page.locator("[data-inbox-head] [data-chip-strip] > *");
+      const more = page.getByRole("button", { name: /\d+ more filters/ });
+      await expect(chips.first().or(more).first()).toBeVisible();
       const query = "The mirror replays the ledger";
       await box.fill(query);
       await expect(box).toBeFocused();
@@ -860,7 +862,9 @@ test.describe("the middle-width Inbox", () => {
       "The mirror's window moved an hour later last night, and nobody said why.",
       "The window moves back tonight."
     );
-    const buttons = [`[role="dialog"][aria-label="Inbox options"] [data-control="bar-action"]`];
+    const buttons = ["panel-trigger", "bar-action", "display-menu", "more-menu"].map(
+      (control) => `[role="dialog"][aria-label="Inbox options"] [data-control="${control}"]`
+    );
     for (const [width, high] of [
       [390, 36],
       [768, 28],
@@ -875,24 +879,16 @@ test.describe("the middle-width Inbox", () => {
         drawn.and(page.getByRole("button", { exact: true, name: "Mark all read" })),
         `${width}px: the unread reply offers Mark all read`
       ).toBeVisible();
-      await expect(
-        page.getByRole("dialog", { name: "Inbox options" }).locator("[data-field-row]").first(),
-        `${width}px: the Filter and View rows`
-      ).toBeVisible();
+      await expect(drawn, `${width}px: Filter, Mark all read, View and More`).toHaveCount(4);
       await nextFrames(page);
       const heights = await drawn.evaluateAll((faces) =>
         faces.map((face) => Math.round(face.getBoundingClientRect().height))
       );
-      expect(heights, `${width}px: the heights of Mark all read and the rest`).toEqual(
-        heights.map(() => high)
-      );
+      expect(heights, `${width}px: the four heights`).toEqual([high, high, high, high]);
       const findings: string[] = [];
-      for (const button of [
-        ...buttons,
-        '[role="dialog"][aria-label="Inbox options"] [data-field-row]',
-      ])
+      for (const button of buttons)
         findings.push(...(await designFindings(page, button, "presses")));
-      expect(findings, `${width}px: presses on each button and row`).toEqual([]);
+      expect(findings, `${width}px: presses on each of the four`).toEqual([]);
     }
   });
 
@@ -985,12 +981,7 @@ test.describe("the middle-width Inbox", () => {
         expect(events).toContain("native click Filter · 9");
         await expect(filter).toHaveAttribute("aria-expanded", "true");
         const panel = page.getByRole("dialog", { exact: true, name: "Filter" });
-        for (const [name, value] of [
-          ["Filter by type", /^Type(?!Any$)./],
-          ["Filter by priority", /^Priority(?!Any$)./],
-        ] as const) {
-          await expect(panel.getByRole("button", { exact: true, name })).toHaveText(value);
-        }
+        await expect(panel.getByRole("button", { name: /^Remove .* filter$/ })).toHaveCount(9);
         await expect(panel.getByRole("group", { name: "Inbox section" })).toBeVisible();
         await page.keyboard.press("Escape");
         await expect(panel).toHaveCount(0);

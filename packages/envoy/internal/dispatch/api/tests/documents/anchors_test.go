@@ -650,13 +650,10 @@ func TestMarkAnchorMissingAfterWaitIs409(t *testing.T) {
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Missing browser mark", "The quick brown fox")
 
-	send := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-			"body":   "why",
-			"anchor": map[string]any{"artifact": "spec", "mark_id": "late"},
-		}, "alice", "a-mark-not-saved-yet")
-	}
-	created := send()
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body":   "why",
+		"anchor": map[string]any{"artifact": "spec", "mark_id": "ghost"},
+	}, "alice")
 	if created.Code != http.StatusConflict || !strings.Contains(created.Body.String(), `"code":"ANCHOR_MISSING"`) {
 		t.Fatalf("record missing browser mark: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -666,16 +663,6 @@ func TestMarkAnchorMissingAfterWaitIs409(t *testing.T) {
 	}
 	if comments != 0 {
 		t.Fatalf("missing browser mark recorded %d comments", comments)
-	}
-
-	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-		Kind: docs.MarkComment,
-		ID:   "late",
-		By:   model.Actor{Kind: "user", ID: "alice"},
-	}, "quick")
-	repeated := send()
-	if repeated.Code != http.StatusCreated || apitest.Replayed(repeated) {
-		t.Fatalf("the same request under the same key once the mark is saved: status=%d replayed=%v body=%s", repeated.Code, apitest.Replayed(repeated), repeated.Body.String())
 	}
 }
 

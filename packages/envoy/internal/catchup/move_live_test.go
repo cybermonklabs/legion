@@ -67,7 +67,7 @@ func (h *mailHub) requireStart(session string, start uint64) {
 
 func TestTheServicesPartOfAMove(t *testing.T) {
 	t.Parallel()
-	const change, start, oldCopy = 7, 3, 5
+	const change, start, oldCopy, newCopy = 7, 3, 5, 9
 
 	t.Run("a session signs in while the move is open and once it is closed", func(t *testing.T) {
 		const session = "ses_a"
@@ -153,7 +153,7 @@ func TestTheServicesPartOfAMove(t *testing.T) {
 		h := startMailHub(t, session)
 		h.grows(start)
 		h.moved(session, h.movedHere(change, start, otherTopic))
-		owed := h.keeps(session, posted{change: 3})
+		h.copies(session, oldCopy, 3)
 		network := testnats.StartProxy(t, h.store.URLs()[0])
 		stops := h.run(runsAs{url: network.URL()})
 		program := h.session(session)
@@ -162,52 +162,14 @@ func TestTheServicesPartOfAMove(t *testing.T) {
 		answer := program.send(whole, fullScope)
 		testwait.Receive(t, "the replica to stand still between the record and the list", held.Held())
 		h.stopsBefore(held, stops, answer)
-		require.Equal(t, owed.Seq, h.placeOf(session))
-		meanwhile := h.keeps(session, posted{change: change})
+		require.EqualValues(t, oldCopy, h.placeOf(session))
+		h.copies(session, newCopy, change)
 		r := h.run(runsAs{})
 		got := program.insists(native.SessionListStatusStored, whole, r)
 		require.Equal(t, []string{otherTopic}, got.Added)
-		require.Equal(t, owed.Seq, h.placeOf(session), "the mail that came meanwhile is not passed over")
+		require.EqualValues(t, oldCopy, h.placeOf(session), "the mail that came meanwhile is not passed over")
 		require.Empty(t, h.gaps(session))
 		h.requireStart(session, start)
-		p := program.program(r)
-		p.reads()
-		require.Equal(t, []uint64{meanwhile.Seq}, p.got[session])
-	})
-
-	t.Run("mail after the move, and what comes late from before it", func(t *testing.T) {
-		const session, before = "ses_a", 3
-		h := startMailHub(t, session)
-		h.grows(start)
-		h.moved(session, h.movedHere(change, start))
-		r := h.run(runsAs{})
-		program := h.session(session)
-		none := program.ask(native.SessionListStatusNoList, startOn(nil))
-		program.ask(native.SessionListStatusStored, wholeAfter(none, nil, ownTopic))
-		h.fanoutReads(session)
-		first := h.keeps(session, posted{change: change})
-		late := h.keeps(session, posted{change: before})
-		last := h.keeps(session, posted{change: change})
-		p := program.program(r)
-		p.hides(late.Seq)
-		page := p.reads()
-		require.Equal(t, []uint64{first.Seq, last.Seq}, p.got[session], "the old path has given out the late copy")
-		again := h.session(session).program(r)
-		again.hides(late.Seq)
-		require.Equal(t, page.Copies, again.reads().Copies, "a repeat brings the same messages")
-		require.Empty(t, h.gaps(session))
-		require.Equal(t, last, p.handles()[session])
-
-		gap := native.FanoutGap{Reason: native.FanoutGapStoodStill, LastLostLogSeq: 2, Since: uint64(time.Now().Add(-time.Hour).UnixMilli())}
-		seq := h.fanoutTellsAGap(session, gap, before)
-		p.connects()
-		page = p.reads()
-		require.Len(t, page.Gaps, 1, "the agent is told")
-		require.Equal(t, page.Gaps[0].GapID, h.gaps(session)[0].ID)
-		stays := native.SessionPlace{Seq: seq, LogID: last.LogID, LogSeq: last.LogSeq}
-		require.Equal(t, stays, page.Through[session], "a gap from before the move says nothing of the log")
-		require.Equal(t, stays, p.handles()[session])
-		require.Empty(t, h.gaps(session))
 	})
 
 	t.Run("the records come back from before the move, with mail unread", func(t *testing.T) {
@@ -216,18 +178,18 @@ func TestTheServicesPartOfAMove(t *testing.T) {
 		h.grows(start)
 		before := h.backup(recordsStream)
 		r := h.run(runsAs{})
-		bases, reached, unread := map[string]*native.SessionListBase{}, map[string]uint64{}, map[string]uint64{}
+		bases := map[string]*native.SessionListBase{}
 		for _, session := range []string{stands, ended} {
 			h.moved(session, h.movedHere(change, start))
-			reached[session] = h.keeps(session, posted{change: 3}).Seq
+			h.copies(session, oldCopy, 3)
 			program := h.session(session)
 			none := program.ask(native.SessionListStatusNoList, startOn(nil))
 			bases[session] = baseOf(program.ask(native.SessionListStatusStored, wholeAfter(none, nil, ownTopic)).List)
 		}
 		h.session(ended).ask(native.SessionListStatusEnded, native.SessionListRequest{End: h.lastEntry(ended).List.ListID})
 		for _, session := range []string{stands, ended} {
+			h.copies(session, newCopy, change)
 			h.fanoutReads(session)
-			unread[session] = h.keeps(session, posted{change: change}).Seq
 		}
 		h.restores(before, "records-b")
 		h.compared()
@@ -237,12 +199,7 @@ func TestTheServicesPartOfAMove(t *testing.T) {
 		none := b.insists(native.SessionListStatusNoList, startOn(bases[ended]), r)
 		b.insists(native.SessionListStatusStored, wholeAfter(none, bases[ended], ownTopic), r)
 		for _, session := range []string{stands, ended} {
-			require.Less(t, h.placeOf(session), unread[session], "the place does not pass unread mail of %s", session)
-			h.fanoutReads(session)
-			p := h.session(session).program(r)
-			p.hides(reached[session])
-			p.reads()
-			require.Equal(t, []uint64{unread[session]}, p.got[session])
+			require.Less(t, h.placeOf(session), uint64(newCopy), "the place does not pass unread mail of %s", session)
 		}
 	})
 }

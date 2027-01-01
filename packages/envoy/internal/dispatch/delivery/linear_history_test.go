@@ -36,7 +36,7 @@ func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool,
 	if err != nil {
 		t.Fatalf("read the deploy runs: %v", err)
 	}
-	jobs, err := ListRunJobsForRuns(ctx, pool, repo, runIDsOf(runs), production.JudgedJobNames())
+	jobs, err := listEveryRunJobForRuns(ctx, pool, repo, runIDsOf(runs))
 	if err != nil {
 		t.Fatalf("read the deploy runs' jobs: %v", err)
 	}

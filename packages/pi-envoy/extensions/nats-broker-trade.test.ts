@@ -18,7 +18,6 @@ import {
   forwardedRoleEnvelope,
   onPassClock,
   type PassClock,
-  routePlainIntervals,
   rowLogSink,
   rowProbe,
   rowSessionShutdown,
@@ -72,10 +71,6 @@ describe("envoy OMP extension", () => {
         });
         const notifications: string[] = [];
         const intervals: { callback: () => void; intervalMs: number }[] = [];
-        routePlainIntervals({
-          setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
-          clearTimer: () => undefined,
-        });
         const context: SessionContext = {
           ...sessionContext("ses_broker_away"),
           setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),

@@ -17,7 +17,6 @@ import {
   startFakeDispatch,
 } from "../../test/fake-dispatch";
 import { pageOf } from "../../test/page-answer";
-import { problemAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -837,7 +836,14 @@ describe("dispatch plans on the command line", () => {
 
   test("a window that Dispatch refuses names the flags of the two bounds, exit 1", async () => {
     const server = startFakeDispatch({
-      handler: () => problemAnswer(400, { code: "INVALID_QUERY", error: "from must be before to" }),
+      handler: () =>
+        Response.json(
+          { code: "INVALID_QUERY", error: "from must be before to" },
+          {
+            status: 400,
+            headers: { "Content-Type": "application/problem+json" },
+          }
+        ),
     });
     servers.push(server);
 

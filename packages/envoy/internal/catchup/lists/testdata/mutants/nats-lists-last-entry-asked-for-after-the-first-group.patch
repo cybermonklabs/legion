@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/catchup/lists/last.go
 +++ b/packages/envoy/internal/catchup/lists/last.go
 @@ -107,7 +107,7 @@
- 		number = r.rowNumber()
+ 		number = r.row.LogSeq
  	}
  	if !c.holder {
 -		if !duty.done {

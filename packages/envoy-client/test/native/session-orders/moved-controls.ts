@@ -116,7 +116,7 @@ export const MOVED_CONTROLS: readonly Control[] = [
   ),
   only("52 a read does not wait for the list that is due", "a read goes before the list", [
     "session-calls.ts",
-    "    listDue: isReadHeld(turn.state),\n",
+    "    listDue: isMailHeld(turn.state.follows),\n",
     "",
   ]),
   only("53 adapter: a call does not state its rights", "authority", [

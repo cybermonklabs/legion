@@ -2,7 +2,7 @@ import { infiniteQueryOptions } from "@tanstack/react-query";
 
 import { api } from "../../../api/client";
 import { pageRetry } from "../../../api/query-client";
-import { EVENT_FRESH } from "../../refs/reference-queries";
+import { EVENT_FRESH } from "../../refs/reference-target";
 
 export const THREADS_PAGE = 20;
 

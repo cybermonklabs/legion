@@ -24,6 +24,7 @@ type intakeTuning struct {
 	takeDeadline            clock.Deadline
 	clock                   intakeClock
 	callClock               intakeClock
+	mergedHeadClock         clock.Clock
 	headWriteMaxDeliveries  uint64
 	headWriteRedeliverAfter time.Duration
 	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
@@ -41,6 +42,7 @@ func newIntakeTuning() *intakeTuning {
 		stopBudget:              intakeStopBudget,
 		clock:                   clock.Real(),
 		callClock:               clock.Real(),
+		mergedHeadClock:         clock.Real(),
 		headWriteMaxDeliveries:  headWriteMaxDeliveries,
 		headWriteRedeliverAfter: headWriteRedeliverAfter,
 		createDurable:           addDurable,

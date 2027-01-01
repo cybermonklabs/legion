@@ -77,14 +77,13 @@ func SessionMailboxSubject(sid, ctx string) (string, error) {
 	return underContext(SessionMailboxPrefix, sid, ctx)
 }
 
-// ParseSessionMailbox reads the session and the context of a subject in a session's mailbox.
-func ParseSessionMailbox(subject string) (session, contextID string, ok bool) {
+func parseSessionMailbox(subject string) (sid, ctx string, ok bool) {
 	rest, found := strings.CutPrefix(subject, SessionMailboxPrefix)
 	if !found {
 		return "", "", false
 	}
-	session, contextID, found = strings.Cut(rest, ".")
-	return session, contextID, found && ValidNativeSessionID(session) && ValidContextID(contextID)
+	sid, ctx, found = strings.Cut(rest, ".")
+	return sid, ctx, found && ValidNativeSessionID(sid) && ValidContextID(ctx)
 }
 
 func underRole(prefix, project, role string) (string, error) {

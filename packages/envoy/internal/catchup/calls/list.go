@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
@@ -18,23 +20,18 @@ import (
 )
 
 // List answers one request. writePresence stores the presence of a sign-in, and is called at most once, right before
-// the first write that this request makes for its list. A sign-in asks Queue first, and reads on a share of its own, so
-// that sign-ins leave the reads of a change and of an end alone.
+// the first write that this request makes for its list.
 //
 // The record of a move names the log by its own id alone, so the first list after the move takes the rest of the log's
 // name from the time of the move: the earlier of its opening and its change. A restore of the sign-in service renews the
 // time of a change, and a later move that was given up has an opening of its own.
-func (c *Calls) List(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
-	share := stores.Change
-	if request.Start {
-		share = stores.SignIn
-	}
-	store, err := stores.New(conns, c.settings.Places, share, new(bus.LeaderAsks))
+func (c *Calls) List(ctx context.Context, conn *nats.Conn, caller Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
+	store, err := stores.New(conn, c.settings.Places, stores.List, new(bus.LeaderAsks))
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
 	call := &listCall{
-		Calls: c, store: store, conns: conns, caller: caller, request: request, change: changeOf(request), listID: newID(),
+		Calls: c, store: store, conn: conn, caller: caller, request: request, change: changeOf(request), listID: newID(),
 		names: slices.DeleteFunc(slices.Clone(request.Replaces), tooLongForAKey), writePresence: writePresence,
 	}
 	if code := mailrules.CheckListRequestSize(call.change); code != "" {
@@ -43,6 +40,11 @@ func (c *Calls) List(ctx context.Context, conns stores.Conns, caller Caller, req
 	call.record = readMove(ctx, store, caller.Session)
 	if call.record.tellsAlone() {
 		if err := c.admit(caller.Session, call.record, request, listentry.List{}); err != nil {
+			return native.SessionListResult{}, err
+		}
+	}
+	if request.Start {
+		if err := c.queue(ctx, store, caller.Session); err != nil {
 			return native.SessionListResult{}, err
 		}
 	}
@@ -62,25 +64,20 @@ func (c *Calls) List(ctx context.Context, conns stores.Conns, caller Caller, req
 	}
 }
 
-// Queue comes before the List of a sign-in. It finds the group of the log's numbers in which the session's list lies, and
-// returns the wait for it, or nil where the server has those numbers in memory. The wait can be long and reads nothing for
-// this session alone, so the caller gives its place back meanwhile. ctx ends when the sign-in may wait no longer.
-func (c *Calls) Queue(ctx context.Context, conns stores.Conns, session string) (awaitGroup func(context.Context) error, err error) {
-	store, err := stores.New(conns, c.settings.Places, stores.SignIn, new(bus.LeaderAsks))
-	if err != nil {
-		return nil, err
-	}
+func (c *Calls) queue(ctx context.Context, store *stores.Store, session string) error {
+	waiting, cancel := c.settings.Clock.WithTimeout(ctx, lists.SignInWait)
+	defer cancel()
 	for {
-		_, copied, err := store.ReadListCopy(ctx, session)
+		_, copied, err := store.ReadListCopy(waiting, session)
 		switch {
-		case err == nil && (copied.Newest == nil || c.settings.Keeper.GroupIsRead(copied.Newest.Seq)):
-			return nil, nil
+		case err == nil && copied.Newest == nil:
+			return nil
 		case err == nil:
-			return func(ctx context.Context) error { return c.settings.Keeper.AwaitGroup(ctx, store, copied.Newest.Seq) }, nil
-		case ctx.Err() != nil:
-			return nil, &lists.TryAgain{Why: "the sign-in waited behind others", Err: err, Crowded: true}
+			return c.settings.Keeper.AwaitGroup(waiting, store, copied.Newest.Seq)
+		case waiting.Err() != nil:
+			return &lists.TryAgain{Why: "the sign-in waited behind others", Err: err, Crowded: true}
 		case !errors.Is(err, stores.ErrNoPlace):
-			return nil, c.settings.Keeper.Failed(session, "the copy of the list is unread", err)
+			return c.settings.Keeper.Failed(session, "the copy of the list is unread", err)
 		}
 	}
 }
@@ -90,7 +87,7 @@ func tooLongForAKey(session string) bool { return len(session) > exchange.MaxSes
 type listCall struct {
 	*Calls
 	store   *stores.Store
-	conns   stores.Conns
+	conn    *nats.Conn
 	caller  Caller
 	request native.SessionListRequest
 	change  mailrules.ListChange
@@ -148,7 +145,7 @@ func (c *listCall) decide(ctx context.Context, at lists.State, came stay, stated
 	change.Base, change.BaseWrite = at.Base, at.BaseWrite
 	var verdicts []mailrules.TopicVerdict
 	if named := slices.Concat(change.Add, came.old); len(named) != 0 {
-		private := c.settings.Private.List(ctx, c.conns, c.store)
+		private := c.settings.Private.List(ctx, c.conn, c.store)
 		verdicts = topics.Judge(at.Session, c.caller.Scope, c.settings.MayFollow, private, named)
 	}
 	return mailrules.ChangeList(mailrules.ListFacts{
@@ -230,18 +227,12 @@ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision
 			record.StatedRecordsID = at.RecordAt.StoreID
 		}
 		if len(c.names) != 0 {
-			forms.PutUnfinished(record, c.names)
-			if left := unfinished(at.Session, record.Unfinished, c.names, replaced); len(left) != len(record.Unfinished) {
-				record.Unfinished, record.Leaving = left, nil
-			}
+			record.Unfinished = unfinished(at.Session, record.Unfinished, c.names, replaced)
 		}
 		return nil
 	}
 	if gap := c.owedGap(at, came, decision); gap != nil {
 		return c.settings.Keeper.NoteGap(ctx, c.store, at, *gap, edit)
-	}
-	if len(c.names) != 0 {
-		return c.settings.Keeper.NoteAnew(ctx, c.store, at, edit)
 	}
 	next := at.Record
 	if err := edit(&next); err != nil {

@@ -8,7 +8,7 @@ import { pageRetry } from "../../api/query-client";
 import type { CommentWithTrees } from "../../api/types";
 import { sameObjects } from "../../lib/same-objects";
 import { compareTimestamps } from "../../lib/timestamps";
-import { EVENT_FRESH } from "../refs/reference-queries";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { commentThreads } from "./conversation-model";
 
 interface ConversationCommentThread extends CommentThreadRow {

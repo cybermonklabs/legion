@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -37,7 +38,7 @@ type keptProcess struct {
 }
 
 // newKeptProcess is a client of dispatch keeping its answers in st, as cmd/cipherd builds one.
-func newKeptProcess(dispatch *projectaccesstest.Server, st projectaccess.Keeper) keptProcess {
+func newKeptProcess(dispatch *projectaccesstest.Server, st *store.Store) keptProcess {
 	p := keptProcess{client: projectaccess.New(dispatch.URL, dispatch.Account, nil), logs: &logtest.Recorder{}, registry: metrics.New()}
 	now := time.Now()
 	p.client.UseClock(func() time.Time { return now })

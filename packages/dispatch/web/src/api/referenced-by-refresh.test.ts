@@ -70,18 +70,16 @@ const FROM_COMMENT_BLOCK = {
   ref: `dispatch://CORE-2/comment/${COMMENT}#b-b1`,
 };
 
-type IssueEdgeNames = readonly [child: string, waits: string];
-
-function edgesInto(key: Issue, [child, waits]: IssueEdgeNames = ["child_of", "blocked_by"]) {
+function edgesInto(key: Issue): readonly object[] {
   switch (key) {
     case "CORE-0":
-      return [edge(child, FROM_ISSUE)];
+      return [edge("child_of", FROM_ISSUE)];
     case "CORE-1":
       return [edge("mentions", FROM_COMMENT_BLOCK)];
     case "CORE-8":
       return [edge("mentions", FROM_DOCUMENT_BLOCK)];
     case "CORE-9":
-      return [edge(waits, FROM_ISSUE), edge("mentions", FROM_PROJECT_DOCUMENT_BLOCK)];
+      return [edge("blocked_by", FROM_ISSUE), edge("mentions", FROM_PROJECT_DOCUMENT_BLOCK)];
   }
 }
 
@@ -103,13 +101,10 @@ interface Cut {
   readonly more: boolean;
 }
 
-function held(
-  cut?: Cut,
-  names?: IssueEdgeNames
-): readonly { readonly data: unknown; readonly key: QueryKey }[] {
+function held(cut?: Cut): readonly { readonly data: unknown; readonly key: QueryKey }[] {
   return [
     ...ISSUES.flatMap((key) => {
-      const edges = edgesInto(key, names);
+      const edges = edgesInto(key);
       const rows = cut?.issue === key ? edges.slice(0, cut.held) : edges;
       const pages = { pageParams: [0], pages: [pageOf(key, rows, cut?.issue === key && cut.more)] };
       return [
@@ -130,10 +125,10 @@ interface Reached extends Record<Read, Issue[]> {
   readonly unheldCount: boolean;
 }
 
-function reachedBy(targets: readonly RefreshTarget[], cut?: Cut, names?: IssueEdgeNames): Reached {
+function reachedBy(targets: readonly RefreshTarget[], cut?: Cut): Reached {
   const client = new QueryClient();
   try {
-    for (const read of held(cut, names)) client.setQueryData(read.key, read.data);
+    for (const read of held(cut)) client.setQueryData(read.key, read.data);
     refreshQueries(client, targets);
     const invalidated = (key: QueryKey) => client.getQueryState(key)?.isInvalidated === true;
     const reached = (read: Read) => ISSUES.filter((key) => invalidated(READS[read](key)));
@@ -379,16 +374,6 @@ test("the events above reach the panels their rules choose: by key, by node and 
     moved: ["CORE-0", "CORE-8", "CORE-9"],
     unknown: ["CORE-1"],
   });
-});
-
-test("an issue's event reaches the panels that list its links under either of a link's names", () => {
-  const targets = rowNamed("an issue that stops waiting and has no parent").targets;
-  for (const names of [
-    ["child_of", "blocked_by"],
-    ["part_of", "needs"],
-  ] as const) {
-    expect(reachedBy(targets, undefined, names).panel, names.join()).toEqual(["CORE-0", "CORE-9"]);
-  }
 });
 
 function rowNamed(name: string): Row {

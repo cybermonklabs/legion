@@ -36,8 +36,11 @@ type ReceiptMailbox struct {
 // ReceiptFacts are the leader facts on which a conditional receipt write rests.
 type ReceiptFacts struct {
 	MailboxID  string
+	LogID      string
 	ContextID  string
 	Mailboxes  []ReceiptMailbox
+	Handled    *Handled
+	Gaps       []Gap
 	GivenAgain *ReplayStretch
 	Late       []ReplayReceipt
 }
@@ -52,11 +55,13 @@ type Receipt struct {
 	GivenAgain []ReplayReceipt
 }
 
-// ReceiptDecision is a refusal, or what a receipt makes of the facts: the place of each mailbox that is read, and what
-// still waits of the copies given again. AdvanceHandled and ConfirmGaps decide about the rest of a receipt.
+// ReceiptDecision supplies a whole conditional update or a refusal, never part of one.
 type ReceiptDecision struct {
 	Status     string
+	Mailboxes  []ReceiptMailbox
 	Places     []MailboxPlace
+	Handled    *Handled
+	Gaps       []Gap
 	GivenAgain *ReplayStretch
 	Late       []ReplayReceipt
 }
@@ -88,20 +93,27 @@ func ApplyReceipt(f ReceiptFacts, r Receipt) ReceiptDecision {
 			}
 		}
 	}
-	out := ReceiptDecision{Status: "stored"}
-	for _, mailbox := range f.Mailboxes {
+	out := ReceiptDecision{Status: "stored", Mailboxes: slices.Clone(f.Mailboxes), Handled: AdvanceHandled(f.Handled, r.Handled, f.LogID), Gaps: ConfirmGaps(f.Gaps, r.Gaps)}
+	for i := range out.Mailboxes {
+		mailbox := &out.Mailboxes[i]
 		if !mailbox.Read {
 			continue
 		}
-		place := MailboxNumbers{Place: mailbox.Place, OthersPlace: mailbox.OthersPlace}.PlaceFor(mailbox.Replaced)
+		place := &mailbox.Place
+		if mailbox.Replaced {
+			place = &mailbox.OthersPlace
+			if mailbox.Place.Seq > place.Seq {
+				*place = mailbox.Place
+			}
+		}
 		if r.ContextID == f.ContextID {
 			for _, ask := range r.Places {
 				if ask.Session == mailbox.Session && ask.Position.Seq > place.Seq {
-					place = ask.Position
+					*place = ask.Position
 				}
 			}
 		}
-		out.Places = append(out.Places, MailboxPlace{mailbox.Session, place})
+		out.Places = append(out.Places, MailboxPlace{mailbox.Session, *place})
 	}
 	out.GivenAgain = AdvanceReplay(f.GivenAgain, r.GivenAgain)
 	for _, late := range f.Late {

@@ -288,26 +288,24 @@ func TestCase_K4(t *testing.T) {
 		name   string
 		hides  func(n int) bool
 		epoch  bool
-		wins   bool
 		holder string
 		goes   func(r *rig)
 	}{
 		{name: "the read gave an epoch", hides: never, epoch: true, holder: otherSession, goes: stays},
 		{name: "the read gave none", hides: first, holder: otherSession, goes: stays},
-		{name: "the read gave none, and the next one gives none", hides: always, wins: true, goes: stays},
+		{name: "the read gave none, and the next one gives none", hides: always, goes: stays},
 		{name: "the read gave none, and the connection breaks", hides: first, holder: otherSession, goes: breaks},
-		{name: "the read gave none, the connection breaks, and the next one gives none", hides: always, wins: true, goes: breaks},
+		{name: "the read gave none, the connection breaks, and the next one gives none", hides: always, goes: breaks},
 		{name: "the read gave none, and the rights change", hides: first, holder: otherSession, goes: changes},
-		{name: "the read gave none, the rights change, and the next one gives none", hides: always, wins: true, goes: changes},
+		{name: "the read gave none, the rights change, and the next one gives none", hides: always, goes: changes},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
-				before, isLost := r.svc.take(reviewer), false
+				before := r.svc.take(reviewer)
 				r.svc.treat = func(q request, n int) *treatment {
 					switch {
-					case q.claim.Mode == native.RoleClaimModeHard && !isLost:
-						isLost = true
+					case q.Verb == native.RoleCallVerbClaim && n == 1:
 						return &treatment{loseAnswer: true}
 					case r.svc.leases[reviewer].session == mySession || !run.hides(n):
 					case q.Verb == native.RoleCallVerbRead:
@@ -332,7 +330,10 @@ func TestCase_K4(t *testing.T) {
 
 				claims := r.svc.sent(native.RoleCallVerbClaim, reviewer)
 				reads := r.svc.sent(native.RoleCallVerbRead, reviewer)
-				first := claims[slices.IndexFunc(claims, func(q request) bool { return q.claim.Mode == native.RoleClaimModeHard })]
+				first := claims[0]
+				if first.claim.Mode != native.RoleClaimModeHard {
+					t.Errorf("the claim is %s", first.claim.Mode)
+				}
 				if run.epoch {
 					if first.claim.IfEpoch == nil || *first.claim.IfEpoch != before {
 						t.Errorf("the claim is %s, want one that names the epoch %d", first.Body, before)
@@ -344,16 +345,9 @@ func TestCase_K4(t *testing.T) {
 					if first.claim.IfEpoch != nil {
 						t.Errorf("the claim names the epoch %d, which no read gave", *first.claim.IfEpoch)
 					}
-					if len(reads) < 2 || claims[0].claim.Mode != native.RoleClaimModeSoft || len(claims) > 2 && (!claims[2].At.After(reads[1].At) || claims[2].claim.Mode != native.RoleClaimModeSoft) {
-						t.Errorf("want a read and a soft claim before each claim by force: reads %+v, claims %+v", reads, claims)
+					if len(reads) < 2 || len(claims) > 1 && !claims[1].At.After(reads[1].At) {
+						t.Errorf("the holder is not read again before the next claim: reads %+v, claims %+v", reads, claims)
 					}
-				}
-				if run.wins {
-					if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.epoch <= taken {
-						t.Errorf("the lease is %+v, want this process with an epoch above %d", l, taken)
-					}
-					wantHeard(t, r, reviewer, nativeclient.WordHeld)
-					return
 				}
 				tenureOthers(t, r, reviewer, taken)
 				wantHeard(t, r, reviewer, nativeclient.WordLost)
@@ -1306,15 +1300,15 @@ func TestCase_K15(t *testing.T) {
 	for _, run := range []struct {
 		name        string
 		byForce     bool
-		isFree      bool
+		blind       bool
 		read, claim *treatment
 	}{
 		{"by force, with an epoch, the answer is late", true, false, &treatment{delay: 3 * time.Second}, &treatment{delay: 3 * time.Second}},
 		{"by force, with an epoch, the answer is lost", true, false, &treatment{delay: 3 * time.Second}, &treatment{loseAnswer: true}},
-		{"by force after no lease, the answer is late", true, true, &treatment{delay: 3 * time.Second}, &treatment{delay: 3 * time.Second}},
-		{"by force after no lease, the answer is lost", true, true, &treatment{delay: 3 * time.Second}, &treatment{loseAnswer: true}},
+		{"by force, without an epoch, the answer is late", true, true, &treatment{delay: 3 * time.Second}, &treatment{delay: 3 * time.Second}},
+		{"by force, without an epoch, the answer is lost", true, true, &treatment{delay: 3 * time.Second}, &treatment{loseAnswer: true}},
 		{"by force, with an epoch, the service names a wait", true, false, &treatment{delay: 3 * time.Second}, &treatment{answer: unavailable(claim, 30*time.Second)}},
-		{"by force after no lease, the service names a wait", true, true, &treatment{delay: 3 * time.Second}, &treatment{answer: unavailable(claim, 30*time.Second)}},
+		{"by force, without an epoch, the service names a wait", true, true, &treatment{delay: 3 * time.Second}, &treatment{answer: unavailable(claim, 30*time.Second)}},
 		{"by force, before the holder is read", true, false, &treatment{loseRequest: true}, nil},
 		{"softly, while nobody says who has the role", false, false, &treatment{loseRequest: true}, nil},
 		{"softly, while another one is said to have it", false, false, &treatment{delay: 3 * time.Second, answer: other}, nil},
@@ -1331,7 +1325,7 @@ func TestCase_K15(t *testing.T) {
 						switch {
 						case q.Verb == read && n == reads+1:
 							return run.read
-						case q.Verb == read && n == reads+2 && run.isFree:
+						case q.Verb == read && n == reads+2 && run.blind:
 							return &treatment{delay: run.read.delay - 3*lag}
 						case q.Verb == claim && n == claims+1:
 							return run.claim
@@ -1345,7 +1339,7 @@ func TestCase_K15(t *testing.T) {
 				}
 				after(time.Second)
 				r.svc.with(func() {
-					if run.isFree {
+					if run.blind {
 						delete(r.svc.leases, reviewer)
 					} else if !run.byForce {
 						r.svc.leases[reviewer].free = true
@@ -1355,26 +1349,19 @@ func TestCase_K15(t *testing.T) {
 					tenureClaim(t, r, reviewer, false)
 				}
 				after(2*time.Second + lag)
-				isLate := run.isFree && run.claim.delay > 0
-				if isLate {
+				if run.blind && run.claim.delay > 0 {
 					taken = r.svc.take(reviewer)
 				}
 
 				after(time.Minute)
-				if isLate {
-					tenureOthers(t, r, reviewer, taken)
-					wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordLost)
-					tenureLostTo(t, r, reviewer, otherSession)
-				} else {
-					if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.epoch <= taken {
-						t.Errorf("the lease is %+v, want this process with an epoch above %d", l, taken)
-					}
-					wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld)
+				if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.epoch <= taken {
+					t.Errorf("the lease is %+v, want this process with an epoch above %d", l, taken)
 				}
+				wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld)
 				tenureReleased(t, r, reviewer)
-				if run.isFree {
-					if sent := r.svc.sent(claim, reviewer)[claims:]; len(sent) == 0 || sent[0].claim.Mode != native.RoleClaimModeSoft {
-						t.Errorf("the claims were %+v, want a soft one first", sent)
+				if run.blind {
+					if sent := r.svc.sent(claim, reviewer)[claims:]; len(sent) == 0 || sent[0].claim.Mode != native.RoleClaimModeHard || sent[0].claim.IfEpoch != nil {
+						t.Errorf("the claims were %+v, want the first by force without an epoch", sent)
 					}
 				}
 			})
@@ -1393,8 +1380,6 @@ func TestCase_K15_TheReadAfterABlindClaimIsOpen(t *testing.T) {
 			case q.Verb == native.RoleCallVerbReceipt && n == 1:
 				return &treatment{delay: 4 * time.Second}
 			case q.Verb == native.RoleCallVerbClaim && n == 2:
-				return &treatment{answer: claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther})}
-			case q.Verb == native.RoleCallVerbClaim && n == 3:
 				return &treatment{loseAnswer: true}
 			case q.Verb == native.RoleCallVerbRead && n == 2:
 				return &treatment{loseRequest: true}
@@ -1413,7 +1398,7 @@ func TestCase_K15_TheReadAfterABlindClaimIsOpen(t *testing.T) {
 			t.Fatalf("the claim by force did not make this process the holder: %+v", mine)
 		}
 		after(5*time.Second + 3*lag)
-		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld)
 		tenureCount(t, r, native.RoleCallVerbRead, reviewer, 2)
 
 		after(time.Minute)
@@ -1421,9 +1406,9 @@ func TestCase_K15_TheReadAfterABlindClaimIsOpen(t *testing.T) {
 			t.Errorf("the lease is %+v, want %+v as before", l, mine)
 		}
 		tenureReleased(t, r, reviewer)
-		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordHeld)
 		reads := r.svc.sent(native.RoleCallVerbRead, reviewer)
-		tenureClaimsOn(t, r, reviewer, 4, reads[len(reads)-1])
+		tenureClaimsOn(t, r, reviewer, 3, reads[len(reads)-1])
 	})
 }
 
@@ -1466,8 +1451,8 @@ func TestCase_K15_AReceiptIsSupersededBesideTheClaimByForce(t *testing.T) {
 					tenureClaim(t, r, reviewer, true)
 					after(15 * time.Second)
 					sent := r.svc.sent(native.RoleCallVerbClaim, reviewer)[claims:]
-					if len(sent) == 0 || (sent[0].claim.Mode == native.RoleClaimModeHard) != named || sent[0].At.Sub(begun) >= answered {
-						t.Fatalf("the claims are %+v, want one before the receipt is answered, by force if the read names an epoch", sent)
+					if len(sent) == 0 || sent[0].claim.Mode != native.RoleClaimModeHard || (sent[0].claim.IfEpoch != nil) != named || sent[0].At.Sub(begun) >= answered {
+						t.Fatalf("the claims are %+v, want one by force before the receipt is answered", sent)
 					}
 					r.svc.with(func() { silent = false })
 					after(2 * time.Minute)
@@ -1590,13 +1575,13 @@ func TestCase_K15_ASoftWishFollowsTheClaimByForce(t *testing.T) {
 		after(time.Second)
 		tenureClaim(t, r, reviewer, false)
 		after(time.Minute)
-		second := r.svc.nth(native.RoleCallVerbClaim, reviewer, 2)
-		if second.claim.Mode != native.RoleClaimModeSoft {
-			t.Fatalf("the second claim goes %s, want it softly after no_lease", second.claim.Mode)
+		forced := r.svc.nth(native.RoleCallVerbClaim, reviewer, 2)
+		if forced.claim.Mode != native.RoleClaimModeHard {
+			t.Fatalf("the second claim goes %s, want by force", forced.claim.Mode)
 		}
 		for _, q := range r.svc.sent(native.RoleCallVerbRead, reviewer) {
-			if since := q.At.Sub(second.At); since > 0 && since < 5*time.Second {
-				t.Errorf("a read of the holder goes out %s after the claim, which has no answer yet", since)
+			if since := q.At.Sub(forced.At); since > 0 && since < 5*time.Second {
+				t.Errorf("a read of the holder goes out %s after the claim by force, which has no answer yet", since)
 			}
 		}
 		if l := r.svc.leaseOf(reviewer); !tenureMine(l) {
@@ -1625,11 +1610,11 @@ func TestARefusedClaimByForceIsOver(t *testing.T) {
 				if run.first == nativeclient.WordPending {
 					r.svc.with(func() { r.svc.grant(reviewer, mySession, "process-0") })
 				}
-				r.svc.treat = func(q request, n int) *treatment {
+				r.svc.treat = func(q request, _ int) *treatment {
 					switch {
 					case q.Verb == native.RoleCallVerbRead:
 						return &treatment{delay: lag}
-					case q.Verb == native.RoleCallVerbClaim && n > 1:
+					case q.Verb == native.RoleCallVerbClaim && q.claim.Mode == native.RoleClaimModeHard:
 						return &treatment{answer: claimAnswer(native.RoleClaimAnswer{
 							Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther,
 							Holder: (&lease{session: otherSession, process: "other"}).holder(),
@@ -2554,16 +2539,16 @@ func TestAnOpenReadOutlivesTheConnectionAndIsEnough(t *testing.T) {
 
 func TestCase_K16(t *testing.T) {
 	t.Parallel()
-	for _, isFree := range []bool{false, true} {
-		t.Run(fmt.Sprintf("nobody has the role %t", isFree), func(t *testing.T) {
+	for _, blind := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the claim by force names no epoch %t", blind), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
 				var other uint64
-				if !isFree {
+				if !blind {
 					other = r.svc.take(reviewer)
 				}
-				r.svc.treat = func(q request, n int) *treatment {
-					if q.Verb == native.RoleCallVerbClaim && n == 1 {
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.RoleCallVerbClaim && q.claim.Mode == native.RoleClaimModeHard {
 						return &treatment{loseRequest: true}
 					}
 					return nil
@@ -2572,15 +2557,15 @@ func TestCase_K16(t *testing.T) {
 				after(time.Second)
 				tenureClaim(t, r, reviewer, true)
 				after(time.Second)
-				if isFree {
+				if blind {
 					other = r.svc.take(reviewer)
 				}
 				r.Release(reviewer)
 				tenureClaim(t, r, reviewer, false)
 				after(2 * time.Minute)
 				claims := r.svc.sent(native.RoleCallVerbClaim, reviewer)
-				if len(claims) != 2 || (claims[0].claim.Mode == native.RoleClaimModeSoft) != isFree || claims[1].claim.Mode != native.RoleClaimModeSoft {
-					t.Errorf("the claims are %+v, want the first by force only where somebody has the role, and then a soft one", claims)
+				if len(claims) != 2 || (claims[0].claim.IfEpoch == nil) != blind || claims[1].claim.Mode != native.RoleClaimModeSoft {
+					t.Errorf("the claims are %+v, want one by force and then a soft one", claims)
 				}
 				tenureOthers(t, r, reviewer, other)
 				tenureLostTo(t, r, reviewer, otherSession)
@@ -2771,8 +2756,8 @@ func TestCase_K4_NobodyHoldsTheRole(t *testing.T) {
 				run.goes(r)
 				after(time.Minute)
 				claims := r.svc.sent(native.RoleCallVerbClaim, planner)
-				if len(claims) != 2 || claims[0].claim.Mode != native.RoleClaimModeSoft || claims[1].claim.Mode != native.RoleClaimModeSoft {
-					t.Errorf("the claims are %+v, want two soft ones", claims)
+				if len(claims) != 2 || claims[0].claim.IfEpoch != nil || claims[1].claim.Mode != native.RoleClaimModeSoft {
+					t.Errorf("the claims are %+v, want one by force without an epoch and then a soft one", claims)
 				}
 				if !tenureMine(r.svc.leaseOf(planner)) {
 					t.Errorf("the session does not hold the role: %+v", r.svc.leaseOf(planner))
@@ -2808,8 +2793,8 @@ func TestCase_K4_NobodyHoldsTheRoleThatTheSessionReleased(t *testing.T) {
 		tenureClaim(t, r, planner, true)
 		after(time.Minute)
 		all := r.svc.sent(native.RoleCallVerbClaim, planner)[claims:]
-		if len(all) != 2 || all[0].claim.Mode != native.RoleClaimModeSoft || all[1].claim.Mode != native.RoleClaimModeSoft {
-			t.Errorf("the claims are %+v, want two soft ones", all)
+		if len(all) != 2 || all[0].claim.Mode != native.RoleClaimModeHard || all[0].claim.IfEpoch != nil || all[1].claim.Mode != native.RoleClaimModeSoft {
+			t.Errorf("the claims are %+v, want one by force without an epoch and then a soft one", all)
 		}
 		wantHeld(t, r, planner, first+1)
 		wantHeard(t, r, planner, nativeclient.WordHeld, nativeclient.WordHeld)
@@ -5937,8 +5922,6 @@ func TestAWishThatNoCallServesEndsWithTheKnownHolder(t *testing.T) {
 			case q.Verb == native.RoleCallVerbRead && n == 1:
 				return &treatment{delay: 12400 * time.Millisecond}
 			case q.Verb == native.RoleCallVerbClaim && n == 2:
-				return &treatment{answer: claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther})}
-			case q.Verb == native.RoleCallVerbClaim && n == 3:
 				return &treatment{loseRequest: true}
 			case q.Verb == native.RoleCallVerbRead && n == 3:
 				return &treatment{delay: 3 * time.Second, answer: r.svc.serve(q)}
@@ -5954,7 +5937,7 @@ func TestAWishThatNoCallServesEndsWithTheKnownHolder(t *testing.T) {
 		r.svc.with(func() { delete(r.svc.leases, reviewer); hasAsked = true })
 		tenureClaim(t, r, reviewer, true)
 		at(8000)
-		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 3)
+		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 2)
 		r.svc.take(reviewer)
 		at(12100)
 		tenureCount(t, r, native.RoleCallVerbRead, reviewer, 3+early)
@@ -5965,7 +5948,7 @@ func TestAWishThatNoCallServesEndsWithTheKnownHolder(t *testing.T) {
 		}
 		r.svc.lose(nil)
 		after(time.Minute)
-		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 3)
+		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 2)
 	})
 }
 

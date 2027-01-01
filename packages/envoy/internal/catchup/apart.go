@@ -91,9 +91,7 @@ func (s *Service) leaveQueue(ctx context.Context, p *logins, connection uint64) 
 	defer cancel()
 	s.end(p, &p.own)
 	s.end(p, &p.shared)
-	for i := range p.calls {
-		s.end(p, &p.calls[i])
-	}
+	s.end(p, &p.calls)
 	if !p.joined || s.standing() == p {
 		return
 	}

@@ -5,7 +5,7 @@ import {
   questionReferences,
   questionsQuery,
   referencesQuery,
-} from "../features/refs/reference-queries";
+} from "../features/refs/reference-target";
 
 import { ApiError } from "./client";
 import { eventRefreshTargets } from "./event-refresh";

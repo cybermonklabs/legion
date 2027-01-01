@@ -34,7 +34,7 @@ func TestServiceRecordRequestsKeepTheirReadinessAndWritePlaces(t *testing.T) {
 				if kind == "readiness" {
 					place, err = service.requestPlaces.Take(t.Context(), stores.Readiness)
 				} else {
-					place, err = service.requestPlaces.TakeWrite(t.Context(), stores.Readiness)
+					place, err = service.requestPlaces.TakeWrite(t.Context())
 				}
 				require.NoError(t, err)
 				held = append(held, place)

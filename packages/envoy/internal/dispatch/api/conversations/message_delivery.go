@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -61,7 +60,7 @@ func (s *Server) createDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
-	if !listenerwire.IsDeliveryMode(delivery) {
+	if !conversationkit.ValidDelivery(delivery) {
 		core.WriteError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")
 		return
 	}

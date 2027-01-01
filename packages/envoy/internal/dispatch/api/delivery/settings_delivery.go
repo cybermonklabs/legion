@@ -39,12 +39,8 @@ func (s *Server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if missesProject {
-		settings.LastEventAt = nil
-		if settings.LastError != nil {
-			settings.LastError = new("The last delivery reconcile failed.")
-		}
-	}
+	settings.LastEventAt = core.SeenDeliveryEventAt(missesProject, settings.LastEventAt)
+	settings.LastError = core.SeenDeliveryError(missesProject, settings.LastError)
 	core.WriteJSON(w, http.StatusOK, settings)
 }
 

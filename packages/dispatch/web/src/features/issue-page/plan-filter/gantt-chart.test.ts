@@ -518,7 +518,7 @@ test("issue rows that carry `blocked_by`", () => {
     issueRows(
       [
         issue("CORE-1", { title: "Y" }),
-        issue("CORE-2", { blocked_by: undefined, needs: ["CORE-1"], title: "X" }),
+        issue("CORE-2", { blocked_by: ["CORE-1"], title: "X" }),
         issue("CORE-3", { blocked_by: ["CORE-1"], title: "W" }),
       ],
       new Map([
@@ -534,7 +534,9 @@ test("issue rows that carry `blocked_by`", () => {
   ]);
 });
 
-test("a `merge_after` member of an issue row draws no arrow", () => {
+// R1: an issue read's `merge_after` member, like any field of it but `blocked_by`, gives no
+// dependency, so the chart draws no arrow for it.
+test("one issue row that carries a `merge_after` member", () => {
   const merging = { ...issue("CORE-2", { title: "X" }), merge_after: ["CORE-1"] };
   const rows = issueRows(
     [issue("CORE-1", { title: "Y" }), merging],

@@ -302,9 +302,6 @@ func TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish(t *testing.T) {
 					if !embedder.older {
 						activateTestQueue(t, database)
 						deps, _ = takeTestQueue(t, deps)
-						for i, row := range rows {
-							rows[i].pendingSince = queuedRow(t, database, row.kind, row.id).pendingSince
-						}
 					}
 					heldRow := holdEmbedding
 					if !embedder.older {
@@ -371,9 +368,6 @@ func TestTheEmbedderLeavesARowThatChangedWhileItWaited(t *testing.T) {
 			rows := write.seed(t, database)
 			activateTestQueue(t, database)
 			deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: &fakeEmbedder{}})
-			for i, row := range rows {
-				rows[i].pendingSince = queuedRow(t, database, row.kind, row.id).pendingSince
-			}
 			read := func(q store.Queryer, row pendingRow) string {
 				t.Helper()
 				var item string

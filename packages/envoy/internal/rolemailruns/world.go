@@ -173,6 +173,7 @@ type role struct {
 	lossesAt     map[uint64]uint64
 
 	wanted bool
+	forced time.Time
 	gaveUp time.Time
 
 	gapsSaved []uint64
@@ -250,9 +251,6 @@ type present struct {
 	unsettled     []openClaim
 	keptOpen      bool
 	askSent       bool
-	isFound       bool
-	foundNone     bool
-	found         *uint64
 	heldSinceAsk  bool
 	isGranted     bool
 	askUnclear    bool
@@ -498,7 +496,7 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	serve := func(after time.Duration, then func(raw []byte)) {
 		w.later(after, func() {
 			w.mu.Lock()
-			raw := w.serve(c, o.env, rights, misses)
+			raw := w.serve(c, o.env, rights, r.forced, misses)
 			w.mu.Unlock()
 			then(raw)
 		})

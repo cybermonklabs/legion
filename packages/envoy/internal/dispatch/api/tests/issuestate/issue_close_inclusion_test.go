@@ -19,9 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
@@ -43,16 +41,10 @@ func newInclusionCloseRig(t *testing.T) *inclusionCloseRig {
 
 func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head string) (int, string), routes ...apitest.GitHubRoute) *inclusionCloseRig {
 	t.Helper()
-	rig, _ := newCountedInclusionCloseRig(t, nil, compare, routes...)
-	return rig
-}
-
-func newCountedInclusionCloseRig(t *testing.T, worker *conflicts.Client, compare func(base, head string) (int, string), routes ...apitest.GitHubRoute) (*inclusionCloseRig, *githubtest.Counter) {
-	t.Helper()
 	rig := &inclusionCloseRig{}
 	rig.answer.Store("behind")
 	broker := ciphertokentest.NewStubBroker(t)
-	options, counter := testserver.ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseRepo: true, apitest.InclusionRepo: true}, nil, "main", func(base, head string) (int, string) {
+	options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true, apitest.InclusionRepo: true}, nil, "main", func(base, head string) (int, string) {
 		rig.compares.Add(1)
 		if compare != nil {
 			return compare(base, head)
@@ -68,7 +60,6 @@ func newCountedInclusionCloseRig(t *testing.T, worker *conflicts.Client, compare
 		}
 		return http.StatusServiceUnavailable, ""
 	}, routes...)
-	options.ConflictWorker = worker
 	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	project := "VCINC"
@@ -80,7 +71,7 @@ func newCountedInclusionCloseRig(t *testing.T, worker *conflicts.Client, compare
 	token := "a-close-daemon-token-" + project
 	tour.BrokerSays(token, testserver.LiveDaemonTokenOf(caller.Jkt, project))
 	rig.CloseRig = testserver.CloseRig{RouteTour: tour, Project: project, Daemon: testserver.TourCaller{Token: token, Broker: caller}}
-	return rig, counter
+	return rig
 }
 
 func (rig *inclusionCloseRig) Setup(t *testing.T, repo, head, merge string, number int) string {

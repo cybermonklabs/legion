@@ -28,8 +28,6 @@ import {
   followedTopics,
   onPassClock,
   type PiFixture,
-  plainIntervals,
-  routePlainIntervals,
   rowProbe,
   sessionContext,
   settle,
@@ -48,7 +46,7 @@ import {
   standInFetch,
   TEST_STREAM_ID,
 } from "../test/listener-stand-in";
-import { managedTimersStandIn, type SessionContext, type ToolResult } from "../test/stand-in-host";
+import type { SessionContext, ToolResult } from "../test/stand-in-host";
 import { followsIn } from "../test/stored-records";
 
 useExtensionHarness();
@@ -78,7 +76,6 @@ interface OutageHost {
   readonly switchTo: (id: string, reason?: "resume" | "new") => Promise<unknown>;
   readonly subscribe: (topics: readonly string[]) => Promise<unknown>;
   readonly start: () => Promise<unknown>;
-  readonly activeIntervals: () => readonly number[];
   readonly run: (endsAt: () => number) => Promise<void>;
 }
 
@@ -155,21 +152,6 @@ async function withOutageHost<T>(
       ...(transcripts.get(hostID) ?? []),
     ];
     const base = sessionContext(options.firstID);
-    const intervals = new Map<symbol, number>();
-    const intervalControls = {
-      setInterval(run: () => void, everyMs: number) {
-        const handle = Symbol();
-        intervals.set(handle, everyMs);
-        timeline.every(everyMs, () => {
-          if (intervals.has(handle)) run();
-        });
-        return handle;
-      },
-      clearTimer(handle: symbol) {
-        intervals.delete(handle);
-      },
-    };
-    routePlainIntervals(intervalControls);
     const context: SessionContext = {
       ...base,
       sessionManager: {
@@ -179,7 +161,7 @@ async function withOutageHost<T>(
         getBranch: () => (options.transcripts === true ? transcript() : (options.branch ?? [])),
         ...(options.transcripts === true ? { getEntries: transcript } : {}),
       },
-      ...intervalControls,
+      setInterval: (run, everyMs) => timeline.every(everyMs, run),
       setTimeout: (run, delayMs) => {
         timeline.after(delayMs, () => void run());
       },
@@ -217,7 +199,6 @@ async function withOutageHost<T>(
           fixture.tools.find((tool) => tool.name === "envoy_subscribe")?.execute("", { topics })
         ),
       start: () => Promise.resolve(fixture.handlers.get("session_start")?.({}, context)),
-      activeIntervals: () => [...intervals.values()],
       run: (endsAt) =>
         timeline.run(endsAt, async () => {
           await settle();
@@ -669,9 +650,7 @@ describe("envoy OMP extension", () => {
           },
           async (host) => {
             await host.start();
-            expect(host.activeIntervals()).toContain(START_CADENCE_MS);
             await host.run(() => SESSION_HEARTBEAT_MS - 1);
-            expect(host.activeIntervals()).not.toContain(START_CADENCE_MS);
             expect(host.sent).toEqual([
               { atMs: 0, sessionID: "ses_start_unavailable", accepted: false },
               { atMs: START_CADENCE_MS, sessionID: "ses_start_unavailable", accepted: false },
@@ -685,51 +664,6 @@ describe("envoy OMP extension", () => {
             ]);
           }
         );
-      })
-    );
-
-    test(
-      "a start that failed to register shows a wakeup in the host's pendingWork() until its retry registers, and none after",
-      inRow(async () => {
-        let available = false;
-        globalThis.fetch = standInFetch((input, init) =>
-          !available && new URL(input.toString()).pathname === "/v1/interests/subscribe"
-            ? Response.json({ error: "listener overloaded" }, { status: 503 })
-            : responseWithRegistration(input, init, {})
-        );
-        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?start-wakeup");
-        const fixture = createPi();
-        const host = managedTimersStandIn();
-        const notes: string[] = [];
-        const base = sessionContext("ses_start_wakeup");
-        // A settled host takes the outage's notices at once, so the retry is all the start owes.
-        const context: SessionContext = {
-          ...base,
-          ...host,
-          isIdle: () => true,
-          hasPendingMessages: () => false,
-          ui: { ...base.ui, notify: (message) => notes.push(message) },
-        };
-        await envoyExtension(fixture.pi);
-        await fixture.handlers.get("session_start")?.({}, context);
-        expect(notes).not.toContain(REGISTERED_NOTE);
-        expect(host.live()).toContain(`every ${START_CADENCE_MS} ms`);
-        expect(host.pendingWork().earliestWakeup).not.toBeNull();
-
-        available = true;
-        host.tick();
-        await until(
-          "the start's retry to register",
-          rowProbe(() => notes.includes(REGISTERED_NOTE))
-        );
-        // A one-shot timer ends when it runs, as Oh My Pi's does at its deadline.
-        for (let round = 0; round < 3; round += 1) {
-          host.runTimeouts();
-          await settle();
-        }
-        expect(host.live()).toEqual([]);
-        expect(host.pendingWork().earliestWakeup).toBeNull();
-        expect(plainIntervals()).toHaveLength(1);
       })
     );
 
@@ -1462,7 +1396,7 @@ describe("envoy OMP extension", () => {
           expect(claims).toBe(0);
           branch.push({ type: "custom", customType: "envoy-role-claim", data: { role } });
 
-          plainIntervals()[0]?.();
+          intervals[0]?.();
           await until(
             "the pass's claim",
             rowProbe(() => claims === 1)
@@ -1533,7 +1467,7 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_start")?.({}, context);
       await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
       parkRoleRead = true;
-      plainIntervals()[0]?.();
+      intervals[0]?.();
       await settled("the tick's pass to park in its read of the role", parked.promise);
       resolving = false;
       const owedFrom = timers.length;

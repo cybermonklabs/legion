@@ -17,7 +17,6 @@ import {
   openDisplayMenu,
   openFilterPanel,
   rowControls,
-  sheetGroup,
   shutDisplayMenu,
 } from "./filters";
 import { nextFrames } from "./frames";
@@ -93,13 +92,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.dataTable,
   ],
   "project Board": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
-  "Agents page": [
-    CONTROL.controlRow,
-    CONTROL.searchBox,
-    CONTROL.panelTrigger,
-    CONTROL.chip,
-    CONTROL.displayMenu,
-  ],
+  "Agents page": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
   "search bar": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
   "Artifacts tab": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.barAction, CONTROL.moreMenu],
   "priorities page": [
@@ -610,16 +603,7 @@ async function gapBoxes(root: Locator, top: number, bottom: number): Promise<str
 }
 
 export async function closeControlPanel(within: Locator | Page): Promise<void> {
-  const page = "mainFrame" in within ? within : within.page();
   const trigger = control(rowControls(within), CONTROL.panelTrigger).first();
-  const shown = await settledState("the row's filter", [
-    ["trigger", trigger],
-    ["sheet", sheetGroup(page, "Filter")],
-  ]);
-  if (shown === "sheet") {
-    await hidePhoneOptions(page);
-    return;
-  }
   await setExpanded("the row's filter trigger", trigger, "shut");
 }
 
@@ -1206,7 +1190,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
     case "project Board":
       return ['search-box "Search issues"', 'panel-trigger "Filter"'];
     case "Agents page":
-      return ['search-box "Search agents"', 'panel-trigger "Filter"', 'display-menu "View"'];
+      return ['search-box "Search agents"', 'panel-trigger "Filter"'];
     case "search bar":
       return ['search-box "Search"', 'panel-trigger "Filter"'];
     case "Artifacts tab":
@@ -1360,10 +1344,7 @@ async function expectSurfaceNoGrowth(
     }
     if (run === surface.panel) {
       await page.keyboard.press("Escape");
-      const trigger =
-        surface.openOptions === undefined
-          ? control(rowControls(surface.root), CONTROL.panelTrigger)
-          : page.getByRole("button", { exact: true, name: "Inbox options" });
+      const trigger = control(rowControls(surface.root), CONTROL.panelTrigger);
       if (unmoved) {
         await expect(trigger, `${at}: Escape left the filter panel open`).toHaveAttribute(
           "aria-expanded",

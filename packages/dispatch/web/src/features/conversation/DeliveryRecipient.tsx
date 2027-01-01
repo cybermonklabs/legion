@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { AgentName, type AgentPart } from "../refs/AgentName";
 import { registeredAgent, useAgentRegistry } from "../refs/agent-registry";
 import { knownSessionQuery } from "../refs/known-sessions";
-import { useReferenceQuery } from "../refs/reference-queries";
+import { useReferenceQuery } from "../refs/reference-target";
 
 export function DeliveryRecipient({
   reached,

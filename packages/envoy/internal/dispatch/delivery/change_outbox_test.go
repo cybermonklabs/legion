@@ -743,11 +743,9 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 	run := goTimed(func() error {
 		return UpsertRun(ctx, runPool, changeTestRun(812, DeliveryRunKindDeploy, started, started))
 	})
-	var created SessionGroup
 	second := goTimed(func() error {
 		return pgx.BeginFunc(ctx, secondPool, func(tx pgx.Tx) error {
-			var err error
-			created, err = CreateSessionGroup(ctx, tx, names[1], []string{"outbox-s3"}, actor)
+			_, err := CreateSessionGroup(ctx, tx, names[1], []string{"outbox-s3"}, actor)
 			return err
 		})
 	})
@@ -774,12 +772,16 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 		return
 	}
 	held := updateAnswer.at.Sub(released)
-	edited, err := getSessionGroup(ctx, pool, crew.ID)
+	groups, err := ListSessionGroups(ctx, pool)
 	if err != nil {
-		t.Fatalf("read the updated group: %v", err)
+		t.Fatalf("read the groups: %v", err)
 	}
-	if !slices.Equal(edited.Sessions, []string{"outbox-s2"}) || !slices.Equal(created.Sessions, []string{"outbox-s3"}) {
-		t.Errorf("%s holds %v and %s holds %v; want outbox-s2 and outbox-s3", names[0], edited.Sessions, names[1], created.Sessions)
+	stored := map[string][]string{}
+	for _, group := range groups {
+		stored[group.Name] = group.Sessions
+	}
+	if !slices.Equal(stored[names[0]], []string{"outbox-s2"}) || !slices.Equal(stored[names[1]], []string{"outbox-s3"}) {
+		t.Errorf("the groups hold %v; want %s holding outbox-s2 and %s holding outbox-s3", stored, names[0], names[1])
 	}
 	t.Logf("the group's update waited for the change log's lock holding the session groups' lock and no group row; it held the lock at most %s, the run write and the second create behind it", held.Round(time.Microsecond))
 }

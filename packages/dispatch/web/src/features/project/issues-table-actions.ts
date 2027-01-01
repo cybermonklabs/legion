@@ -26,13 +26,15 @@ interface Patch {
   input: UpdateIssueInput;
   write: string;
 }
-interface Question {
-  count: number;
-  run: () => void;
-}
 interface Notice {
   kind: "success" | "error";
   text: string;
+}
+interface Confirmation {
+  title: string;
+  body: string;
+  confirmLabel: string;
+  run: () => void;
 }
 
 export const ISSUES_NOT_LOADED = "Could not load issues.";
@@ -62,7 +64,7 @@ export function useIssueTableActions({
       kept.delete(key);
       return kept;
     });
-  const [confirming, setConfirming] = useState<Question>();
+  const [confirming, setConfirming] = useState<Confirmation>();
   const actionPress = useRef<WritePress>(null);
   const recovery = useTableRecovery(listingName(listing), (text) =>
     setNotice({ kind: text.startsWith("Changes not saved") ? "error" : "success", text })
@@ -85,6 +87,7 @@ export function useIssueTableActions({
         request: issuePatchRequest(key, input),
         target: `issue:${key}`,
       });
+      recovery.watch(write, key);
       const answer = await sent;
       if (answer !== null) mergeIssue(client, answer);
       setMoved((current) => new Set([...current, key]));
@@ -94,17 +97,24 @@ export function useIssueTableActions({
         error instanceof SendStoppedError
           ? stoppedWriteNote(`the change to ${key}`, "saved", { method: "PATCH", stopped: error })
           : `Changes not saved: ${key}. ${messageOf(error)}`;
-      throw new Error(`${unsaved} Retry it in Pending changes.`, { cause: error });
+      throw new Error(
+        `0 of 1 changes saved. ${unsaved} Retry each failed change in Pending changes.`,
+        { cause: error }
+      );
     }
   };
-  const perform = async (said: string, keys: readonly string[], action: () => Promise<boolean>) => {
+  const perform = async (
+    said: string,
+    sends: readonly string[],
+    action: () => Promise<readonly string[] | undefined>
+  ) => {
     const press = pressOfWrite();
     const endHold = holdHandOff(press);
     actionPress.current = press;
     setBusy(true);
     setNotice(undefined);
     setMoved(new Set());
-    setTaking(new Set(keys));
+    setTaking(new Set(sends));
     let mayHaveChanged = false;
     let answered = false;
     const unwatch = writes.onOutcome((outcome) => {
@@ -115,11 +125,12 @@ export function useIssueTableActions({
         mayHaveChanged = true;
     });
     try {
-      answered = await action();
-      if (answered) {
+      const changed = await action();
+      if (changed !== undefined) {
         mayHaveChanged = true;
+        answered = true;
         setNotice({ kind: "success", text: said });
-        setMoved(new Set(keys));
+        setMoved(new Set(changed));
       }
     } catch (error) {
       setNotice({ kind: "error", text: messageOf(error) });
@@ -194,8 +205,9 @@ export function useIssueTableActions({
           const why = messageOf(error);
           return unmoved.length === 0 ? why : `Did not move up: ${unmoved.join(", ")}. ${why}`;
         });
-        if (ran) recovery.dismiss();
-        return ran;
+        if (!ran) return undefined;
+        recovery.dismiss();
+        return queued;
       }
     );
   };
@@ -209,7 +221,12 @@ export function useIssueTableActions({
     }
     const queued = queuedInOrder(items, keys);
     if (confirmFirst && queued.length) {
-      setConfirming({ count: queued.length, run: () => runQueued(queued) });
+      setConfirming({
+        title: "Start these next?",
+        body: `${queued.length} issues move to the head of Legion's queue, one write each.`,
+        confirmLabel: "Start next",
+        run: () => runQueued(queued),
+      });
       return;
     }
     runQueued(queued);
@@ -230,11 +247,11 @@ export function useIssueTableActions({
     });
     void perform("Finished the interrupted action.", interrupted.keys, async () => {
       await recovery.settle(interrupted, actionPress.current);
-      if (!recovery.active(interrupted.id)) return false;
+      if (!recovery.active(interrupted.id)) return undefined;
       const current = buildItems(await listAll(), () => "");
-      const ran = await runStartNext(interrupted, current);
-      if (ran) recovery.dismiss();
-      return ran;
+      if (!(await runStartNext(interrupted, current))) return undefined;
+      recovery.dismiss();
+      return interrupted.keys;
     }).finally(unwatch);
   };
   const interrupted = busy ? undefined : recovery.action;
@@ -256,8 +273,9 @@ export function useIssueTableActions({
     confirming,
     cancelConfirming: () => setConfirming(undefined),
     confirmed: () => {
+      const waiting = confirming;
       setConfirming(undefined);
-      confirming?.run();
+      waiting?.run();
     },
     finish,
     dismiss: recovery.dismiss,

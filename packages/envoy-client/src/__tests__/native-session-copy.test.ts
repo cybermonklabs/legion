@@ -3,12 +3,8 @@ import { agentInputSubject } from "@legion/contracts/envoy-native";
 import { envelopeText } from "../../test/native/envelope-text";
 import {
   ack,
-  beat,
-  comes,
   copy,
   currentReceipt,
-  idle,
-  known,
   messages,
   page,
   Rig,
@@ -210,7 +206,7 @@ for (const source of ["page", "live"] as const) {
     expect(currentReceipt(rig).handled?.message_id).toBe("m1");
     expect(rig.calls("refuse")).toHaveLength(0);
   });
-  test(`NF8 and NF6: ${source} messages in a mode that the host does not take ${source === "page" ? "go to it, and end by its answer" : "are refused without a call"}`, () => {
+  test(`NF6: ${source} unsupported delivery modes are refused without occupying host calls`, () => {
     const body = JSON.parse(envelopeText("mode"));
     const copies = [
       copy(1, {
@@ -229,18 +225,14 @@ for (const source of ["page", "live"] as const) {
       for (const mail of copies)
         rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: mail } }).run();
     }
-    const isPage = source === "page";
-    expect(messages(rig)).toEqual(isPage ? ["m1", "m2", "m3"] : ["m3"]);
-    if (isPage) {
-      expect(rig.calls("refuse")).toEqual([]);
-      rig.word("m1", "never").word("m2", "never");
-    }
+    expect(messages(rig)).toEqual(["m3"]);
     expect(rig.calls("refuse")).toHaveLength(2);
     for (const act of rig.calls("refuse"))
       expect(act).toMatchObject({ request: { request: { reason: { kind: "host_refused" } } } });
-    expect(rig.acts.flatMap((act) => (act.kind === "line" ? [act.what] : []))).toEqual(
-      isPage ? [] : ["host_refused", "host_refused"]
-    );
+    expect(rig.acts.flatMap((act) => (act.kind === "line" ? [act.what] : []))).toEqual([
+      "host_refused",
+      "host_refused",
+    ]);
     const first = rig.calls("refuse")[0];
     const second = rig.calls("refuse")[1];
     if (first === undefined || second === undefined) throw new Error("no refusals");
@@ -340,28 +332,20 @@ test("NF6: a delivery mode counts by the capabilities of the last presence that 
   expect(rig.calls("refuse")).toHaveLength(1);
 });
 
-test("NF6: once its mode is no longer taken, a put-off message is refused where it only came live, and goes to the host where a page has brought it too", () => {
-  for (const isPaged of [false, true]) {
-    const rig = comes(idle(), withMode(1, "steer"));
-    if (isPaged) beat(rig, known(2n)).answer("mail", page([withMode(1, "steer")], 2n));
-    rig
-      .word("m1", "not-now")
-      .event({ kind: "capabilities", capabilities: ["btw"] })
-      .run();
-    const reason = { kind: "host_refused" };
-    expect(rig.calls("refuse")).toMatchObject(
-      isPaged ? [] : [{ request: { request: { seq: 1n, reason } } }]
-    );
-    rig.advance(5_000);
-    expect(messages(rig)).toEqual(isPaged ? ["m1", "m1"] : ["m1"]);
-  }
-});
-
-test("NF8 and NF6: a message that a page has brought goes to the host again after its 'not now', so what its record has is receipted", () => {
-  const rig = new Rig().start().answer("mail", page([withMode(1, "btw")]));
-  rig.word("m1", "not-now").advance(5_000);
-  expect(messages(rig)).toEqual(["m1", "m1"]);
-  rig.word("m1", "handled-before");
-  expect(rig.calls("refuse")).toEqual([]);
+test("NF6: a copy that waits or was put off is refused once its mode is no longer taken", () => {
+  const rig = new Rig().start();
+  const first = Array.from({ length: 16 }, (_, at) => withMode(at + 1, "steer"));
+  rig.answer("mail", page([...first, withMode(17, "steer"), copy(18)]));
+  rig.word("m16", "not-now");
+  const given = messages(rig).length;
+  rig.event({ kind: "capabilities", capabilities: ["btw"] }).run();
+  const reason = { kind: "host_refused" };
+  expect(rig.calls("refuse")).toMatchObject([
+    { request: { request: { seq: 16n, reason } } },
+    { request: { request: { seq: 17n, reason } } },
+  ]);
+  rig.advance(rig.now + 6_000);
+  expect(messages(rig).slice(given)).toEqual(["m18"]);
+  rig.word("m1", "handled");
   expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
 });

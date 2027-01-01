@@ -96,12 +96,6 @@ func (constraint *constraintRead) shape(reader *texttrees.Reader) {
 	constraint.texts(reader.Text)
 }
 
-func (constraint *constraintRead) nodes() (live, gone []string) {
-	return []string{constraint.Address}, nil
-}
-
-var withholdsStoredConstraint = graphkit.WithholdsStoredGraphNodes((*constraintRead).nodes)
-
 type issueConstraints struct {
 	Issue       string           `json:"issue"`
 	Constraints []constraintRead `json:"constraints"`
@@ -159,7 +153,7 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 		s.WriteHandlerError(w, r, constraintIssueMissing(r, err))
 		return
 	}
-	tx, err := issuekit.Of(s.Server).BeginReasoningWrite(ctx, key)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

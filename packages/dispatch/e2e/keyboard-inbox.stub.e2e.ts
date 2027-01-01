@@ -13,7 +13,6 @@ import { expect } from "@playwright/test";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import {
-  agentFilterRow,
   assigneeFilter,
   assigneeOptions,
   closeAssigneeFilter,
@@ -295,8 +294,7 @@ test.describe("inbox selection", () => {
       await expect(rows).toHaveCount(1);
       await expect(rows.nth(0)).toHaveAttribute("data-inbox-row", scene.fromOtherAskId);
 
-      await (await agentFilterRow(page, /^Remove Asks from .+ filter$/)).click();
-      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: /^Remove Asks from .+ filter$/ }).click();
       await expect(rows).toHaveCount(2);
       await page
         .locator(`[data-inbox-row="${scene.fromSessionAskId}"]`)

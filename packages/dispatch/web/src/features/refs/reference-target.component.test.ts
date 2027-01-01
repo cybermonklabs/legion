@@ -8,8 +8,7 @@ import { architectureTree } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import type { ArchitectureComponentRead } from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { architectureQuery } from "./reference-queries";
-import { useReferenceTarget } from "./reference-target";
+import { architectureQuery, useReferenceTarget } from "./reference-target";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

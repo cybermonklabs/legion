@@ -1,7 +1,6 @@
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import type { HeartbeatMail } from "@legion/contracts/envoy-native";
 import type { SessionNotice } from "./host";
-import { NAMED_MIN_MS } from "./wait";
 
 const AGAIN_FIRST_MS = 2_000;
 const AGAIN_MAX_MS = 30_000;
@@ -179,8 +178,6 @@ function taken(
       if (beat !== open?.beat) {
         const sent = state.presences.find((one) => one.beat === beat);
         const isInTime = sent !== undefined && now < sent.at + ANSWER_MAX_MS;
-        if (isInTime && answer.result === "unavailable")
-          return { ...named(state, answer.retry_after_ms, now), presences };
         const isNewest = since !== undefined && beat > refusedBeat;
         const stands = isInTime && isNewest && answer.result === "stands";
         if (!stands) return { ...state, presences, refusedBeat };
@@ -189,9 +186,15 @@ function taken(
       }
       if (answer.result === "unavailable") {
         if (now >= open.at + ANSWER_MAX_MS) return state;
-        const againAt = now + wait(state.tries, random);
-        const next = named({ ...state, againAt }, answer.retry_after_ms, now);
-        return { ...next, open: undefined, presences };
+        const named = Math.min(answer.retry_after_ms, AGAIN_MAX_MS);
+        const notBefore = Math.max(state.notBefore, now + named);
+        return {
+          ...state,
+          open: undefined,
+          presences,
+          againAt: Math.max(now + wait(state.tries, random), notBefore),
+          notBefore,
+        };
       }
       const quiet = {
         ...state,
@@ -236,17 +239,6 @@ export function isAwaited(state: Heartbeat, beat: number): boolean {
   if (state.ending === "done") return false;
   if (state.ending === "yes" && beat >= state.endsFrom) return true;
   return beat === state.open?.beat || state.presences.some((sent) => sent.beat === beat);
-}
-
-function named(state: Heartbeat, ms: number, now: number): Heartbeat {
-  const until = now + Math.min(Math.max(ms, NAMED_MIN_MS), AGAIN_MAX_MS);
-  const notBefore = Math.max(state.notBefore, until);
-  const { againAt } = state;
-  return {
-    ...state,
-    notBefore,
-    ...(againAt === undefined ? {} : { againAt: Math.max(againAt, notBefore) }),
-  };
 }
 
 function wait(tries: number, random: () => number): number {

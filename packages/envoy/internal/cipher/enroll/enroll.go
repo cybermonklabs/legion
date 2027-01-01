@@ -1552,23 +1552,14 @@ func (s *Service) requestReasons(ctx context.Context, live []LiveCredential) err
 }
 
 func (s *Service) RevokeCredential(ctx context.Context, id, person, actor string) error {
-	return s.revokeCredential(ctx, id, person, actor, "its machine login was revoked", true)
+	return s.revokeCredential(ctx, id, person, actor, true)
 }
 
 func (s *Service) RevokeOwnCredential(ctx context.Context, id, person, actor string) error {
-	return s.revokeCredential(ctx, id, person, actor, "its machine login was revoked", false)
+	return s.revokeCredential(ctx, id, person, actor, false)
 }
 
-func (s *Service) RevokeOwnCredentialAsOperator(ctx context.Context, id, person, operator string) error {
-	actor, reason := revokedBy(person, operator, "its machine login")
-	err := s.revokeCredential(ctx, id, person, actor, reason, false)
-	if errors.Is(err, ErrNotApprover) {
-		return ErrNoCredential
-	}
-	return err
-}
-
-func (s *Service) revokeCredential(ctx context.Context, id, person, actor, reason string, services bool) error {
+func (s *Service) revokeCredential(ctx context.Context, id, person, actor string, services bool) error {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -1604,7 +1595,7 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor, reaso
 	if revokedAt != nil {
 		return nil
 	}
-	if _, err := s.endCredential(ctx, tx, id, host, service, actor, reason); err != nil {
+	if _, err := s.endCredential(ctx, tx, id, host, service, actor, "its machine login was revoked"); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -1650,21 +1641,13 @@ func (s *Service) RevokeReusedCredential(ctx context.Context, tx pgx.Tx, id stri
 	return err
 }
 
-func revokedBy(person, operator, what string) (actor, reason string) {
-	if operator != "" {
-		return record.OperatorActor(operator), "the operator revoked " + what
-	}
-	return record.HumanActor(person), "the person revoked " + what
-}
-
-func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, operator string) (int, error) {
+func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor string) (int, error) {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	actor, reason := revokedBy(person, operator, "this machine's sign-in")
-	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, reason)
+	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
 	if err != nil {
 		return 0, err
 	}

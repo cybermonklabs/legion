@@ -1,4 +1,4 @@
-import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
@@ -111,11 +111,10 @@ export function useAnsweredAsks(
       : preferredAt <= alternateLandedAt;
   const preferredAnswers = answers(preferEvery ? pinnedRead : scoped);
   const alternateAnswers = answers(preferEvery ? scoped : pinnedRead);
-  const { all, fromAlternate, listed, listedReadAt, listedAnswered } = useMemo(() => {
+  const { all, listed, listedReadAt, listedAnswered } = useMemo(() => {
     if (alternate === undefined) {
       return {
         all: preferred,
-        fromAlternate: new Set<string>(),
         listed: preferred,
         listedReadAt: () => preferredAt,
         listedAnswered: (id: string) => preferredAnswers?.has(id) === true,
@@ -136,7 +135,6 @@ export function useAnsweredAsks(
     const all = fromAlternate.size === 0 ? preferred : [...byId.values()];
     return {
       all,
-      fromAlternate,
       listed: overlapping ? all : preferred,
       listedReadAt: (id: string) => (fromAlternate.has(id) ? alternateAt : preferredAt),
       listedAnswered: (id: string) =>
@@ -151,14 +149,6 @@ export function useAnsweredAsks(
     preferredAnswers,
     preferredAt,
   ]);
-  const preferredKey = preferEvery ? everyKey : scopedKey;
-  const alternateKey = preferEvery ? scopedKey : everyKey;
-  const allReadKey = (id: string): QueryKey | undefined =>
-    fromAlternate.has(id)
-      ? alternateKey
-      : all.some((ask) => ask.id === id)
-        ? preferredKey
-        : undefined;
   const asks = useMemo(
     () =>
       owner?.kind === "document"
@@ -185,7 +175,6 @@ export function useAnsweredAsks(
 
   return {
     all,
-    allReadKey,
     asks,
     error: scopedFailed ? query : undefined,
     listed,

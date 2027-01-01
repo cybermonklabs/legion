@@ -43,6 +43,7 @@ type keyedInputs struct {
 	runs           []StepRun
 	plans          []RunPlan
 	askTurns       []askTurn
+	mergedAt       *time.Time
 }
 
 func (k *keyedInputs) rows() int {
@@ -196,7 +197,7 @@ func (k *Kept) keep(project string, population *Population, plan keptPlan, since
 		one.keyed = &keyedInputs{
 			firstRoleEvent: issue.FirstRoleEvent, handoffs: issue.Handoffs, statusMarks: issue.StatusMarks,
 			runs: issue.Runs, plans: issue.Plans,
-			askTurns: turns[key],
+			askTurns: turns[key], mergedAt: issue.MergedAt,
 		}
 		one.keyedAt = population.To
 		k.account(one, one.keyed.rows())
@@ -231,6 +232,7 @@ func (k *Kept) keep(project string, population *Population, plan keptPlan, since
 			held := one.keyed
 			issue.FirstRoleEvent, issue.Handoffs, issue.StatusMarks = held.firstRoleEvent, held.handoffs, held.statusMarks
 			issue.Runs, issue.Plans = held.runs, held.plans
+			issue.MergedAt = held.mergedAt
 			population.askTurns = append(population.askTurns, held.askTurns...)
 		}
 		if !observed[key] && one.observed != nil {

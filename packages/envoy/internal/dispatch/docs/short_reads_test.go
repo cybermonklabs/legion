@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,11 +173,7 @@ func (f *shortReadFixture) holdLoads(t *testing.T, database, readerStore *store.
 	released := make(chan struct{})
 	f.letGo = sync.OnceFunc(func() { close(released) })
 	testcleanup.Add(t, f.letGo)
-	var folding atomic.Int64
-	loader.beforeFold = func(string) {
-		folding.Add(1)
-		<-released
-	}
+	loader.beforeFold = func(string) { <-released }
 	for index := range store.RoomsPoolSize {
 		artifactID := createDocument(t, database, fmt.Sprintf("loading %d", index))
 		appendUpdates(t, f.writer, artifactID, newProofHistory(t, crdt.ClientID(300+index)).write("A document that loads.\n"))
@@ -188,7 +183,7 @@ func (f *shortReadFixture) holdLoads(t *testing.T, database, readerStore *store.
 		}()
 	}
 	testwait.Eventually(t, "loads to hold every connection of the rooms pool", func() bool {
-		return folding.Load() == store.RoomsPoolSize && rooms.Stat().AcquiredConns() == store.RoomsPoolSize
+		return rooms.Stat().AcquiredConns() == store.RoomsPoolSize
 	})
 }
 

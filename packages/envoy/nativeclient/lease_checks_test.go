@@ -54,7 +54,7 @@ type leaseSeen struct {
 	kind                             leaseWordKind
 	told                             leaseHeard
 	barredIn                         uint64
-	linkedAt, claimedAt, unnamedAt   time.Time
+	linkedAt, claimedAt              time.Time
 	isEnding                         bool
 
 	answers  []checkedAnswer
@@ -298,15 +298,13 @@ func (c *leaseChecked) sent(call leaseCall, part uint32, now time.Time) uint64 {
 		}
 	}
 	if call.verb == native.RoleCallVerbClaim && call.word != 0 {
-		switch isHard := call.mode == native.RoleClaimModeHard; {
-		case !isHard && c.seen.forcedFor == call.word:
+		switch {
+		case call.mode != native.RoleClaimModeHard && c.seen.forcedFor == call.word:
 			c.seen.softFor = call.word
-		case isHard && call.seen == 0 && !c.seen.unnamedAt.Equal(now) && c.wrong != nil:
-			c.wrong("10: a claim by force without an epoch goes, and no soft one has just been refused without a name")
-		case isHard && c.seen.softFor == call.word && c.wrong != nil:
+		case call.mode == native.RoleClaimModeHard && c.seen.softFor == call.word && c.wrong != nil:
 			c.wrong("10: a claim by force goes after a soft one for the same word")
-		case isHard:
-			c.seen.forcedFor, c.seen.unnamedAt = call.word, time.Time{}
+		case call.mode == native.RoleClaimModeHard:
+			c.seen.forcedFor = call.word
 		}
 	}
 	if call.verb == native.RoleCallVerbClaim {
@@ -356,9 +354,7 @@ func (c *leaseChecked) notesAnswer(call leaseCall, asked uint64, a leaseAnswer) 
 	case a.isRefusal() && x.who == leaseOurs:
 		x.who = leaseNobody
 	case a.isRefusal() && x.who == leaseNobody:
-		if x.who = leaseHidden; call.mode != native.RoleClaimModeHard {
-			c.seen.unnamedAt, c.seen.softFor = c.seen.at, 0
-		}
+		x.who = leaseHidden
 	}
 	for epoch := range c.seen.learned {
 		if epoch < x.epoch {

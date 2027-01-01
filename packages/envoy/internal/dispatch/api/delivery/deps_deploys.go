@@ -5,6 +5,5 @@ import (
 )
 
 type DeploysDepsInput struct {
-	DeployRecorderRows   core.DeployRecorderRows
-	DeployRecorderOrigin int64
+	DeployRecorderRows core.DeployRecorderRows
 }

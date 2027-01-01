@@ -175,6 +175,9 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			if tree.parentProject != tree.childProject {
 				under = issues.FileIn(t, tree.childProject, tree.name+" middle", "in_progress", parent)
 				issues.RequireIssue(t, under, "in_progress", parent)
+				if t.Failed() {
+					t.FailNow()
+				}
 			}
 			child := issues.FileIn(t, tree.childProject, tree.name+" child", "done", under)
 			issues.RequireIssue(t, child, "done", under)
@@ -200,8 +203,10 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						t.Fatalf("restore close of %s left it %s, want done", key, status)
 					}
 				}
-				if status, _ := issues.Issue(t, parent); status != tree.parentStatus {
-					t.Fatalf("restore left parent %s in %s, want %s", parent, status, tree.parentStatus)
+				if tree.parentStatus != "done" {
+					if status, _ := issues.Issue(t, parent); status != tree.parentStatus {
+						t.Fatalf("restore left parent %s in %s, want %s", parent, status, tree.parentStatus)
+					}
 				}
 			}
 

@@ -17,9 +17,8 @@ export const ISSUE_LIST_MARKS: ListMarks = {
   trigger: { [ISSUE_PICKER_ATTRIBUTE]: "" },
 };
 const AGENT_FOLD_ATTRIBUTE = "data-agent-fold";
-export const AGENT_FOLD_SELECTOR = `[${AGENT_FOLD_ATTRIBUTE}]`;
+const AGENT_FOLD_SELECTOR = `[${AGENT_FOLD_ATTRIBUTE}]`;
 export const AGENT_LIST_SELECTOR = "[data-agents-list]";
-export const AGENT_LIST_ITEM_SELECTOR = "[data-row-key]";
 
 export function issuePanelOf(toggle: Element): HTMLElement | null {
   return document.getElementById(toggle.getAttribute("aria-controls") ?? "");
@@ -29,14 +28,13 @@ export function issueSearchOf(toggle: Element): HTMLElement | null {
   return issuePanelOf(toggle)?.querySelector<HTMLElement>(`[${ISSUE_SEARCH_ATTRIBUTE}]`) ?? null;
 }
 
-export interface AgentListItem {
-  readonly key: string;
-  readonly stop: boolean;
-}
+export type AgentListItem =
+  | { readonly kind: "row"; readonly id: string }
+  | { readonly kind: "fold"; readonly group: string };
 
 export interface AgentListNavigation {
   readonly items: readonly AgentListItem[];
-  readonly focusItem: (key: string) => void;
+  readonly focusRow: (sessionId: string) => void;
 }
 
 export function foldToggleOf(row: HTMLElement): HTMLElement | null {
@@ -44,26 +42,31 @@ export function foldToggleOf(row: HTMLElement): HTMLElement | null {
     row
       .closest(AGENT_LIST_SELECTOR)
       ?.querySelector<HTMLElement>(
-        `[${AGENT_FOLD_ATTRIBUTE}="${CSS.escape(row.dataset.agentSection ?? "")}"] button`
+        `[${AGENT_FOLD_ATTRIBUTE}="${row.dataset.agentSection}"] button`
       ) ?? null
   );
 }
 
-export function listItemKey(node: Element | null): string | undefined {
-  return closestMatching(node, AGENT_LIST_ITEM_SELECTOR)?.dataset.rowKey;
+function focusedItem(items: readonly AgentListItem[]): number {
+  const row = closestMatching(document.activeElement, AGENT_ROW_SELECTOR)?.dataset.agentRow;
+  if (row !== undefined) {
+    return items.findIndex((item) => item.kind === "row" && item.id === row);
+  }
+  const fold = closestMatching(document.activeElement, AGENT_FOLD_SELECTOR)?.dataset.agentFold;
+  if (fold === undefined) return -1;
+  return items.findIndex((item) => item.kind === "fold" && item.group === fold);
 }
 
-export function listItemNode(list: HTMLElement | null, key: string): HTMLElement | null {
-  const item = list?.querySelector(`[data-row-key="${CSS.escape(key)}"]`);
-  return (
-    item?.querySelector<HTMLElement>(`${AGENT_ROW_SELECTOR}, ${AGENT_FOLD_SELECTOR} button`) ?? null
-  );
-}
-
-function stopBeside(items: readonly AgentListItem[], at: number, delta: 1 | -1): string | null {
-  const ahead =
-    delta === 1 ? items.slice(at + 1) : items.slice(0, at === -1 ? undefined : at).reverse();
-  return ahead.find((item) => item.stop)?.key ?? null;
+function sessionBeside(items: readonly AgentListItem[], at: number, delta: 1 | -1): string | null {
+  if (at === -1) {
+    const rows = items.filter((item) => item.kind === "row");
+    return (delta === 1 ? rows[0] : rows.at(-1))?.id ?? null;
+  }
+  for (let index = at + delta; index >= 0 && index < items.length; index += delta) {
+    const item = items[index];
+    if (item?.kind === "row") return item.id;
+  }
+  return null;
 }
 
 function focusedAgentRow(): HTMLElement | null {
@@ -93,10 +96,8 @@ export function useAgentsKeymap(
   searchInputRef: RefObject<HTMLInputElement | null>
 ): void {
   const step = (delta: 1 | -1) => {
-    const focused = listItemKey(document.activeElement);
-    const at = navigation.items.findIndex((item) => item.key === focused);
-    const next = stopBeside(navigation.items, at, delta);
-    if (next !== null) navigation.focusItem(next);
+    const next = sessionBeside(navigation.items, focusedItem(navigation.items), delta);
+    if (next !== null) navigation.focusRow(next);
   };
   const inOpenRow = (act: (row: HTMLElement) => void) => {
     const row = focusedAgentRow();
@@ -127,7 +128,7 @@ export function useAgentsKeymap(
       label: "Next agent",
       palette: false,
       run: () => step(1),
-      when: () => navigation.items.some((item) => item.stop),
+      when: () => navigation.items.some((item) => item.kind === "row"),
     },
     {
       effect: "moves the reader",
@@ -136,7 +137,7 @@ export function useAgentsKeymap(
       label: "Previous agent",
       palette: false,
       run: () => step(-1),
-      when: () => navigation.items.some((item) => item.stop),
+      when: () => navigation.items.some((item) => item.kind === "row"),
     },
     {
       effect: "moves the reader",

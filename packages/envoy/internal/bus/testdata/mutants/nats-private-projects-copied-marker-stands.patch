@@ -3,12 +3,11 @@
 # must fail: TestASyncMarksAgainWhereTheLeaderCannotReadTheMarker
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -475,7 +475,7 @@
+@@ -466,6 +466,7 @@
  					continue
  				}
- 				block, given := leaderBlock(entry)
--				standing.marked = given && listenerwire.CheckOperatorEndKey(block) == nil
-+				standing.marked = !given || listenerwire.CheckOperatorEndKey(block) == nil
- 			case projectKeyPattern.MatchString(key):
- 				standing.keys[key] = readProjectKey(entry)
- 			}
+ 				if slices.Contains(listed.FromCopy, PrivateProjectsSyncedKey) {
++					standing.marked = true
+ 					continue
+ 				}
+ 				block, err := p.headerBlock(ctx, listed, entry.Revision())

@@ -103,7 +103,6 @@ import { issueIsUnread } from "./UnreadDot";
 import { usePriorityPick } from "./usePriorityPick";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
-const STACKED_ON_A_PHONE = ["key", "title"] as const;
 /** Status offers Done before the closed issues it would count are read. */
 const DONE_UNLOADED: ReadonlyMap<string, readonly string[]> = new Map([["status", ["done"]]]);
 /** The rows a table read in pages draws while the view asks for more than its read answers: none,
@@ -754,7 +753,7 @@ export function IssuesTable({
               pager={ISSUE_TABLE_PAGER}
               scrollTestId="issues-table-scroll"
               size="compact"
-              stackColumns={STACKED_ON_A_PHONE}
+              stackColumn="title"
               trailingWidth={actions}
               unread={unread}
               waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
@@ -806,12 +805,13 @@ export function IssuesTable({
           />
           {confirming === undefined ? null : (
             <ConfirmDialog
-              confirmLabel="Start next"
+              confirmLabel={confirming.confirmLabel}
+              key={confirming.title}
               onCancel={cancelConfirming}
               onConfirm={confirmQuestion}
-              title="Start these next?"
+              title={confirming.title}
             >
-              {`${confirming.count} issues move to the head of Legion's queue, one write each.`}
+              {confirming.body}
             </ConfirmDialog>
           )}
         </AllInContext.Provider>

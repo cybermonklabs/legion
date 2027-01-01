@@ -26,7 +26,6 @@ import {
   pressClearance,
   pressClearanceAbove,
 } from "../../theme/shell-classes";
-import { recipient } from "../activity/activity-model";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
@@ -57,6 +56,7 @@ import { standsFailed } from "../refs/reference-target";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
+import { recipient } from "./history-model";
 import { LineAct } from "./LineAct";
 import { useMarginDrawer } from "./margin-slot";
 import { PAGE_WORDS } from "./NoTooltips";

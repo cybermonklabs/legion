@@ -2,13 +2,10 @@ package catchup
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"math/rand/v2"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -35,29 +31,19 @@ const (
 	pingEvery      = 5 * time.Second
 	confirmTimeout = 5 * time.Second
 	writeLimit     = 5 * time.Second
-	endLimit       = 2 * time.Second
-
-	clocksApart = 10 * time.Second
-
-	nativeStoreName = natsgrant.KindCatchupStore + "-native"
 )
 
 type login struct {
 	*nats.Conn
-	name       string
+	user       string
 	ends       atomic.Int64
 	asked      singleflight.Group
 	refusedOwn chan error
-
-	endKnown   atomic.Uint64
-	endRefused atomic.Uint64
-	askedEnd   singleflight.Group
-	refusedEnd chan error
 }
 
 type logins struct {
-	answer, store, nativeStore *login
-	renewBefore                time.Duration
+	answer, store *login
+	renewBefore   time.Duration
 
 	changed    chan nats.Status
 	lostBeside chan struct{}
@@ -69,36 +55,24 @@ type logins struct {
 	underWay   sync.WaitGroup
 	leaving    chan struct{}
 
-	gate      *bus.HubGate
-	askedGate singleflight.Group
-	calls     []*nats.Subscription
+	gate         *bus.HubGate
+	askedGate    singleflight.Group
+	calls        *nats.Subscription
+	callsDropped int
 
 	mu          sync.Mutex
 	own, shared *nats.Subscription
 	dropped     map[*nats.Subscription]int
 }
 
-func (p *logins) all() []*login {
-	if p.nativeStore == p.store {
-		return []*login{p.answer, p.store}
-	}
-	return []*login{p.answer, p.store, p.nativeStore}
-}
-
-func (p *logins) conns() stores.Conns {
-	return stores.Conns{Log: p.store.Conn, Native: p.nativeStore.Conn}
-}
+func (p *logins) both() []*login { return []*login{p.answer, p.store} }
 
 func (p *logins) ends() time.Time {
-	earliest := int64(math.MaxInt64)
-	for _, l := range p.all() {
-		earliest = min(earliest, l.ends.Load())
-	}
-	return time.UnixMilli(earliest)
+	return time.UnixMilli(min(p.answer.ends.Load(), p.store.ends.Load()))
 }
 
 func (p *logins) close() {
-	for _, l := range p.all() {
+	for _, l := range p.both() {
 		if l != nil {
 			l.Close()
 		}
@@ -168,36 +142,23 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 			p.close()
 		}
 	}()
-	servers, native := s.settings.NATSURLs, s.settings.NativeNATSURLs
-	oneSet := len(native) == 0
-	if oneSet {
-		native = servers
-	}
-	if p.answer, err = s.dial(natsgrant.KindCatchupAnswer, natsgrant.KindCatchupAnswer, native, natsgrant.CatchupAnswerInbox); err != nil {
+	if p.answer, err = s.dial(natsgrant.KindCatchupAnswer); err != nil {
 		return nil, err
 	}
-	if p.store, err = s.dial(natsgrant.KindCatchupStore, natsgrant.KindCatchupStore, servers, natsgrant.CatchupStoreInbox); err != nil {
+	if p.store, err = s.dial(natsgrant.KindCatchupStore, bus.WithInboxPrefix(natsgrant.CatchupStoreInbox)); err != nil {
 		return nil, err
-	}
-	if p.nativeStore = p.store; !oneSet {
-		if p.nativeStore, err = s.dial(nativeStoreName, natsgrant.KindCatchupStore, native, natsgrant.CatchupStoreInbox); err != nil {
-			return nil, err
-		}
 	}
 	s.mu.Lock()
 	if s.logins == nil {
 		s.first = p
 	}
 	s.mu.Unlock()
-	var connections []func() *nats.Conn
-	for _, l := range p.all() {
+	for _, l := range p.both() {
 		if err := connected(ctx, l.Conn); err != nil {
-			return nil, fmt.Errorf("sign %s in to NATS: %w", l.name, errors.Join(err, natsconn.ConnectionError(l.LastError())))
+			return nil, fmt.Errorf("sign %s in to NATS: %w", l.user, errors.Join(err, natsconn.ConnectionError(l.LastError())))
 		}
-		connections = append(connections, func() *nats.Conn { return l.Conn })
 	}
-	p.gate = s.newGate(connections...)
-	s.knowsEnd(ctx, p.answer, p.answer.connection())
+	p.gate = s.newGate(func() *nats.Conn { return p.answer.Conn }, func() *nats.Conn { return p.store.Conn })
 	p.changed = p.answer.StatusChanged()
 	if err := s.begin(p); err != nil {
 		return nil, err
@@ -205,39 +166,31 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 	return p, nil
 }
 
-func (s *Service) dial(name, user string, servers []string, inbox string) (*login, error) {
-	l := &login{name: name, refusedOwn: make(chan error, 1), refusedEnd: make(chan error, 1)}
+func (s *Service) dial(user string, options ...bus.DialOption) (*login, error) {
+	l := &login{user: user, refusedOwn: make(chan error, 1)}
 	credential := nats.UserInfoHandler(func() (string, string) {
 		token, err := s.token.Read()
 		if err != nil {
-			s.logger.Error("catch-up signs in with no token", "user", name, "error", err)
+			s.logger.Error("catch-up signs in with no token", "user", user, "error", err)
 		}
 		l.ends.Store(s.loginEnd(token).UnixMilli())
 		return user, token
 	})
 	noEnvironment := func(string) (string, bool) { return "", false }
 	var err error
-	l.Conn, err = bus.Dial("envoy-"+name, servers, noEnvironment, bus.WithInboxPrefix(inbox),
+	l.Conn, err = bus.Dial("envoy-"+user, s.settings.NATSURLs, noEnvironment, append(options,
 		bus.WithCredential(credential, nil), bus.WithRemoteNATSAuthorization(true), bus.WithLogger(s.logger),
 		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithSilentCutPingInterval(pingEvery), bus.WithPromptReconnect(),
-		bus.WithWriteDeadline(writeLimit))
+		bus.WithWriteDeadline(writeLimit))...)
 	if err != nil {
-		return nil, fmt.Errorf("sign %s in to NATS: %w", name, err)
+		return nil, fmt.Errorf("sign %s in to NATS: %w", user, err)
 	}
 	report := l.ErrorHandler()
 	l.SetErrorHandler(func(conn *nats.Conn, sub *nats.Subscription, err error) {
-		if refusesEnd(err) {
-			select {
-			case l.refusedEnd <- err:
-			default:
-			}
-			return
-		}
-		verb := refusedCall(err)
 		switch p := s.standing(); {
 		case !refusesSubscription(err):
-		case verb != "":
-			s.logger.Error("the NATS server refuses catch-up the calls of "+verb+", so no session gets an answer to one", "error", natsconn.ConnectionError(err))
+		case refusesList(err):
+			s.logger.Error("the NATS server refuses catch-up the calls of list, so no session can change what it follows", "error", natsconn.ConnectionError(err))
 			return
 		case user == natsgrant.KindCatchupAnswer && !refusesQueue(err):
 			select {
@@ -247,7 +200,7 @@ func (s *Service) dial(name, user string, servers []string, inbox string) (*logi
 			return
 		case p != nil && p.answer == l:
 			select {
-			case s.refused <- fmt.Errorf("the NATS server refuses %s its subscription: %w", name, natsconn.ConnectionError(err)):
+			case s.refused <- fmt.Errorf("the NATS server refuses %s its subscription: %w", user, natsconn.ConnectionError(err)):
 			default:
 			}
 		}
@@ -258,88 +211,6 @@ func (s *Service) dial(name, user string, servers []string, inbox string) (*logi
 		report(conn, sub, err)
 	})
 	return l, nil
-}
-
-func (l *login) connection() uint64 {
-	if !l.IsConnected() {
-		return 0
-	}
-	return l.Stats().Reconnects + 1
-}
-
-func (s *Service) knowsEnd(ctx context.Context, l *login, connection uint64) bool {
-	if connection == 0 || l.endKnown.Load() == connection {
-		return connection != 0
-	}
-	select {
-	case <-l.askedEnd.DoChan("", func() (any, error) { s.learnEnd(l); return nil, nil }):
-	case <-ctx.Done():
-	}
-	return l.endKnown.Load() == connection
-}
-
-func (s *Service) learnEnd(l *login) {
-	connection := l.connection()
-	if connection == 0 || l.endRefused.Load() == connection {
-		return
-	}
-	left, err := s.askEnd(l)
-	if latest := time.UnixMilli(l.ends.Load()).Add(clocksApart); err == nil && (left <= 0 || s.clock.Now().Add(left).After(latest)) {
-		err = fmt.Errorf("the NATS server ends it after %s, where 0s is never, and the sign-in ends at %s", left, latest.Add(-clocksApart).UTC().Format(time.RFC3339))
-	}
-	if l.connection() != connection {
-		return
-	}
-	switch {
-	case err == nil:
-		l.endKnown.Store(connection)
-		return
-	case errors.Is(err, nats.ErrPermissionViolation):
-		l.endRefused.Store(connection)
-	}
-	s.sayAtTimes("login_end", "catch-up does not know when its answering connection ends, so no session gets its mail", "error", err)
-}
-
-func askEnd(l *login) (left time.Duration, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), endLimit)
-	defer cancel()
-	ctx, refuse := context.WithCancelCause(ctx)
-	defer refuse(nil)
-	select {
-	case <-l.refusedEnd:
-	default:
-	}
-	go func() {
-		select {
-		case err := <-l.refusedEnd:
-			refuse(err)
-		case <-ctx.Done():
-		}
-	}()
-	answer, err := l.RequestWithContext(ctx, natsgrant.LoginSubject, nil)
-	if refused := context.Cause(ctx); err != nil && refused != nil {
-		err = refused
-	}
-	if err != nil {
-		return 0, fmt.Errorf("ask the NATS server: %w", natsconn.ConnectionError(err))
-	}
-	var info struct {
-		Data struct {
-			Expires time.Duration `json:"expires"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(answer.Data, &info); err != nil {
-		return 0, fmt.Errorf("read when the connection ends: %w", err)
-	}
-	return info.Data.Expires, nil
-}
-
-func refusesEnd(err error) bool {
-	if subject, refused := bus.RefusedSubscriptionSubject(err); refused {
-		return strings.HasPrefix(subject, natsgrant.CatchupAnswerInbox+".")
-	}
-	subject, refused := bus.RefusedPublishSubject(err)
-	return refused && subject == natsgrant.LoginSubject
 }
 
 func (s *Service) loginEnd(token string) time.Time {

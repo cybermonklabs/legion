@@ -270,14 +270,11 @@ export async function tellUnmarkedWithdrawn(
   );
 }
 
-/** Tells each open withdrawal once per call; `untold()` says whether one is still owed. */
-export type UntoldWithdrawals = (() => Promise<void>) & { readonly untold: () => boolean };
-
 export function untoldWithdrawals(
   view: RecordView,
   now: number,
   host: UntoldWithdrawalsHost
-): UntoldWithdrawals {
+): () => Promise<void> {
   const { sessionId } = host;
   const open = new Set(
     view.completions.flatMap((saved) => {
@@ -331,7 +328,7 @@ export function untoldWithdrawals(
   };
 
   let running: Promise<void> | undefined;
-  const tell = () => {
+  return () => {
     running ??= (async () => {
       for (const withdrawal of open) {
         try {
@@ -349,5 +346,4 @@ export function untoldWithdrawals(
     });
     return running;
   };
-  return Object.assign(tell, { untold: () => open.size > 0 });
 }

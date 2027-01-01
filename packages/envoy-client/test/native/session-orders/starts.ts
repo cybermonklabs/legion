@@ -175,7 +175,6 @@ function made(name: StartName): World {
       isLateWith(world, "save");
       return played(
         world,
-        "the host follows its topic once more",
         "list is answered",
         "list is answered",
         "the newest list in both are restored",

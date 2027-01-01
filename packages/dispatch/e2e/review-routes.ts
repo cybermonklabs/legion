@@ -460,18 +460,10 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
     layers: ["scan"],
-    name: "agents-by-machine",
-    path: () => "/agents?by=machine",
-    pattern: "/agents",
-    ready: (page) => [page.getByTestId("agents-machine-heading").first()],
-  },
-  {
-    kind: "excluded",
-    name: "machines-redirect",
+    name: "machines",
+    path: () => "/machines",
     pattern: "/machines",
-    reason:
-      "It opens Agents grouped by machine (ROUTES in web/src/route-data.ts), which the " +
-      "`agents-by-machine` entry reviews.",
+    ready: (page) => [page.getByTestId("machines-page")],
   },
   {
     kind: "reviewed",

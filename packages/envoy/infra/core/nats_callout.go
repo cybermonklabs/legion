@@ -149,10 +149,12 @@ func (a Authorization) validatePrivateProjectsDaemon() error {
 	}
 	if field, entry, wide := daemonGrantRefusal(u); wide {
 		return InputErrorf(input, "privateProjectsDaemon %q: %s %q is no right of a daemon: beside those of DaemonPermissions() this login may delete one project's earlier reader by its full name and hear %s",
-			u.Name, field, entry, natsgrant.DaemonEngineSubjects)
+			u.Name, field, entry, daemonEngineSubjects)
 	}
 	return nil
 }
+
+const daemonEngineSubjects = bus.DispatchTopicPrefix + "engine.>"
 
 func daemonGrantRefusal(u User) (field, entry string, wide bool) {
 	daemon := natsgrant.Daemon()
@@ -160,9 +162,7 @@ func daemonGrantRefusal(u User) (field, entry string, wide bool) {
 		func(e string) bool {
 			return slices.Contains(daemon.Publish, e) || natsgrant.DeletesDaemonEarlierConsumer(e)
 		},
-		func(e string) bool {
-			return slices.Contains(daemon.Subscribe, e) || e == natsgrant.DaemonEngineSubjects
-		})
+		func(e string) bool { return slices.Contains(daemon.Subscribe, e) || e == daemonEngineSubjects })
 }
 
 func grantRefusal(u User, publishes, hears func(entry string) bool) (field, entry string, wide bool) {

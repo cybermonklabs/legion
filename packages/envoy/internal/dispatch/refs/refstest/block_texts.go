@@ -177,10 +177,11 @@ func writeSeededVersions(t testing.TB, database *store.Store, documents []Seeded
 
 // BlockTextRead is one read of a block's past text that HoldBlockTextReads holds.
 type BlockTextRead struct {
-	Name  string
-	Read  func(ctx context.Context, tx *explaintest.RecordedTx) (string, error)
-	Want  string
-	Takes []string
+	Name       string
+	Read       func(ctx context.Context, tx *explaintest.RecordedTx) (string, error)
+	Want       string
+	Takes      []string
+	OfTheStore bool
 }
 
 func TakeText(block string, version int) string    { return take("text", block, version) }
@@ -197,7 +198,8 @@ func take(column, block string, version int) string {
 //   - it answers what it wants, as the history was written, after SeededEdit wrote every block again,
 //     and from a database that pg_dump and pg_restore made of that;
 //   - its statement reads document_block_texts through its primary key alone, on the document, under
-//     each plan a prepared statement is held to. The control is a read of the history by its text;
+//     each plan a prepared statement is held to, unless it is OfTheStore. The control is a read of the
+//     history by its text;
 //   - its statement takes the text, the digest and the opening of the history's rows it says and of no
 //     other, and none of them twice.
 func HoldBlockTextReads(t *testing.T, database *store.Store, documents []SeededDocument, reads func(latest int) []BlockTextRead) {
@@ -245,7 +247,9 @@ func holdAnswers(t *testing.T, database *store.Store, phase string, reads []Bloc
 		if answer != read.Want {
 			t.Errorf("%s, %s, answers\n%s\nwant\n%s", read.Name, phase, answer, read.Want)
 		}
-		statements[read.Name] = recorded.Holding(t, blockTextsReads)
+		if statement := recorded.Holding(t, blockTextsReads); !read.OfTheStore {
+			statements[read.Name] = statement
+		}
 		if !takes {
 			continue
 		}

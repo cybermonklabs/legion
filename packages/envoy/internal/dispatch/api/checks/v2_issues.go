@@ -11,10 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -54,7 +52,6 @@ type RetractResultStateInput struct {
 }
 
 func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
-	httpanswer.DeclareReadBound(w, apiissues.CheckResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return

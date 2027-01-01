@@ -3,12 +3,13 @@
 # must fail: TestEachNumberOfARecordComesBack
 --- a/packages/envoy/internal/catchup/forms/record.go
 +++ b/packages/envoy/internal/catchup/forms/record.go
-@@ -150,7 +150,7 @@
- 	}); err != nil {
+@@ -153,9 +153,6 @@
  		return unwritten("late", err)
  	}
--	out.NotedLost, out.Withheld = putRanges(numbers.NotedLost), putRanges(numbers.Withheld)
-+	out.NotedLost, out.Withheld = nil, putRanges(numbers.Withheld)
+ 	out.NotedLost = nil
+-	for _, lost := range numbers.NotedLost {
+-		out.NotedLost = append(out.NotedLost, [2]uint64{lost.From, lost.To})
+-	}
  	*record = out
  	return nil
  }

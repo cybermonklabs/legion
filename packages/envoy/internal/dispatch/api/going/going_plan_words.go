@@ -31,14 +31,11 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			if json.Unmarshal(written, &fields) != nil {
 				continue
 			}
-			for field, value := range fields {
-				switch goingplan.IssueField(field) {
-				case "parent", "before", "after", "blocked_by":
-					name(goingtools.ArgumentText(value))
-					several, _ := goingtools.ArgumentList[json.RawMessage](value)
-					for _, one := range several {
-						name(goingtools.ArgumentText(one))
-					}
+			for _, field := range []string{"parent", "before", "after", "blocked_by"} {
+				name(goingtools.ArgumentText(fields[field]))
+				several, _ := goingtools.ArgumentList[json.RawMessage](fields[field])
+				for _, one := range several {
+					name(goingtools.ArgumentText(one))
 				}
 			}
 		}

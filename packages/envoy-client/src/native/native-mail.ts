@@ -14,7 +14,6 @@ import {
   hasEnded,
   heartbeatFence,
   heartbeatMail,
-  owesHandled,
   type SessionEvent,
   status,
   TIME_FOR_ENDS_MS,
@@ -218,7 +217,7 @@ export class NativeMail {
           : endTimes(this.#clock.now(), Math.max(0, withinMs - TIME_FOR_ENDS_MS));
       actors = this.#roles.hear({ kind: "end" });
     }
-    this.#session?.hear({ kind, withinMs });
+    this.#session?.hear({ kind, withinMs, awaitsRoles: true });
     for (const actor of actors) actor.act();
     this.#session?.act();
     this.#waiters.look();
@@ -244,20 +243,17 @@ export class NativeMail {
         last
       );
     }
-    if (this.#owesHandled) {
-      this.#heartbeat.stop();
-      this.#options.wire.close();
-      if (!(await this.#waiters.until(() => !this.#owesHandled, last)))
-        this.#log(
-          "warn",
-          "session mail: the session ended before handledBefore had its answer, so those ids are not passed on"
-        );
-    }
+    if (this.#owesHandled && !(await this.#waiters.until(() => !this.#owesHandled, last)))
+      this.#log(
+        "warn",
+        "session mail: the session ended before handledBefore had its answer, so those ids are not passed on"
+      );
     this.crash();
   }
 
   get #owesHandled(): boolean {
-    return this.#session !== undefined && owesHandled(this.#session.session);
+    const session = this.#session?.session;
+    return session?.end?.forever === true && session.awaitsHandled === true;
   }
 
   crash(): void {

@@ -149,9 +149,9 @@ export class WishJudge {
   }
 
   carries(
-    { add, remove }: ListCall,
+    { add, remove, whole }: ListCall,
     last: Sent | undefined,
-    given: ReadonlySet<string> | undefined
+    { given, saved }: { readonly given?: ReadonlySet<string>; readonly saved: readonly string[] }
   ): Carried {
     const wishes = new Set<string>();
     const newer = new Set<string>();
@@ -164,7 +164,10 @@ export class WishJudge {
       const isRepeated = before?.includes(topic) === true;
       for (const { id } of own) (!isRepeated || last?.wishes.has(id) ? wishes : newer).add(id);
     };
-    for (const topic of add) takes("follow", topic, last?.call.add);
+    const isRemembered = whole && given === undefined;
+    for (const topic of add)
+      if (!isRemembered || (this.known.includes(topic) && !saved.includes(topic)))
+        takes("follow", topic, last?.call.add);
     for (const topic of remove) takes("unfollow", topic, last?.call.remove);
     return { wishes, newer };
   }

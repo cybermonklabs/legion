@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  An upload that is sent again under its `Idempotency-Key` is compared with the first by all of its
-  files' content. Only the delimiter lines of its form may name another boundary.
-time: 2026-12-31T13:45:00Z
-custom:
-    Issue: INFRA-7364

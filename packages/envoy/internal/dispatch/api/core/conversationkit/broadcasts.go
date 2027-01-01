@@ -8,12 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
-const broadcastResolveConcurrency = contracts.MaxBroadcastRecipients
+const broadcastResolveConcurrency = 8
 
 const broadcastResolveTimeout = 5 * time.Second
 

@@ -95,10 +95,15 @@ func projectRuns(st State) runView {
 }
 
 func observedRuns(st State, current []projectedRun) []projectedRun {
+	runs, _ := observedAndLoose(st, current)
+	return runs
+}
+
+func observedAndLoose(st State, current []projectedRun) (runs []projectedRun, loose bool) {
 	if len(looseRuns(st)) == 0 {
-		return current
+		return current, false
 	}
-	return projectedOf(st, storedRuns(st)).runs
+	return projectedOf(st, storedRuns(st)).runs, true
 }
 
 func projectedOf(st State, all []*Check) runView {

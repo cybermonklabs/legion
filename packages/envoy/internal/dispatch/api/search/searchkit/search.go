@@ -1147,18 +1147,17 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 	return append(settings, scan...)
 }
 
-func (s *Server) setSearchScanAtACut(ctx context.Context, tx pgx.Tx, settings []string) error {
-	batch := &pgx.Batch{}
+func setSearchScanAtACut(ctx context.Context, tx pgx.Tx, settings []string) error {
 	for _, setting := range settings {
-		if setting != searchIndexCacheOff {
-			batch.Queue(setting)
+		if setting == searchIndexCacheOff {
+			continue
+		}
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			return err
 		}
 	}
-	err := s.SendInOneTrip(ctx, tx, batch).Close()
-	if err != nil {
-		_ = tx.Rollback(context.WithoutCancel(ctx))
-	}
-	return err
+	return nil
 }
 
 func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
@@ -1168,7 +1167,7 @@ func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.
 		if err != nil {
 			return nil, err
 		}
-		if err := s.setSearchScanAtACut(ctx, tx, settings); err != nil {
+		if err := setSearchScanAtACut(ctx, tx, settings); err != nil {
 			return nil, err
 		}
 		return tx, nil
@@ -1940,12 +1939,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 		broadened = read.broadened
 	}
 	pageStarted := clock.Now()
-	var rows pgx.Rows
-	if parameters.Versions != nil {
-		rows, err = s.queryAtACut(ctx, tx, bound, statement, arguments)
-	} else {
-		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments, 0)
-	}
+	rows, err := querySearchPage(ctx, tx, parameters, read, statement, arguments, 0)
 	if err != nil {
 		trace.recordPart(searchStepPage, clock.Now().Sub(pageStarted), outcome(err))
 		return searchPage{}, SearchEndedAt(err, bound)
@@ -2083,7 +2077,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 			kinds |= 1 << searchDocumentKind
 		}
 		step := SearchTraceOf(ctx).startRead(core.SearchStepWordsRead)
-		words, err = s.rankWordsAtACut(ctx, tx, parameters, kinds)
+		words, err = rankWordsAtACut(ctx, tx, parameters, kinds)
 		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), "")
 		if err != nil {
 			return searchPage{}, SearchEndedAt(err, bound)
@@ -2168,23 +2162,21 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		}
 	}
 	pageStarted := boundClock.Now()
-	left := deadline.Sub(pageStarted)
-	if meaning && s.MeaningStatementBound > 0 {
-		left = s.MeaningStatementBound
-	}
 	var rows pgx.Rows
-	switch {
-	case meaning && shared != nil:
+	if meaning && shared != nil {
 		rows, err = shared.readPage(ctx, words)
-	case parameters.Versions != nil:
-		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments)
-	default:
+	} else {
+		if waited || queue != nil || parameters.Versions != nil {
+			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
+				return searchPage{}, SearchEndedAt(err, bound)
+			}
+		}
 		var statementLimit time.Duration
 		if meaning {
 			statementLimit = s.MeaningStatementBound
 		}
-		if waited || queue != nil || statementLimit > 0 {
-			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(left)); err != nil {
+		if statementLimit > 0 {
+			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(statementLimit)); err != nil {
 				return searchPage{}, SearchEndedAt(err, bound)
 			}
 		}
@@ -2215,23 +2207,6 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	response.Degraded = degraded
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
-}
-
-func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration, statement string, arguments []any) (pgx.Rows, error) {
-	batch := &pgx.Batch{}
-	batch.Queue(store.StatementTimeoutSetting(bound))
-	batch.Queue(statement, arguments...)
-	results := s.SendInOneTrip(ctx, tx, batch)
-	if _, err := results.Exec(); err != nil {
-		_ = results.Close()
-		return nil, err
-	}
-	rows, err := results.Query()
-	if err != nil {
-		_ = results.Close()
-		return nil, err
-	}
-	return &searchReadRows{Rows: rows, results: results}, nil
 }
 
 func meaningPageBindings(arguments []any, queue *meaningQueue) []any {

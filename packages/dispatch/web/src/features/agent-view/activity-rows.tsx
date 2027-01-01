@@ -3,12 +3,16 @@ import type {
   AgentStreamPlanChange,
   AgentStreamToolStatus,
 } from "@legion/contracts/agent-stream-tools";
-import { DisclosureButton, TextButton } from "@legion/design/ui";
+import { DisclosureButton } from "@legion/design/ui";
 import { memo, type ReactNode, useContext, useId } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
 import { surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
-import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import {
+  focusVisibleRing,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+} from "../../theme/shell-classes";
 import { PLAN_LOOKS, StateMark, SUBAGENT_LOOKS } from "./ActivityLists";
 import { SubagentOpener } from "./subagent-opener";
 import { useRowFocus, useToolRowOpen } from "./tool-run-store";
@@ -168,20 +172,14 @@ const SubagentLine = memo(function SubagentLine({
       {open === null || transcriptCursor === undefined ? (
         <span className="flex min-w-0 items-center gap-2">{words}</span>
       ) : (
-        <div className="-mx-1 flex min-w-0 items-center any-pointer-coarse:min-h-11">
-          <TextButton
-            corner="lg"
-            onClick={(event) => open(subagent, event.currentTarget)}
-            tone="inherit"
-            wrap
-          >
-            <span
-              className={`flex min-h-8 items-center gap-2 rounded-lg px-1 ${surfaceMutedHoverBg}`}
-            >
-              {words}
-            </span>
-          </TextButton>
-        </div>
+        // biome-ignore lint/plugin/native-control: the design's buttons take only a string child, so none can draw this subagent's mark and its words as one control
+        <button
+          className={`-mx-1 flex min-h-8 min-w-0 items-center gap-2 rounded-md px-1 text-left focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${surfaceMutedHoverBg}`}
+          onClick={(event) => open(subagent, event.currentTarget)}
+          type="button"
+        >
+          {words}
+        </button>
       )}
     </div>
   );

@@ -24,34 +24,10 @@ func (k *Keeper) NoteAnew(ctx context.Context, store *stores.Store, at State, ed
 	return k.note(ctx, store, at, nil, edit, true)
 }
 
-// NoteGap is Note with a gap in the same write. It draws the gap's id. It joins a loss with an open one of the same
-// mailbox, and a loss goes in also where the record is full. Any other gap needs room there.
+// NoteGap is Note with a gap in the same write. It joins a loss with an open one of the same mailbox, and draws the
+// gap's id.
 func (k *Keeper) NoteGap(ctx context.Context, store *stores.Store, at State, gap mailrules.Gap, edit func(*stores.Session) error) (State, error) {
 	return k.note(ctx, store, at, &gap, edit, false)
-}
-
-// EndGaps takes the gaps that saved names out of the session's record, by their ids alone, and gives back the record as
-// it stands then. It needs no list and no identity, so it makes room in a full record whatever else is wrong with the
-// session. Where the record holds none of them, it writes nothing.
-func (k *Keeper) EndGaps(ctx context.Context, store *stores.Store, session string, saved []mailrules.GapReceipt) (stores.Session, error) {
-	at, record, err := store.ReadSession(ctx, session)
-	if err != nil {
-		return stores.Session{}, k.failed(session, "the session's record was not read", err)
-	}
-	numbers, err := forms.Numbers(session, record)
-	if err != nil {
-		return stores.Session{}, k.failed(session, "the session's record is not readable", err)
-	}
-	left := mailrules.ConfirmGaps(numbers.Gaps, saved)
-	if len(left) == len(numbers.Gaps) {
-		return record, nil
-	}
-	numbers.Gaps = left
-	if err := forms.PutNumbers(&record, numbers); err != nil {
-		return stores.Session{}, k.failed(session, "the session's record was not changed", err)
-	}
-	r := &reading{State: State{Session: session, RecordAt: at}}
-	return record, k.record(ctx, &call{store: store}, r, record, false)
 }
 
 func (k *Keeper) note(ctx context.Context, store *stores.Store, at State, gap *mailrules.Gap, edit func(*stores.Session) error, anew bool) (State, error) {
@@ -60,7 +36,7 @@ func (k *Keeper) note(ctx context.Context, store *stores.Store, at State, gap *m
 	if err := k.tell(ctx, c, r, gap, edit, anew); err != nil {
 		return State{}, err
 	}
-	r.Gap, r.Wrote = c.gap, c.wrote
+	r.Gap = c.gap
 	return r.State, nil
 }
 
@@ -75,19 +51,11 @@ func (r *reading) openLoss() (bool, error) {
 	}), err
 }
 
-func (r *reading) begun() stores.Session {
-	if !stands(r.RecordAt) {
-		return stores.Session{MailboxID: r.Mailboxes.Name, LogID: r.Log.Name, RecordsID: r.RecordAt.StoreID, FanoutID: r.FanoutID}
-	}
-	record := r.Record
-	if record.RecordsID != r.RecordAt.StoreID {
-		record.Leaving = nil
-	}
-	return record
-}
-
 func (k *Keeper) tell(ctx context.Context, c *call, r *reading, gap *mailrules.Gap, edit func(*stores.Session) error, anew bool) error {
-	record := r.begun()
+	record := r.Record
+	if !stands(r.RecordAt) {
+		record = stores.Session{MailboxID: r.Mailboxes.Name, LogID: r.Log.Name, RecordsID: r.RecordAt.StoreID, FanoutID: r.FanoutID}
+	}
 	if edit != nil {
 		if err := edit(&record); err != nil {
 			return k.failed(r.Session, "the session's record was not changed", err)
@@ -101,18 +69,19 @@ func (k *Keeper) tell(ctx context.Context, c *call, r *reading, gap *mailrules.G
 		}
 		next, joined := *gap, newID()
 		next.ID = newID()
+		add := mailrules.AddGap
 		if next.Kind == "lost" {
-			numbers.Gaps = mailrules.AddListBaseGap(numbers.Gaps, next, joined)
-		} else if added := mailrules.AddGap(numbers.Gaps, next, joined); added.Write {
-			numbers.Gaps = added.Gaps
-		} else {
+			add = mailrules.AddListBaseGap
+		}
+		added := add(numbers.Gaps, next, joined)
+		if !added.Write {
 			return &TryAgain{Why: "the session's record has no room for a gap", GapsFull: added.GapsFull}
 		}
+		numbers.Gaps = added.Gaps
 		if err := forms.PutNumbers(&record, numbers); err != nil {
 			return k.failed(r.Session, "the session's record was not changed", err)
 		}
-		noted = named(numbers.Gaps, next.ID, joined)
-		record.NotedListLost, record.NotedListAgain = max(record.NotedListLost, r.notedListLost), max(record.NotedListAgain, r.notedListAgain)
+		noted = named(added.Gaps, next.ID, joined)
 	}
 	if err := k.record(ctx, c, r, record, anew); err != nil {
 		return err
@@ -147,8 +116,7 @@ func (k *Keeper) record(ctx context.Context, c *call, r *reading, next stores.Se
 }
 
 func (k *Keeper) put(ctx context.Context, c *call, session string, at stores.Record, body []byte) (stores.Record, error) {
-	got, err := c.store.WriteRecord(ctx, stores.WriteTimeout(ctx), at, body, false)
-	c.wrote = err == nil && got.Attempt == stores.Stored
+	got, err := c.store.WriteRecord(ctx, writeTimeout(ctx), at, body, false)
 	switch {
 	case err != nil:
 		return at, k.failed(session, "the session's "+at.Key+" was not written", err)
@@ -162,24 +130,12 @@ func (k *Keeper) put(ctx context.Context, c *call, session string, at stores.Rec
 }
 
 func (k *Keeper) identities(ctx context.Context, c *call, r *reading) (bool, error) {
-	stated := [4]string{r.Record.MailboxID, r.Record.RecordsID, r.Record.LogID, r.Record.FanoutID}
-	if !stands(r.RecordAt) || stated == [4]string{r.Mailboxes.Name, r.RecordAt.StoreID, r.Log.Name, r.FanoutID} {
-		return false, nil
-	}
-	next, gap, err := k.present(c, r, r.begun())
-	if err != nil {
-		return false, err
-	}
-	if err := k.record(ctx, c, r, next, false); err != nil {
-		return false, err
-	}
-	c.gap = gap
-	return true, nil
-}
-
-func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Session, *mailrules.Gap, error) {
+	old := r.Record
 	mailboxes, records := old.MailboxID != r.Mailboxes.Name, old.RecordsID != r.RecordAt.StoreID
 	log, fanout := old.LogID != r.Log.Name, old.FanoutID != r.FanoutID
+	if !stands(r.RecordAt) || !mailboxes && !records && !log && !fanout {
+		return false, nil
+	}
 	parts := lostParts(old.MailboxID, r.Mailboxes)
 	var finds []mailrules.Gap
 	if mailboxes {
@@ -187,34 +143,40 @@ func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Sessio
 		finds = append(finds, *r.lost(c.start(known, r.Mailboxes)))
 	}
 	if log {
-		previous, through, named := r.Log.Previous()
-		since, open := c.start(named && previous == old.LogID, r.Log)
-		finds = append(finds, *r.lost(since, open || mailrules.LostNewest(r.Newest, previous, through)))
+		previous, _, named := r.Log.Previous()
+		finds = append(finds, *r.lost(c.start(named && previous == old.LogID, r.Log)))
 	}
 	if records || fanout {
 		finds = append(finds, *r.lost(mailrules.LostGapStart(c.now, nil)))
 	}
 	numbers, err := forms.Numbers(r.Session, old)
 	if err != nil {
-		return old, nil, k.failed(r.Session, "the session's record is not readable", err)
+		return false, k.failed(r.Session, "the session's record is not readable", err)
 	}
 	gap, joined := mailrules.CombineGapDiscoveries(finds, newID()), newID()
+	var full bool
 	if mailboxes || records {
-		numbers = mailrules.RecoverMailbox(numbers, mailrules.MailboxRecoveryFacts{
+		d := mailrules.RecoverMailbox(numbers, mailrules.MailboxRecoveryFacts{
 			MailboxID: r.Mailboxes.Name, Parts: parts, RecordsRestored: records, Gap: gap, JoinedID: joined, Newest: r.Mailboxes.Info.State.LastSeq,
-		}).Record
+		})
+		numbers, full = d.Record, d.GapsFull
 	} else {
-		numbers.Gaps = mailrules.AddLoss(numbers.Gaps, gap, joined)
+		d := mailrules.AddGap(numbers.Gaps, gap, joined)
+		numbers.Gaps, full = d.Gaps, d.GapsFull
+	}
+	if full {
+		return false, &TryAgain{Why: "the session's record has no room for a gap", GapsFull: true}
 	}
 	next := old
 	next.LogID, next.RecordsID, next.FanoutID = r.Log.Name, r.RecordAt.StoreID, r.FanoutID
-	if log {
-		next.NotedListLost, next.NotedListAgain = 0, 0
-	}
 	if err := forms.PutNumbers(&next, numbers); err != nil {
-		return old, nil, k.failed(r.Session, "the session's record was not changed", err)
+		return false, k.failed(r.Session, "the session's record was not changed", err)
 	}
-	return next, named(numbers.Gaps, gap.ID, joined), nil
+	if err := k.record(ctx, c, r, next, false); err != nil {
+		return false, err
+	}
+	c.gap = named(numbers.Gaps, gap.ID, joined)
+	return true, nil
 }
 
 func (c *call) start(known bool, now stores.Identity) (since int64, openStart bool) {
@@ -253,4 +215,14 @@ func behind(ctx context.Context, store *stores.Store, session string) ([]string,
 		names[i] = name.Session
 	}
 	return names, nil
+}
+
+func reopen(record *stores.Session, names []string) {
+	unfinished := slices.Clone(record.Unfinished)
+	for _, name := range names {
+		if !slices.Contains(unfinished, name) {
+			unfinished = append(unfinished, name)
+		}
+	}
+	record.Unfinished = unfinished
 }

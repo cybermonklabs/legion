@@ -275,11 +275,12 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 		for index, name := range slices.Sorted(maps.Keys(documents)) {
 			doc := documents[name]
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				listed, err := TableRows(doc)
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				paths, rows, err := BlockPathsAndTableRows(doc)
+				_, rows, err := BlockPathsAndTableRows(doc)
 				if err != nil || !reflect.DeepEqual(rows, listed) {
 					t.Fatalf("%s: BlockPathsAndTableRows lists other rows than TableRows (err=%v)", name, err)
 				}
@@ -293,9 +294,9 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 					for rowIndex, row := range node.Children {
 						rowID := row.ID()
 						if rowID != "" {
-							path, held := paths[rowID]
-							if !held || *path.Table.Row != rowIndex {
-								t.Fatalf("%s: the path of row %q is %#v (present %t), want row %d", name, rowID, path.Table, held, rowIndex)
+							path, err := BlockPathOf(doc, rowID)
+							if err != nil || *path.Table.Row != rowIndex {
+								t.Fatalf("%s: BlockPathOf(row %q) = %#v err=%v, want row %d", name, rowID, path.Table, err, rowIndex)
 							}
 						}
 						want[rowIndex] = TableRow{ID: rowID, Index: rowIndex, Cells: make([]TableCell, len(row.Children))}
@@ -303,9 +304,9 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 							cellID := cell.ID()
 							entry := TableCell{ID: cellID, Row: rowIndex, Column: column, Text: openingWords(oneLineText(cell))}
 							if cellID != "" {
-								place, held := paths[cellID]
-								if !held {
-									t.Fatalf("%s: cell %q has no path", name, cellID)
+								place, err := BlockPathOf(doc, cellID)
+								if err != nil {
+									t.Fatalf("%s: BlockPathOf(cell %q): %v", name, cellID, err)
 								}
 								entry.Row, entry.Column, entry.Header = *place.Table.Row, *place.Table.Column, openingWords(*place.Table.Header)
 							} else {
@@ -315,13 +316,13 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 						}
 					}
 					if got := listed[tableID]; !reflect.DeepEqual(got, want) {
-						t.Fatalf("%s: TableRows[%q] = %#v, want its blocks' paths, %#v", name, tableID, got, want)
+						t.Fatalf("%s: TableRows[%q] = %#v, want BlockPathOf's %#v", name, tableID, got, want)
 					}
 					return true
 				})
 				for id := range listed {
-					if path := paths[id]; path.Type != "table" {
-						t.Fatalf("%s: TableRows lists %q, which no table carries", name, id)
+					if path, err := BlockPathOf(doc, id); err != nil || path.Type != "table" {
+						t.Fatalf("%s: TableRows lists %q, which no table carries (%v)", name, id, err)
 					}
 				}
 			})

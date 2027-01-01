@@ -35,8 +35,7 @@ import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
-import { EVENT_FRESH } from "../refs/reference-queries";
-import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
+import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
 import { type HandoffHead, type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
 import {
   askReadRow,

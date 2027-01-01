@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -71,11 +72,6 @@ func (s *Server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 		return
 	}
 	kind := frame.View.Kind
-	switch kind {
-	case "timeline", "measures", "pipeline":
-		socket.Send(core.LiveRefusal(sub, apicode.UnknownView, "Dispatch no longer serves the view "+strconv.Quote(kind)))
-		return
-	}
 	_, delivery := core.DeliveryLiveKinds[kind]
 	other, served := s.LiveKinds[kind]
 	if !delivery && !served {
@@ -113,12 +109,21 @@ func (s *Server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 			s.endLive(socket, sub, held)
 		}
 		ctx := poolguard.WithTransactionTracking(socket.Ctx)
-		readerEpoch := s.SocketAccess.Epoch()
-		caller := socket.Caller
-		viewer, err := s.ViewerOf(ctx, caller)
+		var caller model.Actor
+		var readerEpoch <-chan struct{}
+		var err error
+		if core.LegionLiveView(kind) {
+			readerEpoch = s.SocketAccess.Epoch()
+			caller = socket.Caller
+			var viewer model.Viewer
+			viewer, err = s.ViewerOf(ctx, caller)
+			caller.Viewer = &viewer
+		} else {
+			caller, readerEpoch, err = s.liveSocketReader(ctx, socket, false)
+		}
 		var missesProject bool
 		if err == nil {
-			missesProject, err = core.MissesProject(ctx, s.Deps.Store.Pool, viewer)
+			missesProject, err = core.MissesProject(ctx, s.Deps.Store.Pool, *caller.Viewer)
 		}
 		if err != nil {
 			if !store.EndedByClient(ctx, err) {
@@ -127,10 +132,9 @@ func (s *Server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 			socket.Send(core.LiveRefusal(sub, apicode.InternalError, "the subscription could not read the projects its caller sees"))
 			return
 		}
-		caller.Viewer = &viewer
 		subscription := core.DeliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, MissesProject: missesProject, ReaderEpoch: readerEpoch}
 		if kind == core.LegionBoardView {
-			subscription.Visible = viewer.Sees
+			subscription.Visible = caller.Viewer.Sees
 		}
 		if s.DeliveryHub.Subscribe(socket, subscription) {
 			socket.Subs[sub] = &core.LiveSub{}

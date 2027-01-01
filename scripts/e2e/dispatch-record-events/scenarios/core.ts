@@ -324,23 +324,23 @@ export async function core(): Promise<void> {
 
   const surfaces: { label: string; send: (sequence: number) => Promise<Answer> }[] = [
     {
-      label: "PATCH /api/v2/issues/{key} (title)",
+      label: "PATCH /api/v1/issues/{key} (title)",
       send: (sequence) =>
         req(
           "PATCH",
-          `/api/v2/issues/${key}`,
+          `/api/v1/issues/${key}`,
           { cookie: sessions.alice },
           { expected_sequence: sequence, title: `A run of steps, fenced at ${sequence}` }
         ),
     },
     {
-      label: "PATCH /api/v2/issues/{key} (status, with its children)",
+      label: "POST /api/v1/issues/{key}/status-change",
       send: (sequence) =>
         req(
-          "PATCH",
-          `/api/v2/issues/${key}`,
+          "POST",
+          `/api/v1/issues/${key}/status-change`,
           { cookie: sessions.alice },
-          { expected_sequence: sequence, include_children: true, status: "todo" }
+          { expected_sequence: sequence, status: "todo" }
         ),
     },
     {

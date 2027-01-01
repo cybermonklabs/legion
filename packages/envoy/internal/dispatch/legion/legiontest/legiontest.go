@@ -129,7 +129,8 @@ type Spec struct {
 	// implementing again for the reviewed one.
 	InBacklogOrIcebox bool
 	// Merged gives each issue the merger closes (each root and its implemented and reviewed
-	// children) a merged pull request naming it, merged an hour before its close.
+	// children) a merged pull request naming it, merged an hour before its close, which
+	// metrics reads as Issue.MergedAt.
 	Merged bool
 	// Filings has each tree's Legion sessions file one issue of each class metric 4 counts besides
 	// the architect's own at design (metrics.ClassInTreeAtDesign): the implemented child's

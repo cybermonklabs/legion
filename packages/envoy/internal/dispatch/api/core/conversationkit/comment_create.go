@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type storedSuggestion struct {
@@ -104,7 +103,7 @@ func ValidateCommentMentions(input core.CommentInput, body []text.Located) (stri
 	delivery := "steer"
 	if input.Delivery != nil {
 		delivery = *input.Delivery
-		if !listenerwire.IsDeliveryMode(delivery) {
+		if !ValidDelivery(delivery) {
 			return "", threads.Parties{}, core.Errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		}
 	}

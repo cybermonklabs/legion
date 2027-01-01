@@ -10,8 +10,9 @@ import (
 )
 
 type ServerDeliveryState struct {
-	SweepBatch            int                      `json:"-" dispatch:"private"`
-	DeliveryChanges       *delivery.ChangeMover    `json:"-" dispatch:"private"`
+	SweepBatch            int                   `json:"-" dispatch:"private"`
+	DeliveryChanges       *delivery.ChangeMover `json:"-" dispatch:"private"`
+	unfetchable           unfetchableCounter
 	DeliveryHub           *DeliveryHub             `json:"-" dispatch:"private"`
 	DeliveryAcceptLatency *metrics.Histogram       `json:"-" dispatch:"private"`
 	EventRelay            *events.EventStreamRelay `json:"-" dispatch:"private"`

@@ -228,7 +228,6 @@ type writersRigOptions struct {
 	envoyURL    string
 	session     string
 	readers     []answersReader
-	atSend      bool
 }
 
 // writersRig drives one session's writers and reads its answers as each reader: read is each
@@ -268,7 +267,7 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: envoyURL, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
-		RecipientsAtCommit: !options.atSend,
+		RecipientsAtCommit: true,
 	})
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
@@ -1295,23 +1294,6 @@ func requireReplied(t *testing.T, session string, answer *httptest.ResponseRecor
 	}
 }
 
-func directMessageRows() []answersWriterRow {
-	var rows []answersWriterRow
-	for recorded, atSend := range map[string]bool{"commit": false, "send": true} {
-		rows = append(rows, answersWriterRow{name: "direct messages between the reads, with recipients recorded at the " + recorded, run: func(t *testing.T) {
-			rig := newWritersRig(t, writersRigOptions{atSend: atSend})
-			first := rig.DirectMessage(t, "Please look at the shard.", "btw")
-			rig.checkListing(t, "a direct message that the outbox has not published", first, true)
-			second := rig.DirectMessage(t, "And at the pool.", "btw")
-			rig.checkListing(t, "a second one, beside the first", second, true)
-			rig.publishEveryEvent(t, "the outbox to publish both")
-			rig.checkListing(t, "both direct messages published", first, true)
-			rig.requireListed(t, rig.session, second, true)
-		}})
-	}
-	return rows
-}
-
 func otherWriterRows() []answersWriterRow {
 	return []answersWriterRow{
 		{name: "the relay's 24-hour stop, on the clock the relay reads", run: func(t *testing.T) {
@@ -2174,7 +2156,7 @@ func otherWriterRows() []answersWriterRow {
 // its readers. The relay's settlements and the changes of an attempt have a test of their own, below.
 func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole(t *testing.T) {
 	t.Parallel()
-	eachWriterKeepsAfterReadsWhole(t, slices.Concat(directMessageRows(), otherWriterRows()))
+	eachWriterKeepsAfterReadsWhole(t, otherWriterRows())
 }
 
 // TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWholeWhenAnAttemptChanges holds the

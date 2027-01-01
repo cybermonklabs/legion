@@ -3,8 +3,7 @@ import type { ReactNode } from "react";
 import type { CountSignalLine } from "./CountSignal";
 import { CONTROL, type ControlSize } from "./control-names";
 import type { DisplayChoicesProps } from "./DisplayChoices";
-import type { FieldGroup } from "./field-menu";
-import { type BarAppearance, type ItemAppearance, PanelTrigger } from "./PanelTrigger";
+import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 import { usePanelParts } from "./panel-parts-store";
 
 export interface DisplayMenuOption {
@@ -14,60 +13,25 @@ export interface DisplayMenuOption {
 }
 
 export interface DisplayMenuSection {
-  readonly group?: string;
   readonly id: string;
   readonly label?: string;
   readonly onChange: (value: string) => void;
   readonly onChosenPress?: (value: string) => void;
   readonly options: readonly DisplayMenuOption[];
-  readonly short?: string;
   readonly value: string;
 }
 
 export interface DisplayMenuProps {
+  readonly appearance?: PanelTriggerAppearance;
+  readonly children?: ReactNode;
   readonly closeOnChoice?: boolean;
   readonly label: string;
-  readonly layout?: "fields" | "list";
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly openOnArrow?: boolean;
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
-}
-
-export type DisplayMenuLook =
-  | {
-      readonly appearance?: BarAppearance | ItemAppearance;
-      readonly children?: undefined;
-      readonly triggerClassName?: undefined;
-    }
-  | {
-      readonly appearance?: undefined;
-      readonly children?: ReactNode;
-      readonly triggerClassName: string;
-    };
-
-export function displayFieldGroups({ label, sections }: DisplayMenuProps): FieldGroup[] {
-  const groups: FieldGroup[] = [];
-  for (const section of sections) {
-    const field = {
-      id: section.id,
-      kind: "one",
-      label: section.short ?? section.label ?? label,
-      name: section.label ?? label,
-      onChange: section.onChange,
-      onChosenPress: section.onChosenPress,
-      options: section.options,
-      value: section.value,
-    } as const;
-    const last = groups[groups.length - 1];
-    if (last !== undefined && last.heading === section.group) {
-      groups[groups.length - 1] = { ...last, fields: [...last.fields, field] };
-    } else {
-      groups.push({ fields: [field], heading: section.group, id: section.group ?? section.id });
-    }
-  }
-  return groups;
+  readonly triggerClassName?: string;
 }
 
 function LoadedChoices(props: DisplayChoicesProps): ReactNode {
@@ -75,70 +39,46 @@ function LoadedChoices(props: DisplayChoicesProps): ReactNode {
   return parts === undefined ? null : <parts.DisplayChoices {...props} />;
 }
 
-export function LoadedFieldMenu({
+export function DisplayMenu({
+  appearance,
   children,
-  groups,
-}: {
-  readonly children?: ReactNode;
-  readonly groups: readonly FieldGroup[];
-}): ReactNode {
-  const parts = usePanelParts();
-  return parts === undefined ? null : <parts.FieldMenu groups={groups}>{children}</parts.FieldMenu>;
-}
-
-export function DisplayMenu(props: DisplayMenuProps & DisplayMenuLook): ReactNode {
-  const {
-    appearance,
-    children,
-    closeOnChoice = false,
-    label,
-    layout = "list",
-    onOpenChange,
-    open,
-    openOnArrow,
-    sections,
-    size,
-    triggerClassName,
-  } = props;
-  const fields = layout === "fields";
+  closeOnChoice = false,
+  label,
+  onOpenChange,
+  open,
+  openOnArrow,
+  sections,
+  size,
+  triggerClassName,
+}: DisplayMenuProps): ReactNode {
   const look =
-    triggerClassName === undefined
-      ? appearance
-      : ({ className: triggerClassName, kind: "class" } as const);
+    appearance ??
+    (triggerClassName === undefined
+      ? undefined
+      : ({ className: triggerClassName, kind: "class" } as const));
   const face =
     look === undefined || look.kind === "bar"
-      ? {
-          appearance:
-            fields && look?.kind === "bar"
-              ? { ...look, look: { ...look.look, trailing: "chevron-down" as const } }
-              : look,
-          label,
-        }
+      ? { appearance: look, label }
       : { appearance: look, label: children ?? label };
   return (
     <PanelTrigger
-      align={fields || appearance?.kind === "item" ? "right" : "left"}
+      align={appearance?.kind === "item" ? "right" : "left"}
       {...face}
       control={CONTROL.displayMenu}
-      fields={fields}
-      handOffOnPress={!closeOnChoice && !fields}
+      handOffOnPress={!closeOnChoice}
       onOpenChange={onOpenChange}
       open={open}
-      openOnArrow={openOnArrow ?? fields}
+      openOnArrow={openOnArrow}
       panelLabel={label}
       size={size}
     >
-      {(close) =>
-        fields ? (
-          <LoadedFieldMenu groups={displayFieldGroups(props)} />
-        ) : (
-          <LoadedChoices
-            close={closeOnChoice ? close : undefined}
-            label={label}
-            sections={sections}
-          />
-        )
-      }
+      {(close) => (
+        <LoadedChoices
+          close={closeOnChoice ? close : undefined}
+          label={label}
+          sections={sections}
+        />
+      )}
     </PanelTrigger>
   );
 }

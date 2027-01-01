@@ -45,7 +45,7 @@ import {
   rankPickerRows,
   readTrigger,
 } from "./ref-picker";
-import { agentArtifactsQuery, architectureQuery } from "./reference-queries";
+import { agentArtifactsQuery, architectureQuery } from "./reference-target";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,

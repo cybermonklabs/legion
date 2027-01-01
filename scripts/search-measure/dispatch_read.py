@@ -341,7 +341,6 @@ _CLI_STATUSES = {
     "RATE_LIMITED": 503,
     "RECOVERY_UNREADABLE": 503,
     "REFERENCES_TIMEOUT": 503,
-    "REQUEST_BODIES_BUSY": 503,
     "REQUEST_ENDED": 503,
     "REQUEST_TIMEOUT": 503,
     "REWRITE_NO_MODEL": 503,
@@ -528,8 +527,7 @@ def _token():
     if path:
         try:
             return read_bearer(path)
-        except (OSError, UnicodeError) as error:
-            with_diagnostics(error, Diagnostic("DISPATCH_TOKEN_FILE", "cannot read bearer file"))
+        except UnicodeError:
             raise
         except ValueError as error:
             raise with_diagnostics(RuntimeError(f"DISPATCH_TOKEN_FILE: {error}"),

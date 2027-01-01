@@ -19,7 +19,6 @@
     },
     "generation": 7,
     "image_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "config_fingerprint": "renderer-config-7",
-    "current": true
+    "config_fingerprint": "renderer-config-7"
   }
 }

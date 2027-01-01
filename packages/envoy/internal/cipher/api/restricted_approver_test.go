@@ -24,12 +24,14 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -842,9 +844,10 @@ func TestAMemberWhoBecameLimitedReachesNoServicesMachineLogin(t *testing.T) {
 	}
 
 	stand.SetMemberKind(bob, projectaccess.MemberRestricted)
-	loss := newLoss(bob, "")
-	loss.Limited = true
-	ts.loses(t, loss)
+	loss := wire.AccessLoss{ID: uuid.NewString(), RecordedAt: time.Now(), Person: bob, Limited: true}
+	if err := oauthstore.New(ts.Store.Pool).EndLost(t.Context(), []wire.AccessLoss{loss}); err != nil {
+		t.Fatalf("EndLost at the other copy: %v", err)
+	}
 	denies := func(person string) (int, []byte) {
 		return ts.ui(t, http.MethodPost, "/v1/credential-requests/"+pending+"/deny", map[string]any{"approver": person, "code": "WXYZ-ABCD"})
 	}

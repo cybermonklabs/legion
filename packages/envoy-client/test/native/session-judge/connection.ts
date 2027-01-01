@@ -11,8 +11,7 @@ export const disconnectedFacts = (facts: Facts, now: number): Facts => ({
   overtaken: { ...facts.overtaken, isFree: false },
 });
 
-/** @internal A new connection ends the calls of the one before, and its reading begins anew.
- * No place counts as sent on it yet. */
+/** @internal A new connection ends the calls of the one before, and its reading begins anew. */
 export function connectedFacts(facts: Facts, now: number): Facts {
   const { causes, copies, ending, link, overtaken, receipts, resetReach, stands, store } = facts;
   return {
@@ -24,7 +23,7 @@ export function connectedFacts(facts: Facts, now: number): Facts {
     hasRead: false,
     causes: causes + 1,
     had: NONE,
-    receipts: { ...receipts, sent: 0n, low: undefined, lower: 0 },
+    receipts: { ...receipts, low: undefined, lower: 0 },
     stands: begins(stands, CONNECTION, now),
     open: new Map(),
     beats: new Map(),

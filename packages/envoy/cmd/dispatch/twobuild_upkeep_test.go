@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -127,8 +126,12 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
 	}
 	upkeepRequire(t, gateHold.Release(t.Context()))
-	waitForUpkeepCount(t, db, p, "activation's first fill to wait on the session lock", func(waiters int) bool { return waiters > 0 },
-		`select count(*) from pg_locks where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))`, fillPID)
+	testwait.Until(t, "activation's first fill to wait on the session lock", func() (withOutput[int], bool) {
+		var waiters int
+		upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select count(*) from pg_locks
+			where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))`, fillPID).Scan(&waiters))
+		return readWith(waiters, p.Output), waiters > 0
+	})
 	upkeepTitle(t, p, second, "A cold edit after marking begins")
 	if dropped {
 		requireBothUpkeepRoutesNotFilled(t, p)
@@ -153,8 +156,11 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	p.waitHealthy(t)
 	upkeepWaitFor(t, db, "the first vector for the seeded window", `select exists(select from embeddings where kind=$1 and id=$2 and embedding is not null)
 		and not exists(select from embedding_queue where kind=$1 and id=$2)`, kind, window)
-	waitForUpkeepCount(t, db, p, "the model to finish the seed's other waiting items", func(pending int) bool { return pending == 0 },
-		`select count(*) from embedding_queue where not dead`)
+	testwait.Until(t, "the model to finish the seed's other waiting items", func() (withOutput[int], bool) {
+		var pending int
+		upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select count(*) from embedding_queue where not dead`).Scan(&pending))
+		return readWith(pending, p.Output), pending == 0
+	})
 	waitForNoUpkeepMarks(t, db)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
 	requireUpkeepItemsMatchSource(t, db, headShape)
@@ -174,43 +180,22 @@ func requireBothUpkeepRoutesNotFilled(t *testing.T, p *dispatchProcess) {
 
 func waitForUpkeepGate(t *testing.T, db *store.Store, want bool) {
 	t.Helper()
-	reading := testwait.ReadingContext(t)
-	testwait.Until(t, fmt.Sprintf("the upkeep gate to be on=%t", want), func() (error, bool) {
-		gate, err := upkeep.ReadGate(reading, db.Pool)
-		return err, err == nil && gate.On == want
-	})
-}
-
-type upkeepCount struct {
-	rows int
-	err  error
-}
-
-func waitForUpkeepCount(t *testing.T, db *store.Store, p *dispatchProcess, what string, reached func(rows int) bool, sql string, args ...any) {
-	t.Helper()
-	reading := testwait.ReadingContext(t)
-	testwait.Until(t, what, func() (withOutput[upkeepCount], bool) {
-		var count upkeepCount
-		count.err = db.Pool.QueryRow(reading, sql, args...).Scan(&count.rows)
-		return readWith(count, p.Output), count.err == nil && reached(count.rows)
+	testwait.Eventually(t, fmt.Sprintf("the upkeep gate to be on=%t", want), func() bool {
+		gate, err := upkeep.ReadGate(t.Context(), db.Pool)
+		upkeepRequire(t, err)
+		return gate.On == want
 	})
 }
 
 func requireNoUpkeepMarks(t *testing.T, db *store.Store) {
 	t.Helper()
-	marks, err := standingUpkeepMarks(t.Context(), db)
-	upkeepRequire(t, err)
-	if len(marks) != 0 {
+	if marks := standingUpkeepMarks(t, db); len(marks) != 0 {
 		t.Fatalf("the worker left marks of its own sources:\n%s", strings.Join(marks, "\n"))
 	}
 }
 
-func standingUpkeepMarks(ctx context.Context, db *store.Store) ([]string, error) {
-	var dropped bool
-	if err := db.Pool.QueryRow(ctx, `select not exists(select from pg_attribute
-		where attrelid = 'public.embeddings'::regclass and attname = 'dead' and not attisdropped)`).Scan(&dropped); err != nil {
-		return nil, err
-	}
+func standingUpkeepMarks(t *testing.T, db *store.Store) []string {
+	t.Helper()
 	query := `select format(
 		'id=%s source=%s kind=%s owner=%s row=%s items=%s xid=%s written_at=%s read_at=%s queue=%s vector=%s',
 		m.id, m.source, coalesce(m.kind, ''), split_part(coalesce(m.key, ''), '#', 1), split_part(coalesce(m.key, ''), '#', 2),
@@ -220,24 +205,20 @@ func standingUpkeepMarks(ctx context.Context, db *store.Store) ([]string, error)
 		coalesce((select format('hash=%s embedded=%s dead=%s', e.content_hash, e.embedded_hash, e.dead) from embeddings e
 			where e.kind = m.kind and e.id = m.key), 'none'))
 		from search_upkeep_marks m where m.source = any($1) order by m.id`
-	if dropped {
+	if !upkeepSQLBool(t, db, `select exists(select from pg_attribute where attrelid = 'public.embeddings'::regclass and attname = 'dead' and not attisdropped)`) {
 		query = strings.Replace(query, "e.embedded_hash, e.dead)", "e.embedded_hash, 'dropped')", 1)
 	}
-	rows, err := db.Pool.Query(ctx, query, upkeep.OwnSources)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	rows, err := db.Pool.Query(t.Context(), query, upkeep.OwnSources)
+	upkeepRequire(t, err)
+	marks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	upkeepRequire(t, err)
+	return marks
 }
 
 func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
 	t.Helper()
-	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "the worker to drain its marks", func() (string, bool) {
-		marks, err := standingUpkeepMarks(reading, db)
-		if err != nil {
-			return err.Error(), false
-		}
+		marks := standingUpkeepMarks(t, db)
 		return strings.Join(marks, "\n"), len(marks) == 0
 	})
 }

@@ -203,24 +203,31 @@ func Decide(ctx context.Context, db DB, id int64, token string, decidedAt time.T
 	return ownedWrite("decide merge group event", id, tag.RowsAffected(), err)
 }
 
-func release(held string) string {
-	return `
+const release = `
 	with released as (
 		update merge_group_cancel_events
 		set owner_token = null, claim_expires_at = null, request_deadline = null, waiting_worker = null
-		where ` + held + `
+		where id = $1 and owner_token = $2
 		returning id
 	)
-	select pg_notify('` + Channel + `', '') from released`
-}
+	select pg_notify($3, '') from released`
 
 func Release(ctx context.Context, db DB, id int64, token string) error {
-	tag, err := db.Exec(ctx, release(`id = $1 and owner_token = $2`), id, token)
+	tag, err := db.Exec(ctx, release, id, token, Channel)
 	return ownedWrite("release merge group event", id, tag.RowsAffected(), err)
 }
 
+const releaseWaiting = `
+	with released as (
+		update merge_group_cancel_events
+		set owner_token = null, claim_expires_at = null, request_deadline = null, waiting_worker = null
+		where waiting_worker = $1
+		returning id
+	)
+	select pg_notify($2, '') from released`
+
 func ReleaseWaiting(ctx context.Context, db DB, worker string) (int64, error) {
-	tag, err := db.Exec(ctx, release(`waiting_worker = $1`), worker)
+	tag, err := db.Exec(ctx, releaseWaiting, worker, Channel)
 	if err != nil {
 		return 0, fmt.Errorf("release the merge group events worker %s left waiting: %w", worker, err)
 	}

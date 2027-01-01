@@ -40,8 +40,9 @@ func authoredLink(actor string) string {
 // token's actor carries, each canonicalised the way user_threads_login canonicalises a login
 // (migration 0095, which is model.CanonicalLogin in SQL); a session's id is the session. It is
 // spelled once here for every reading of who wrote a row: the far end of the authored_by a
-// comment's or a run's row states (authorNode, which authoredLink reads) and the people an actor
-// names (actorPeople, read by commentWriterPeople and commentPeople).
+// comment's or a run's row states (authorNode, which authoredLink reads for the census and the
+// sizing alike), the people an actor names (actorPeople, read by commentWriterPeople and
+// commentPeople) and the person whose aliases the sizing counts (sizingWritesWith).
 func actorAuthor(actor string) string {
 	return `case
 			when ` + actor + `->>'kind' = 'user' and coalesce(` + actor + `->>'id', '') <> ''
@@ -72,7 +73,9 @@ func actorPeople(actor string) string {
 // proven session whose proven act names the daemon that acted for it, and the session is within
 // the store's bound. Its `owner`, where it names one, is then the person the session belongs to,
 // whom the write that stored the actor ties to the session by an alias_of tuple and makes a node
-// of (graphstore.AuthorFacts). It is actorPeople's second arm.
+// of (graphstore.AuthorFacts). It is actorPeople's second arm, spelled once here so that
+// commentWriterPeople, commentPeople and the sizing's count of a comment's aliases
+// (sizingWritesWith) read one rule.
 func provedSessionOwner(actor string) string {
 	return actor + `->>'kind' = 'session' and coalesce(` + actor + `->>'id', '') <> ''
 		  and (` + actor + `->'act'->>'session' = ` + actor + `->>'id'
@@ -91,17 +94,22 @@ var commentWriters = `
 	where ` + refs.CommentInTheStore
 
 // commentWriterPeople is each person a comment the store holds names as its writer
-// (commentWriters), one row for each such comment and person. It reads each comment's actor
-// through actorPeople: the person graphstore.AuthorOf reads off it (actorAuthor) and, where the
-// actor is a session the server proved within the store's bound, that session's owner
-// (provedSessionOwner).
+// (commentWriters), one row for each such comment and person, with the time the comment was
+// written. It reads each comment's actor through actorPeople: the person graphstore.AuthorOf reads
+// off it (actorAuthor) and, where the actor is a session the server proved within the store's
+// bound, that session's owner (provedSessionOwner).
 //
 // Only the comments the store holds name anybody here (refs.CommentInTheStore): a comment
 // anchored to or owned by a document whose address is past the bound is left whole out of the
 // store, so it states no authored_by and makes no author node, and a person whose only comment is
 // one of those is no node of the store and no difference of this census.
+//
+// It is the one reading of who a comment names, read by two: the census's person row side
+// (commentPeople) and the sizing's people (sizingWritesWith), so the sizing counts the people
+// the census holds to a node for a comment. It reads no table of the store, so the sizing can
+// read it where the census reads no kind (storeAbsence).
 var commentWriterPeople = `
-	select user_threads_login(author.login) as login
+	select user_threads_login(author.login) as login, written.at
 	from (` + commentWriters + `) written
 	cross join lateral (` + actorPeople("written.actor") + `
 	) author (login)

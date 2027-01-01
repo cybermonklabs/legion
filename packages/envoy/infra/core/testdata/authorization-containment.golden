@@ -8,11 +8,11 @@ accounts {
       {"accounts": ["CLICKHOUSE", "ROLE", "FANOUT", "CATCHUP_STORE", "SERVING", "INTAKE", "MOVETOOL", "CLIENTS", "READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["CLIENTS", "READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
       {"accounts": ["CLIENTS", "READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.ENVOY_NOTIFICATIONS.>"}
       {"accounts": ["CLIENTS", "MOVETOOL", "FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}
       {"accounts": ["CLIENTS", "MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.ENVOY_NOTIFICATIONS.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.ENVOY_NOTIFICATIONS.>"}
       {"accounts": ["CLIENTS", "MOVETOOL"], "service": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*"}
@@ -21,6 +21,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.ENVOY_NOTIFICATIONS.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.ENVOY_HOLD_BARRIER.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.agent.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.dispatch.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.github.>"}
@@ -111,6 +112,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.ENVOY_MAILBOXES.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.fence.>"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.*.*.*"}
@@ -134,11 +136,11 @@ accounts {
   LEGACY {
     jetstream: enabled
     exports: [
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_interests.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_interests"}
       {"accounts": ["CLIENTS", "MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_interests"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_interests.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_interests.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_interests.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_interests.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_interests.*"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_interests.*"}
@@ -146,22 +148,22 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_interests"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_interests.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.PURGE.KV_envoy_interests"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_sessions.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_sessions"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_sessions"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_sessions.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_sessions.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_sessions.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_sessions.*"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_sessions.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_sessions"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_sessions"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_sessions.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_known_sessions.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_known_sessions"}
       {"accounts": ["CLIENTS", "MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_known_sessions.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_known_sessions.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_known_sessions.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.*"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_known_sessions.*"}
@@ -169,22 +171,22 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_known_sessions"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_known_sessions.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.PURGE.KV_envoy_known_sessions"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_legion_agents.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_legion_agents"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_legion_agents"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_legion_agents.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_legion_agents.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_legion_agents.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_legion_agents.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_legion_agents.*"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_legion_agents.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_legion_agents"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_legion_agents"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_legion_agents.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_dpop_proofs.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_dpop_proofs"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_dpop_proofs.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_dpop_proofs.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.*"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_dpop_proofs.*"}
@@ -211,11 +213,11 @@ accounts {
   ROLECLAIMS {
     jetstream: enabled
     exports: [
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_roles.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_roles"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_roles"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_roles.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_roles.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_roles.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_roles.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_roles.*"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_roles.*"}
@@ -238,22 +240,22 @@ accounts {
   CISTATE {
     jetstream: enabled
     exports: [
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_ci_state.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_ci_state"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_ci_state"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_ci_state.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_ci_state.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_ci_state.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.*"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_ci_state.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_ci_state"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_ci_state"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_ci_state.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_merge_state.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_merge_state"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_merge_state"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_merge_state.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_merge_state.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_merge_state.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_merge_state.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_merge_state.*"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_merge_state.*"}
@@ -261,11 +263,11 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_merge_state"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_merge_state.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.PURGE.KV_envoy_merge_state"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_private_projects.>"}
       {"accounts": ["CLIENTS", "FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}
       {"accounts": ["CLIENTS", "FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_private_projects.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_private_projects.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_private_projects.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.*"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_private_projects.*"}
@@ -292,11 +294,11 @@ accounts {
     jetstream: enabled
     exports: [
       {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}
+      {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.FC.KV_envoy_role_leases.>"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_leases"}
       {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}
       {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}
-      {"accounts": ["ROLE"], "service": "$JS.FC.KV_envoy_role_leases.>"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_leases.>"}
       {"accounts": ["READER_ROLELEASES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["READER_ROLELEASES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
@@ -314,6 +316,7 @@ accounts {
     jetstream: enabled
     exports: [
       {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_role_succession.>"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_succession.>"}
@@ -336,6 +339,7 @@ accounts {
       {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_groups_copy"}
       {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy"}
       {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_last_seen.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_last_seen"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_last_seen"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_last_seen.>"}
@@ -345,6 +349,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_last_seen"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_last_seen"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_last_seen.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_refusals.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_refusals"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_refusals"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_refusals.>"}
@@ -354,6 +359,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_refusals"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_refusals"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_refusals.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_consumers"}
       {"accounts": ["CLIENTS", "MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_session_consumers.>"}
@@ -363,6 +369,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_session_consumers"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_session_consumers"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_session_consumers.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_consumer_repairs.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_consumer_repairs.>"}
@@ -372,6 +379,9 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_consumer_repairs"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_consumer_repairs"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_consumer_repairs.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_fanout.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_fanout_liveness.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_listener.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_listener"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_listener"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_listener.>"}
@@ -381,6 +391,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_listener"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_listener"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_listener.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.ENVOY_MEASURE.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_MEASURE"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MEASURE"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.ENVOY_MEASURE.>"}
@@ -390,6 +401,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.ENVOY_MEASURE"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.ENVOY_MEASURE"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.ENVOY_MEASURE.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_legion_tasks.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_legion_tasks"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_legion_tasks"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_legion_tasks.>"}
@@ -399,6 +411,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_legion_tasks"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_legion_tasks"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_legion_tasks.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_privacy_answer.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_privacy_answer"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_privacy_answer.>"}
@@ -408,6 +421,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_privacy_answer"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_privacy_answer"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_privacy_answer.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.ENVOY_CI_EVENTS.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.ENVOY_CI_EVENTS.>"}
@@ -417,6 +431,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.ENVOY_CI_EVENTS"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.ENVOY_CI_EVENTS"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.ENVOY_CI_EVENTS.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.ENVOY_CI_COPIES.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.ENVOY_CI_COPIES.>"}
@@ -426,6 +441,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.ENVOY_CI_COPIES.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.ENVOY_CI_RECEIPTS.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_CI_RECEIPTS"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_CI_RECEIPTS"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.ENVOY_CI_RECEIPTS.>"}
@@ -518,6 +534,7 @@ accounts {
   PRESENCE {
     jetstream: enabled
     exports: [
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_presence.>"}
       {"accounts": ["CLIENTS", "FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
       {"accounts": ["CLIENTS", "FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.DIRECT.GET.KV_envoy_presence"}
@@ -537,11 +554,11 @@ accounts {
   REDELIVERY {
     jetstream: enabled
     exports: [
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_webhook_redelivery.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_webhook_redelivery.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_webhook_redelivery.*"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.*"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_webhook_redelivery.*"}
@@ -597,11 +614,11 @@ accounts {
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.FC.ENVOY_NOTIFICATIONS.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.DIRECT.GET.ENVOY_NOTIFICATIONS.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"}}
-      {"service": {"account": "JETSTREAM", "subject": "$JS.FC.ENVOY_NOTIFICATIONS.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*"}}
@@ -610,11 +627,13 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.FC.ENVOY_HOLD_BARRIER.>"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.FC.ENVOY_MAILBOXES.>"}}
+      {"service": {"account": "LEGACY", "subject": "$JS.FC.KV_envoy_interests.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.INFO.KV_envoy_interests"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.DIRECT.GET.KV_envoy_interests.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_interests.>"}}
-      {"service": {"account": "LEGACY", "subject": "$JS.FC.KV_envoy_interests.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_interests.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_interests.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_interests.*"}}
@@ -622,22 +641,22 @@ accounts {
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_interests"}}
       {"service": {"account": "LEGACY", "subject": "$JS.ACK.KV_envoy_interests.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.PURGE.KV_envoy_interests"}}
+      {"service": {"account": "LEGACY", "subject": "$JS.FC.KV_envoy_sessions.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.INFO.KV_envoy_sessions"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_sessions"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.DIRECT.GET.KV_envoy_sessions.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>"}}
-      {"service": {"account": "LEGACY", "subject": "$JS.FC.KV_envoy_sessions.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_sessions.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_sessions.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_sessions.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_sessions"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_sessions"}}
       {"service": {"account": "LEGACY", "subject": "$JS.ACK.KV_envoy_sessions.>"}}
+      {"service": {"account": "LEGACY", "subject": "$JS.FC.KV_envoy_known_sessions.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.INFO.KV_envoy_known_sessions"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.DIRECT.GET.KV_envoy_known_sessions.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>"}}
-      {"service": {"account": "LEGACY", "subject": "$JS.FC.KV_envoy_known_sessions.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_known_sessions.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_known_sessions.*"}}
@@ -645,55 +664,55 @@ accounts {
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_known_sessions"}}
       {"service": {"account": "LEGACY", "subject": "$JS.ACK.KV_envoy_known_sessions.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.PURGE.KV_envoy_known_sessions"}}
+      {"service": {"account": "LEGACY", "subject": "$JS.FC.KV_legion_agents.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.INFO.KV_legion_agents"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.MSG.GET.KV_legion_agents"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.DIRECT.GET.KV_legion_agents.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.CREATE.KV_legion_agents.>"}}
-      {"service": {"account": "LEGACY", "subject": "$JS.FC.KV_legion_agents.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.INFO.KV_legion_agents.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.DELETE.KV_legion_agents.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_legion_agents.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.LIST.KV_legion_agents"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.NAMES.KV_legion_agents"}}
       {"service": {"account": "LEGACY", "subject": "$JS.ACK.KV_legion_agents.>"}}
+      {"service": {"account": "LEGACY", "subject": "$JS.FC.KV_envoy_dpop_proofs.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.INFO.KV_envoy_dpop_proofs"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>"}}
-      {"service": {"account": "LEGACY", "subject": "$JS.FC.KV_envoy_dpop_proofs.>"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_dpop_proofs.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_dpop_proofs.*"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_dpop_proofs"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_dpop_proofs"}}
       {"service": {"account": "LEGACY", "subject": "$JS.ACK.KV_envoy_dpop_proofs.>"}}
+      {"service": {"account": "ROLECLAIMS", "subject": "$JS.FC.KV_envoy_roles.>"}}
       {"service": {"account": "ROLECLAIMS", "subject": "$JS.API.STREAM.INFO.KV_envoy_roles"}}
       {"service": {"account": "ROLECLAIMS", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_roles"}}
       {"service": {"account": "ROLECLAIMS", "subject": "$JS.API.DIRECT.GET.KV_envoy_roles.>"}}
       {"service": {"account": "ROLECLAIMS", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_roles.>"}}
-      {"service": {"account": "ROLECLAIMS", "subject": "$JS.FC.KV_envoy_roles.>"}}
       {"service": {"account": "ROLECLAIMS", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_roles.*"}}
       {"service": {"account": "ROLECLAIMS", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_roles.*"}}
       {"service": {"account": "ROLECLAIMS", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_roles.*"}}
       {"service": {"account": "ROLECLAIMS", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_roles"}}
       {"service": {"account": "ROLECLAIMS", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_roles"}}
       {"service": {"account": "ROLECLAIMS", "subject": "$JS.ACK.KV_envoy_roles.>"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.FC.KV_envoy_ci_state.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.INFO.KV_envoy_ci_state"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_ci_state"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.DIRECT.GET.KV_envoy_ci_state.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>"}}
-      {"service": {"account": "CISTATE", "subject": "$JS.FC.KV_envoy_ci_state.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_ci_state.*"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.*"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_ci_state.*"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_ci_state"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_ci_state"}}
       {"service": {"account": "CISTATE", "subject": "$JS.ACK.KV_envoy_ci_state.>"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.FC.KV_envoy_merge_state.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.INFO.KV_envoy_merge_state"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_merge_state"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.DIRECT.GET.KV_envoy_merge_state.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_merge_state.>"}}
-      {"service": {"account": "CISTATE", "subject": "$JS.FC.KV_envoy_merge_state.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_merge_state.*"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_merge_state.*"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_merge_state.*"}}
@@ -701,28 +720,32 @@ accounts {
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_merge_state"}}
       {"service": {"account": "CISTATE", "subject": "$JS.ACK.KV_envoy_merge_state.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.PURGE.KV_envoy_merge_state"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.FC.KV_envoy_private_projects.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.DIRECT.GET.KV_envoy_private_projects.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>"}}
-      {"service": {"account": "CISTATE", "subject": "$JS.FC.KV_envoy_private_projects.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_private_projects.*"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.*"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_private_projects.*"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_private_projects"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_private_projects"}}
       {"service": {"account": "CISTATE", "subject": "$JS.ACK.KV_envoy_private_projects.>"}}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.FC.KV_envoy_role_leases.>"}}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.FC.KV_envoy_role_succession.>"}}
+      {"service": {"account": "PRESENCE", "subject": "$JS.FC.KV_envoy_presence.>"}}
+      {"service": {"account": "REDELIVERY", "subject": "$JS.FC.KV_envoy_webhook_redelivery.>"}}
       {"service": {"account": "REDELIVERY", "subject": "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery"}}
       {"service": {"account": "REDELIVERY", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery"}}
       {"service": {"account": "REDELIVERY", "subject": "$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.>"}}
       {"service": {"account": "REDELIVERY", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>"}}
-      {"service": {"account": "REDELIVERY", "subject": "$JS.FC.KV_envoy_webhook_redelivery.>"}}
       {"service": {"account": "REDELIVERY", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_webhook_redelivery.*"}}
       {"service": {"account": "REDELIVERY", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.*"}}
       {"service": {"account": "REDELIVERY", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_webhook_redelivery.*"}}
       {"service": {"account": "REDELIVERY", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_webhook_redelivery"}}
       {"service": {"account": "REDELIVERY", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_webhook_redelivery"}}
       {"service": {"account": "REDELIVERY", "subject": "$JS.ACK.KV_envoy_webhook_redelivery.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_last_seen.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_last_seen"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_last_seen"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_envoy_last_seen.>"}}
@@ -732,6 +755,7 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_last_seen"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_last_seen"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.KV_envoy_last_seen.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_refusals.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_refusals"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_refusals"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_envoy_refusals.>"}}
@@ -741,6 +765,7 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_refusals"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_refusals"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.KV_envoy_refusals.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_session_consumers.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_consumers"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_envoy_session_consumers.>"}}
@@ -750,6 +775,7 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_session_consumers"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_session_consumers"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.KV_envoy_session_consumers.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_consumer_repairs.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_envoy_consumer_repairs.>"}}
@@ -759,6 +785,9 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_consumer_repairs"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_consumer_repairs"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.KV_envoy_consumer_repairs.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_fanout.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_fanout_liveness.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_listener.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_listener"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_listener"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_envoy_listener.>"}}
@@ -768,6 +797,7 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_listener"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_listener"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.KV_envoy_listener.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.ENVOY_MEASURE.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.ENVOY_MEASURE"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MEASURE"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.ENVOY_MEASURE.>"}}
@@ -777,6 +807,7 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.ENVOY_MEASURE"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.ENVOY_MEASURE"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.ENVOY_MEASURE.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_legion_tasks.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_legion_tasks"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_legion_tasks"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_legion_tasks.>"}}
@@ -786,6 +817,7 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_legion_tasks"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_legion_tasks"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.KV_legion_tasks.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_privacy_answer.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_privacy_answer"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_envoy_privacy_answer.>"}}
@@ -795,6 +827,7 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_privacy_answer"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_privacy_answer"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.KV_envoy_privacy_answer.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.ENVOY_CI_EVENTS.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.ENVOY_CI_EVENTS.>"}}
@@ -804,6 +837,7 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.ENVOY_CI_EVENTS"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.ENVOY_CI_EVENTS"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.ENVOY_CI_EVENTS.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.ENVOY_CI_COPIES.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.ENVOY_CI_COPIES.>"}}
@@ -813,6 +847,7 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.ENVOY_CI_COPIES"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.ENVOY_CI_COPIES"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.ENVOY_CI_COPIES.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.ENVOY_CI_RECEIPTS.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.ENVOY_CI_RECEIPTS"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_RECEIPTS"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.ENVOY_CI_RECEIPTS.>"}}

@@ -1,15 +1,5 @@
 {
   "properties": {
-    "apply_receipt": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/ApplyReceiptInput"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "commit": {
       "type": "string"
     },

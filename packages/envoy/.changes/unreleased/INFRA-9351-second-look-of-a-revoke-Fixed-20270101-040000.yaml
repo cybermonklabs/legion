@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A person who may revoke a grant or dismiss a request because they see its project can no longer complete either once they lose the project while the secrets broker checks it. The approver whom a grant names, and the person whose session holds it, can still revoke it.
-  The page of a secret request no longer shows a request of a project that its reader loses while the broker reads the page.
-  A caller who may not know of a request is told "no such request" also when the database fails at the end of the check; before, this was a `503`.
-  While Dispatch does not answer, a slow database holds a list of requests or grants for one second more in all, not for a second for each round of rows.
-time: 2027-01-01T04:00:00.000000000Z
-custom:
-    Issue: INFRA-9351

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type projectGatedSteps struct {
@@ -43,7 +44,7 @@ func (s *Server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 
 	project := model.Project{Key: r.PathValue("key")}
 
-	tx, err := s.BeginProjectWrite(r.Context(), project.Key)
+	tx, err := s.Begin(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -96,6 +97,9 @@ func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent
 }
 
 func (s *Server) writeProjectGatedSteps(ctx context.Context, tx pgx.Tx, actor model.Actor, project *model.Project, steps []string) (*model.Event, error) {
+	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project.Key)); err != nil {
+		return nil, err
+	}
 	read, err := s.LoadProject(ctx, tx, project.Key)
 	if err != nil {
 		return nil, err

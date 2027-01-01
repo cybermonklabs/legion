@@ -58,7 +58,6 @@ var (
 		"TestHiddenRowsNearestTheQueryMoveNoPlaceOfAJoinedList",
 		"TestItemsThatAreNotLiveTakeNoneOfTheFilteredPasssRows",
 		"TestTheFilteredPassFindsAnAuthorsItemsByTheAuthorInItsIndex",
-		"TestTheFilteredPassReadsOneEntryPastItsRowLimit",
 		"TestTheFilteredPassVisitsNoItemOfAnotherProject",
 	}
 	keptBaseUsers = []string{

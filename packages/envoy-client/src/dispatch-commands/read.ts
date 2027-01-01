@@ -339,13 +339,14 @@ export async function readCommand(
   if (ownerArguments.ref?.kind === "block") {
     const ref = ownerArguments.ref;
     const blockRef = stringArg(args, "ref");
-    if (cut !== undefined) return blockAtCut(context, ref, cut);
+    const holder = blockRef.slice(0, blockRef.indexOf("#b-"));
+    if (cut !== undefined) return blockAtCut(context, ref, holder, cut);
     const askOfPart =
       ref.item?.kind === "ask" ? client.getAsk(ref.item.id).catch(() => undefined) : undefined;
     const [incoming, outgoing, partOf, typed] = await Promise.all([
       client.getReferences({ to: blockRef }).catch(async (error: unknown) => {
         if (ref.pin === undefined && dispatchAnswered(error, 404)) {
-          throw new Error(`No block ${ref.block} in ${ref.holder}.${await deletedPostClause(ref)}`);
+          throw new Error(`No block ${ref.block} in ${holder}.${await deletedPostClause(ref)}`);
         }
         throw error;
       }),
@@ -499,12 +500,13 @@ export async function readCommand(
 async function blockAtCut(
   context: ReadingContext<CommandContext>,
   ref: ParsedDispatchRef,
+  holder: string,
   cut: ReadCut
 ): Promise<DispatchToolResult> {
   const { client, resolveDocument } = context;
   const blockID = ref.block ?? "";
   const missing = (clause = "") =>
-    new Error(`No block ${blockID} in ${ref.holder} at ${cut.asOf}.${clause}`);
+    new Error(`No block ${blockID} in ${holder} at ${cut.asOf}.${clause}`);
   const orMissing = (error: unknown): never => {
     throw dispatchAnswered(error, 404) || error instanceof DocumentNotFoundError
       ? missing()

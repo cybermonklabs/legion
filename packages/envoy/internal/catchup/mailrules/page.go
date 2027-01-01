@@ -3,14 +3,12 @@ package mailrules
 import (
 	"errors"
 	"slices"
-
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// AnswerMaxBytes is the most bytes of one page.
-const AnswerMaxBytes = 1 << 20
-
-const replacedPlacesMax = native.SessionMaxMailboxes - 1
+const (
+	answerMaxBytes    = 1 << 20
+	replacedPlacesMax = 64
+)
 
 // PageFacts supplies exact encoded byte costs and a wait chosen by the caller.
 // MailboxGaps is keyed by the record owner's session, not by the gap's session.
@@ -24,7 +22,11 @@ type PageFacts struct {
 	OwnBlocked    bool
 	RecordedGaps  []Gap
 	MailboxGaps   map[string][]PageRecordGap
+	NoList        bool
+	SignInFirst   bool
 	GapNoRoom     bool
+	WritingList   bool
+	WriteGapNoted bool
 }
 
 // PageRecordGap pairs a recorded gap with its exact incremental encoded cost.
@@ -53,15 +55,20 @@ type PageDecision struct {
 // BuildPage ends at the first size, copy, mailbox or unread boundary.
 // At most 64 replaced mailboxes precede the own mailbox, which has a separate place.
 func BuildPage(f PageFacts, stretches []Stretch) (PageDecision, error) {
-	if f.EnvelopeBytes < 0 || f.EnvelopeBytes > AnswerMaxBytes {
+	if f.EnvelopeBytes < 0 || f.EnvelopeBytes > answerMaxBytes {
 		return PageDecision{}, errors.New("mailrules: page envelope exceeds the answer limit")
 	}
-	if f.GapNoRoom && len(f.RecordedGaps) >= native.SessionMailPageMaxGaps {
+	if (!f.WritingList || !f.WriteGapNoted) && len(f.RecordedGaps) == openGapsMax && (f.NoList || f.SignInFirst || f.GapNoRoom) {
 		if f.RetryAfterMS <= 0 {
 			return PageDecision{}, errors.New("mailrules: full-gap page has no retry time")
 		}
-		gaps := slices.Clone(f.RecordedGaps[:native.SessionMailPageMaxGaps])
-		return PageDecision{Gaps: gaps, RetryAfterMS: f.RetryAfterMS, AnswerBytes: f.EnvelopeBytes, GapsFull: true}, nil
+		return PageDecision{Gaps: slices.Clone(f.RecordedGaps), RetryAfterMS: f.RetryAfterMS, AnswerBytes: f.EnvelopeBytes, GapsFull: true}, nil
+	}
+	if f.SignInFirst || f.NoList {
+		return PageDecision{}, errors.New("mailrules: session has no signed-in list")
+	}
+	if f.WritingList {
+		return PageDecision{}, errors.New("mailrules: list write is not finished")
 	}
 	out := PageDecision{AnswerBytes: f.EnvelopeBytes}
 	seen := make(map[string]bool, len(stretches))
@@ -118,26 +125,32 @@ func BuildPage(f PageFacts, stretches []Stretch) (PageDecision, error) {
 			if hasGapID(out.Gaps, gap.Gap.ID) {
 				continue
 			}
-			if len(out.Gaps) == native.SessionMailPageMaxGaps || gap.AnswerBytes > AnswerMaxBytes-out.AnswerBytes {
+			if len(out.Gaps) == openGapsMax || gap.AnswerBytes > answerMaxBytes-out.AnswerBytes {
 				return cut()
 			}
 			out.AnswerBytes += gap.AnswerBytes
 			out.Gaps = append(out.Gaps, gap.Gap)
 		}
 		for _, step := range stretch.steps {
-			copyFull := step.Disposition == "copy" && len(out.Copies) == native.SessionMailPageMaxCopies
-			if copyFull || step.AnswerBytes > AnswerMaxBytes-out.AnswerBytes {
+			newGap := step.Gap != nil && !hasGapID(out.Gaps, step.Gap.ID)
+			bytes := step.AnswerBytes
+			if step.Gap != nil && !newGap {
+				bytes -= step.GapBytes
+			}
+			copyFull := step.Disposition == "copy" && len(out.Copies) == 100
+			gapFull := newGap && len(out.Gaps) == openGapsMax
+			if copyFull || gapFull || bytes > answerMaxBytes-out.AnswerBytes {
 				return cut()
 			}
-			out.AnswerBytes += step.AnswerBytes
+			out.AnswerBytes += bytes
 			out.Through[i].Position = step.Position
 			progress = true
 			if step.Disposition == "copy" {
 				out.Copies = append(out.Copies, PageCopy{stretch.session, step.Position})
 			}
-		}
-		if stretch.stop == StretchCut {
-			return stop()
+			if newGap {
+				out.Gaps = append(out.Gaps, *step.Gap)
+			}
 		}
 		if stretch.stop != StretchComplete {
 			if stretch.stop != StretchFetching || stretch.session == f.Own || f.OwnBlocked {

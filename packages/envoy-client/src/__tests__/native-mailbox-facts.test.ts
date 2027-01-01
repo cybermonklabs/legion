@@ -6,7 +6,6 @@ import {
   askUnnamed,
   confirmed,
   copy,
-  free,
   gap,
   ids,
   MailboxRun,
@@ -18,7 +17,6 @@ import {
   spot,
   started,
   take,
-  wanted,
 } from "../../test/native/mailbox-bench";
 import {
   complete,
@@ -506,8 +504,7 @@ describe("the end of a recovery: a page is past the gaps of the own mailbox", ()
   test("but not where it ends below the number that its read named", () => {
     const state = hearReach(cut(ready()), "m1", 50n);
     const short = page(state, [], 45);
-    expect(short.state.hasMore).toBe(false);
-    expect(wanted(short.state, free)).toMatchObject({ after: new Map([["s", 45n]]), reach: 50n });
+    expect(short.state.hasMore).toBe(true);
     expect(short.isPastGaps).toBe(false);
     expect(page(state, [], 50).isPastGaps).toBe(true);
   });

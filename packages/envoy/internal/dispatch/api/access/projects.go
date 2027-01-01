@@ -135,7 +135,7 @@ func (s *Server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		s.WriteHandlerError(w, r, err)
 		return createdProject{}, false
 	}
-	tx, err := s.BeginProjectWrite(r.Context(), input.Key)
+	tx, err := s.Begin(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return createdProject{}, false

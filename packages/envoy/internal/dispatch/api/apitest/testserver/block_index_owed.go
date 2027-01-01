@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -26,7 +25,6 @@ type owedSpecRig struct {
 	Handler              http.Handler
 	Database             *store.Store
 	Deps                 core.Deps
-	Served               *api.ServerForTest
 	Issue                string
 	Routes               apitest.NodeRoutes
 	Spec, SpecID, RefKey string
@@ -40,9 +38,9 @@ func NewOwedSpecRig(t *testing.T) owedSpecRig {
 
 func NewOwedSpecRigOn(t *testing.T, options TestServerOptions) owedSpecRig {
 	t.Helper()
-	handler, database, deps, served := NewRegisteredTestServer(t, options)
+	handler, database, deps, _ := NewRegisteredTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "OWED", "A spec past the block bound", apitest.OwedSpecFirstVersion)
-	rig := owedSpecRig{t: t, Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue.Key, Routes: apitest.NodeRoutes{Version: "v1"},
+	rig := owedSpecRig{t: t, Handler: handler, Database: database, Deps: deps, Issue: issue.Key, Routes: apitest.NodeRoutes{Version: "v1"},
 		Spec: "dispatch://" + issue.Key + "/spec", SpecID: issue.PrimaryArtifactID}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select ref_key from artifacts where id = $1::uuid`, rig.SpecID).Scan(&rig.RefKey); err != nil {

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -44,7 +43,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 func (s *Server) readIssueClose(w http.ResponseWriter, r *http.Request) {
-	httpanswer.DeclareReadBound(w, CheckResultsReadBound)
 	ctx, key := r.Context(), r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
 		return

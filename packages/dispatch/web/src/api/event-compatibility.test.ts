@@ -6,8 +6,8 @@ import {
   artifactTextQuery,
   documentSummaryQuery,
   issueSummaryQuery,
-} from "../features/refs/reference-queries";
-import { messageQuery } from "../features/refs/reference-target";
+  messageQuery,
+} from "../features/refs/reference-target";
 import {
   type ReloadReason,
   requireBuildReload,

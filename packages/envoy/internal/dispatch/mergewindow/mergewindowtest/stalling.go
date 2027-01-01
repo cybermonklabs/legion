@@ -19,9 +19,7 @@ import (
 // serves a fetch, at URL, the root a conflict worker takes as its origin (URL()+"/o/r.git" is o/r).
 // It holds each upload-pack request that wants an object Stall named, and the first that wants an
 // object StallOnce or HoldOnce named: it reads the request and answers nothing, not a byte, until
-// Release, an individual release, or the client hangs up. Every other request it serves. It counts
-// every request it takes (Taken): a fetch's capability request and each of its upload-pack requests,
-// the git transport requests GitHub counts.
+// Release, an individual release, or the client hangs up. Every other request it serves.
 type StallingOrigin struct {
 	URL string
 
@@ -31,7 +29,6 @@ type StallingOrigin struct {
 	free     chan struct{}
 	freeOnce sync.Once
 	held     atomic.Int64
-	taken    atomic.Int64
 }
 
 type fetchHold struct {
@@ -56,7 +53,6 @@ func (o *Origin) ServeStalling(t testing.TB) *StallingOrigin {
 	}
 	s := &StallingOrigin{stalled: map[string]bool{}, once: map[string]fetchHold{}, free: make(chan struct{})}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.taken.Add(1)
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
 			body, err := requestBody(r)
 			if err != nil {
@@ -152,9 +148,6 @@ func (s *StallingOrigin) HoldOnce(object string, release <-chan struct{}) <-chan
 
 // Held counts the requests the origin has held.
 func (s *StallingOrigin) Held() int64 { return s.held.Load() }
-
-// Taken counts every request the origin has taken, held or served.
-func (s *StallingOrigin) Taken() int64 { return s.taken.Load() }
 
 // Release lets every held request go, answering nothing, and serves every request after it.
 func (s *StallingOrigin) Release() { s.freeOnce.Do(func() { close(s.free) }) }

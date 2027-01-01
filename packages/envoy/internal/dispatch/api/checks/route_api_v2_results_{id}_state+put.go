@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathResultForAPI, HidesRow: core.MissingResultV2,
 		IDs: &core.IdRoute{Reason: "a check result id"},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, resultMissingRefusal,
+			core.UndeclaredKeyRefusal, resultMissingRefusal,
 			{Condition: apicode.ResultRetractedBefore, Code: apicode.ResultRetracted},
 			{Condition: apicode.RetractionByOther, Code: apicode.RetractionForbidden},
 			{Condition: apicode.RetractionReasonBlank, Code: apicode.RetractionInput},

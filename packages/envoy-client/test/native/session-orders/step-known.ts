@@ -11,7 +11,7 @@ type Rights = Session["follows"]["under"];
 
 const TRY_MS = 2 * 60_000;
 const SAME_RIGHTS_MS = 10 * 60_000;
-export const notOver = (at: number | undefined, now: number): number | undefined =>
+const notOver = (at: number | undefined, now: number): number | undefined =>
   at !== undefined && at > now ? at : undefined;
 
 function growsPause(
@@ -82,7 +82,7 @@ export function attemptOf(
     }
     case "mail": {
       const { moment, ...read } = attempt.read;
-      const { doubted, otherStores, reads, readsFrom, storeFrom, tries } = mailbox;
+      const { otherStores, reads, readsFrom, storeFrom, tries } = mailbox;
       return {
         kind: "mail",
         ...read,
@@ -90,7 +90,6 @@ export function attemptOf(
         relations: [
           moment === reads,
           moment > readsFrom,
-          doubted.has(moment),
           moment > storeFrom,
           ...keptWaits(state, now).map(({ read: named }) => moment < named),
         ],
@@ -159,7 +158,7 @@ function entryOf({ key, item, place, since, refused, failed }: Entry, now: numbe
   };
 }
 
-export function sessionOf({ state, now }: Pick<World, "state" | "now">): unknown {
+export function sessionOf({ state, now }: World): unknown {
   const {
     name: _name,
     capabilities: _capabilities,
@@ -180,7 +179,7 @@ export function sessionOf({ state, now }: Pick<World, "state" | "now">): unknown
     lanes,
     elsewhere,
     past: _past,
-    listRow,
+    confirming,
     ...rest
   } = state;
   const {
@@ -192,7 +191,6 @@ export function sessionOf({ state, now }: Pick<World, "state" | "now">): unknown
     listAsk,
     news,
     answeredCall: _answeredCall,
-    changedCall: _changedCall,
     savedNews: _savedNews,
     newsCount: _newsCount,
     hostQuestion,
@@ -210,7 +208,6 @@ export function sessionOf({ state, now }: Pick<World, "state" | "now">): unknown
     session: _session,
     reads: _reads,
     readsFrom: _readsFrom,
-    doubted: _doubted,
     storeFrom: _storeFrom,
     pages: _pages,
     tries,
@@ -218,23 +215,14 @@ export function sessionOf({ state, now }: Pick<World, "state" | "now">): unknown
     leftStores,
     otherStores,
     waits: _waits,
-    passed,
     ...reading
   } = mailbox;
-  const passedOf = ({ since = -1, ...one }: (typeof passed)[number]) => ({
-    ...one,
-    reads: attempts.filter((open) => open.kind === "mail" && open.read.moment <= since).length,
-  });
   return [
     rest,
     {
-      gone: [...listRow.gone].sort(),
-      tries: Math.min(listRow.tries, 4),
-      answered: listRow.answered,
-      pace: listRow.pace && paceOf(listRow.pace, now),
-      rested: listRow.rested,
-      tried: [...listRow.tried].sort(),
-      parts: [...listRow.parts].sort(),
+      tries: Math.min(confirming.tries, 5),
+      newest: confirming.newest,
+      pace: confirming.pace && paceOf(confirming.pace, now),
     },
     elsewhere
       .map(({ kind, store, tries, until }) => ({ kind, store, tries, until: notOver(until, now) }))
@@ -285,10 +273,7 @@ export function sessionOf({ state, now }: Pick<World, "state" | "now">): unknown
       otherStores: [...(otherStores?.keys() ?? [])].sort(),
       tries: [...tries.values()].flatMap((at) => notOver(at + TRY_MS, now) ?? []).sort(),
       identities: [...identities].sort(byName),
-      passed: passed.map(passedOf),
-      leftStores: [...leftStores]
-        .map(([name, all]) => [name, all.map(passedOf)] as const)
-        .sort(byName),
+      leftStores: [...leftStores].sort(byName),
       waits: keptWaits(state, now).map(({ store, until }) => ({
         store,
         until: notOver(until, now),

@@ -204,7 +204,7 @@ async function fileIssue(project: string, title: string, assignee?: Person): Pro
   const issue = await seed(`file "${title}" in ${project}`, () =>
     call(
       "post",
-      "/api/v2/issues",
+      "/api/v1/issues",
       {
         params: {},
         body: { project, title, ...(assignee === undefined ? {} : { assignee: assignee.login }) },
@@ -268,7 +268,7 @@ await seed("a session hands an ask's turn to itself", () =>
 await seed(`close ${issues.closed}`, () =>
   call(
     "patch",
-    "/api/v2/issues/{key}",
+    "/api/v1/issues/{key}",
     { params: { key: issues.closed }, body: { status: "done" } },
     P
   )

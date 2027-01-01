@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/visible"
 )
 
@@ -55,9 +54,9 @@ func TestWhereAndHowLongAReadingCounts(t *testing.T) {
 func TestAStoreThatDoesNotAnswerLeavesACallHalfItsTime(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		conn := stores.Conns{Log: &nats.Conn{}}
+		conn := &nats.Conn{}
 		private := NewPrivate(clock.Real(), slog.New(slog.DiscardHandler))
-		private.last = &reading{conn: conn.Log, began: time.Now(), ended: make(chan struct{})}
+		private.last = &reading{conn: conn, began: time.Now(), ended: make(chan struct{})}
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 		defer cancel()
 		asked := time.Now()

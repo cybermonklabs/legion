@@ -130,14 +130,6 @@ func RefreshRepositoryBranches(context.Context, *store.Pool, *events.Broker, *gi
 	return errNeedsTag
 }
 
-type SessionGroup struct {
-	ID        string
-	Name      string
-	Sessions  []string
-	UpdatedBy model.Actor
-	UpdatedAt time.Time
-}
-
 type SessionGroupUpdate struct {
 	Name        *string
 	Add, Remove []string

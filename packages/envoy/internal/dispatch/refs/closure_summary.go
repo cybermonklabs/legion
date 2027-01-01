@@ -35,20 +35,8 @@ type DirectionSummary struct {
 // whether the reader may be told of a node of a project, empty for a node that has none. Its
 // statements must read one snapshot.
 func ClosureSummary(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, mentions int, origins text.Origins) (out, in DirectionSummary, err error) {
-	return summarizeClosure(ctx, q, who, issueKey, seen, timedClosureLinks, mentions, origins)
-}
-
-// ClosureDeliberate is ClosureSummary over the links other than mentions alone. So a node that both
-// kinds of link join to issueKey has here the kinds, the Via, the AlsoReferences and the direction
-// of the links other than mentions.
-func ClosureDeliberate(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, origins text.Origins) (out, in []SummaryLink, err error) {
-	outgoing, incoming, err := summarizeClosure(ctx, q, who, issueKey, seen, deliberateClosureLinks, 0, origins)
-	return outgoing.Deliberate, incoming.Deliberate, err
-}
-
-func summarizeClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, links closureStatements, mentions int, origins text.Origins) (out, in DirectionSummary, err error) {
 	tagged := taggedQueryer{q}
-	outgoing, incoming, err := splitClosure(ctx, tagged, who, issueKey, seen, links)
+	outgoing, incoming, err := splitClosure(ctx, tagged, who, issueKey, seen)
 	if err != nil {
 		return out, in, err
 	}
@@ -74,7 +62,7 @@ func summarizeClosure(ctx context.Context, q store.Queryer, who model.Actor, iss
 // statements must read one snapshot.
 func ClosureMentions(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, incoming bool, offset, limit int, origins text.Origins) ([]SummaryLink, int, error) {
 	tagged := taggedQueryer{q}
-	list, into, err := splitClosure(ctx, tagged, who, issueKey, seen, timedClosureLinks)
+	list, into, err := splitClosure(ctx, tagged, who, issueKey, seen)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -97,8 +85,8 @@ func (list summaryList) page(offset, limit int) []summaryLink {
 	return list.mentions[start:min(start+limit, len(list.mentions))]
 }
 
-func splitClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, links closureStatements) (out, in summaryList, err error) {
-	outRows, inRows, err := readClosureLinks(ctx, q, who, issueKey, links)
+func splitClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool) (out, in summaryList, err error) {
+	outRows, inRows, err := readClosureLinks(ctx, q, who, issueKey, timedClosureLinks)
 	if err != nil {
 		return out, in, err
 	}

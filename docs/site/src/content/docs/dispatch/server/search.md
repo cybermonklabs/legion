@@ -271,8 +271,7 @@ Counts run even without an embedder because counted writes do not depend on embe
 Coverage deltas avoid making every write contend on the same counter row.
 The recount runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
 After such writes, the report can count too many or too few items until the next recount ends.
-That can take about a day once search upkeep is active, and longer where deploys replace the `worker` processes more often than once a day: the report then reads the upkeep's counts, which each `worker` process tries to recount at a random time in its first day and then once a day.
-When two processes try at the same time, one of them recounts and the other waits for its next day.
+That can take about a day once search upkeep is active, and longer where deploys replace the `worker` processes more often than once a day: the report then reads the upkeep's counts, which each `worker` process recounts at a random time in its first day and then once a day.
 Until then the report reads the older counts, recounted about every ten minutes while their triggers stand.
 Search upkeep becomes active only once its counts are filled from all of its source rows.
 No process embeds queued items until then, and a fill that is cut starts over, so each statement of the fill may take 30 minutes (`upkeep.WholeInputTimeout`), far above the time that it should need.
@@ -329,20 +328,6 @@ The fill rereads a held event horizon because a transaction that rolls back send
 A missed hold-release notification costs a process that waits for the fill's hold the time until its next try; a holder that died is replaced only when its hold expires.
 The keyword-history fill's lease-pool reservations keep a batch from waiting behind requests and its hold renewal from waiting behind a batch.
 
-A row of `search_text_versions` stores when its version stopped holding (`ended_at`), so that a search at a past time does not look for a newer version of each text that it finds.
-Write that table only in a transaction that holds the row of `search_text_versions_fill` for update: the trigger that writes the ends does not see a version that another transaction has not committed, and would leave two versions of one text open.
-The fill writes the ends of the rows stored before the column in batches, and then sets `ends_written`; until then a search looks for the newer version.
-That fill rests after each batch until the cluster's write-ahead log is back at `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND`, because a row that leaves its page writes each of its words to the word index again.
-After a batch that gave way or ran out of its time, the rest does not count the log that the batch wrote.
-A new event ends the rest, so the fill still writes new versions at once.
-A batch of new events inserts its newest version first: the trigger then finds the next version of a text already there, and writes each row once.
-A batch that writes ends, for stored rows or for new events, waits for a row's lock for a quarter of `deadlock_timeout` and then starts again: the key fill, and a save of an item whose row-security key is still empty, lock the same rows in another order, and the server must not cancel the save for a deadlock with a background job.
-A batch of new events that gives way runs again, up to 20 times in a row, and rests before each time for as long as it ran.
-Then that pass of the fill fails, and the fill starts another one after its usual wait.
-The keyword spec vector pass, which drops the copy of a spec's words that each replaced version of an issue stores, starts when every version has its end, which can take hours after the upgrade.
-It also starts after a batch of those ends has failed.
-A search answers the same before and after that pass.
-
 Coverage fold and recount take one transaction-scoped lock, so a fold cannot add deltas to a base that the recount is replacing, and two processes take turns without a lease.
 Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
 Coverage repair takes no pass lease of its own: only the process that holds the embedding queue runs it, and that process gives the hold up once its embedder is no longer the active one.
@@ -385,11 +370,8 @@ Such an owner keeps its old block IDs until ordinary indexing writes its windows
 
 A document whose latest version an older renderer wrote is not one of these where its content has not changed since that version.
 The two texts can then differ in blank space, and ordinary indexing, the window pass and the repair all take the live text for the latest version.
-Such a document is still refused when a live block has no ID, when its stored text does not parse or when its live text cannot be read.
 An earlier release refused such documents for one of three reasons, and the repair tries each owner with one of those three once more.
-While an open room in the worker's own process gives the text, nothing proves the document unchanged.
-Where the stored text then does not give every block, the window pass leaves the windows and their marker as they are and tries again in a later round.
-The repair leaves such an owner listed until the room closes, with no reason or with the one that the earlier release stored.
+While an open room in the repair's own process gives the text, nothing proves the document unchanged, so the owner stays listed without a reason until the room closes.
 Where that release had already ended the repair, `completed_at` is null again until those owners are decided.
 
 `20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
@@ -638,12 +620,6 @@ So that text, and with it PostgreSQL's log, can hold the caller's login, the key
 A search by status, author or written time plans no statement ahead.
 At most four searches by meaning run in a process at a time (`MeaningSearchLimit`), so they take at most four connections more.
 A search that names only projects its reader may not see answers as one of a project that does not exist, before it runs any step of the search, so that its time tells nothing of the project.
-The words of a long document stand outside its row, and PostgreSQL counts no cost for reading them there.
-Where many documents hold the words of a search, the whole table therefore looks cheaper than the word index, and the search would read the words of every document.
-So the read of the documents at a past time has one more condition (`searchAsOfPriceOfWords`), a `case` whose dear branch never runs, because no version has a number below zero, and which lets every row pass.
-It stands there for its price alone: PostgreSQL counts it for each row of the whole table, but only for the rows that the word index finds.
-Where nearly every document holds the words, or the search only leaves words out, PostgreSQL still takes the whole table.
-Keep the words themselves a constant: from a sub-select PostgreSQL has no estimate of the matching documents, expects few, and looks each one up in `artifacts`.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 With the setting on or its header sent, a search by meaning at a past time first tests every ask and message of the projects it searches, and it still reads `embeddings` for the small projects whose texts it compares one by one (`searchAsOfMeaningItems`).
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.

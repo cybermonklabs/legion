@@ -849,7 +849,7 @@ func TestListReadsTheCurrentStateByIndexRanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer store.ReleaseAsNew(ctx, connection)
+	defer connection.Release()
 	since := time.Now().Add(-Window)
 	type read struct {
 		name, statement string

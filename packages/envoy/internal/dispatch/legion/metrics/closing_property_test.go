@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -89,7 +90,7 @@ func seedClosingHistory(t *testing.T) closingHistory {
 		t.Fatalf("read the close of %s: %v", waitedOn, err)
 	}
 	awaiting, unread := closedAt.Add(-5*time.Hour), closedAt.Add(-4*time.Hour)
-	if midnight := utcMidnight(unread).AddDate(0, 0, 1); !closedAt.After(midnight.Add(time.Hour)) {
+	if midnight := measures.Midnight(unread).AddDate(0, 0, 1); !closedAt.After(midnight.Add(time.Hour)) {
 		t.Fatalf("%s closes at %s, within an hour of the midnight %s after its read with no phase at %s, so its child's rate is measured after the wait ends",
 			waitedOn, closedAt.UTC(), midnight, unread.UTC())
 	}
@@ -100,7 +101,7 @@ func seedClosingHistory(t *testing.T) closingHistory {
 }
 
 func closingMoments(asOf time.Time) []time.Time {
-	midnight := utcMidnight(asOf.Add(2*time.Hour)).AddDate(0, 0, 1)
+	midnight := measures.Midnight(asOf.Add(2*time.Hour)).AddDate(0, 0, 1)
 	return []time.Time{
 		asOf.Add(time.Minute), asOf.Add(2 * time.Hour), asOf.Add(72 * time.Hour),
 		midnight.Add(-time.Minute), midnight.Add(time.Minute),
@@ -204,7 +205,7 @@ func otherDifferences(got, want IssueFacts) []string {
 	}{
 		{"opened_at", &got.OpenedAt, &want.OpenedAt}, {"closed_at", got.ClosedAt, want.ClosedAt},
 		{"work_first_at", got.WorkFirstAt, want.WorkFirstAt}, {"work_last_at", got.WorkLastAt, want.WorkLastAt},
-		{"started_at", got.StartedAt, want.StartedAt},
+		{"started_at", got.StartedAt, want.StartedAt}, {"merged_at", got.MergedAt, want.MergedAt},
 	} {
 		switch {
 		case (moment.got == nil) != (moment.want == nil):

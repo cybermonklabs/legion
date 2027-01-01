@@ -199,7 +199,10 @@ func (s *Service) SetAskBlockText(
 		if write == nil {
 			return AskBlockText{}, fmt.Errorf("unchanged ask block %q has no live document write", blockID)
 		}
-		if err := s.storeRoomAhead(ctx, ledger.tx, write.artifactID, write.state, write.point, "an ask that its document already shows"); err != nil {
+		if err := ledger.flushThrough(ctx, ledger.tx, artifactID, write.point); err != nil {
+			return AskBlockText{}, fmt.Errorf("store pending edits to the unchanged decision: %w", err)
+		}
+		if err := s.refuseFailedRoom(artifactID, write.state); err != nil {
 			return AskBlockText{}, err
 		}
 	}

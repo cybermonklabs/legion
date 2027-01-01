@@ -4,20 +4,10 @@ import "slices"
 
 const reservationsMax = 256
 
-// TellRefusal is saved once both writes for seq stand.
-func TellRefusal(saved []RefusalReservation, seq uint64) []RefusalReservation {
-	told := slices.Clone(saved)
-	for i := range told {
-		told[i].Told = told[i].Told || told[i].Seq == seq
-	}
-	return told
-}
-
-// RefusalReservation keeps a notice's identity across every retry of its writes. Told says that both writes stand.
+// RefusalReservation keeps a notice's identity across every retry of its writes.
 type RefusalReservation struct {
 	Seq    uint64
 	Notice string
-	Told   bool
 }
 
 // RefusalFacts let the caller avoid a copy read until its number can count.
@@ -40,9 +30,7 @@ type RefusalDecision struct {
 	Reservations []RefusalReservation
 }
 
-// JudgeRefusal reserves before either notice write; reserved does not mean those writes stood, and refused does.
-// A saved number is judged by its copy as a new one is, once that copy is read.
-// full means that the record has no room for one more number, whatever became of its copy.
+// JudgeRefusal reserves before either notice write; reserved does not mean those writes stood.
 func JudgeRefusal(f RefusalFacts, mailboxID string, seq uint64, random string) RefusalDecision {
 	if mailboxID != f.MailboxID {
 		return RefusalDecision{Status: "other_mailbox"}
@@ -53,18 +41,13 @@ func JudgeRefusal(f RefusalFacts, mailboxID string, seq uint64, random string) R
 	if seq > f.Newest {
 		return RefusalDecision{Status: "later"}
 	}
-	at := slices.IndexFunc(f.Reservations, func(saved RefusalReservation) bool { return saved.Seq == seq })
-	if at >= 0 && f.Reservations[at].Told {
-		return RefusalDecision{Status: "refused"}
-	}
-	if at < 0 && len(f.Reservations) >= reservationsMax {
-		return RefusalDecision{Status: "full"}
-	}
-	if f.CopyState == "unread" && at < 0 {
-		return RefusalDecision{Status: "read"}
+	for _, saved := range f.Reservations {
+		if saved.Seq == seq {
+			return RefusalDecision{Status: "reserved", Notice: saved.Notice, Reservations: slices.Clone(f.Reservations)}
+		}
 	}
 	if f.CopyState == "unread" {
-		return RefusalDecision{Status: "reserved", Notice: f.Reservations[at].Notice, Reservations: slices.Clone(f.Reservations)}
+		return RefusalDecision{Status: "read"}
 	}
 	if f.CopyState == "ended" {
 		return RefusalDecision{Status: "not_here"}
@@ -75,14 +58,11 @@ func JudgeRefusal(f RefusalFacts, mailboxID string, seq uint64, random string) R
 	if f.CopySession != f.Session || f.Visibility == "deny" {
 		return RefusalDecision{Status: "not_here"}
 	}
-	if f.Visibility != "allow" {
+	if f.Visibility != "allow" || len(f.Reservations) >= reservationsMax {
 		return RefusalDecision{Status: "later"}
-	}
-	if at >= 0 {
-		return RefusalDecision{Status: "reserved", Notice: f.Reservations[at].Notice, Reservations: slices.Clone(f.Reservations)}
 	}
 	out := make([]RefusalReservation, len(f.Reservations)+1)
 	copy(out, f.Reservations)
-	out[len(f.Reservations)] = RefusalReservation{Seq: seq, Notice: random}
+	out[len(f.Reservations)] = RefusalReservation{seq, random}
 	return RefusalDecision{Status: "reserve", Notice: random, Reservations: out}
 }

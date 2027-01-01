@@ -5,7 +5,6 @@ import { Fragment, type ReactNode } from "react";
 import { issueStepsQuery } from "../../api/queries";
 import type { IssueSteps } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -368,7 +367,7 @@ export function StepReadNotice({
       />
     );
   }
-  return query.data === undefined ? <LoadingLine>Loading steps…</LoadingLine> : null;
+  return query.data === undefined ? <p className={textMutedOnCanvas}>Loading steps…</p> : null;
 }
 
 export function StepHistory({

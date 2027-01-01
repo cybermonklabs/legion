@@ -17,7 +17,6 @@ const (
 	replacedMaxNames   = 1_000
 	lookMaxAlso        = 16
 	notedLostMaxRanges = 256
-	withheldMaxRanges  = 32
 
 	// DutyMaxOpen is how many sessions a duty can name in Open.
 	DutyMaxOpen = 100

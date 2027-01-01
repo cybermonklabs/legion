@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 
 	"net/http"
+	"net/url"
 	"sync"
 
 	"time"
@@ -280,6 +281,22 @@ var DelegationRefusalForTest = DelegationRefusal
 
 const DeliveryCauseChangeForTest = deliveryCauseChange
 
+type DeliveryFreshnessHeardForTest = deliveryFreshnessHeard
+
+func DeliveryFreshnessHeardLastErrorForTest(v *deliveryFreshnessHeard) *string { return v.lastError }
+
+func DeliveryFreshnessHeardLastEventAtForTest(v *deliveryFreshnessHeard) *time.Time {
+	return v.lastEventAt
+}
+
+func DeliveryFreshnessHeardLastReconcileAtForTest(v *deliveryFreshnessHeard) *time.Time {
+	return v.lastReconcileAt
+}
+
+func DeliveryFreshnessHeardUnfetchableForTest(v *deliveryFreshnessHeard) int {
+	return v.unfetchable.count
+}
+
 var DeliveryHubCatchUpNowForTest = (*DeliveryHub).catchUpNow
 
 func DeliveryHubClockForTest(v *DeliveryHub) *HubClock { return &v.Clock }
@@ -302,7 +319,13 @@ func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
 
 func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
 
+func DeliveryLiveClassesListsForTest(v *deliveryLiveClasses) []string { return v.lists }
+
 func DeliveryLiveClassesOutForTest(v *deliveryLiveClasses) []string { return v.out }
+
+func DeliveryLiveClassesReadOfForTest(v deliveryLiveClasses) func(h *DeliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error) {
+	return v.read
+}
 
 func DeliveryLiveClassesWholeForTest(v *deliveryLiveClasses) map[string][]string { return v.whole }
 
@@ -312,13 +335,30 @@ type DeliveryLiveEncodedForTest = deliveryLiveEncoded
 
 func DeliveryLiveEncodedKindForTest(v *deliveryLiveEncoded) string { return v.kind }
 
+var DeliveryLiveItemIDForTest = deliveryLiveItemID
+
 var DeliveryLiveKindsForTest = DeliveryLiveKinds
 
+const DeliveryLiveMeasuresForTest = deliveryLiveMeasures
+
+const DeliveryLivePipelineForTest = deliveryLivePipeline
+
+func DeliveryLiveSpecAtForTest(v *deliveryLiveSpec) **time.Time { return &v.at }
+
+var DeliveryLiveSpecClassesForTest = deliveryLiveSpec.classes
+
 type DeliveryLiveSpecFieldsForTest struct {
+	At      *time.Time
+	From    time.Time
 	Issue   string
 	Kind    string
+	Preset  int
 	Project string
+	Query   url.Values
+	To      time.Time
 }
+
+func DeliveryLiveSpecFromForTest(v *deliveryLiveSpec) *time.Time { return &v.from }
 
 func DeliveryLiveSpecKeyForTest(v *deliveryLiveSpec) string { return v.key }
 
@@ -327,6 +367,10 @@ func DeliveryLiveSpecKindForTest(v *deliveryLiveSpec) string { return v.kind }
 func DeliveryLiveSpecProjectForTest(v *deliveryLiveSpec) string { return v.project }
 
 var DeliveryLiveSpecSeenByForTest = (*deliveryLiveSpec).seenBy
+
+func DeliveryLiveSpecToForTest(v *deliveryLiveSpec) *time.Time { return &v.to }
+
+const DeliveryLiveTimelineForTest = deliveryLiveTimeline
 
 type DeliverySubscriptionForTest = DeliverySubscription
 
@@ -337,6 +381,8 @@ func DeliveryViewDirtyForTest(v *deliveryView) bool { return v.dirty }
 var DeliveryViewDueAtForTest = (*deliveryView).dueAt
 
 type DeliveryViewForTest = deliveryView
+
+type DeliveryViewReadForTest = deliveryViewRead
 
 type DeliveryWriteForTest = DeliveryWrite
 
@@ -399,7 +445,11 @@ type HeldRequestKeyFieldsForTest struct {
 
 func HubGenerationChangeForTest(v *hubGeneration) *delivery.ChangeCursor { return &v.change }
 
+func HubGenerationFreshForTest(v *hubGeneration) deliveryFreshnessHeard { return v.fresh }
+
 func HubGenerationInboxForTest(v *hubGeneration) *hubInbox { return v.inbox }
+
+func HubGenerationP0ForTest(v *hubGeneration) map[string]struct{} { return v.p0 }
 
 func HubGenerationViewsForTest(v *hubGeneration) map[string]*deliveryView { return v.views }
 
@@ -407,7 +457,11 @@ func HubHeardChangesForTest(v *hubHeard) *bool { return &v.changes }
 
 func HubHeardConnectedForTest(v *hubHeard) bool { return v.connected }
 
+func HubHeardErrorFreeRowForTest(v *hubHeard) bool { return v.errorFreeRow != nil }
+
 func HubHeardEventsForTest(v *hubHeard) *bool { return &v.events }
+
+func HubHeardFreshnessRowForTest(v *hubHeard) bool { return v.freshnessRow }
 
 func HubInboxHeardForTest(v *hubInbox) *hubHeard { return &v.heard }
 
@@ -559,7 +613,7 @@ func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckSta
 }
 
 func NewDeliveryLiveSpecForTest(f DeliveryLiveSpecFieldsForTest) *deliveryLiveSpec {
-	return &deliveryLiveSpec{issue: f.Issue, kind: f.Kind, project: f.Project}
+	return &deliveryLiveSpec{at: f.At, from: f.From, issue: f.Issue, kind: f.Kind, preset: f.Preset, project: f.Project, query: f.Query, to: f.To}
 }
 
 func NewGoingGrantForTest(f GoingGrantFieldsForTest) *GoingGrant {
@@ -646,6 +700,8 @@ func NewV2RequestForTest(f V2RequestFieldsForTest) *V2Request {
 	return &V2Request{Body: f.Body, BodyRead: f.BodyRead, Members: f.Members, Raw: f.Raw}
 }
 
+var NextUTCMidnightForTest = nextUTCMidnight
+
 const OnlyV2ForTest = OnlyV2ForAPI
 
 const OptionIncludeChildrenForTest = OptionIncludeChildren
@@ -691,7 +747,11 @@ type ParentStatusRuleFieldsForTest struct {
 
 var ParseDeliveryLiveViewForTest = parseDeliveryLiveView
 
+var ParseDeliveryWindowForTest = parseDeliveryWindow
+
 var ParseIssueRepoForTest = ParseIssueRepo
+
+var ParseOptionalRFC3339ForTest = ParseOptionalRFC3339
 
 const PartBodyForTest = PartBodyForAPI
 

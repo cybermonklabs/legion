@@ -2,7 +2,6 @@ package model
 
 import (
 	"encoding/json"
-	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"time"
 
@@ -59,18 +58,15 @@ type HandoffRecordedEventPayload struct {
 // stored as text and keeps an escaped U+0000 (`\u0000`) as written. The event is jsonb, which
 // cannot hold U+0000, so the event replaces each decoded U+0000 with U+FFFD
 // (text.StorableReplacement). The handoff still waits, and the null character does not fail the write.
-// The read passes over the other members and ends at the first entry of the list that is neither a
-// text nor null.
 func HandoffWaitsFor(body string) []string {
-	options := jsonv2.JoinOptions(json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false), json.ReportErrorsWithLegacySemantics(false))
-	var handoff struct {
-		WaitsFor jsontext.Value `json:"waits_for"`
-	}
-	if jsonv2.Unmarshal([]byte(body), &handoff, options) != nil {
+	var object map[string]json.RawMessage
+	if json.Unmarshal([]byte(body), &object) != nil {
 		return nil
 	}
+	// The read ends at the first member that is no text. A null member is no error and leaves nil.
 	var members []*string
-	if jsonv2.Unmarshal(handoff.WaitsFor, &members, options) != nil || len(members) == 0 {
+	options := jsonv2.JoinOptions(json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
+	if jsonv2.Unmarshal(object["waits_for"], &members, options) != nil || len(members) == 0 {
 		return nil
 	}
 	waits := make([]string, 0, len(members))

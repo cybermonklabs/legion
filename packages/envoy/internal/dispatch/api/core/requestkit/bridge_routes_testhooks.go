@@ -41,7 +41,7 @@ var LinkSuccessorForTest = LinkSuccessor
 var MaskedBoundaryForTest = maskedBoundary
 
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
-	return newBoundaryMask(f.W, string(f.Boundary))
+	return &boundaryMask{boundary: f.Boundary, w: f.W}
 }
 
 var PreparedKeyedRequestCloseForTest = (*PreparedKeyedRequest).Close

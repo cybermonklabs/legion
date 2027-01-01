@@ -2,7 +2,6 @@ import type {
   HeartbeatMail,
   SessionCallRefusal,
   SessionList,
-  SessionLiveCopy,
   SessionMailCopy,
   SessionMailPage,
   SessionMailPageGap,
@@ -74,7 +73,7 @@ export const page = (
   ...rest,
 });
 
-export function textOf(state: unknown): string {
+export function textOf(state: Session): string {
   return JSON.stringify(state, (_key, value: unknown) =>
     typeof value === "bigint"
       ? { bigint: `${value}` }
@@ -114,9 +113,7 @@ export class Rig {
     this.state = result.state;
     this.at = result.at;
     this.acts.push(...result.acts);
-    return input.kind === "end" || input.kind === "close"
-      ? this.event({ kind: "roles-ended" })
-      : this;
+    return this;
   }
   run(): this {
     for (let n = 0; this.at !== undefined && this.at <= this.now; n++) {
@@ -241,7 +238,7 @@ export function moves(rig: Rig, mail: SessionMailPage): Rig {
 export const beat = (rig: Rig, mail: HeartbeatMail = known()) =>
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
 
-export const comes = (rig: Rig, copy: SessionLiveCopy["copy"], mailbox_id = "m1") =>
+export const comes = (rig: Rig, copy: SessionMailCopy, mailbox_id = "m1") =>
   rig.event({ kind: "live", own: true, live: { mailbox_id, copy } }).run();
 
 export const answerTo = (

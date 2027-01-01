@@ -89,8 +89,7 @@ func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotR
 // of the second reader, of the agent and of the third must be the same on both databases, and the second reader's
 // reads must hold every readable row. On the full seed, whose rows include private, reserved and
 // deleted ones and then the rows of linkBothWays, the summary and the pages of its mentions must be
-// the parts of the whole lists, and the summary with mentions=false the one that a database without
-// a mention gives.
+// the parts of the whole lists.
 //
 //nolint:paralleltest // its two databases and their reads already run side by side (withReferencesAccessArms) to end within a case's 60-second cap, and a test beside it would share their processors.
 func TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
@@ -99,7 +98,6 @@ func TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRe
 		requireReadableRows(t, full)
 		linkBothWays(t, full)
 		requireSummaryOfTheWholeList(t, full)
-		requireLinksOnPurposeAlone(t, full)
 	})
 }
 
@@ -222,9 +220,8 @@ func referencesAccessTimestampSwap(t *testing.T, world *apitest.ReferencesAccess
 }
 
 type referencesAccessArm struct {
-	world    *apitest.ReferencesAccessWorld
-	client   referencesAccessClient
-	database apitest.ReferencesAccessDatabase
+	world  *apitest.ReferencesAccessWorld
+	client referencesAccessClient
 }
 
 func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld, compare func(t *testing.T, full, without referencesAccessArm)) {
@@ -237,7 +234,7 @@ func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld
 		defer close(served)
 		t.Run("the full seed", func(t *testing.T) {
 			database, client := referencesAccessServer(t)
-			served <- referencesAccessArm{world: world, client: client, database: database}
+			served <- referencesAccessArm{world: world, client: client}
 			world.Seed(t, client, database)
 			<-compared
 		})
@@ -249,7 +246,7 @@ func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld
 		if !held {
 			t.Fatal("the full seed has no server")
 		}
-		without := referencesAccessArm{world: world.Without(), client: client, database: database}
+		without := referencesAccessArm{world: world.Without(), client: client}
 		without.world.Seed(t, client, database)
 		apitest.PrepareReferencesAccessScalars(t, full.world, without.world)
 		compare(t, full, without)

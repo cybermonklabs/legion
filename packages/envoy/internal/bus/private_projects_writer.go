@@ -15,6 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -116,18 +117,16 @@ type ForeignEntry struct {
 }
 
 type PrivateProjectsSync struct {
-	Compared       bool
-	Overtaken      bool
-	Marked         bool
-	Complete       bool
-	RewritesFailed bool
-	Put, Deleted   []string
-	NoProject      []string
-	Foreign        []ForeignEntry
-	Rewritten      []string
-	Refused        []string
-	Lost           []string
-	Unexplained    []UnexplainedProject
+	Compared     bool
+	Overtaken    bool
+	Marked       bool
+	Complete     bool
+	Put, Deleted []string
+	NoProject    []string
+	Foreign      []ForeignEntry
+	Rewritten    []string
+	Refused      []string
+	Unexplained  []UnexplainedProject
 }
 
 // ReadPrivacy reads what the database says of every project that is private, that has a newest
@@ -171,10 +170,9 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 // A key that the leader lists and does not give, and that another copy gave, is written again over its own
 // number, since a reader that asks the leader goes on failing there: a deletion as a deletion where the
 // database says that the project is public, and a key that no switch changes with the bytes that it holds,
-// whether a switch explains it or not. A key without a readable switch, which stands for the time at which
-// NATS stored it, stays as it is until a switch explains it. The keys that the leader gave are written first,
-// then those that only a copy gave and a switch changes, then those that are written again as they stand, the
-// deletions that are not Dispatch's own before the others: all of them share one limit.
+// whether a switch explains it or not. A key without a readable switch, which stands for the time at which NATS stored it, stays as it is until a
+// switch explains it. The keys that the leader gave are written first, then those that only a copy gave and a
+// switch changes, then these: all of them share one limit.
 //
 // Any other deletion that is not shown to be Dispatch's own (CheckPrivateProjectsDeletion) does not stay either:
 // a reader that checks it refuses the whole list. A deletion by hand is one, and so is each that only another
@@ -257,14 +255,13 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			complete = complete && key.at != 0 && key.foreign != foundDeletion
 		}
 	}
-	for _, project := range slices.Concat(standing.unproven, standing.copied) {
+	for _, project := range slices.Concat(standing.copied, standing.unproven) {
 		if act := standing.act(project); act == keepKey || act == leaveKey && standing.keys[project].at != 0 {
 			again = append(again, project)
 		}
 	}
 	var failed []error
-	onlyRewrites := true
-	for i, project := range slices.Concat(changed, copied, again) {
+	for _, project := range slices.Concat(changed, copied, again) {
 		key, says := standing.keys[project], standing.projects[project]
 		var err error
 		switch standing.act(project) {
@@ -294,13 +291,12 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			if unnumbered {
 				pass.Refused = append(pass.Refused, project)
 			} else {
-				pass.Overtaken, pass.Lost = true, append(pass.Lost, project)
+				pass.Overtaken = true
 			}
 			complete = complete && unnumbered && says.public()
 			continue
 		}
 		if err != nil {
-			onlyRewrites = onlyRewrites && i >= len(changed)+len(copied)
 			failed = append(failed, fmt.Errorf("write %s in KV bucket %s: %w", project, PrivateProjectsBucket, err))
 			if _, answered := errors.AsType[*nats.APIError](err); !answered {
 				break
@@ -308,7 +304,6 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		}
 	}
 	if len(failed) > 0 {
-		pass.RewritesFailed = onlyRewrites
 		return pass, errors.Join(failed...)
 	}
 	if !complete {
@@ -407,9 +402,9 @@ func (k projectKey) act(says ProjectPrivacy) keyAct {
 	switch {
 	case !says.Explained:
 		return leaveKey
-	case k.at != 0 && says.public():
+	case k.at != 0 && says.NewestState == switchCancelled:
 		return deleteKey
-	case says.public(), k.revision == says.Newest && k.state == says.NewestState:
+	case says.NewestState == switchCancelled, k.revision == says.Newest && k.state == says.NewestState:
 		return keepKey
 	}
 	return writeKey
@@ -472,6 +467,7 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 			keys: make(map[string]projectKey, len(listed.Entries)), deleted: listed.Deleted, fromCopy: listed.FromCopy,
 			marker: listed.Deleted[PrivateProjectsSyncedKey], state: listed.State,
 		}
+		changed := false
 		for _, entry := range listed.Entries {
 			switch key := entry.Key(); {
 			case key == PrivateProjectsSyncedKey:
@@ -480,13 +476,30 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 					standing.foreignMarker = foundIn(entry)
 					continue
 				}
-				block, given := leaderBlock(entry)
-				standing.marked = given && listenerwire.CheckOperatorEndKey(block) == nil
+				if slices.Contains(listed.FromCopy, PrivateProjectsSyncedKey) {
+					continue
+				}
+				block, err := p.headerBlock(ctx, listed, entry.Revision())
+				if errors.Is(err, ErrNoMessage) {
+					changed = true
+					continue
+				}
+				if err != nil {
+					return privateProjectsStanding{}, err
+				}
+				standing.marked = listenerwire.CheckOperatorEndKey(block) == nil
 			case projectKeyPattern.MatchString(key):
 				standing.keys[key] = readProjectKey(entry)
 			}
 		}
-		standing.unproven = unprovenDeletions(listed)
+		if changed {
+			continue
+		}
+		if standing.unproven, err = p.unprovenDeletions(ctx, listed); errors.Is(err, ErrNoMessage) {
+			continue
+		} else if err != nil {
+			return privateProjectsStanding{}, err
+		}
 		for _, key := range listed.FromCopy {
 			if projectKeyPattern.MatchString(key) && (listed.Deleted[key] != 0 || standing.keys[key].state != "") {
 				standing.copied = append(standing.copied, key)
@@ -506,12 +519,36 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 	}
 }
 
-func unprovenDeletions(listed Held) []string {
+func (p *PrivateProjects) unprovenDeletions(ctx context.Context, listed Held) ([]string, error) {
+	given := slices.DeleteFunc(slices.Sorted(maps.Keys(listed.Deleted)), func(key string) bool {
+		return !projectKeyPattern.MatchString(key) || slices.Contains(listed.FromCopy, key)
+	})
+	own := make([]bool, len(given))
+	reads, ctx := errgroup.WithContext(ShareLeaderAsks(ctx))
+	reads.SetLimit(heldReadsAtOnce)
+	for i, project := range given {
+		reads.Go(func() error {
+			block, err := p.headerBlock(ctx, listed, listed.Deleted[project])
+			own[i] = err == nil && CheckPrivateProjectsDeletion(block) == nil
+			return err
+		})
+	}
+	if err := reads.Wait(); err != nil {
+		return nil, err
+	}
 	var unproven []string
-	for _, project := range slices.Sorted(maps.Keys(listed.deletionBlocks)) {
-		if projectKeyPattern.MatchString(project) && CheckPrivateProjectsDeletion(listed.deletionBlocks[project]) != nil {
+	for i, project := range given {
+		if !own[i] {
 			unproven = append(unproven, project)
 		}
 	}
-	return unproven
+	return unproven, nil
+}
+
+func (p *PrivateProjects) headerBlock(ctx context.Context, listed Held, seq uint64) ([]byte, error) {
+	block, err := askLeader(ctx, p.kv.owner, func(_ []byte, err error) bool { return !notTheLeaders(err) },
+		func(ctx context.Context) ([]byte, error) {
+			return p.client.StoredHeaderBlock(ctx, listed.State.Name, seq)
+		})
+	return block, noLeader(err)
 }

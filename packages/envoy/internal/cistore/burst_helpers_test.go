@@ -30,7 +30,6 @@ type writeKV struct {
 
 	mu      sync.Mutex
 	act     func(call int) error
-	answers func(call int) error
 	calls   int
 	getErr  error
 	getHold func()
@@ -68,7 +67,7 @@ func (k *writeKV) write(key string, value []byte, do func() (uint64, error)) (ui
 	defer k.inFlight.Done()
 	time.Sleep(k.delay)
 	k.mu.Lock()
-	act, answers := k.act, k.answers
+	act := k.act
 	k.calls++
 	call := k.calls
 	k.mu.Unlock()
@@ -85,19 +84,8 @@ func (k *writeKV) write(key string, value []byte, do func() (uint64, error)) (ui
 			k.written[key] = append(k.written[key], writtenState{revision, state})
 			k.mu.Unlock()
 		}
-		if answers != nil {
-			if err := answers(call); err != nil {
-				return 0, err
-			}
-		}
 	}
 	return revision, err
-}
-
-func (k *writeKV) onAnswer(answers func(call int) error) {
-	k.mu.Lock()
-	k.answers = answers
-	k.mu.Unlock()
 }
 
 func (k *writeKV) onWrite(act func(call int) error) {

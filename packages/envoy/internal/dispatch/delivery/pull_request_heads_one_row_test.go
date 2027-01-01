@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -111,7 +110,7 @@ func previousReleaseWriteOf(ctx context.Context, pool *store.Pool, repo string, 
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, previousReleaseHeadWrite, cmp.Or(stored, repo), number, formerH1, at)
+		_, err = tx.Exec(ctx, previousReleaseHeadWrite, stored, number, formerH1, at)
 		return err
 	})
 }

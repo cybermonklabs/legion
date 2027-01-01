@@ -49,8 +49,6 @@ func (hold timeHold) String() string {
 	}
 }
 
-var infinityIsNoEnd = map[string]bool{"search_text_versions.ended_at": true}
-
 func newestTimeQuery(table, column string, hold timeHold) (string, []any) {
 	from := pgx.Identifier{table}.Sanitize()
 	value := "seeded." + pgx.Identifier{column}.Sanitize()
@@ -61,11 +59,7 @@ func newestTimeQuery(table, column string, hold timeHold) (string, []any) {
 	}
 	switch hold {
 	case heldAsColumn:
-		newest := fmt.Sprintf(`select max(%s)::timestamptz from %s as seeded`, value, from)
-		if infinityIsNoEnd[table+"."+column] {
-			newest += fmt.Sprintf(` where %s <> 'infinity'`, value)
-		}
-		return newest, nil
+		return fmt.Sprintf(`select max(%s)::timestamptz from %s as seeded`, value, from), nil
 	case heldInJSON:
 		return heldIn(value + "::jsonb"), []any{wholeTimestamp}
 	default:

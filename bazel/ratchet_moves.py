@@ -74,7 +74,8 @@ def repeated_moves(base, head):
                 cycle = ' -> '.join((*paths[source], label))
                 sys.exit(f'test budget transfer cycle at {commit}: {cycle}')
             elif (label not in seen and source in paths and source not in targets
-                  and rows[source].budget == row.budget and notes.get(label) == f'moved from {source}'):
+                  and rows[source].budget == row.budget and notes.get(label) == f'moved from {source}'
+                  and not size.native_refill_row_problem(label, source)):
                 path = (*paths[source], label)
             else:
                 continue

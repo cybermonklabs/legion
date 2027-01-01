@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `natsgrant.NativeSession`, the NATS grant of a session on the path `native`, allows the call `read` to the
-  read service, for the session's own id and context alone. A session asks with it for the text of a CI event,
-  of which its mailbox holds only a reference.
-time: 2027-01-01T09:10:00Z
-custom:
-  Issue: INFRA-9024

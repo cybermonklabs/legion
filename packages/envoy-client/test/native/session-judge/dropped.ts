@@ -23,8 +23,6 @@ export const UNTOUCHED = { isPutOff: false, isPast: false, isBefore: false };
 interface Shown extends NumberedCopy {
   readonly id: string;
   readonly isLoose?: boolean;
-  /** @internal A live copy has gone over a number under which another message is known that is not finished. */
-  readonly isOfTwo?: boolean;
 }
 
 /** @internal The id of a message of which a damaged live copy has shown only the mailbox and the number. */
@@ -122,13 +120,10 @@ export const holding = ({
  * a word without a name, the library can take the two for one message, and need not hold it. */
 export const holdingSurely = (facts: Facts): readonly Dropped[] =>
   holding(facts).filter(
-    ({ id, isFinished, isLoose, isOfTwo, seq, store }) =>
+    ({ id, isFinished, isLoose, seq, store }) =>
       !isFinished &&
       !isLoose &&
-      (isOfTwo ||
-        !(
-          id === UNNAMED && facts.copies.some((one) => one.store === store && one.copy.seq === seq)
-        ))
+      !(id === UNNAMED && facts.copies.some((one) => one.store === store && one.copy.seq === seq))
   );
 
 const missed = (facts: Facts, { open, refused }: Host): readonly Dropped[] =>

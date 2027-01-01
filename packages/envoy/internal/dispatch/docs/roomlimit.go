@@ -18,16 +18,9 @@ import (
 const (
 	roomHeapPerStoredByte = 96
 	roomHeapFixed         = 512 << 10
+	roomHeapPerStruct     = 512
 	roomHeapPerClient     = 40
-
-	roomHeapPerWriter   = 512
-	roomHeapPerPiece    = 256
-	roomHeapPerType     = 512
-	roomHeapPerKey      = 512
-	roomHeapPerTextByte = 3
 )
-
-const loadWait = 20 * time.Second
 
 // OpenDocumentsShare is the part of the process's memory limit that open documents may take, as a
 // divisor. The Go heap grows to about twice what is live before a collection, and the caches need
@@ -48,6 +41,10 @@ func roomCharge(stored int64) int64 {
 	return roomHeapFixed + stored*roomHeapPerStoredByte
 }
 
+func foldedRoomCharge(stored int64, structs int) int64 {
+	return max(roomCharge(stored), roomHeapFixed+int64(structs)*roomHeapPerStruct)
+}
+
 func (stored storedLog) charge() int64 {
 	return roomCharge(stored.bytes) + stored.clients*roomHeapPerClient
 }
@@ -63,47 +60,21 @@ func (s *Service) reserveRoom(ctx context.Context, room string) (charge int64, f
 }
 
 func (s *Service) takeSpace(ctx context.Context, room string, charge int64) (fits bool, err error) {
-	if fits, _ := s.takeSocket(room, charge); fits {
+	if s.takeSocket(room, charge) {
 		return true, nil
 	}
-	waited := s.clock.NewTimer(loadWait)
-	defer waited.Stop()
-	for {
-		fits, loads, err := s.makeSpace(ctx, room, charge)
-		if fits || loads == nil || err != nil {
-			return fits, err
-		}
-		if s.stopping.Load() {
-			return false, ErrServiceUnavailable
-		}
-		s.serviceSeams.runAwaitingLoads(room)
-		select {
-		case <-loads:
-		case <-waited.C():
-			fits, _, err := s.makeSpace(ctx, room, charge)
-			return fits, err
-		case <-ctx.Done():
-			return false, ctx.Err()
-		}
-	}
-}
-
-func (s *Service) makeSpace(ctx context.Context, room string, charge int64) (fits bool, loads <-chan struct{}, err error) {
 	select {
 	case s.limitTurn <- struct{}{}:
 	case <-ctx.Done():
-		return false, nil, ctx.Err()
+		return false, ctx.Err()
 	}
 	defer func() { <-s.limitTurn }()
-	for {
-		fits, loads := s.takeSocket(room, charge)
-		if fits {
-			return true, nil, nil
-		}
+	for !s.takeSocket(room, charge) {
 		if ctx.Err() != nil || !s.closeUnusedRoom() {
-			return false, loads, ctx.Err()
+			return false, ctx.Err()
 		}
 	}
+	return true, nil
 }
 
 func (s *Service) awaitRoomRetirement(ctx context.Context, room string) error {
@@ -216,7 +187,7 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 	if stored.generation != instance.cursor.historyGeneration() || stored.stamp.Version < held || instance.cursor.heldInDocument() < stored.stamp.Version {
 		return
 	}
-	pieces, writers := piecesOf(live)
+	charge := foldedRoomCharge(stored.bytes+unstored, live.StructCount())
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	load := instance.resident
@@ -224,17 +195,8 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 		return
 	}
 	load.oldest = stored.oldest
-	content := load.content
-	content.pieces, content.writers = pieces, writers
-	charge := content.charge(stored.bytes) + instance.clients.Value().count()*roomHeapPerClient
-	s.roomSlots.chargeLoadLocked(load, charge+(unstored+load.bytes-received)*roomHeapPerStoredByte)
-	s.closeOverLimitLocked()
-}
-
-func (s *Service) endWaitsForSpace() {
-	s.roomSlots.mu.Lock()
-	defer s.roomSlots.mu.Unlock()
-	s.roomSlots.wakeWaitingLocked()
+	charge += instance.clients.Value().count() * roomHeapPerClient
+	s.roomSlots.chargeLoadLocked(load, min(load.uncapped, charge+(load.bytes-received)*roomHeapPerStoredByte))
 }
 
 func (s *Service) receivedByRoom(room string, load *residentLoad) (received, unstored int64) {

@@ -288,9 +288,9 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	} else {
-		project, err = lockRecordedIssue(ctx, tx, key)
-		if err != nil {
-			s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
+		var ok bool
+		project, ok = s.lockRecordedIssue(w, r, tx, key)
+		if !ok {
 			return
 		}
 		if err := s.refuseLegacyPlanWrite(r, tx, key, project, input.Actor); err != nil {

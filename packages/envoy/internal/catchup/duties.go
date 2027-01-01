@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"sync"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
@@ -29,9 +30,9 @@ func (s *Service) keepDuties(ctx context.Context) {
 		Logger: s.logger,
 		Places: s.requestPlaces,
 		Holder: hex.EncodeToString(holder),
-		Hold: func() (stores.Conns, func()) {
+		Hold: func() (*nats.Conn, func()) {
 			p, release := s.hold()
-			return p.conns(), release
+			return p.store.Conn, release
 		},
 		Holds: func(name string, held bool) {
 			holds := 0.0

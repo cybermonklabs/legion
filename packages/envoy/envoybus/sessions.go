@@ -30,9 +30,8 @@ func (e *ErrUnavailable) Error() string {
 }
 func (e *ErrUnavailable) Unwrap() error { return e.Err }
 
-// ErrMayHaveActed is a Resolve after which the endpoint may have handed the message off or reported a
-// wake: it went out and has no readable answer, or the endpoint does not know whether the stream took
-// the hand-off.
+// ErrMayHaveActed is a Resolve that went out and has no readable answer: the endpoint may have handed
+// the message off or reported a wake.
 type ErrMayHaveActed struct{ Err error }
 
 func (e *ErrMayHaveActed) Error() string { return "envoy: resolve may have acted: " + e.Err.Error() }
@@ -150,10 +149,7 @@ func callDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint stri
 		}
 		var unavailable *ErrUnavailable
 		var bad *ErrBadRequest
-		switch {
-		case acts && errors.As(err, &unavailable) && unavailable.Reason == listenerwire.DispatchUnavailableMaybeStored:
-			err = unavailable.Err
-		case errors.As(err, &unavailable), errors.As(err, &bad):
+		if errors.As(err, &unavailable) || errors.As(err, &bad) {
 			var zero T
 			return zero, err
 		}
@@ -195,14 +191,11 @@ func (s *DispatchSessions) Read(ctx context.Context, request listenerwire.SendsR
 	switch request.ReadOnly {
 	case listenerwire.ResolveReadSend:
 		return s.resolve(ctx, request, request.RequestID, false)
-	case listenerwire.ResolveReadLiveMove, listenerwire.ResolveReadStoppedMove, listenerwire.ResolveReadStoppedMoveRegistration:
-		if request.Project != nil {
-			return listenerwire.SendsResolveAnswer{}, &ErrBadRequest{Words: "a read for a move names no project"}
-		}
+	case listenerwire.ResolveReadLiveMove, listenerwire.ResolveReadStoppedMove:
 		move := listenerwire.SendsResolveMoveRequest{RequestID: request.RequestID, ReadOnly: request.ReadOnly, SessionID: request.SessionID}
 		return s.resolve(ctx, move, request.RequestID, false)
 	default:
-		return listenerwire.SendsResolveAnswer{}, &ErrBadRequest{Words: "a read must name send, live_move, stopped_move or stopped_move_registration"}
+		return listenerwire.SendsResolveAnswer{}, &ErrBadRequest{Words: "a read must name send, live_move or stopped_move"}
 	}
 }
 
@@ -223,13 +216,12 @@ func (s *DispatchSessions) Successors(ctx context.Context, session string) (list
 	return *answer.Successors, nil
 }
 
-// Roles answers each session that holds a role, and each that runs with no registration. The latter have no
-// presence record, so EverySession leaves them out.
-func (s *DispatchSessions) Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error) {
+func (s *DispatchSessions) Roles(ctx context.Context) ([]listenerwire.SessionRoles, error) {
 	request := listenerwire.SessionsRolesRequest{RequestID: rand.Text()}
-	return callDispatch(ctx, s, native.DispatchEndpointSessionsRoles, request, false, listenerwire.DecodeSessionsRolesAnswer, func(a listenerwire.SessionsRolesAnswer) error {
+	answer, err := callDispatch(ctx, s, native.DispatchEndpointSessionsRoles, request, false, listenerwire.DecodeSessionsRolesAnswer, func(a listenerwire.SessionsRolesAnswer) error {
 		return dispatchAnswerError(request.RequestID, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)
 	})
+	return answer.Sessions, err
 }
 
 func readPresences[T any](ctx context.Context, s *DispatchSessions, reopenRefused bool, read func(context.Context, bus.PresenceReader) (T, error)) (result T, err error) {

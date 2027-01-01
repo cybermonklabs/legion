@@ -1,5 +1,0 @@
-kind: Fixed
-body: "A review or test report that arrives while Dispatch recomputes which checks apply to a pull request keeps its evidence. Before, a later check never went back to the reviewer, and a good report could be stored as stale and its work run again."
-time: 2027-01-01T09:22:05.000000000Z
-custom:
-  Issue: INFRA-3570

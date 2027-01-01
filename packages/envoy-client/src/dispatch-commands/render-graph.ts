@@ -16,7 +16,6 @@ import {
   answeredByOlderBuild,
   type DispatchClient,
   type GraphReferencesQuery,
-  referencesTimedOut,
 } from "../dispatch-http";
 import { ITEM_KINDS, type ItemKind, type ParsedDispatchRef } from "../dispatch-owner";
 import { messageFor } from "../errors";
@@ -108,11 +107,8 @@ export function issueReferencesOrUnavailable(
     try {
       return await client.getIssueReferenceSummary(key);
     } catch (error) {
-      if (answeredByOlderBuild(error)) return client.getIssueReferences(key);
-      if (!referencesTimedOut(error)) throw error;
-      return client.getIssueReferenceSummary(key, { mentions: false }).catch(() => {
-        throw error;
-      });
+      if (!answeredByOlderBuild(error)) throw error;
+      return client.getIssueReferences(key);
     }
   });
 }
@@ -185,7 +181,7 @@ export function blockLines(
       ? [
           `Block: ${blockID}`,
           ...(typed === undefined ? [] : [`Type: ${typed.type}`]),
-          `Document: ${node.document ?? ref.holder}`,
+          `Document: ${node.document ?? ref.document}`,
           ...(typed?.attributes ?? []).map(
             ({ name, kind, value }) =>
               `${name}: ${value === "" ? "(empty)" : attributeValueText(kind, value)}`

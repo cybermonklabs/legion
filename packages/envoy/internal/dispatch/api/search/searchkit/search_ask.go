@@ -58,11 +58,16 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 	if !display {
 		return nil
 	}
-	if items.atTheCut != nil {
-		items.atTheCut.LeaveOut(ctx, results, items.asksRead, parameters.Trees)
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		step = trace.start(searchStepAsksAtCut)
+		err = s.searchAsksAtTheCut(ctx, items.reads, results, items.asksRead, parameters.Trees)
+		step.endWith(ctx, SearchFailed(ctx, err))
+		if err != nil {
+			return err
+		}
 	}
 	step = trace.start(searchStepDisplay)
-	err = s.attachResolvedAnswers(ctx, items, trees)
+	err = attachResolvedAnswers(ctx, items, trees)
 	items.reads.end(ctx)
 	if err == nil {
 		trees.Resolve()
@@ -75,7 +80,6 @@ type pageItems struct {
 	hits                     map[[2]string]*displaymodel.SearchResult
 	asks, comments, messages []string
 	asksRead, asksResolved   []string
-	atTheCut                 *core.AsksAtTheCut
 	reads                    searchReads
 }
 
@@ -127,10 +131,7 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 				items.attachAskState(found, trees)
 			})
 		}
-		if cut, atCut := asof.CutFrom(ctx); atCut && asked {
-			items.atTheCut = queueAsksAtTheCut(batch, items.asks, cut)
-		}
-		err = s.SendInOneTrip(ctx, snapshot.tx, batch).Close()
+		err = snapshot.tx.SendBatch(ctx, batch).Close()
 	}
 	if err != nil {
 		snapshot.end(ctx)
@@ -206,7 +207,7 @@ func (p *pageItems) attachShownPosts(rows pgx.Rows) error {
 	return nil
 }
 
-func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttrees.Reader) error {
+func attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttrees.Reader) error {
 	if len(items.asksResolved) == 0 {
 		return nil
 	}
@@ -215,7 +216,7 @@ func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, tr
 		return fmt.Errorf("load search ask answers: %w", err)
 	}
 	given := asks.QueueAnswersUnchecked(ctx, batch, items.asksResolved)
-	if err := s.SendInOneTrip(ctx, items.reads.tx, batch).Close(); err != nil {
+	if err := items.reads.tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("load search ask answers: %w", err)
 	}
 	answers := given()

@@ -154,7 +154,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, err
 	}
-	spec.holds = newWakeHolds(spec, js)
+	spec.holds = newWakeHolds(spec)
 	remade := &remadeFailures{}
 	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
 		return nil, fmt.Errorf("open the intake consumers: %w", err)
@@ -1353,7 +1353,7 @@ func acknowledged(message jetstream.Msg, metadata *jetstream.MsgMetadata, run co
 		run.settle(metadata)
 		return true
 	}
-	return run.spec.holds.acknowledge(message, metadata, ack, func() bool { return run.terminate(message, metadata) }, func() { run.settle(metadata) })
+	return run.spec.holds.acknowledge(message, metadata, ack)
 }
 
 type outcomeKind int

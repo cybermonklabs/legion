@@ -8,10 +8,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestTheAuditReaderSubscribesTheAuditSubjectAloneAndMayAskForItsAccountsUsageAlone(t *testing.T) {
+func TestTheAuditReaderSubscribesTheAuditSubjectAloneAndPublishesOnlyToItsOwnInbox(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"$JS.API.INFO", "_INBOX_envoy._audit_read.>"},
+		Publish:   []string{"_INBOX_envoy._audit_read.>"},
 		Subscribe: []string{"$JS.EVENT.ADVISORY.API"},
 	}, natsgrant.AuditRead())
 	_, open := natsgrant.OpenDirection(natsgrant.AuditRead())

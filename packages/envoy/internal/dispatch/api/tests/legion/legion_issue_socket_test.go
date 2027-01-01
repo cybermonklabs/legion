@@ -32,7 +32,7 @@ import (
 func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, time.Now(), "HUB")
+	apitest.SeedHubSettings(t, rig.Database)
 	subscribe := func(t *testing.T, sub, view string) *testserver.SocketClient {
 		t.Helper()
 		client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
@@ -48,8 +48,8 @@ func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T)
 		t.Run("an events view with "+issue.what+" starts the feed", func(t *testing.T) {
 			testserver.EventsStart(t, subscribe(t, "e", `{"kind":"events"`+issue.member+`}`), "e")
 		})
-		t.Run("a legion view with "+issue.what+" is answered its snapshot", func(t *testing.T) {
-			subscribe(t, "b", `{"kind":"legion","project":"HUB"`+issue.member+`}`).Snapshot(t, "b")
+		t.Run("a pipeline view with "+issue.what+" is answered its snapshot", func(t *testing.T) {
+			subscribe(t, "p", `{"kind":"pipeline"`+issue.member+`}`).Snapshot(t, "p")
 		})
 	}
 	for _, issue := range []struct{ what, member string }{

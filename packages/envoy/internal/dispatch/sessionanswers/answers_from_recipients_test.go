@@ -587,7 +587,9 @@ func TestTheAnswersReadIsTheSameBeforeAndAfterTheBackfill(t *testing.T) {
 		}
 	}
 
-	catchUp(t, f)
+	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+		t.Fatalf("run the catch-up pass: %v", err)
+	}
 	for _, read := range reads {
 		for _, session := range sessions {
 			since := read.at.Add(-72 * time.Hour)

@@ -4,8 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ApiError, ambiguousItems } from "../../api/client";
 import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
-import { useWholeRouteRead } from "../refs/reference-queries";
-import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
+import { askQuery, commentQuery, messageQuery, useWholeRouteRead } from "../refs/reference-target";
 import {
   askInDocument,
   commentInDocument,

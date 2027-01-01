@@ -98,3 +98,13 @@ func skippedCaller(job DeliveryRunJob, productionJobName string) bool {
 	return job.Conclusion != nil && *job.Conclusion == DeliveryJobConclusionSkipped &&
 		strings.HasPrefix(productionJobName, job.Name+" / ")
 }
+
+func ComputeDeployedStatus(pr DeliveryPullRequest, deployRepo string, deployedRepos map[string]bool) DeployedStatus {
+	if pr.Repo != deployRepo && !deployedRepos[strings.ToLower(pr.Repo)] {
+		return DeployedStatusNotTracked
+	}
+	if pr.Deploy != nil {
+		return DeployedStatusDeployed
+	}
+	return DeployedStatusWaiting
+}

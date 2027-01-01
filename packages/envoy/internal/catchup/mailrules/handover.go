@@ -1,9 +1,6 @@
 package mailrules
 
-import (
-	"cmp"
-	"slices"
-)
+import "cmp"
 
 // HandoverNode is the current entry of one session, not a name kept in another record.
 // Number and FirstNumber are those of its ListEntry: its own number in the log, and that of its first writing, which is 0 where the entry carries none.
@@ -63,11 +60,6 @@ func FollowHandovers(start string, nodes []HandoverNode) ChainEnd {
 	return out
 }
 
-// LeadsElsewhere reports whether a list that is being written leads mail another way than the finished one.
-func LeadsElsewhere(finished, writing HandoverNode) bool {
-	return finished.To != writing.To || finished.OnNewPath != writing.OnNewPath
-}
-
 // ReplacementFacts permits no existence information before principal proof.
 type ReplacementFacts struct {
 	Proof          string
@@ -114,8 +106,7 @@ func JudgeReplacement(f ReplacementFacts) ReplacementDecision {
 // MailboxFinishFacts supplies facts read in slice-place, behind-mark, then row order.
 // Change is the present stay; BehindChange is the mark's unfiltered change, or nil when absent.
 // BehindKnown distinguishes an absent mark from an unread one; no mark position is needed.
-// Place is the higher of the mailbox's two places.
-// GapsOpen, LateOpen and ReplayOpen name the mailbox's unconfirmed obligations, and UnseenOpen that UnseenLosses names one.
+// GapsOpen, LateOpen, ReplayOpen and MustAskOpen name the mailbox's unconfirmed obligations.
 type MailboxFinishFacts struct {
 	LeadsHere    bool
 	FanoutPassed uint64
@@ -129,13 +120,10 @@ type MailboxFinishFacts struct {
 	GapsOpen     bool
 	LateOpen     bool
 	ReplayOpen   bool
-	UnseenOpen   bool
-	Now          int64
-	MustAsk      []CopyQuestion
+	MustAskOpen  bool
 }
 
 // MailboxFinished excludes names whose chain leads elsewhere and reopens every mailbox after loss.
-// A question holds its mailbox for 72 hours, whatever the place: until then a server that comes back can have the copy.
 func MailboxFinished(f MailboxFinishFacts) bool {
 	if !f.LeadsHere {
 		return true
@@ -146,10 +134,7 @@ func MailboxFinished(f MailboxFinishFacts) bool {
 	if f.StoreChanged || f.Place < f.Newest {
 		return false
 	}
-	if f.GapsOpen || f.LateOpen || f.ReplayOpen || f.UnseenOpen {
-		return false
-	}
-	if slices.ContainsFunc(f.MustAsk, func(asked CopyQuestion) bool { return !asked.endedBy(f.Now) }) {
+	if f.GapsOpen || f.LateOpen || f.ReplayOpen || f.MustAskOpen {
 		return false
 	}
 	for _, place := range f.Required {
@@ -160,22 +145,18 @@ func MailboxFinished(f MailboxFinishFacts) bool {
 	return true
 }
 
-// HandledElsewhere says whether another session can have handled the copy at seq of record's mailbox. It never attributes
-// a daemon instruction to another host. Whoever has passed a number of NotedLost may never have got its copy.
-func HandledElsewhere(record MailboxNumbers, seq uint64, own, daemon bool) string {
-	others := record.OthersPlace.Seq
+// HandledElsewhere never attributes a daemon instruction to another host.
+func HandledElsewhere(seq, othersPlace, othersUnseen, uncertainThrough uint64, own, wokeOverHandover, daemon bool) string {
 	if daemon {
 		return ""
 	}
-	if own && others == 0 {
-		return "no"
-	}
-	maybe, unseen := record.MaybeUpTo, record.OthersPassedUnseen
-	if maybe.MailboxID == record.MailboxID && seq <= maybe.Seq || own && (unseen != nil && seq <= unseen.Seq || seq <= others && record.Noted(seq)) {
-		return "maybe"
-	}
-	if own && seq <= others {
-		return "yes"
+	if !own || wokeOverHandover {
+		if seq <= uncertainThrough || (own && seq <= othersUnseen) {
+			return "maybe"
+		}
+		if own && seq <= othersPlace {
+			return "yes"
+		}
 	}
 	return "no"
 }

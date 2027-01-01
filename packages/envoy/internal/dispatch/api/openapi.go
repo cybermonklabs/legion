@@ -1009,9 +1009,9 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	}
 	switch facts.Body {
 	case core.BodyJSON, core.BodyStateUnion, core.BodyKindUnion:
-		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
+		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable)
 	case core.BodyUpload:
-		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy,
+		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable,
 			apicode.InvalidBody, apicode.CapExceededTooLarge)
 	}
 	switch facts.Body {
@@ -1028,7 +1028,7 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	}
 	if facts.Keyed {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
-			apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
+			apicode.RequestBodyUnreadable)
 	}
 	if facts.Problem {
 		codes = slices.Concat(codes, handlerOnlyRefusalCodes(p, facts), []apicode.Code{apicode.ReadOnlyToken})

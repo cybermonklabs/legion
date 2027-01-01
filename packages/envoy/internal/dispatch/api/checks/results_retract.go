@@ -70,21 +70,26 @@ func (s *Server) retractCheckResultAs(
 	if !s.RequireCallerReads(w, r, missingResultV1(resultID), core.ProjectPathResultForAPI) {
 		return model.CheckResultRetraction{}, false
 	}
-	var result retractedResult
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if result, err = ReadRetractedResult(ctx, tx, resultID); err != nil {
-			return err
-		}
-		if err := RefuseRetractionOfUncoveredCheck(ctx, tx, callerProject, result.CheckIssueKey); err != nil {
-			return err
-		}
-		return store.LockOwner(ctx, tx, store.IssueOwner(result.CheckIssueKey))
-	})
+	tx, err := s.Begin(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
 	defer tx.Rollback(r.Context())
+
+	result, err := ReadRetractedResult(r.Context(), tx, resultID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return model.CheckResultRetraction{}, false
+	}
+	if err := RefuseRetractionOfUncoveredCheck(r.Context(), tx, callerProject, result.CheckIssueKey); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return model.CheckResultRetraction{}, false
+	}
+	if err := store.LockOwner(r.Context(), tx, store.IssueOwner(result.CheckIssueKey)); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return model.CheckResultRetraction{}, false
+	}
 	if err := s.RefuseRetractionBy(r.Context(), tx, actor, person, result); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false

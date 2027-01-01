@@ -44,7 +44,7 @@ func searchMeaningCandidates(name, selection, distance, depth string) string {
 
 func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen int) string {
 	if scope.joined() {
-		return searchMeaningJoinedIssues("meaning_issue", scope, window, seen, "") + searchMeaningIssueProjection
+		return searchMeaningIssueArmJoined(scope, window, seen)
 	}
 	unfiltered := searchUnfiltered(window)
 	return searchMeaningCandidates("meaning_issue", `
@@ -75,8 +75,16 @@ meaning_issue_nearest as (
    order by distance
    limit $7
 ),
-` + searchMeaningJoinedIssues("meaning_issue_filtered", scope, window, seen, `
-     and (select not (`+unfiltered+`) from q)`) +
+` + searchMeaningCandidates("meaning_issue_filtered", `
+  select i.key as issue_key, i.title as issue_title, i.status as issue_status, i.updated_at,
+         e.embedding <=> $9::vector as distance
+    from embeddings e
+    join issues i on i.key = e.id, q
+   where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
+     and `+searchJoinedReadable("i.project_key")+`
+     and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)+`
+     and (select not (`+unfiltered+`) from q)`, "e.embedding <=> $9::vector", "$7") +
 		`meaning_issue as (
   select 'issue' as kind, 'meaning' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
@@ -104,8 +112,8 @@ func searchUnfiltered(window searchWindow) string {
 	return test
 }
 
-func searchMeaningJoinedIssues(name string, scope meaningProjectScope, window searchWindow, seen int, also string) string {
-	return searchMeaningCandidates(name, `
+func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
+	return searchMeaningCandidates("meaning_issue", `
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
@@ -113,7 +121,8 @@ func searchMeaningJoinedIssues(name string, scope meaningProjectScope, window se
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+searchJoinedReadable("i.project_key")+`
      and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)+also, "e.embedding <=> $9::vector", "$7")
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", window),
+		"e.embedding <=> $9::vector", "$7") + searchMeaningIssueProjection
 }
 
 func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen int) string {

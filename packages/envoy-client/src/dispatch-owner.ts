@@ -83,7 +83,7 @@ export interface ParsedDispatchRef {
   readonly version?: number;
   readonly artifact?: string;
   readonly block?: string;
-  readonly holder?: string;
+  readonly document?: string;
   readonly item?: { readonly kind: ItemKind; readonly id: string };
   readonly pin?: string;
 }
@@ -94,29 +94,35 @@ function parseBlockRef(holder: string, fragment: string): ParsedDispatchRef | nu
   if (target === undefined || parsed === null) {
     return null;
   }
-  const block = {
-    owner: parsed.owner,
-    kind: "block",
-    id: parsed.id,
-    block: target.block,
-    holder,
-    ...(target.pin === undefined ? {} : { pin: target.pin }),
-  } as const;
+  const pin = target.pin === undefined ? {} : { pin: target.pin };
+  const artifact = parsed.artifact === undefined ? {} : { artifact: parsed.artifact };
   if (
     parsed.kind === "ask" ||
     parsed.kind === "comment" ||
     (parsed.kind === "message" && target.pin === undefined)
   ) {
     return {
-      ...block,
+      owner: parsed.owner,
+      kind: "block",
+      id: parsed.id,
+      block: target.block,
       item: { kind: parsed.kind, id: parsed.id },
-      ...(parsed.artifact === undefined ? {} : { artifact: parsed.artifact }),
+      ...artifact,
+      ...pin,
     };
   }
   if (parsed.kind !== "spec" && parsed.kind !== "artifact") {
     return null;
   }
-  return { ...block, ...(parsed.owner.kind === "project" ? { artifact: parsed.id } : {}) };
+  return {
+    owner: parsed.owner,
+    kind: "block",
+    id: parsed.id,
+    block: target.block,
+    document: holder,
+    ...(parsed.owner.kind === "project" ? { artifact: parsed.id } : {}),
+    ...pin,
+  };
 }
 
 export function parseDispatchRef(ref: string): ParsedDispatchRef | null {

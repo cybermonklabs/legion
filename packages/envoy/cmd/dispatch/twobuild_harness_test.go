@@ -44,7 +44,6 @@ type previousBuild struct {
 	dir      string
 	commit   string
 	variable string
-	earlier  bool
 }
 
 func openPreviousBuild(t *testing.T) previousBuild {
@@ -91,12 +90,11 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 		t.Fatalf("%s=%s is not a complete build. It has no %s. Build it again with packages/envoy/scripts/build-dispatch-build.sh %s.",
 			variable, dir, strings.Join(missing, ", "), buildArguments)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
+	commit, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
 	if err != nil {
 		t.Fatalf("read the previous build's COMMIT: %v", err)
 	}
-	commit := strings.TrimSpace(string(raw))
-	return previousBuild{dir: dir, commit: commit, variable: variable, earlier: !isCurrentCommit(t, commit)}
+	return previousBuild{dir: dir, commit: strings.TrimSpace(string(commit)), variable: variable}
 }
 
 func (b previousBuild) path(parts ...string) string {

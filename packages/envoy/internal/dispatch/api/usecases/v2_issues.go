@@ -20,15 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !core.DeclareReadBoundAtCut(w, r, apiissues.IssueReadAtCutReadBound) {
-		httpanswer.DeclareReadBound(w, apiissues.IssueReadReadBound)
-	}
+	core.DeclareReadBoundAtCut(w, r, apiissues.IssueReadAtCutReadBound)
 	key := r.PathValue("key")
 	query := core.V2Query[apiissues.IssueReadV2Query](r)
 	var shape core.ReadShape
@@ -136,9 +133,7 @@ func (s *Server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if inDocument != "" {
 		open = asks.OpenInDocument(key, inDocument)
 	}
-	rows, undecoded, err := apiasks.Of(s.Server).AskRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
-	apiissues.Of(s.Server).WarnOfUndecodedQuestions(key, undecoded)
-	return rows, err
+	return apiasks.Of(s.Server).AskRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
 }
 
 func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {

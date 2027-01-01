@@ -2,13 +2,10 @@ package cistore
 
 import (
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -59,58 +56,19 @@ func repeatedRunAt(h head, i int, conclusion string) repeatedRun {
 	return repeatedRun{queued: queued, ended: ended, start: start, end: end, suite: completedSuite(h, suite, 1, at(6))}
 }
 
-func passedRuns(h head) []repeatedRun {
-	runs := make([]repeatedRun, repeatedRuns)
-	for i := range runs {
-		runs[i] = repeatedRunAt(h, i, "success")
-	}
-	return runs
-}
-
-func recordRepeatedAtOnce(t *testing.T, r *missedRig, h head, runs []repeatedRun) {
+func recordRepeatedRuns(t *testing.T, r *missedRig, h head) {
 	t.Helper()
 	if _, err := r.store.update(t.Context(), h.owner, h.repo, h.number, h.sha, "", r.store.marked(byWebhook, func(st *State) bool {
-		for _, run := range runs {
+		for i := range repeatedRuns {
+			run := repeatedRunAt(h, i, "success")
 			r.store.applyCheckRun(st, run.ended)
 			applySuiteEvent(st, run.end)
 			r.store.applySuite(st, run.suite)
 		}
 		return true
 	})); err != nil {
-		t.Fatalf("record %d workflow runs at once: %v", len(runs), err)
+		t.Fatalf("record %d workflow runs at once: %v", repeatedRuns, err)
 	}
-}
-
-func listWhole(t *testing.T, r *missedRig, h head, runs []repeatedRun) {
-	t.Helper()
-	var listing HeadListing
-	for _, run := range runs {
-		listing.Runs, listing.Suites = append(listing.Runs, run.ended), append(listing.Suites, run.suite)
-	}
-	before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-	if changed, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), before.head(), listing); err != nil || !changed {
-		t.Fatalf("the full listing changed the record %t, %v; want it to complete the run list", changed, err)
-	}
-	whole := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-	if before.holdsEveryRun() || !whole.holdsEveryRun() || whole.Hash() != before.Hash() {
-		t.Fatalf("the listing took the run list from whole %t to %t and the hash from %s to %s; want a completed list and the same hash",
-			before.holdsEveryRun(), whole.holdsEveryRun(), before.Hash(), whole.Hash())
-	}
-}
-
-func (r *missedRig) wantReadOfRefused(h head) jetstream.KeyValueEntry {
-	r.t.Helper()
-	refused := r.wantRefused(h, 1, "without its whole run list")
-	if !refused.HoldsEverySuite() || (HeadRecord{state: refused}).LacksAnAttempt("") {
-		r.t.Fatal("the record lacks a suite or an attempt, which alone asks for a read")
-	}
-	r.fake.Advance(heldBound)
-	r.wantRefused(h, 1, "ten minutes later")
-	request, asked := readRequestOf(r.t, r.store, h)
-	if !asked {
-		r.t.Fatal("the listener asks for no read of a commit whose event was refused and whose run list is incomplete")
-	}
-	return request
 }
 
 func (r *missedRig) told(what string, observation contracts.SuiteEventObservation) {
@@ -149,7 +107,7 @@ func TestALateOrLostStartCostsAHeadOfManyRunsNoEvent(t *testing.T) {
 	for _, order := range []string{first, late, lost, read} {
 		t.Run(order, func(t *testing.T) {
 			r, h := newMissedRig(t), missedHead(131)
-			recordRepeatedAtOnce(t, r, h, passedRuns(h))
+			recordRepeatedRuns(t, r, h)
 			last := repeatedRunAt(h, repeatedRuns, "failure")
 			if order == first {
 				r.told("the start", last.start)
@@ -193,57 +151,29 @@ func TestALateOrLostStartCostsAHeadOfManyRunsNoEvent(t *testing.T) {
 
 func TestAListingThatCompletesTheRunListLetsARefusedEventGoOut(t *testing.T) {
 	t.Parallel()
-	const otherApp = "271000"
-	for i, tc := range []struct {
-		name string
-		lose func(*State)
-	}{
-		{"the list is marked incomplete", func(st *State) { st.RunsWhole = false }},
-		{"a run stands outside a list that is marked whole", func(st *State) {
-			for name, runs := range st.Runs {
-				i := slices.IndexFunc(runs, func(run Check) bool { return run.AppID == otherApp })
-				st.ChecksByApp = map[string]map[string]AppRun{name: {otherApp: runs[i].appRun()}}
-				st.Runs[name] = slices.Delete(runs, i, i+1)
-			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, h := newMissedRig(t), missedHead(132+i)
-			runs := passedRuns(h)
-			recordRepeatedAtOnce(t, r, h, runs)
-			other := repeatedRunAt(h, -1, "success")
-			other.ended.AppID, other.suite.AppID = otherApp, otherApp
-			r.record(other.ended, other.suite)
-			r.put(h, tc.lose)
-			r.wantReadOfRefused(h)
-			listWhole(t, r, h, append(runs, other))
-			if got := r.settle(h); got != 1 {
-				t.Fatalf("with its run list whole the head published %d settlements, want 1", got)
-			}
-			if sum := r.settled(); *sum.RunCounts != (RunCounts{Passed: 2}) || len(sum.SupersededRunIDs) != repeatedRuns-1 {
-				t.Fatalf("the event counts %+v with %d runs replaced, want one run of each App that passed and %d replaced", *sum.RunCounts, len(sum.SupersededRunIDs), repeatedRuns-1)
-			}
-		})
-	}
-}
-
-func TestARefusedEventAsksForNoReadOnceItsRunListIsWhole(t *testing.T) {
-	t.Parallel()
-	r, h := newMissedRig(t), missedHead(134)
-	runs := passedRuns(h)
-	for i := range runs {
-		runs[i].end.Path = fmt.Sprintf(".github/workflows/%d.yaml", i)
-	}
-	recordRepeatedAtOnce(t, r, h, runs)
+	r, h := newMissedRig(t), missedHead(132)
+	recordRepeatedRuns(t, r, h)
 	r.put(h, func(st *State) { st.RunsWhole = false })
-	request := r.wantReadOfRefused(h)
-	listWhole(t, r, h, runs)
-	if err := (&Writer{store: r.store}).DoneReading(t.Context(), askedRead(contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, request)); err != nil {
-		t.Fatal(err)
+	refused := r.wantRefused(h, 1, "with a run list that is not whole")
+
+	var listing HeadListing
+	for i := range repeatedRuns {
+		run := repeatedRunAt(h, i, "success")
+		listing.Runs, listing.Suites = append(listing.Runs, run.ended), append(listing.Suites, run.suite)
 	}
-	r.wantRefused(h, 2, "with its run list whole and each run current")
-	if asked := readsAskedUntil(t, r, h, 24*time.Hour); asked != 0 {
-		t.Fatalf("the commit asked for %d reads in the 24 hours after its run list was whole, want none", asked)
+	if changed, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), refused.head(), listing); err != nil || !changed {
+		t.Fatalf("the full listing changed the record %t, %v; want it to complete the run list", changed, err)
+	}
+	whole := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if refused.RunsWhole || !whole.RunsWhole || whole.Hash() != refused.Hash() {
+		t.Fatalf("the listing took the run list from whole %t to %t and the hash from %s to %s; want a completed list and the same hash",
+			refused.RunsWhole, whole.RunsWhole, refused.Hash(), whole.Hash())
+	}
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("with its run list whole the head published %d settlements, want 1", got)
+	}
+	if sum := r.settled(); *sum.RunCounts != (RunCounts{Passed: 1}) || len(sum.SupersededRunIDs) != repeatedRuns-1 {
+		t.Fatalf("the event counts %+v with %d runs replaced, want one run that passed and %d replaced", *sum.RunCounts, len(sum.SupersededRunIDs), repeatedRuns-1)
 	}
 }
 
