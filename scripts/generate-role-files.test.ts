@@ -1417,7 +1417,8 @@ describe("launch-time activation", () => {
     base: string,
     role: string,
     host: string,
-    table?: Record<string, RoleSkills>
+    table?: Record<string, RoleSkills>,
+    dogfood = "---\nname: ce-dogfood\ndescription: test\ndisable-model-invocation: true\n---\n\n# ce-dogfood\n"
   ): Promise<{ stagedRoot: string }> {
     const useTable = table ?? SKILL_TABLE;
     const stagedRoot = join(base, "staged");
@@ -1434,10 +1435,9 @@ describe("launch-time activation", () => {
     }
     for (const n of row["compound-engineering"]) {
       mkdirSync(join(ceDir, n), { recursive: true });
-      const dmi = n === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
       writeFileSync(
         join(ceDir, n, "SKILL.md"),
-        `---\nname: ${n}\ndescription: test\n${dmi}---\n\n# ${n}\n`
+        n === "ce-dogfood" ? dogfood : `---\nname: ${n}\ndescription: test\n---\n\n# ${n}\n`
       );
     }
     const tableFile = join(base, "role-skills.json");
@@ -1743,15 +1743,21 @@ describe("launch-time activation", () => {
     const args = ["--role", "tester", "--host", "claude", "--staged-root", stagedRoot];
     args.push("--target", join(config, "skills"));
 
-    writeFileSync(agents, "a file of the user's");
-    let refused = activate(args);
-    expect(await refused.exited).not.toBe(0);
-    expect(await new Response(refused.stderr).text()).toContain(
-      `conflict: ${agents} exists and is not a directory`
-    );
-    expect(readdirSync(config)).toEqual(["agents"]);
+    let refused: ReturnType<typeof activate>;
+    for (const taken of [
+      () => writeFileSync(agents, "a file of the user's"),
+      () => symlinkSync(join(base, "nothing-is-here"), agents),
+    ]) {
+      taken();
+      refused = activate(args);
+      expect(await refused.exited).not.toBe(0);
+      expect(await new Response(refused.stderr).text()).toContain(
+        `conflict: ${agents} exists and is not a directory`
+      );
+      expect(readdirSync(config)).toEqual(["agents"]);
+      rmSync(agents);
+    }
 
-    rmSync(agents);
     rmSync(join(stagedRoot, "tester", "claude", "agents", "fresh-reader.md"));
     refused = activate(args);
     expect(await refused.exited).not.toBe(0);
@@ -1762,13 +1768,17 @@ describe("launch-time activation", () => {
   test("the model may load the skill that a role's text tells it to load", async () => {
     const base = join(work, "act-model-invoked");
     mkdirSync(base, { recursive: true });
+    const line = "disable-model-invocation: true\n";
+    const body = `\n# ce-dogfood\n\n${line}`;
     for (const host of ["omp", "claude", "codex"]) {
-      const { stagedRoot } = await stageOneRole(base, "tester", host);
+      const forbidden = `---\nname: ce-dogfood\n${line}---\n${body}`;
+      const { stagedRoot } = await stageOneRole(base, "tester", host, undefined, forbidden);
       const skill = join(stagedRoot, "tester", host, "skills", "ce-dogfood", "SKILL.md");
-      expect(readFileSync(skill, "utf8"), host).toBe(
-        "---\nname: ce-dogfood\ndescription: test\n---\n\n# ce-dogfood\n"
-      );
+      expect(readFileSync(skill, "utf8"), host).toBe(`---\nname: ce-dogfood\n---\n${body}`);
     }
+    await expect(
+      stageOneRole(base, "tester", "claude", undefined, `---\nname: ce-dogfood\n---\n${body}`)
+    ).rejects.toThrow("has no disable-model-invocation line in its front matter");
   });
 
   test("unrelated files and links are preserved across activation", async () => {
