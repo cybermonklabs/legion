@@ -61,9 +61,7 @@ type Kit interface {
 	// Viewer is what the caller may see.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
 
-	// MayOpen refuses what the create of input would refuse.
 	MayOpen(r *http.Request, input CreateAskInput) error
-	// PostContext ends when the server stops.
 	PostContext() context.Context
 
 	// RequireRead says whether the caller may read the ask that the path names. Where they may not, it

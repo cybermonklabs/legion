@@ -29,8 +29,10 @@ type New struct {
 }
 
 // Compare compares q with the questions that a person already answered, writes its row and gives the
-// verdict. A verdict stands only once its row is written. It writes none where ctx ends, and none
-// where lifetime does, which is the server's: the error is then ErrStopped.
+// verdict. It reads the questions that the Judge names again, since the Judge can take seconds: one that
+// is open again, or that Who may no longer see, settles nothing. A verdict stands only once its row is
+// written. It writes none where ctx ends, and none where lifetime does, which is the server's: the error
+// is then ErrStopped.
 func (c *Comparisons) Compare(ctx, lifetime context.Context, q New) (Verdict, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -175,9 +177,6 @@ func (c *Comparisons) nearest(ctx context.Context, q New, waited *Waited) ([]ans
 	return readAnswered(ctx, c.Pool, viewer, ids)
 }
 
-// stillStanding reads the named questions again, since the judge can take seconds: one that is open
-// again, or that the asker may no longer see, settles nothing. It gives the person's own answers first,
-// and whom the new question would go to.
 func (c *Comparisons) stillStanding(ctx context.Context, q New, earlier []answered, indexes []int) ([]answered, string, error) {
 	if len(indexes) == 0 {
 		return nil, "", nil
