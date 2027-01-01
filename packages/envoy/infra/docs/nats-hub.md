@@ -2828,6 +2828,8 @@ In each account that has this stream, the look adds the subjects that the releas
 The list also leaves out stores such as the bucket `envoy_interests`, which the operator or a listener makes.
 The look counts such a store only in an account that has it already, so a deploy passes with a reader that delivers to one that is still to come.
 A change of `compareJob.image` alone starts no comparison, so give both images from one release.
+Move the plugin to that release first, or in the same deploy.
+A plugin of the release that first had `AccountGate` does not know the line in which a later image gives its result, so its update fails though the comparison passed.
 
 A server stays unseen that the StatefulSet does not count, that the Service leaves out and to which no declared server has a route.
 Only a list of the hub's pods would show it, and no account of the comparison has that right.
