@@ -4,16 +4,22 @@ body: |-
   its whole length. Before, two Dispatch processes could step one repository's stagings at the same
   time when a step took longer than the 2-minute staging claim. A process now takes the lease before
   the claim, and skips its step while another process holds the lease. While a step runs, it keeps
-  the claim from coming due, so a process of an earlier release waits for the step too.
-  The writes of a staging step are fenced by the lease's generation. If the lease's connection dies
-  and another process takes the lease, each later write of the first step is refused and that step
-  stops. If no process takes the lease, the step finds within an eighth of the claim interval that
-  no session holds it, and stops.
+  the claim from coming due, so a process of an earlier release waits for the step too. A step keeps
+  the claim only while it still holds the step's own time: where a process of an earlier release
+  took the claim after the step's keeps failed, the step stops and leaves that claim as it is.
+  The writes of a staging step are fenced by the lease's generation, the claim's too. Two kinds of
+  write are not fenced, and neither does harm when it lands late: the notice that tells an issue why
+  a member left a staging, told once for each staging and head, and what the readiness read records
+  of a task's carry, which it proves again under the issue's lock. If the lease's connection dies
+  and another process takes the lease, each later fenced write of the first step is refused and
+  that step stops. If no process takes the lease, the step finds within an eighth of the claim
+  interval that no session holds it, and stops.
   The build tester now records one result for each run. A step that reads a result after another
   step recorded one acts on the recorded result, and the cause of a failed result is the first cause
   recorded after the run's first result. Before, the cause of a second result could be bound to the
-  first result. A process of an earlier release can still write a second result; this release acts
-  on the first.
+  first result. A process of an earlier release can still write a second result. A step of this
+  release reads the first result again after it records its own and acts on the earlier result it
+  finds; only one that commits after that read can still stand first.
   The lease takes one more connection of the lease pool: `store.LeasePoolSize` is 51, a process with
   `worker` and without `api` opens up to 141 connections at the default pool sizes, one with both
   opens up to 142 (`store.ConnectionsPerProcess`), and `gcp:Dispatch`'s `dispatchConnectionsPerPod`

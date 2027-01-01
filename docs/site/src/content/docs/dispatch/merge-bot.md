@@ -676,28 +676,40 @@ Each staging step of a repository also holds the lease `merge-bot-staging:<repo>
 of the lease pool for its whole length. The step takes the lease before the claim, so a process
 whose step skips because another process holds the lease leaves the claim due, and its next step
 tries again. At each eighth of the claim interval, the running step checks that a session holds
-the lease and keeps the claim from coming due before the step ends. When the step ends, it moves
-the claim back to the time it took it. A process from a release before the staging lease steps
-under the claim alone, so it waits for the step too.
+the lease and keeps the claim from coming due before the step ends. It keeps the claim only while
+the claim still holds the time that the step took or last kept. When the step ends, it moves the
+claim back to the time it took it. A process from a release before the staging lease steps under
+the claim alone, so it waits for the step too. If the step's keeps fail until the claim comes due,
+such a process can take the claim and step the repository; the step's next keep then finds the
+other process's time, and the step stops and leaves that claim as it is.
 
-The writes of a staging step are fenced: each write commits only while the lease's generation is
-the one that the step took. A landing inside the step also takes the merge window's lease, and its
-writes need both generations. If the connection that holds the lease dies, PostgreSQL frees the
-lease while the step still runs, and another process can take the lease and step the repository.
-Each fenced write of the first step is then refused, and the first step stops. If no process takes
-the lease, the first step finds that no session holds it, and stops within about an eighth of the
-claim interval. The step checks its fence just before it pushes a staging ref, and records the
+The writes of a staging step are fenced, the claim's too: each write commits only while the
+lease's generation is the one that the step took. Two kinds of write are not fenced, and neither
+does harm when it lands late: the notice that tells an issue why a member left a staging, which is
+told once for each staging and head, and what the readiness read records of a task's carry, which
+it proves again under the issue's lock. A landing inside the step also takes the merge window's
+lease, and its writes need both generations. If the connection that holds the lease dies,
+PostgreSQL frees the lease while the step still runs, and another process can take the lease and
+step the repository. Each fenced write of the first step is then refused, and the first step stops.
+If no process takes the lease, the first step finds that no session holds it, and stops within
+about an eighth of the claim interval. A landing unit that is under way runs on for up to 30
+seconds under a context of its own, but once another process holds the lease, each of its fenced
+writes is refused. The step checks its fence just before it pushes a staging ref, and records the
 fenced intent of a build Job just before it creates the Job. A push or a Job create that the step
 already sent is not undone: the next step treats it as the work of a process that stopped after it
-sent it. A landing records each answer that GitHub gives it without a fence, because only that
-landing has the answer.
+sent it. A landing records only two things without a fence: what GitHub did with a merge call,
+that it merged or refused the merge, and that a merge call never reached GitHub. Only the process
+that made the call may know either.
 
 The build tester records one result for each run. If two steps read a result of the same run, the
 result that is recorded first stands, and the other step acts on that result. The cause of a failed
 result is the first cause recorded after the run's first result. A process from a release before
 the staging lease does not take the lease and does not record results once: a step of it that
 outlasts its claim can still run beside a step of this release, and it can write a second result
-for a run. Steps of this release act on the first result and its cause.
+for a run. A step of this release reads the run's first result again after it records its own, so
+it acts on such a process's result that came in before that read. Only a result of such a process
+that commits after that read, and was numbered before the step's, still stands before the result
+that the step acts on.
 
 The loop tries a normal transition before testing a stall deadline, so an available result is
 not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)
