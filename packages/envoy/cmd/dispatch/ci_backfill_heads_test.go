@@ -67,19 +67,30 @@ func TestTheFullBackfillListsOnlyStoredRepositoryKeys(t *testing.T) {
 		values ($1, 71, $2)`, parent, former); err != nil {
 		t.Fatal(err)
 	}
-	heads, listed, err := listBackfillHeads(t.Context(), db.Pool, false, now)
+	_, listed, err := listBackfillHeads(t.Context(), db.Pool, backfillEveryHead, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []backfillHead{
+	want := []listedHead{
 		{parent, byHeadRepo, true}, {parent, byReadVia, true}, {"acme/own", own, true}, {parent, former, false}, {parent, merged, false},
 	}
-	if listed != len(want) || !sameHeads(heads, want) {
-		t.Errorf("the full run listed %d repository and head pairs %v, want %v", listed, heads, want)
+	got := make([]listedHead, 0, len(listed))
+	for _, h := range listed {
+		got = append(got, listedHead{h.repo, h.sha, h.open})
+	}
+	if !sameHeads(got, want) {
+		t.Errorf("the full run listed the repository and head pairs %v, want %v", got, want)
 	}
 }
 
-func sameHeads(got, want []backfillHead) bool {
+// listedHead is the part of a listed backfillHead that names it: its repository key, its commit, and
+// whether an open pull request holds it.
+type listedHead struct {
+	repo, sha string
+	open      bool
+}
+
+func sameHeads(got, want []listedHead) bool {
 	if len(got) != len(want) {
 		return false
 	}
