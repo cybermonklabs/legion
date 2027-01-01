@@ -103,7 +103,7 @@ func (s *SessionConsumers) NoteStart(ctx context.Context, sessionID string, kept
 	if start == 0 {
 		return false, nil
 	}
-	if _, err := s.recordDeregisteredFloor(ctx, sessionID, start-1, s.handedOutOf(name), time.Time{}, s.isPendingPastEnd(name)); err != nil {
+	if _, err := s.recordDeregisteredFloor(ctx, sessionID, start-1, s.handedOutFor(sessionID, name), time.Time{}, s.isPendingPastEnd(name)); err != nil {
 		return false, err
 	}
 	s.forgetStart(name)
