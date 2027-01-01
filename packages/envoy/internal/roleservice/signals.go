@@ -1,11 +1,14 @@
 package roleservice
 
 import (
+	"maps"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const (
@@ -16,10 +19,11 @@ const (
 
 var sideNames = []string{SideMissing: "missing", SideMoving: "moving", SideListener: "listener", SideService: "service"}
 
-// Signals are what the engines of one process share: the series of the role service, and when one of them
-// last cleaned up.
+// Signals are what the engines of one process share: the series of the role service, when one of them last
+// cleaned up, and the gap of each role that one of them last told its holder of.
 type Signals struct {
 	tidied                atomic.Int64
+	told                  toldGaps
 	wholePass, unreadable *metrics.FloatGauge
 	oldest, live          *metrics.FloatGauge
 	clock, groupStores    *metrics.FloatGauge
@@ -32,6 +36,7 @@ type Signals struct {
 // NewSignals registers the series. A process calls it once.
 func NewSignals(registry *metrics.Registry) *Signals {
 	return &Signals{
+		told: toldGaps{of: map[rolelease.Role]time.Time{}},
 		wholePass: registry.NewFloatGauge("envoy_role_service_pass_completed_timestamp_seconds",
 			"When this replica's last whole minute pass ended, 0 before the first one"),
 		unreadable: registry.NewFloatGauge("envoy_role_service_unreadable_copies",
@@ -96,6 +101,24 @@ func (s *Signals) GroupStoresDiffer(differ bool) {
 func (s *Signals) tidyIsDue(now time.Time) bool {
 	last := s.tidied.Load()
 	return now.Sub(time.Unix(0, last)) >= tidyEvery && s.tidied.CompareAndSwap(last, now.UnixNano())
+}
+
+type toldGaps struct {
+	sync.Mutex
+	of map[rolelease.Role]time.Time
+}
+
+func (t *toldGaps) last(role rolelease.Role) time.Time {
+	t.Lock()
+	defer t.Unlock()
+	return t.of[role]
+}
+
+func (t *toldGaps) note(role rolelease.Role, gap, now time.Time) {
+	t.Lock()
+	defer t.Unlock()
+	maps.DeleteFunc(t.of, func(_ rolelease.Role, at time.Time) bool { return now.Sub(at) >= rolelease.CopyAge })
+	t.of[role] = gap
 }
 
 func (s *Signals) endedBy(end rolemailbox.End) {

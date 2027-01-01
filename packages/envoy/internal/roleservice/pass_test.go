@@ -45,16 +45,21 @@ type passScene struct {
 }
 
 func newPassScene(t *testing.T) *passScene {
-	s := &passScene{T: t, world: storetest.NewWorld(time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)), registry: metrics.New()}
+	s := &passScene{T: t, world: storetest.NewWorld(time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC))}
 	put(t, &s.world.Links, "wake-key", strings.Repeat("k", 32))
-	s.signals = roleservice.NewSignals(s.registry)
-	s.engine = s.on(s.world.Stores())
+	s.startsProcess()
 	return s
 }
 
 func (s *passScene) on(stores roleservice.Stores) *roleservice.Engine {
 	log := slog.New(slog.NewTextHandler(&s.log, &slog.HandlerOptions{Level: slog.LevelError}))
 	return roleservice.New(stores, roleservice.Options{Now: s.world.Now, Logger: log, Signals: s.signals})
+}
+
+func (s *passScene) startsProcess() {
+	s.registry = metrics.New()
+	s.signals = roleservice.NewSignals(s.registry)
+	s.engine = s.on(s.world.Stores())
 }
 
 func (s *passScene) pass() {
@@ -748,6 +753,85 @@ func TestAnEndThatIsFinishedLateMovesItsGapOnce(t *testing.T) {
 	}
 	if next := s.page(s.engine, a, held).GapAt; gap == 0 || next != gap {
 		t.Errorf("the gap moved from %d to %d, want it to stay", gap, next)
+	}
+}
+
+// The service stops while it ends the holder's only message, and no replica runs for a while. The first pass of the
+// next process finds no mail, and it still tells the holder that runs, also of a gap that was noted long before.
+func TestTheHolderHearsOfAGapThatAStopCut(t *testing.T) {
+	for _, stop := range []struct {
+		what, call string
+		after      bool
+	}{
+		{"before the sender is told", "Notices.Store", false},
+		{"before the gap is noted", "Leases.Write", false},
+		{"before the delete", "Mail.End", false},
+		{"before the push", "Mail.End", true},
+	} {
+		for _, away := range []time.Duration{time.Minute, 10 * time.Minute, 71 * time.Hour} {
+			t.Run(stop.what+", for "+away.String(), func(t *testing.T) {
+				s := newPassScene(t)
+				a, held := s.holder()
+				s.stores("reviewer", "m1")
+				s.world.Pass(rolelease.CopyAge)
+				s.world.Seen(a.Session, "p")
+				stopped := false
+				stops := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+					stops := !stopped && call.Name == stop.call
+					if !stopped && (!stops || stop.after) {
+						if err := do(); err != nil || !stops {
+							return err
+						}
+					}
+					stopped = true
+					return rolemailbox.ErrTryAgain
+				}))
+				if err := stops.Pass(t.Context()); err == nil || len(s.world.Pushes()) != 0 {
+					t.Fatalf("the pass that stops = %v with %d pushes, want an error and none", err, len(s.world.Pushes()))
+				}
+				s.startsProcess()
+				s.passAt(away)
+				if told := len(s.world.Pushes()); told != 1 || s.waiting("reviewer") != 0 || s.page(s.engine, a, held).GapAt == 0 {
+					t.Errorf("the first pass leaves %d copies and tells the holder %d times, want none and once", s.waiting("reviewer"), told)
+				}
+				for range 5 {
+					s.passAt(time.Minute)
+				}
+				told := len(s.world.Pushes())
+				if s.passAt(time.Minute); len(s.world.Pushes()) != told {
+					t.Error("after 5 minutes the holder is still told of the gap")
+				}
+			})
+		}
+	}
+}
+
+// The service makes an engine for each connection, and a process has many of them.
+func TestAProcessTellsOfAnOldGapOnceOverAllItsConnections(t *testing.T) {
+	s := newPassScene(t)
+	a, _ := s.holder()
+	s.stores("reviewer", "m1")
+	s.passAt(rolelease.CopyAge)
+	for range 9 {
+		s.engine = s.on(s.world.Stores())
+		s.passAt(time.Minute)
+	}
+	if told := len(s.world.Pushes()); told != 5 {
+		t.Errorf("one process tells the holder %d times, want once a minute for 5 minutes", told)
+	}
+	before := len(s.world.Pushes())
+	s.world.Gone(a.Session, "p")
+	s.startsProcess()
+	s.pass()
+	if told := len(s.world.Pushes()) - before; told != 0 {
+		t.Errorf("the next process tells a holder that is gone %d times, want never", told)
+	}
+	for range 3 {
+		s.engine = s.on(s.world.Stores())
+		s.passAt(time.Minute)
+	}
+	if told := len(s.world.Pushes()) - before; told != 1 {
+		t.Errorf("the next process tells the holder %d times once it runs again, want once", told)
 	}
 }
 

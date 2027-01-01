@@ -82,7 +82,11 @@ func (e *Engine) nudge(ctx context.Context, f rolelease.Facts, mail []rolelease.
 	case n == nil:
 		return nil
 	case n.Kind == rolelease.NudgePush:
-		return e.push(ctx, *n)
+		if err := e.push(ctx, *n); err != nil {
+			return err
+		}
+		e.signals.told.note(n.Role, f.Lease.Gap(f.RestoredAt, f.Now), f.Now)
+		return nil
 	case err != nil:
 		return err
 	}

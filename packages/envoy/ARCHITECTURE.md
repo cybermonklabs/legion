@@ -4199,6 +4199,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The push that tells a running holder of its mail leaves on the role service's login for calls (`natsgrant.RoleService`).
   The login that writes the stores (`natsgrant.RoleStorage`) has no right on the live subject of a session.
+  It also tells of a gap where no mail waits: for 5 minutes after the gap was noted, and once for each gap of the last 72 hours that the process has told nobody of, since the process that noted it can have stopped before it pushed.
+  What a process has told is shared by its connections (`roleservice.Signals`), so no new connection tells it again.
 
 - What a role's holder reads goes by the person behind its session (`member` in its token), not by the listener that stands before it.
   A session whose token lacks the word counts as a limited one: a word that is missing opens nothing.

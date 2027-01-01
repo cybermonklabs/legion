@@ -198,7 +198,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 func (e *Engine) passGaps(ctx context.Context, groups Groups, held []rolelease.Lease) error {
 	now := e.now()
 	held = slices.DeleteFunc(slices.Clone(held), func(l rolelease.Lease) bool {
-		return l.Holder == nil || !rolelease.Facts{Lease: l, RestoredAt: groups.Of(l.Role).RestoredAt, Now: now}.HasNewGap()
+		return l.Holder == nil || !rolelease.Facts{Lease: l, RestoredAt: groups.Of(l.Role).RestoredAt, GapTold: e.signals.told.last(l.Role), Now: now}.HasNewGap()
 	})
 	return e.each(ctx, len(held), func(i int) error {
 		role := held[i].Role

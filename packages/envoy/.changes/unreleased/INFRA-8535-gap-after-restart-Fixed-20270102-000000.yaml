@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A holder that runs hears that messages of its role ended unread, also where every replica of
+  `envoy-role-service` stopped before it had pushed and stayed away for more than 5 minutes. Each
+  process pushes once for each gap of the last 72 hours that it has told nobody of.
+time: 2027-01-02T00:00:00Z
+custom:
+  Issue: INFRA-8535

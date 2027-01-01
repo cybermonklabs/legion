@@ -41,14 +41,19 @@ type Nudge struct {
 
 const roleWakePrefix = "legion.wake.role."
 
-// HasNewGap says that it was noted a moment ago that messages of the role ended unread, or that the store of its
-// group was restored then.
-func (f Facts) HasNewGap() bool { return f.Now.Sub(f.Lease.Gap(f.RestoredAt, f.Now)) < gapPush }
+// HasNewGap says that a holder that runs has to be told that messages of the role ended unread, or that the store of
+// its group was restored: for some minutes after that, since a push can be lost, and once in 72 hours by a process
+// that has told nobody of it, since the one that noted it can have stopped.
+func (f Facts) HasNewGap() bool {
+	gap := f.Lease.Gap(f.RestoredAt, f.Now)
+	age := f.Now.Sub(gap)
+	return age < gapPush || age < CopyAge && gap.After(f.GapTold)
+}
 
 // NudgeFor says whom to tell of the mail of one role, in stored order: of the one message that a send has
 // stored, or of all that waits in a minute pass. It is nil if nothing waits that somebody could see, and for a
-// holder that runs where its context is unknown. A holder that runs is also told of a gap that was just noted,
-// since a push can be lost.
+// holder that runs where its context is unknown. A holder that runs is also told of a gap for which
+// HasNewGap says so.
 //
 // A wake's id changes with the hour, with the first message and with the time at which the agent was last
 // seen. So a wake that led to nothing is repeated each hour, and an agent that woke and crashed is woken

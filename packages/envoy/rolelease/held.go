@@ -36,12 +36,13 @@ type Modes struct {
 
 // Facts is what the stores say about one role. Lease is Lease{Role: role} if the role has none. Presence is that
 // of the holder's process, and a zero one is unknown. LeasesLostAt is when the leases of the role's group were
-// last lost.
+// last lost. GapTold is the gap that this process last told a holder of the role of, zero for none.
 type Facts struct {
 	Lease        Lease
 	Presence     Presence
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
+	GapTold      time.Time
 	Now          time.Time
 }
 
