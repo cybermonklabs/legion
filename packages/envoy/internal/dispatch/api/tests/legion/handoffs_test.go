@@ -227,8 +227,6 @@ func TestHandoffWriteRefusals(t *testing.T) {
 	}
 }
 
-// The list is every handoff's metadata, newest first and without bodies; latest answers a phase's
-// newest, and a phase or id with none is 404 HANDOFF_NOT_FOUND.
 func TestARefusedValueOfAHandoffNamesItsMember(t *testing.T) {
 	t.Parallel()
 	daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionOf("CORE-1"), Proven: true}
@@ -251,6 +249,8 @@ func TestARefusedValueOfAHandoffNamesItsMember(t *testing.T) {
 	}
 }
 
+// The list is every handoff's metadata, newest first and without bodies; latest answers a phase's
+// newest, and a phase or id with none is 404 HANDOFF_NOT_FOUND.
 func TestHandoffReadsListNewestFirstAndRefuseWhatIsAbsent(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
