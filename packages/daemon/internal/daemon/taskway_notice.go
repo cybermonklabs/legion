@@ -101,7 +101,6 @@ func (n *taskwayNotices) reached(session string, at time.Time) {
 		if held.session != session || held.triedAt.IsZero() {
 			return false
 		}
-		held.reached = at
 		return true
 	})
 }
