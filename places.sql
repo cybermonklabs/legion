@@ -9,7 +9,7 @@
 \set ON_ERROR_STOP on
 \timing on
 create schema if not exists z_places;
-drop table if exists z_places.raw, z_places.large, z_places.words, z_places.parts, z_places.packed, z_places.numbers, z_places.owed, z_places.missing, z_places.large_docs;
+drop table if exists z_places.raw, z_places.large, z_places.words, z_places.parts, z_places.packed, z_places.numbers, z_places.owed, z_places.missing, z_places.large_docs, z_places.settled, z_places.chosen;
 drop sequence if exists z_places.next_no;
 set session_replication_role = replica;
 delete from public.document_search where artifact_id in (select id from public.artifacts where slug like 'z-large-%');

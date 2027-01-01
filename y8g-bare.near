@@ -1,0 +1,3 @@
+file y8g-bare.sql 15f0da163a56e74c7edca31601c251e05aa50c25899dd8c3895116d3fbeebefc
+step sql y8g-bare.sql z_own_ends
+step sql y8g-bare.sql z_base_Rt
