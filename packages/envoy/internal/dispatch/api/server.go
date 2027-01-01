@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -32,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -105,8 +105,8 @@ type DepsInput struct {
 	// former address keeps its target. Which address a request is answered at is the router's.
 	ServedOrigins []string
 	FormerOrigins []string
-	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami names; see
-	// Deps.WhoamiOrigins.
+	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami and GET /api/v2/me name;
+	// see Deps.WhoamiOrigins.
 	WhoamiOrigins       []string
 	PushPublicKey       string
 	PushEndpointOrigins []string
@@ -361,7 +361,7 @@ type RouteMux interface {
 // GET /api/v2/me name its cut, caller-introspection routes answer with no cut, and the reads of
 // several records leave each member's route to answer the token. Every other read and GET
 // /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Every route that states neither
-// ResultsScope (routeDecl.ResultsScope), which no /api/v2 row states, nor CallerIntrospection
+// ResultsScope (RouteRow.ResultsScope) nor CallerIntrospection
 // answers a results token 403 RESULTS_ONLY_TOKEN, and every route that the approve list does not
 // name (apiRoute.ApproveOnly) and that states no CallerIntrospection an approve-only token 403
 // APPROVE_ONLY_TOKEN. These refusals come before anything else the route does
@@ -499,7 +499,7 @@ type Background struct {
 	// request whose handler neither resolves a credential (TimeSignIn) nor names the one it
 	// refuses (NameCredential) records nothing.
 	TimeAuth    func(http.HandlerFunc) http.HandlerFunc
-	AskAtCommit func(ctx context.Context, w http.ResponseWriter, justResolved *http.Request) context.Context
+	AskAtCommit func(ctx context.Context, w http.ResponseWriter, aboutToResolve *http.Request) context.Context
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
@@ -775,7 +775,7 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
-	handler := s.routeOwnHandler(route)
+	handler := s.routeOwnHandler(route.Handler)
 	if route.RefusalFormForAPI() == apirefusal.V2Problem {
 		handler = withinHandlerScope(handler)
 	}
@@ -1119,7 +1119,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			// the caller is resolved again rather than shortening the interval.
 			kept, _ := check.Context().Value(core.BrokerSocketKeptKey{}).(*core.BrokerSocketKept)
 			if resolved, ok := check.Context().Value(liveUpgradeResolvedKey{}).(chan struct{}); ok {
-				s.LiveChecksAwaitingUpgrade.Add(1)
+				s.Hooks.RunBeforeUpgradeWait()
 				select {
 				case <-ctx.Done():
 					return
@@ -1185,7 +1185,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			readIsDue := func() {
 				readAt = s.Clock().Now().Add(roomReadInterval)
 				reads.ResetAt(readAt)
-				s.RoomReadsStarted.Add(1)
+				s.Hooks.RunAfterRoomReadStart()
 				// A mark of its own for the pool, since the checks go on beside it.
 				roomRead = s.startBoundedCheck(check.WithContext(poolguard.ForConcurrentWorker(check.Context())), readsRoom)
 			}
@@ -1221,7 +1221,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					readIsDue()
 				case err := <-roomRead:
 					roomRead = nil
-					s.RoomReadsAnswered.Add(1)
+					s.Hooks.RunAfterRoomReadAnswer()
 					if err != nil {
 						closeFor(err)
 						return
@@ -1244,7 +1244,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					}
 					// Counted once the check after it is armed, and before a refusal closes the
 					// socket, so a test that waits on the count reads where that check falls.
-					s.HeartbeatChecks.Add(1)
+					s.Hooks.RunAfterHeartbeatCheck()
 					if err != nil {
 						closeFor(err)
 						return
@@ -1360,8 +1360,7 @@ func deploysOnlyRefusal(routes []core.ApiRoute) string {
 // the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
 // then method), followed by the mounted caller-introspection routes (callerIntrospectionRefusalSuffix).
 // It is built once from the rows of the route table (register), so it names every such route a
-// running Dispatch mounts, and no other. Only a route file states ResultsScope, so every route
-// of the results list is a /api/v1 route.
+// running Dispatch mounts, and no other.
 func resultsOnlyRefusal(routes []core.ApiRoute) string {
 	var listed []string
 	for _, route := range routes {

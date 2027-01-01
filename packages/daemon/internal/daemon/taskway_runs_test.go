@@ -94,11 +94,13 @@ func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
 	unrecorded := mustClaimToken(t, "LEGION-209", claim.RoleImplementer)
 	podless := mustClaimToken(t, "LEGION-210", claim.RoleImplementer)
 	newer := mustClaimToken(t, "LEGION-211", claim.RoleImplementer)
+	inPane := mustClaimToken(t, "LEGION-212", claim.RoleImplementer)
 	recorded := readTaskwayRuns{
 		implementer: {Claim: implementer, Generation: 7},
 		reviewer:    {Claim: reviewer, Generation: 4},
 		podless:     {Claim: podless, Generation: 2},
 		newer:       {Claim: newer, Generation: 5},
+		inPane:      {Claim: inPane, Generation: 5},
 	}
 	claims := []supervise.Claim{
 		{Token: implementer, Role: claim.RoleImplementer, Generation: 7, Locator: agentPodLocator(implementer, 7)},
@@ -106,6 +108,8 @@ func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
 		{Token: unrecorded, Role: claim.RoleImplementer, Generation: 3, Locator: agentPodLocator(unrecorded, 3)},
 		{Token: podless, Role: claim.RoleImplementer, Generation: 2},
 		{Token: newer, Role: claim.RoleImplementer, Generation: 6, Locator: agentPodLocator(newer, 6)},
+		{Token: inPane, Role: claim.RoleImplementer, Generation: 5, Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: inPane,
+			Incarnation: "4242:77", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1", Generation: 5}}},
 	}
 	registry := taskway.NewRegistry()
 	if err := restoreAgentRuns(t.Context(), recorded, claims, registry); err != nil {
@@ -121,6 +125,8 @@ func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
 			want: taskway.Run{Generation: 7, PodUID: "pod-uid-" + string(implementer)}},
 		{name: "a recorded living run outside the setting", token: reviewer, held: true,
 			want: taskway.Run{Generation: 4, PodUID: "pod-uid-" + string(reviewer)}},
+		{name: "the recorded run of a launcher in a tmux pane", token: inPane, held: true,
+			want: taskway.Run{Generation: 5, PodUID: string(inPane) + ".5"}},
 		{name: "a claim with no record", token: unrecorded},
 		{name: "a claim whose pod is gone", token: podless},
 		{name: "a claim whose living run is newer than its record", token: newer},

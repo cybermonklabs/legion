@@ -138,6 +138,15 @@ func init() {
 			run:    runContinuationCost,
 		},
 		{
+			name:     "ask-comparison",
+			synopsis: askComparisonSynopsis,
+			description: "what comparing a new question with the answered ones costs: block asks questions of\n" +
+				"one Dispatch on loopback at a steady rate, comparing each first at the head, and\n" +
+				"writes their times; report puts the blocks of each build together and judges them",
+			detail: askComparisonHelp,
+			run:    runAskComparisonCommand,
+		},
+		{
 			name:        "refs-shape",
 			synopsis:    "[flags]",
 			description: "check the references answers of the LGA issues against production's shape",
@@ -221,7 +230,7 @@ func init() {
 		},
 		{
 			name:     "stub-embed",
-			synopsis: "-key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-query-delays <file> [-query-delay-draw " + stubEmbedDrawEachCall + "]]",
+			synopsis: "-key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-query-delays <file> [-query-delay-draw " + stubEmbedDrawEachCall + "] [-delay-documents]]",
 			description: "serve Azure's embeddings route over https with a certificate it generates\n" +
 				"(-cert-out, for Dispatch's SSL_CERT_FILE): deterministic 1536-float vectors,\n" +
 				"so a deployment with no Azure still embeds what the seed writes",
@@ -255,6 +264,15 @@ func init() {
 			run: runStubEmbed,
 		},
 		{
+			name:     "stub-model",
+			synopsis: "-key-file <path> -verdicts <file> [-listen 127.0.0.1:8444]",
+			description: "serve Anthropic's messages route over http for the model that compares a new\n" +
+				"question with the answered ones: a list of verdicts, each after its own time",
+			detail: "Point DISPATCH_ASK_COMPARE_MODEL_ENDPOINT at it. GET /verdicts counts the calls, and those\n" +
+				"whose verdict named a question.",
+			run: runStubModel,
+		},
+		{
 			name:     "oidc-mint",
 			synopsis: "-issuer <url> -audience <aud> -lifetime <duration> -sub <subject>=<file> [-sub <subject>=<file>]...",
 			description: "generate a P-256 key and one ES256 token of it per -sub, each written to its own\n" +
@@ -274,15 +292,6 @@ func init() {
 				"no good sample in the window, or with over 30 s of it without one. Such a reason marks the\n" +
 				"step failed; the command still exits 0.",
 			run: runCgroupMerge,
-		},
-		{
-			name:     "vm-sample",
-			synopsis: "-out <cgroup.jsonl> -vm <user@host:role[=cgroup dir][,role...]>... [-ssh ssh] [-interval 5s] [-until 0]",
-			description: "sample the VMs' containers and the VMs themselves over ssh (vm/sample.sh) into\n" +
-				"a cgroup.jsonl, the file cgroup-merge reads",
-			detail: "Holds one ssh per VM running vm/sample.sh and appends every reading as a cgroup.jsonl line,\n" +
-				"the file loadgen cgroup-merge reads. It stops on SIGINT or SIGTERM, and at -until.",
-			run: runVMSample,
 		},
 		{
 			name:     "cloudsql-cpu",
@@ -315,17 +324,6 @@ func init() {
 			synopsis:    "-out <dir> [-series " + strings.ReplaceAll(curveSeriesNames(), " or ", "|") + "] <step dir>...",
 			description: "CURVES.md, curves.csv, KNEES.md, refine.txt and TREND.md from cluster step directories",
 			run:         runCurves,
-		},
-		{
-			name:     "step-check",
-			synopsis: "<step dir>",
-			description: "one step directory judged against acceptance A3 of dispatch://INFRA-988: the\n" +
-				"step's own targets within 5% of the fixed rates of R5 (the loop's times the\n" +
-				"step's factor), every offered rate of R5 and the unit sessions within 5% of\n" +
-				"those targets, no proposal past 30 unit sessions at once, every measurement of\n" +
-				"R6 present and a pass for each criterion of R8 that applies to the load; exit 1\n" +
-				"on a failed clause or a step set aside",
-			run: runStepCheck,
 		},
 		{
 			name:     "server-latency",

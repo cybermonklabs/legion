@@ -32,7 +32,14 @@ import {
   resizeTo,
   scrollOffsets,
 } from "./frames";
-import { closeDetails, filterRow, gotoIssue, openDetails, phase } from "./issue-page";
+import {
+  closeDetails,
+  detailsControl,
+  filterRow,
+  gotoIssue,
+  openDetails,
+  phase,
+} from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
@@ -81,6 +88,7 @@ import {
 } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
 import { modKey } from "./keyboard-palette";
+import { pendingWrites } from "./keyed-writes";
 import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
@@ -211,7 +219,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
           "the actions menu",
           header.getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),
         ],
-        ["Details", header.getByTestId("issue-details-control"), CONTROL_LABELS.details],
+        ["Details", detailsControl(page), CONTROL_LABELS.details],
         ["the status", header.getByRole("combobox", { name: "Status" })],
         ["the priority", priorityTrigger(page, seeded.key), "P1"],
         ["the assignee", assigneeTrigger(page, seeded.key), "alice"],
@@ -372,7 +380,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
       await labelsLeft(page).click();
       await expect(details(page), "the labels' count opened no Details").toBeVisible();
       await closeDetails(page);
-      await header.getByTestId("issue-details-control").click();
+      await detailsControl(page).click();
       await expect(details(page), "Details' control opened no Details").toBeVisible();
       await closeDetails(page);
       await actionsControl(page).click();
@@ -1144,7 +1152,7 @@ test("the header's Details, the view row's Keys and Details' Add are shared butt
       await expectHeaderDrawn(page);
       await openDetails(page);
       for (const button of [
-        issueHeader(page).getByTestId("issue-details-control"),
+        detailsControl(page),
         filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
         details(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add }),
       ]) {
@@ -1684,11 +1692,12 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
       if (top === null) throw new Error(`the page draws no header at ${width} px`);
       expect(top.shadow, `the band draws a shadow at the top at ${width} px`).toBe("none");
       const type = [top.title.weight, top.title.size, top.title.line, top.title.spacing];
-      expect(type, `the title's type at ${width} px with the page at its top`).toEqual(
-        wide
-          ? ["600", "22px", "29px", `${(22 * -0.012).toFixed(3)}px`]
-          : ["600", "20px", "26px", `${(20 * -0.012).toFixed(2)}px`]
-      );
+      expect(type, `the title's type at ${width} px with the page at its top`).toEqual([
+        "600",
+        "20px",
+        "28px",
+        `${(20 * -0.012).toFixed(2)}px`,
+      ]);
       if (width === DESKTOP.width) expect(top.title.clamp).toBe("2");
       if (width === IPHONE_13.width) {
         expect(top.title.clamp).toBe("none");
@@ -1721,10 +1730,10 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
       ).toEqual(type);
       if (wide) {
         expect(Math.abs(scrolled.block.top), "the band left the top").toBeLessThanOrEqual(1);
-        expect(scrolled.block.height, "the band that stays is not 63 px").toBeGreaterThanOrEqual(
-          62
+        expect(scrolled.block.height, "the band that stays is not 62 px").toBeGreaterThanOrEqual(
+          61
         );
-        expect(scrolled.block.height, "the band that stays is not 63 px").toBeLessThanOrEqual(64);
+        expect(scrolled.block.height, "the band that stays is not 62 px").toBeLessThanOrEqual(63);
         expect(scrolled.shadow, "the stuck band draws no shadow").not.toBe("none");
         expect(
           scrolled.properties.bottom,
@@ -2402,22 +2411,18 @@ test("the header's menu closes once Tab takes the focus out of it, leaving the f
     await page.keyboard.press("Tab");
     await expect(actionsMenu(page), "Tab left the menu open at 390 px").toHaveCount(0);
     await expect(
-      header.getByTestId("issue-details-control"),
+      editTitleButton(page),
       "Tab out of the menu did not go on to the control after Issue actions"
     ).toBeFocused();
     await expectFocusInSight(page, "Tab out of the menu left the focus unseen");
-    for (const [what, target] of [
-      ["Edit title", editTitleButton(page)],
-      ["the Status select", header.getByRole("combobox", { name: "Status" })],
-    ] as const) {
-      let reached = false;
-      for (let press = 1; press <= 6 && !reached; press += 1) {
-        await page.keyboard.press("Tab");
-        await expectFocusInSight(page, `Tab ${press} toward ${what} left the focus unseen`);
-        reached = await target.evaluate((element) => element === document.activeElement);
-      }
-      expect(reached, `six Tabs did not take the focus on to ${what} at 390 px`).toBe(true);
+    const status = header.getByRole("combobox", { name: "Status" });
+    let reached = false;
+    for (let press = 1; press <= 6 && !reached; press += 1) {
+      await page.keyboard.press("Tab");
+      await expectFocusInSight(page, `Tab ${press} toward the Status select left the focus unseen`);
+      reached = await status.evaluate((element) => element === document.activeElement);
     }
+    expect(reached, "six Tabs did not take the focus on to the Status select at 390 px").toBe(true);
   });
 });
 
@@ -2734,7 +2739,7 @@ test("Details closed after an answer elsewhere removed Approve leaves the focus 
 function reviewsSent(page: Page): string[] {
   const sent: string[] = [];
   page.on("request", (request) => {
-    const reviewed = /^\/api\/v1\/artifacts\/([^/]+)\/reviews$/.exec(
+    const reviewed = /^\/api\/v1\/artifacts\/([^/]+)\/versions\/\d+\/reviews$/.exec(
       new URL(request.url()).pathname
     );
     if (request.method() === "POST" && reviewed !== null) {
@@ -3155,6 +3160,59 @@ test("a key typed into Request changes in its first frame presses no Approve beh
   });
 });
 
+// SLOW(>=2s): an issue page load after an approval request, a real edit that Dispatch must have saved
+// while the review is held, and the page loaded again.
+test("a written review refused for a newer version keeps its reason in Pending changes when that version takes the header's actions away", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const spec = seeded.specArtifactId;
+    const reason = "Name the width that the header fits.";
+    await requestApproval(spec, { summary: "Read it." });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    const header = issueHeader(page);
+    await header.getByRole("button", { exact: true, name: "Request changes" }).click();
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    await dialog.getByRole("textbox", { name: "Reason" }).fill(reason);
+    const review = await holdPosts(page, `**/api/v1/artifacts/${spec}/versions/*/reviews`);
+    const refused = answeredPost(page, `/api/v1/artifacts/${spec}/versions/1/reviews`, 409);
+    await dialog.getByRole("button", { exact: true, name: "Request changes" }).click();
+    await expect.poll(() => review.posts()).toBe(1);
+    await dialog.getByRole("button", { exact: true, name: "Close" }).click();
+
+    await editArtifact(
+      spec,
+      { ops: [{ find: "header fits", op: "replace", with: "header fits every width" }] },
+      asAgent
+    );
+    await expect(
+      reviewActions(header),
+      "the header still draws an action once the newer version is the agent's to answer for"
+    ).toHaveCount(0);
+    review.release();
+    await refused;
+
+    const row = pendingWrites(page).getByRole("listitem");
+    for (const loaded of ["", ", loaded again"]) {
+      await expect(row, `the page${loaded} says nothing of the refused review`).toContainText(
+        "Not saved because a newer version of the document was saved: Change request on spec.md"
+      );
+      await expect(
+        row.getByRole("note", { name: "Your text:" }),
+        `the page${loaded} lost the written reason`
+      ).toHaveText(reason);
+      if (loaded === "") await page.reload();
+    }
+    expect((await getArtifact(spec)).approval).toMatchObject({
+      latest_version: 2,
+      state: "awaiting",
+    });
+  });
+});
+
 // SLOW(>=2s): 2,093 ms in one of three one-worker runs (Job e2e-rows-9whgn at 4d06932a), and 1,548
 // If this test fails because it is brittle, delete it.
 test("Approve by Enter on the header's chip leaves the focus on the approved chip", async ({
@@ -3171,7 +3229,10 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     const chip = approvalChip(page, seeded.specArtifactId);
 
-    const review = await holdPosts(page, `**/api/v1/artifacts/${seeded.specArtifactId}/reviews`);
+    const review = await holdPosts(
+      page,
+      `**/api/v1/artifacts/${seeded.specArtifactId}/versions/*/reviews`
+    );
 
     await approve.focus();
     await expect(approve).toBeFocused();
@@ -3220,7 +3281,10 @@ test("an approval that lands after a live update took away the control the reade
     const approve = header.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
 
-    const review = await holdPosts(page, `**/api/v1/artifacts/${seeded.specArtifactId}/reviews`);
+    const review = await holdPosts(
+      page,
+      `**/api/v1/artifacts/${seeded.specArtifactId}/versions/*/reviews`
+    );
     await approve.focus();
     await expect(approve).toBeFocused();
     await page.keyboard.press("Enter");
@@ -3356,7 +3420,11 @@ test("Approve pressed again by Enter before its approval is drawn sends no secon
     await approve.focus();
     await expect(approve).toBeFocused();
     reads.hold();
-    const answered = answeredPost(page, `/api/v1/artifacts/${seeded.specArtifactId}/reviews`, 201);
+    const answered = answeredPost(
+      page,
+      `/api/v1/artifacts/${seeded.specArtifactId}/versions/1/reviews`,
+      201
+    );
     await page.keyboard.press("Enter");
     await (await answered).finished();
     expect(
@@ -3431,7 +3499,11 @@ test("Request changes in its dialog pressed again by Enter before the change req
     await expect(submit).toBeFocused();
 
     reads.hold();
-    const answered = answeredPost(page, `/api/v1/artifacts/${seeded.specArtifactId}/reviews`, 201);
+    const answered = answeredPost(
+      page,
+      `/api/v1/artifacts/${seeded.specArtifactId}/versions/1/reviews`,
+      201
+    );
     await page.keyboard.press("Enter");
     await (await answered).finished();
     expect(

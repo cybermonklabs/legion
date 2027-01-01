@@ -53,6 +53,7 @@ go_test(
         "acp_relay_test.go",
         "audit_test.go",
         "catchup_names_test.go",
+        "catchup_server_test.go",
         "catchup_test.go",
         "ci_lane_grant_test.go",
         "ci_repairs_test.go",

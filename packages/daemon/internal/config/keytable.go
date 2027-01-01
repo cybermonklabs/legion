@@ -157,7 +157,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "role_service", Default: "`false`: the Envoy listener serves the roles", RequiredBy: "when the role service serves the Legion roles of the daemon's stack",
-			Description: "Which side takes the daemon's messages to roles and answers who holds a role: `true` for the Envoy role service, `false` for the Envoy listener. The daemon never tries the other side after a call that failed. It needs `dispatch_url`, `scoped_nats_intake: true` and the daemon's own service token (`nats_daemon_service_token_file`), and an image whose label `org.cybermonklabs.envoy.role-rules` says 2 or more. The daemon does not start while its row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES` is missing or states another scope, and it waits, not ready, while no answer comes. A release before this key refuses it.",
+			Description: "Which side takes the daemon's messages to roles and answers who holds a role: `true` for the Envoy role service, `false` for the Envoy listener. The daemon never tries the other side after a call that failed. It needs `dispatch_url`, `scoped_nats_intake: true` and the daemon's own service token (`nats_daemon_service_token_file`), an image whose label `org.cybermonklabs.envoy.role-rules` says 2 or more, and a release that holds the migration whose name ends in `readmitted_approval_step_key`. The daemon does not start while its row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES` is missing or states another scope, and it waits, not ready, while no answer comes. A release before this key refuses it.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.RoleService = v }),
 		},
 		{
@@ -331,6 +331,11 @@ var topLevelKeys = func() []keyDescriptor {
 			},
 		},
 		{
+			Name: callerRecordsKey, Default: "the daemon reads and writes no caller record, so a pod's model call takes its class from the gateway's other sources; the gateway stops counting a record 3 minutes after its `writtenAt`, so removing the block needs no other step", RequiredBy: "no",
+			Description: "Where the daemon writes its project's caller record, which the model gateway reads for a call's class: the ConfigMap `<project>-callers` in the namespace `model-gateway-callers`, which the deployment makes. The daemon's identity needs get and update on `configmaps` with `resourceNames` `<project>-callers` in that namespace, and no other verb (docs/kubernetes/configuration.md, Caller records).",
+			Read:        reads(readCallerRecords, func(f *fileConfig, v *CallerRecordsConfig) { f.CallerRecords = v }),
+		},
+		{
 			Name: answersKey, Default: "the daemon answers nothing, and a message to an agent that is not running is refused", RequiredBy: "no",
 			Description: "The model loop that answers a question to one of the daemon's agents that is not running — a Dispatch message or mention, a reply on the thread of its ask, another agent's Envoy message — in that agent's name, from its own conversation and on the model that conversation last ran on. This release's loader reads and checks the block and the routes file it names, and warns where it would leave the loop off; no other daemon code reads either yet, so the daemon answers nothing whatever the block says.",
 			Read:        reads(readAnswers, func(f *fileConfig, v *answersFile) { f.Answers = v }),
@@ -342,17 +347,17 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers. Codex (`codex`) runs only the built-in implementer. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. Project-wide Codex under Kubernetes requires a microVM profile with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. The architect, controller and roles defined in an issue plan run on Oh My Pi.",
+			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers. Codex (`codex`) runs only the built-in implementer. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. `LEGION_CODEX_TAGS_COMMAND`, when set, is a shell command each Codex launch runs once in its own environment; Codex sends what it prints as the gateway's `x-litellm-tags` request header, and a command that fails or prints a control character stops the launch. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. Project-wide Codex under Kubernetes requires a microVM profile with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. The architect, controller and roles defined in an issue plan run on Oh My Pi.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
 			Name: codexIssuesKey, Default: "`[]`", RequiredBy: "no",
-			Description: "The operator's list of exact issue keys in `project`, each named once, for example `[DEMO-123]`. A listed issue admitted for scoped Codex runs its built-in implementer on Codex. Leave `worker_backends.implementer` unset or set it to `omp`. Each selected issue needs a Kubernetes microVM with a disk workspace and a rotating service account token projected at `/var/run/operator/token`. The daemon retains that issue's volume even when the profile has `keep_volume: false`. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`.",
+			Description: "The operator's list of exact issue keys in `project`, each named once, for example `[DEMO-123]`. A listed issue admitted for scoped Codex runs its built-in implementer on Codex. Leave `worker_backends.implementer` unset or set it to `omp`. Each selected issue needs a Kubernetes microVM with a disk workspace and a rotating service account token projected at `/var/run/operator/token`. The daemon retains that issue's volume even when the profile has `keep_volume: false`. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`, and its request tags with `LEGION_CODEX_TAGS_COMMAND` as `worker_backends` says.",
 			Read:        readCodexIssues,
 		},
 		{
 			Name: acpRolesKey, Default: "`[]`: every role gets its task over the daemon's own connection", RequiredBy: "no",
-			Description: "The issue roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. Only `implementer` is taken so far, `worker_backends` must name `claude` for each role listed, and the deployment must run under Kubernetes. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
+			Description: "The issue roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. Only `implementer` is taken so far, and `worker_backends` must name `claude` for each role listed. Under tmux the daemon's machine also needs `claude-agent-acp` and `activate-role`, on `PATH` or named by `LEGION_CLAUDE_AGENT_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
 			Read:        reads(readACPRoles, func(f *fileConfig, v []claim.Role) { f.ACPRoles = v }),
 		},
 		{
@@ -402,7 +407,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "stalled_tree_notice_hours", Default: "`6`", RequiredBy: "no",
-			Description: "How many hours without movement a running tree waits before the daemon tells the controller; decimals allowed. An invalid value uses the default and logs a warning.",
+			Description: "How many hours without movement a running tree waits before the daemon tells the root's architect; decimals allowed. An invalid value uses the default and logs a warning.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
 				hours, err := readHours(value, key)
 				if err != nil {
@@ -598,7 +603,7 @@ var nestedKeys = []memberGroup{
 		{Name: "commit_issue_trailer_repos", Default: "a pane stamps no commit with its issue key", RequiredBy: "no",
 			Description: "The repositories whose commits carry their issue key, as the `Dispatch: <KEY>` trailer the pane's jj appends, so a squash landing the branch carries the key; the load checks each name's shape and refuses two names of one repository, and a pane working any other repository stamps nothing."},
 		{Name: "default_steps", Default: "`[" + strings.Join(plan.DefaultStepWords, ", ") + "]`, today's line up to the owner's acceptance, the tester before the reviewer", RequiredBy: "no",
-			Description: "The steps a task runs when its plan block names neither steps nor a sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose experiment's group takes none, each entry one step: a role, or a role and the key of its agent, as `acceptance:owner`; Legion's merge, with its retro beside it, follows them, and the loader refuses an empty list and each list this release would refuse as a task's steps, with the reason. Joins written with `+` remain in the grammar but this release refuses them through the same plan check. A key keeps its agent's name on each issue that runs these steps, as a plan's key does. A later plan's unkeyed step of that name's role gets a separate agent name, the role's first free numbered name (`<role>-2`), and leaves the key its name. The agent runs on its own claim and in its own session. Legion does not refuse the plan for this collision of agent names. Name it only once every daemon that reads the file runs this release: an earlier daemon refuses the whole file (`Unknown key \"projects.<KEY>.default_steps\"`), and a daemon of the release before the one that takes keys refuses a key on a step but `acceptance:owner`, so remove each such key before a rollback past it."},
+			Description: "The steps a task runs when its plan block names neither steps nor a sub-owner, and the steps of the plan Legion selects itself for an admitted issue that holds no plan, one task for each step; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is `owner-alone`, if it was not opened from a pull request, gets its owner's implementer and acceptance tasks instead, and one opened from a pull request gets only its owner's acceptance, which merges that pull request. Each entry is one step: a role, or a role and the key of its agent, as `acceptance:owner`; Legion's merge, with its retro beside it, follows them, and the loader refuses an empty list and each list this release would refuse as a task's steps, with the reason. Joins written with `+` remain in the grammar but this release refuses them through the same plan check. A key keeps its agent's name on each issue that runs these steps, as a plan's key does. A later plan's unkeyed step of that name's role gets a separate agent name, the role's first free numbered name (`<role>-2`), and leaves the key its name. The agent runs on its own claim and in its own session. Legion does not refuse the plan for this collision of agent names. Name it only once every daemon that reads the file runs this release: an earlier daemon refuses the whole file (`Unknown key \"projects.<KEY>.default_steps\"`), and a daemon of the release before the one that takes keys refuses a key on a step but `acceptance:owner`, so remove each such key before a rollback past it."},
 		{Name: "deploys", Default: "", RequiredBy: "no",
 			Description: "Removed: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; a project that still sets it is warned about once at boot and the key is read for nothing."},
 		{Name: "experiments", Default: "every tree and issue of the project runs on the deployment's own settings", RequiredBy: "no",
@@ -646,7 +651,7 @@ var nestedKeys = []memberGroup{
 		{Name: "instructions", Default: "a role of a unit drawn into this arm gains nothing", RequiredBy: "no",
 			Description: "One Markdown file on the daemon's own disk, which the daemon reads at boot, and again before each launch, and appends to the system prompt of each role the experiment reaches (`roles`) of a unit drawn into this arm."},
 		{Name: "plan", Default: "the arm sets nothing: its issues run as with no experiment", RequiredBy: "when another arm of the experiment names it: each arm of an experiment that sets it names how its issues are done",
-			Description: "How the issues of this arm are done: `owner` writes its plan, and `default` runs the project's default steps. Legion takes from the owner of a `default` issue only a version that changes nothing but the text of its running task `default`. An experiment that names it must draw for each issue (`unit: issue`), and `experiments.memory` may not name it."},
+			Description: "How the issues of this arm are done: `owner` writes its plan, `default` normally runs the project's default steps, and `owner-alone` is done by its owner alone, as both its implementer and its acceptance. An `owner-alone` issue opened from a pull request gets only its owner's acceptance, which merges that pull request. Once Legion has selected this arm's plan for a `default` or `owner-alone` issue, its owner can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record; `register_plan` answers a version that changes more with `409 PLAN_REFUSED`. An experiment that names it must draw for each issue (`unit: issue`), and `experiments.memory` may not name it."},
 	}},
 	{Path: tmuxKey, Members: []member{
 		{Name: "pane_env", Default: "a pane is told what the runtime tells it, over the daemon's own environment less the names Legion owns", RequiredBy: "no",
@@ -686,13 +691,13 @@ var nestedKeys = []memberGroup{
 		{Name: "pod", Default: "a pod carries only what Legion gives it", RequiredBy: "no",
 			Description: "What the operator adds to every pod Legion runs, the image probe's included: its variables, volumes, mounts and ServiceAccount, the model route among them, since Legion holds none."},
 		{Name: "session_store", Default: "none: a file that names no store is refused", RequiredBy: "yes",
-			Description: "Where every pod's Oh My Pi keeps its conversation: `postgres`, whose URL the providers Secret holds, or `cloudsql-iam`, which each pod signs in to over IAM; `pvc` and an omitted key are refused, since a conversation kept as a file on the pod's own disk dies with the pod and the next launch's resume fails on it."},
+			Description: "Where Oh My Pi keeps its conversation. Use `postgres` with a URL from the providers Secret or `cloudsql-iam` for Cloud SQL IAM. Config check and startup refuse `rds-iam` with Agent Sandbox. It requires the Agent Substrate runtime with a peer-admitted session proxy. A conversation on an issue pod's disk dies with the pod, so `pvc` and an omitted key are refused."},
 		{Name: "capture_session_evidence", Default: "`false`", RequiredBy: "no",
 			Description: "Off-production only. Keep the exact composed launch prompt and complete Oh My Pi turn-end records in the shared session PostgreSQL database. Requires `session_store: postgres` and the broker's `exchange_audience` to bind each write to the native session ID. Records may contain private prompt or transcript data. Leave this off in production."},
 		{Name: "session_dsn_secret", Default: "none: `postgres` is refused without it", RequiredBy: "when `session_store` is `postgres`",
-			Description: "The key of the providers Secret holding that database's `postgres://…` URL, which every pod mounts read-only; `cloudsql-iam` refuses the key rather than leaving it inert."},
-		{Name: "session_database", Default: "none: `cloudsql-iam` is refused without it", RequiredBy: "when `session_store` is `cloudsql-iam`",
-			Description: "The Cloud SQL database each pod signs in to over IAM, as itself or as the service account it impersonates, no URL being held anywhere; `postgres` refuses the key rather than leaving it inert."},
+			Description: "The key of the providers Secret holding that database's `postgres://…` URL, which every pod mounts read-only."},
+		{Name: "session_database", Default: "none", RequiredBy: "when `session_store` is `cloudsql-iam` or `rds-iam`",
+			Description: "The connection settings for the session database's IAM login. The RDS settings are reserved for `rds-iam` on Agent Substrate with a peer-admitted session proxy."},
 		{Name: "role_profiles", Default: "", RequiredBy: "no",
 			Description: "Removed: an issue pod has one reservation, `resources.issue`, whose absent field takes the daemon's default; the loader refuses a file that still sets it."},
 		{Name: "agent_secrets", Default: "no pod is enrolled with a secrets broker", RequiredBy: "no",
@@ -764,7 +769,7 @@ var nestedKeys = []memberGroup{
 		{Name: "resources", Default: "the cache's container takes the daemon's own reservation", RequiredBy: "no",
 			Description: "What the cache pod's one container reserves and is bounded by, in a pod reservation's own six fields."},
 		{Name: "bucket", Default: "no bucket: an issue pod's clone comes from the cache's `/tar` alone", RequiredBy: "when `service_account` is set",
-			Description: "The Cloud Storage bucket each cache keeps the packs it serves in, which an issue pod's provision downloads through the 15-minute signed addresses its cache gives it, falling back to `/tar`; set together with `service_account`, and both left out turn it off."},
+			Description: "A Cloud Storage bucket name or an Amazon S3 bucket in the form `s3://<bucket>`. Cache pods give provision time-limited signed addresses for packs, with `/tar` as the fallback. Set the bucket and `service_account` together."},
 		{Name: "service_account", Default: "the cache pods run as `pod.service_account`, as every issue pod does", RequiredBy: "when `bucket` is set",
 			Description: "The Kubernetes ServiceAccount the cache pods alone run as, the one the bucket's grant goes to; it must differ from the account the issue pods run as (`pod.service_account`, or `default` while that is unset), so no issue pod holds a grant on the bucket, and from `pod.controller_service_account` where that is set, so the controller's pod holds none either."},
 	}},
@@ -783,16 +788,24 @@ var nestedKeys = []memberGroup{
 			Description: "What the scheduler reserves of that disk, at most the limit."},
 	}},
 	{Path: sessionDatabaseKey, Members: []member{
-		{Name: "instance", Default: "none: the block is refused without it", RequiredBy: "yes",
+		{Name: "instance", Default: "none", RequiredBy: "when `session_store` is `cloudsql-iam`",
 			Description: "The Cloud SQL instance's connection name, `project:region:instance`, or `domain:project:region:instance` for a domain-scoped project, which each pod's session proxy dials."},
 		{Name: "name", Default: "none: the block is refused without it", RequiredBy: "yes",
-			Description: "The database in that instance holding Oh My Pi's session tables."},
+			Description: "The database holding Oh My Pi's session tables."},
 		{Name: "user", Default: "none: the block is refused without it", RequiredBy: "yes",
-			Description: "The IAM login each pod signs in to that database as."},
+			Description: "The IAM login for the session database."},
 		{Name: "impersonate_service_account", Default: "each pod signs in as itself", RequiredBy: "no",
 			Description: "The email of the Google service account that each pod's session proxy impersonates and signs in as, with the pod's own credentials or, where `writer_audience` is set, with the launcher's writer token; `user` must then be that account's IAM login, its email without `.gserviceaccount.com`."},
 		{Name: "writer_audience", Default: "the session proxy signs in with the pod's own credentials", RequiredBy: "no",
 			Description: "The audience of a projected ServiceAccount token that only each pod's launcher reads, which is a workload identity provider's full resource name, " + ompsessions.WriterAudienceForm + "; the session proxy exchanges that token at Google's security token service and impersonates `impersonate_service_account` with it in place of the pod's own credentials, so `impersonate_service_account` is required with it, and it must differ, in both its own form and its `https:` form, from `agent_secrets.audience` and `agent_secrets.exchange_audience`, whose tokens every role of a pod reads, and from the audience of every projected `service_account_token` of `pod.volumes`, mounted or not, since every pod carries the operator's pod volumes and a `volume_mounts` entry shows one to every role of the pod."},
+		{Name: "host", Default: "none", RequiredBy: "when `session_store` is `rds-iam`",
+			Description: "The native Amazon RDS endpoint used for TLS hostname verification and IAM token signing."},
+		{Name: "port", Default: "none", RequiredBy: "when `session_store` is `rds-iam`",
+			Description: "The PostgreSQL port on the Amazon RDS endpoint."},
+		{Name: "region", Default: "none", RequiredBy: "when `session_store` is `rds-iam`",
+			Description: "The AWS region of the Amazon RDS endpoint."},
+		{Name: "ca_file", Default: "none", RequiredBy: "when `session_store` is `rds-iam`",
+			Description: "The absolute path to the trusted Amazon RDS CA bundle in the process that connects to the database."},
 	}},
 	{Path: podKey, Members: []member{
 		{Name: "env", Default: "a pod's Oh My Pi is told only what the runtime tells it", RequiredBy: "no",
@@ -927,6 +940,14 @@ var nestedKeys = []memberGroup{
 			Description: "How long nothing in an entry may have been modified before the sweep may delete it, an hour more in the Go build cache, as Go's own trim judges it; at most a week."},
 		{Name: "interval_seconds", Default: "`60`", RequiredBy: "no",
 			Description: "How often the trimmer reads the volume, at most an hour; `0` is refused."},
+	}},
+	{Path: callerRecordsKey, Members: []member{
+		{Name: "issuer", Default: "none: a block that names no issuer is refused", RequiredBy: "yes",
+			Description: "The exact `iss` of the projected ServiceAccount tokens of the project's pods, an https URL that the deployment sets, such as `https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>` for a GKE cluster; the daemon does not derive it. An entry whose issuer differs from the token's `iss` counts for nothing."},
+		{Name: "kubeconfig", Default: "the daemon's own in-cluster credentials, since the daemon runs in the cluster where the gateway reads the record, whatever cluster `runtime.kubernetes.kubeconfig` names for the pods", RequiredBy: "no",
+			Description: "The kubeconfig that reaches the record's cluster, as a path resolved against this file's directory; the daemon refuses a user that runs a credential command (`exec` or `auth-provider`)."},
+		{Name: "context", Default: "the kubeconfig's own current context", RequiredBy: "when the kubeconfig sets no current context",
+			Description: "Which context of that kubeconfig reaches the record; naming one requires `kubeconfig`."},
 	}},
 	{Path: kubernetesKey + ".memory_guard", Members: []member{
 		{Name: "issue_pods", Default: "the guard on, at the defaults of each of its members", RequiredBy: "no",

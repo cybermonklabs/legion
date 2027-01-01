@@ -22,6 +22,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.AskV2]{}},
 		Authorities: []core.AuthorityRuleForAPI{core.AskMarkAuthority},
 		Refusals:    core.ListRefusals(core.IssueMissingRefusal, core.ActingSessionMismatchRefusal),
-		RefusalForm: core.RefusalProblem,
 	}
 })

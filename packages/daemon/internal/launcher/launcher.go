@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -56,14 +57,15 @@ type Config struct {
 	SessionDialer                                     func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)
 	LeakCheckDir                                      string
 	Workspace                                         string
+	StateHome                                         string
 	GHDir                                             string
 	WatchmanDir                                       string
 	Pool                                              bool
 	selfPID                                           int
 
-	// ReapOrphans is for a launcher that has no namespaces for its role and is not the first process of
-	// a container. It becomes the parent of every orphan of what it starts, so that it can end all of
-	// an agent run, and can tell when nothing of it is left.
+	// ReapOrphans is for a launcher that has no namespaces for its role. It becomes the parent of every
+	// orphan of what it starts, so that it can end all of an agent run, and can tell when nothing of it is
+	// left. The first process of a container is that parent already, so it always does this.
 	ReapOrphans bool
 
 	containerInit                                        func() bool
@@ -139,7 +141,9 @@ func Run(ctx context.Context, cfg Config) error {
 	var address string
 	network := "tcp"
 	var err error
-	if strings.HasPrefix(cfg.Connect, "wss://") {
+	if socket, local := strings.CutPrefix(cfg.Connect, "unix://"); local {
+		address, network = socket, "unix"
+	} else if strings.HasPrefix(cfg.Connect, "wss://") {
 		address = cfg.Connect
 		network = "wss"
 		err = transport.ValidateAddress(address)
@@ -176,6 +180,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		cfg.Workspace = workspace
 	}
+	cfg.ReapOrphans = cfg.ReapOrphans || cfg.RolesDir == "" && os.Getpid() == 1
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
@@ -194,17 +199,7 @@ func Run(ctx context.Context, cfg Config) error {
 		go reapOrphans(ctx, exits, managers, pids)
 	}
 	if cfg.RolesDir == "" {
-		memory := serveMemoryGuard(ctx, cfg, managers, pids)
-		metadata, err := serveMetadataFor(ctx, cfg, managers, managers[0].logf)
-		if err != nil {
-			return err
-		}
-		err = managers[0].serveUntil(ctx, address, dial)
-		if metadata != nil {
-			<-metadata
-		}
-		<-memory
-		return err
+		return managers[0].serveUntil(ctx, address, dial)
 	}
 	locks := serveGitLockSweep(ctx, managers)
 	memory := serveMemoryGuard(ctx, cfg, managers, pids)
@@ -326,6 +321,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 }
 
 func (m *manager) serveUntil(ctx context.Context, address string, dial transport.Dial) error {
+	defer m.takeReports(nil)
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
@@ -374,7 +370,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
+		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -411,6 +407,10 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	if err := m.state(); err != nil {
 		return true, err
 	}
+	m.sendReports(ctx)
+	connected, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	go m.watchReports(connected)
 	carried := ack.MemoryGuard != nil
 	if m.cfg.runsGuest() {
 		carried = ack.KernelKills
@@ -666,6 +666,9 @@ func (c Config) validateMetadata() error {
 	if !c.MicroVM {
 		return errors.New("launcher: the metadata endpoint serves a microVM's pod: it needs --microvm")
 	}
+	if c.RolesDir == "" {
+		return errors.New("launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir")
+	}
 	return nil
 }
 
@@ -806,6 +809,8 @@ type manager struct {
 	writer     *shimwire.Writer
 	mu         sync.Mutex
 	stateSend  sync.Mutex
+	told       reportCount
+	answered   map[string]bool
 	child      *child
 	// spaces are the namespaces of the role-inits of the run in a microVM.
 	spaces             map[*roleSpace]bool
@@ -838,6 +843,7 @@ type manager struct {
 	agentRuns          bool
 	roleCommands       map[*roleCommandHold]bool
 	commandsEnded      map[uint64]bool
+	commandsLeft       atomic.Int64
 	declaredWaits      bool
 	agentCalls         *agentCalls
 
@@ -847,7 +853,9 @@ type manager struct {
 	scopeMu sync.Mutex
 	// endOwed says that something of scope can be left although its end was ordered. Only a look that
 	// finds nothing clears it. scopeMu guards it.
-	endOwed bool
+	endOwed   bool
+	reporting *child
+	sender    *reportSender
 }
 
 func (m *manager) applyAck(writer *shimwire.Writer, conn io.Closer, ack shimwire.LauncherHelloAck) *agentCalls {
@@ -897,6 +905,13 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 	return nil
 }
 
+func (m *manager) stateHome() string {
+	if m.cfg.StateHome == "" {
+		return RoleStateHome(m.role)
+	}
+	return filepath.Join(m.cfg.StateHome, m.role)
+}
+
 // state sends what is true now. Two calls send in the order in which they looked, because the daemon
 // believes the last state that it reads, and an agent at rest sends no other.
 func (m *manager) state() error {
@@ -915,6 +930,11 @@ func (m *manager) state() error {
 	if login != nil {
 		state.Child.AgentSecrets = login.Identity()
 	}
+	m.told = m.countReports()
+	if m.told.unknown != "" {
+		m.logf("launcher: nobody knows how many reports of role %s wait on the disk: %s", m.role, m.told.unknown)
+	}
+	state.UnsentReports, state.UnsentReportsUnknown = m.told.unsent, m.told.unknown != ""
 	if writer == nil {
 		return nil
 	}
@@ -972,6 +992,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return refuse(err)
 		}
 	}
+	if err := CheckLaunchRules(command, m.roleGenerationDir(command.Generation)); err != nil {
+		err = fmt.Errorf("%w; the launcher wrote no file of generation %d and started no process", err, command.Generation)
+		m.logf("launcher: refuse the start of generation %d of role %s: %v", command.Generation, m.role, err)
+		return refuse(err)
+	}
 	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
 	if err != nil {
 		return refuse(err)
@@ -988,10 +1013,19 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err != nil {
 		return refuse(err)
 	}
+	if m.cfg.ReapOrphans {
+		// Plain `tmux` of the agent starts a server below the launcher, which ends with the run. It must not
+		// find the one of its pane, or one that somebody else uses. The directory of the run goes before the
+		// end of the run is proved, and tmux then takes the server of the user.
+		env = mergeEnv(shimwire.WithoutEnv(env, "TMUX", "TMUX_PANE"), []string{"TMUX_TMPDIR=" + m.private})
+	}
 	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
 	var keeper *claudeKeeper
 	var login *AgentLogin
 	abandon := func(cause error) shimwire.LauncherStartResult {
+		if m.namespaced {
+			m.endRoleCommands(command.Generation) // The look below counts only those that are left.
+		}
 		cause = errors.Join(cause, m.endScope(command.Generation))
 		login.Close()
 		keeper.close()
@@ -1309,8 +1343,8 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.logf("launcher: wait for generation %d: %v", active.generation, waitErr)
 	}
 	flushRoleOutput(active.output)
-	if !m.namespaced {
-		m.cleanExitedGeneration()
+	if m.namespaced {
+		m.endRoleCommands(active.generation) // The look below counts only those that are left.
 	}
 	sweepErr := m.endScope(active.generation)
 	if sweepErr != nil && m.namespaced && m.letGoOfEnded(active.space, cmd.ProcessState) {
@@ -1486,7 +1520,9 @@ func (m *manager) seesTheEnd() bool { return m.cfg.ReapOrphans || m.namespaced &
 // microVM all in the namespaces it holds. Where the launcher sees the end, each of its words that a
 // generation has ended comes from here. An older generation than the one begun last has nothing: it
 // was looked for before that one began. After an error the launcher owes the end and goes on by itself,
-// so no caller has to ask again.
+// so no caller has to ask again. In a pod's own namespaces outside a microVM the kernel ends each of
+// them with its first process, and only a command that outlived its end is left. In a microVM such a
+// command can stand outside the namespaces.
 func (m *manager) endScope(generation uint64) error {
 	m.scopeMu.Lock()
 	defer m.scopeMu.Unlock()
@@ -1494,8 +1530,15 @@ func (m *manager) endScope(generation uint64) error {
 }
 
 func (m *manager) endScopeLocked(generation uint64) error {
-	if !m.seesTheEnd() || m.scope == 0 || generation < m.scope {
+	if generation < m.scope {
 		return nil
+	}
+	var left error
+	if m.namespaced && m.commandsLeft.Load() > 0 {
+		left = fmt.Errorf("%w: %w", errRoleMayRun, errCommandLeft)
+	}
+	if !m.seesTheEnd() || m.scope == 0 {
+		return left
 	}
 	m.cancelRoleCommands(m.scope)
 	var err error
@@ -1505,7 +1548,7 @@ func (m *manager) endScopeLocked(generation uint64) error {
 		m.mu.Lock()
 		spaces := slices.Collect(maps.Keys(m.spaces)) // No command that is not in it can start any more.
 		m.mu.Unlock()
-		err = m.endSpaces(spaces...)
+		err = cmp.Or(m.endSpaces(spaces...), left)
 	}
 	if err != nil && !m.endOwed {
 		m.logf("launcher: end generation %d of role %s: %v; it goes on", m.scope, m.role, err)
@@ -1541,6 +1584,15 @@ func generationDir(private string, generation uint64) string {
 	return filepath.Join(private, shimwire.GenerationDir(generation))
 }
 
+// roleGenerationDir is where the role's own processes see the files of a generation's start: role-init
+// binds the launcher's copy there in a namespaced role.
+func (m *manager) roleGenerationDir(generation uint64) string {
+	if m.namespaced {
+		return generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), generation)
+	}
+	return generationDir(m.private, generation)
+}
+
 func (m *manager) writeFiles(command shimwire.LauncherStart) (string, error) {
 	entries, err := os.ReadDir(m.private)
 	if err != nil {
@@ -1556,7 +1608,12 @@ func (m *manager) writeFiles(command shimwire.LauncherStart) (string, error) {
 		return "", fmt.Errorf("make credential directory for generation %d: %v", command.Generation, err)
 	}
 	for name, content := range command.Files {
-		if err := writeCredential(filepath.Join(dir, name), content); err != nil {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			_ = rolefile.RemoveTree(dir)
+			return "", fmt.Errorf("make the directory of %s for generation %d: %v", name, command.Generation, err)
+		}
+		if err := writeCredential(file, content); err != nil {
 			_ = rolefile.RemoveTree(dir)
 			return "", fmt.Errorf("write credential %s for generation %d: %v", name, command.Generation, err)
 		}
@@ -1616,7 +1673,9 @@ func (w *prefixWriter) Write(p []byte) (int, error) {
 			w.emit(rest[:cut], true)
 			start, scanned = start+cut, len(rest)-cut
 		default:
-			w.partial = w.partial[:copy(w.partial, rest)]
+			if start > 0 {
+				w.partial = w.partial[:copy(w.partial, rest)]
+			}
 			return len(p), nil
 		}
 	}

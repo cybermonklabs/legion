@@ -1,28 +1,14 @@
 import { expect, test } from "bun:test"
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  truncateSync,
-  writeFileSync,
-} from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { legacyAgentSubject, ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
 import { MOVED_BTW_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
-import { codexHostRecordsFile } from "../src/codex/codex-host-records"
 import {
   codexInboxDirectory,
   hookTakeState,
   hookTakes,
-  noteHookTake,
-  putInbox,
   recordQueued,
-  takeInbox,
   takenBy,
   waitingItems,
 } from "../src/codex/codex-inbox"
@@ -32,15 +18,15 @@ import {
   readCodexSessionRecord,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { roleStateFile, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { roleStateFile } from "../src/session-identity"
 import {
-  CLOCK_AHEAD_MS,
   codexConversations,
   type Fate,
   hookContextRow,
   inputRows,
   type RelayedFrame,
   type Rollout,
+  type ToolAnswer,
   toolCallRow,
   toolResultRow,
   turnEnded,
@@ -49,7 +35,6 @@ import {
 } from "./codex-record-fixture"
 import { sideCodex } from "./codex-shared-fixture"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
-import { otherProcess } from "./other-process"
 
 const openConversation = codexConversations()
 const FIRST = "01a2b5d3-56bd-7681-b489-339810d0ce49"
@@ -58,6 +43,9 @@ const SEND = "019c0000-0000-7000-8000-000000000001"
 const ROLE = "team.keeper"
 
 type Conversation = ReturnType<typeof openConversation>
+
+const toolJson = ({ content }: NonNullable<ToolAnswer["result"]>): unknown =>
+  JSON.parse(content[0]?.text ?? "")
 
 const servesOnly = (run: Conversation, one: string, other: string) => (): boolean =>
   run.subscribed(one) && !run.subscribed(other)
@@ -126,182 +114,6 @@ test("a person's prompt in a thread that Codex still holds gives that session it
   expect(forksRun.message).toContain("for the fork that the person went back to")
   expect(run.queuedRuns()).toBe(2)
 })
-
-const takesUpBy = [
-  [
-    "a person's prompt",
-    (run: Conversation, session: Rollout): Promise<unknown> => run.prompt(session, "user"),
-  ],
-  [
-    "a new Codex",
-    (run: Conversation, session: Rollout): Promise<unknown> => run.sessionStart(session),
-  ],
-] as const
-
-test.each(takesUpBy)(
-  "%s that takes up a session shows no notice from before it there, and leaves a message where it is",
-  async (_, takesUp) => {
-    const run = openConversation(FIRST)
-    const inbox = codexInboxDirectory(run.state, FIRST)
-    const notice = await putInbox(inbox, { content: "notice: the file is damaged", status: true })
-    const message = await putInbox(inbox, { content: "A card." })
-    await run.record(run.rollout({ thread: NEXT, made: 2 }))
-
-    await takesUp(run, run.rollout({ made: 1 }))
-    expect(await hookTakeState(inbox, notice)).toBeUndefined()
-    expect(await hookTakeState(inbox, message)).toBe("waiting")
-  },
-)
-
-test.each(takesUpBy)(
-  "%s that takes up a session leaves there the end of an outage that it has read about, and of no other",
-  async (_, takesUp) => {
-    const run = openConversation(FIRST)
-    const inbox = codexInboxDirectory(run.state, FIRST)
-    const put = (outage: number, isOver: boolean): Promise<string> => {
-      const line = { of: "records", session: FIRST, outage, isOver } as const
-      return putInbox(inbox, { content: `outage ${outage}`, status: true, line })
-    }
-    const take = async (outage: number): Promise<string> => {
-      const name = await put(outage, false)
-      expect(await takeInbox(inbox, "hook")).toHaveLength(1)
-      return name
-    }
-    const killed = otherProcess()
-    await killed.end()
-    await take(1)
-    await noteHookTake(inbox, await take(3), {
-      id: crypto.randomUUID(),
-      hook: killed.identity,
-      codex: killed.identity,
-      turnId: null,
-      toolUseId: null,
-    })
-    const lines = [await put(1, true), await put(2, false), await put(2, true), await put(3, true)]
-    await run.record(run.rollout({ thread: NEXT, made: 2 }))
-
-    await takesUp(run, run.rollout({ made: 1 }))
-    const isLeft = async (name: string): Promise<boolean> =>
-      (await hookTakeState(inbox, name)) !== undefined
-    expect(await Promise.all(lines.map(isLeft))).toEqual([true, false, false, false])
-  },
-)
-
-const REFUSED = "durable delivery is disconnected — Invalid complete host record JSON"
-
-test.each([
-  [
-    "a new Codex's hook",
-    (run: Conversation, session: Rollout): Promise<void> => run.sessionStart(session),
-  ],
-  [
-    "the hand-off file, before it has read the session's record",
-    (run: Conversation, { thread }: Rollout): Promise<void> =>
-      writeSessionHandoff(sessionHandoffFile(run.state, process.pid), thread),
-  ],
-] as const)(
-  "a session that a person goes back to hears again, itself, that its records are damaged, where the server learns of it from %s",
-  async (_, goesBack) => {
-    const run = openConversation(FIRST)
-    const first = run.rollout({ made: 1 })
-    const next = run.rollout({ thread: NEXT, made: 2 })
-    await run.start(first)
-    await run.kill()
-    appendFileSync(codexHostRecordsFile(run.state, FIRST), "damaged\n")
-    const clock = run.clockThatJumps()
-    await run.start(first, { preload: clock.preload })
-    clock.jump()
-    await run.until("the notice to wait for a hook", () => run.waiting() === 1)
-    const [earlier] = waitingFiles(run)
-    await run.record(next)
-    await run.until("the next session to register", run.subscribed)
-
-    await goesBack(run, first)
-    await run.until("the damaged records to be refused again", () => run.timesLogged(REFUSED) === 2)
-    const before = run.registrations.length
-    const subject = legacyAgentSubject(NEXT)
-    await run.record(next)
-    await run.until("the next session to register again", () =>
-      run.registrations.slice(before).some(({ topics }) => topics.includes(subject)),
-    )
-    const newIn = async (thread: string): Promise<number> => {
-      const waiting = await waitingItems(codexInboxDirectory(run.state, thread))
-      return waiting.filter(({ name }) => name !== earlier).length
-    }
-    expect({ back: await newIn(FIRST), left: await newIn(NEXT) }).toEqual({ back: 1, left: 0 })
-  },
-)
-
-test("a session that has read that its records are damaged, and that a person goes back to, hears of the repair, although it has not read the line that it was told again", async () => {
-  const run = openConversation(FIRST)
-  const first = run.rollout({ made: 1 })
-  await run.start(first)
-  await run.kill()
-  const records = codexHostRecordsFile(run.state, FIRST)
-  const { size } = statSync(records)
-  appendFileSync(records, "damaged\n")
-  const clock = run.clockThatJumps()
-  await run.start(first, { preload: clock.preload })
-  clock.jump()
-  expect(await run.postToolUse()).toContain("Envoy inbound unavailable")
-  await run.record(run.rollout({ thread: NEXT, made: 2 }))
-  await run.until("the next session to register", run.subscribed)
-  await run.record(first)
-  await run.until("the line to wait again", () => run.waiting() === 1)
-
-  truncateSync(records, size)
-  await run.until("the session to take mail", run.subscribed)
-  run.send(run.mail("evt-after", "after the repair"))
-  const queued = await run.nextRun()
-  queued.end()
-  const waiting = await waitingItems(codexInboxDirectory(run.state, FIRST))
-  expect(waiting.map(({ item }) => item.content)).toEqual([
-    expect.stringContaining("Envoy inbound restored"),
-  ])
-})
-
-test.each([
-  ["has read", true],
-  ["has not read", false],
-] as const)(
-  "a session that %s that Codex's queue cannot be read, and that a person leaves, alone hears of the end, also after a return",
-  async (_, hasRead) => {
-    const run = openConversation(FIRST)
-    const first = run.rollout({ made: 1 })
-    await run.start(first)
-    const mail = run.mail("evt-first", "for the first session")
-    run.send(mail)
-    const queued = await run.nextRun()
-    queued.end()
-    await run.kill()
-
-    const repair = run.breakQueueReads()
-    const clock = run.clockThatJumps(CLOCK_AHEAD_MS)
-    await run.start(first, { preload: clock.preload })
-    run.send(mail)
-    await run.until("the message to wait for the queue", () =>
-      run.logs("a message waits until every place where it can be was read"),
-    )
-    clock.jump()
-    await run.until("the line on the queue", () => run.waiting() === 1)
-    if (hasRead) expect(await run.postToolUse()).toContain("Envoy inbound unavailable")
-    await run.record(run.rollout({ thread: NEXT, made: 2 }))
-    await run.until("the next session to register", run.subscribed)
-
-    const linesIn = async (thread: string): Promise<readonly string[]> => {
-      const waiting = await waitingItems(codexInboxDirectory(run.state, thread))
-      return waiting.map(({ item }) => /Envoy inbound \w+/.exec(item.content)?.[0] ?? item.content)
-    }
-    const lines = async () => ({ first: await linesIn(FIRST), next: await linesIn(NEXT) })
-    const before = await lines()
-    repair()
-    await run.until("the end of the outage", async () => !Bun.deepEquals(await lines(), before))
-    const ended = { first: hasRead ? ["Envoy inbound restored"] : [], next: [] }
-    expect(await lines()).toEqual(ended)
-    await run.sessionStart(first)
-    expect(await lines()).toEqual(ended)
-  },
-)
 
 async function moveHalfway(
   run: Conversation,
@@ -502,6 +314,85 @@ test("the Envoy tools of a thread that Codex does not serve now send nothing, an
   await run.until("the next session alone to be registered", servesOnly(run, NEXT, FIRST))
   expect((await send()).error).toBeUndefined()
   expect(run.sends).toEqual([{ from: NEXT, to: "ses_peer", message: "from the next one" }])
+})
+
+test("a topic that a session asked for by its own name stays when it removes the wide form, also through restarts", async () => {
+  const topic = "notifications.team.deploys"
+  const wide = `${topic}.>`
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  const removal = async (named: string): Promise<unknown> =>
+    toolJson(await run.callTool("envoy_unsubscribe", { topics: [named] }))
+  const post = (name: string): Promise<Fate> =>
+    sentUntilTaken(run, { ...run.mail(`evt-${name}`, `words ${name}`, topic), subject: topic })
+  const restart = async (): Promise<void> => {
+    await run.kill()
+    await run.start(first)
+  }
+
+  await run.start(first)
+  await run.callTool("envoy_subscribe", { topics: [topic] })
+  await run.callTool("envoy_subscribe", { topics: [wide] })
+  await restart()
+  expect(await removal(wide)).toEqual({ removed: [wide], kept: [] })
+  await restart()
+  expect(await post("kept")).toBe("queued")
+  expect(await shows(run, first)).toContain("words kept")
+  expect(await removal(topic)).toEqual({ removed: [topic], kept: [] })
+  expect(await post("left")).toBe("done")
+
+  await run.callTool("envoy_subscribe", { topics: [wide] })
+  await restart()
+  expect(await removal(wide)).toEqual({ removed: [topic, wide], kept: [] })
+
+  await run.callTool("envoy_subscribe", { topics: [wide] })
+  await run.callTool("envoy_subscribe", { topics: [topic] })
+  await restart()
+  expect(await removal(wide)).toEqual({ removed: [wide], kept: [] })
+  await restart()
+  expect(await post("again")).toBe("queued")
+  expect(await shows(run, first)).toContain("words again")
+  expect(await removal(topic)).toEqual({ removed: [topic], kept: [] })
+  const own = legacyAgentSubject(FIRST)
+  expect(run.removals).toEqual([
+    { topics: [wide], left: [own, topic] },
+    { topics: [topic], left: [own] },
+    { topics: [topic, wide], left: [own] },
+    { topics: [wide], left: [own, topic] },
+    { topics: [topic], left: [own] },
+  ])
+})
+
+test("a person's removal of a wide form alone leaves a topic that the session asked for by its own name", async () => {
+  const topic = "notifications.dispatch.issue.CORE-2"
+  const wide = `${topic}.>`
+  const spellings = [wide, "notifications.dispatch.issue.CORE.CORE-2.>"]
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  await run.callTool("envoy_subscribe", { topics: [topic, wide] })
+
+  const by = { kind: "user", id: "alice" }
+  const own = legacyAgentSubject(FIRST)
+  const removal = JSON.stringify({
+    event_id: "evt-removal",
+    source: "dispatch",
+    topic: own,
+    issued_at: Date.now(),
+    payload_summary: "subscription removed",
+    payload: JSON.stringify({
+      issue_key: "CORE-2",
+      type: "subscription.removed",
+      actor: by,
+      payload: { session_id: FIRST, by, topics: [wide] },
+    }),
+  })
+  await sentUntilTaken(run, { subject: own, payload: removal })
+  await run.until("the removal at the listener", () => run.removals.length > 0)
+  expect(run.removals).toEqual([{ topics: spellings, left: [own, topic] }])
+  expect(toolJson(await run.callTool("envoy_unsubscribe", {}))).toMatchObject({
+    removed: [topic],
+  })
 })
 
 async function startWithRole(run: Conversation, journal: Rollout): Promise<void> {

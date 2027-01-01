@@ -195,6 +195,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "what the last let-go of this claim's process ended, which reaches the next process in that agent's own prompt and in an architect's catch-up, and no surface"},
 	{Field: "EndKeptTask", Column: ColumnWithheld,
 		Reason: "whether the last end of this claim's session kept its phase task for the start that brings the claim back, which a restart's rebuild reads to keep or retire that task, and no surface"},
+	{Field: "EndCause", Column: ColumnWithheld,
+		Reason: "why the claim's session last ended, a requested end with its request, a voluntary exit, a lost process or a failed start, which the store keeps across a restart; no contract key of a claim view names it, and the claim's `lastDeathCause` and `lastStartFailure`, served, carry the death and the start failure in their own words"},
 	{Field: "SessionLost", Column: ColumnWithheld,
 		Reason: "an argument of one spec build, set on the copy handed the builder and never on the claim, so no surface could carry it"},
 }

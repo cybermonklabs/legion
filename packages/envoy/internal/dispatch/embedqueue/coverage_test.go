@@ -669,7 +669,13 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 	withTriggersOff(t, database, func(q querier) {
 		mustExec(t, q, `update issues set title = 'Restored title' where key = 'CASW-1'`)
 	})
-	second := storetest.SecondProcess(t, database)
+	// The pass's issue repair locks the queue's tables (lockItems), then the rows it picked
+	// (lockQueueItems), then rewrites them (enqueueIssueRepair). Each names embedding_queue, and
+	// the first to meet the live write's locks waits for it on the pass's backend.
+	pass := storetest.NewRunningStatementsWhere(func(sql string, _ []any) bool {
+		return strings.Contains(sql, "embedding_queue")
+	})
+	second := storetest.TracedStore(t, database, pass)
 	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: second, Embedder: newPlaceEmbedder(configuredIdentity)}))
 	clearFixtureIssueMarks(t, database)
 	retryAt := time.Now().Add(time.Hour).Truncate(time.Microsecond)
@@ -693,7 +699,9 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 	go func() {
 		passDone <- Cover(ctx, deps)
 	}()
-	storetest.WaitForLockWaiters(t, writer, 1)
+	if _, err, early := storetest.WaitForRunningQueuedBehind(t, writer, pass, passDone); early {
+		t.Fatalf("Cover returned (%v) before it queued behind the live write", err)
+	}
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the live write: %v", err)
 	}
@@ -1455,6 +1463,10 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 	recountCounts(t, database)
 
 	config := database.Pool.Config().Copy()
+	specReads := storetest.NewRunningStatementsWhere(func(sql string, _ []any) bool {
+		return strings.Contains(sql, "issue_embedding_spec(") || strings.Contains(sql, "artifact_versions")
+	})
+	config.ConnConfig.Tracer = specReads
 	proxy := startPausingProxy(t, net.JoinHostPort(config.ConnConfig.Host, strconv.Itoa(int(config.ConnConfig.Port))), len(longTitle))
 	released := false
 	releaseProxy := func() {
@@ -1497,7 +1509,8 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 	}()
 
 	testwait.Receive(t, "the scan loop's row of SIDE-2 to reach the client", proxy.paused)
-	storetest.WaitForLockWaiters(t, insert, 1)
+	// The pass's read of an issue's spec queues behind the test's lock of artifact_versions.
+	storetest.WaitForRunningQueuedBehind[struct{}](t, insert, specReads, nil)
 	if err := insert.Commit(ctx); err != nil {
 		t.Fatalf("commit SIDE-1's row: %v", err)
 	}

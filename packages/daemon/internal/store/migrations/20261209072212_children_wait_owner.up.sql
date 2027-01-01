@@ -33,8 +33,8 @@
 -- daemon of the database moves past this migration together, in either direction. There is no down
 -- file. The way back is the transaction that ends this header (migrations.WayBack), run with every
 -- daemon on the database stopped, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1, in its
--- place among the ways back the store's recorded application order determines ("The ways back
--- a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md), only where recorded and absent from the destination
+-- place among the ways back the store's recorded application order determines,
+-- only where recorded and absent from the destination
 -- release. It first checks every wait against what the release before can read, before it
 -- changes anything: the
 -- issue stands in awaiting_children with no held_from, and its generation holds exactly one task,

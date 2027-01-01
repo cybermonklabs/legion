@@ -4,6 +4,7 @@ import (
 	"context"
 	apiMoveContext "context"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -25,7 +26,19 @@ var (
 	_ = core.DeclareCapabilityJudge("PUT /api/v2/comments/{id}/state", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
 		return (&server{Server: apiMoveServer}).judgeCommentState(arg0, arg1, arg2, arg3)
 	})
+	_ = core.DeclareCapabilityJudge("PUT /api/v2/comments/{id}/followers/{session_id}", judgeThreadFollower)
+	_ = core.DeclareCapabilityJudge("DELETE /api/v2/comments/{id}/followers/{session_id}", judgeThreadFollower)
 )
+
+func judgeThreadFollower(_ *core.Server, ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	follows := step.Route.Method != http.MethodDelete
+	sessionID, err := judgeFollowerSession(ctx, q, caller, step, follows)
+	if err != nil {
+		return nil, err
+	}
+	_, err = followableThread(ctx, q, core.ApiV2, step.Path.PathValue("id"), sessionID, follows)
+	return nil, err
+}
 
 func (s *server) judgeCommentEdit(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	input := step.Decoded.Body.(conversations.EditCommentInput)
@@ -46,6 +59,11 @@ func (s *server) judgeCommentEdit(ctx context.Context, q core.Queryer, caller co
 	}
 	if _, err := s.CommentArtifactName(ctx, q, comment); err != nil {
 		return core.MissingRowAtCall(err, core.AnchorDocumentAtCall())
+	}
+	if input.WordsRevision != nil {
+		if err := refs.RefuseChangedWords(ctx, q, refs.ItemComment, comment.ID, *input.WordsRevision); err != nil {
+			return nil, err
+		}
 	}
 	if prose {
 		index, err := refs.ReadItemIndex(ctx, q, refs.ItemComment, comment.ID)

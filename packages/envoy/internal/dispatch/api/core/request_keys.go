@@ -168,13 +168,15 @@ func markReadCheckPassed(ctx context.Context) {
 	}
 }
 
+// ReplayedRefusal marks the refusal of a repeat as replayed where the repeat names something Hidden from its caller. A
+// failure of the server is no answer to the repeat, so it isn't marked.
 type ReplayedRefusal struct {
 	http.ResponseWriter
-	hidden bool
+	Hidden bool
 }
 
 func (w *ReplayedRefusal) WriteHeader(status int) {
-	if w.hidden {
+	if w.Hidden && status < http.StatusInternalServerError {
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		mergeWriteVary(w.Header(), nil)
 	}
@@ -410,7 +412,14 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			return
 		}
 		headers := held.Headers
-		body = s.refreshWriteRecipients(r.Context(), body)
+		body = s.RefreshWriteRecipients(r.Context(), body)
+		if *held.Status >= http.StatusBadRequest {
+			body, err = s.withoutHiddenHolder(r, body)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		form := RequestRefusalForm(r)
 		replayed := body
 		if held.Problem != nil {
@@ -494,7 +503,8 @@ func OutlivingTheClient(r *http.Request) context.Context {
 }
 
 type RecoveryPoint interface {
-	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | IssueStateRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
+	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | IssueStateRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery |
+		NodeOperationsRecovery | AskRecovery
 }
 
 const requestKeyRecoveryUpdate = `

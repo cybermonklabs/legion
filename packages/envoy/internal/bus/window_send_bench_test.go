@@ -55,12 +55,12 @@ func BenchmarkAWindowSendBesideConcurrentPublishes(b *testing.B) {
 	next := func() contracts.Envelope { return windowBenchEnvelope(made.Add(1)) }
 
 	b.Run("the window's send", func(b *testing.B) {
-		timeWindowSends(b, client, next, func(w *window, item contracts.Envelope) (func() error, error) {
+		timeWindowSends(b, client, next, func(w *window, item contracts.Envelope) (sendOutcome, error) {
 			return w.send(item.Topic, item, StoredMsgID(item), nil)
 		})
 	})
 	b.Run("without the max-payload read", func(b *testing.B) {
-		timeWindowSends(b, client, next, func(w *window, item contracts.Envelope) (func() error, error) {
+		timeWindowSends(b, client, next, func(w *window, item contracts.Envelope) (sendOutcome, error) {
 			msg, err := w.sendMessage(item.Topic, item, StoredMsgID(item), nil)
 			if err != nil {
 				return nil, err
@@ -91,19 +91,19 @@ func BenchmarkAWindowSendBesideConcurrentPublishes(b *testing.B) {
 // besidePublishes. The window is pinned before the first timed send, so each timed send is one
 // that follows a window's first. The stream's answers are read on a goroutine of their own, each
 // checked, and all of them before timeWindowSends returns.
-func timeWindowSends(b *testing.B, client *Client, next func() contracts.Envelope, send func(*window, contracts.Envelope) (func() error, error)) {
+func timeWindowSends(b *testing.B, client *Client, next func() contracts.Envelope, send func(*window, contracts.Envelope) (sendOutcome, error)) {
 	stop := besidePublishes(b, client, next)
 	defer stop()
 	w := client.WindowUntil(nil).(*window)
 	if err := w.pinToSend(); err != nil {
 		b.Fatalf("pin the timed window: %v", err)
 	}
-	answers := make(chan func() error, timedInFlight)
+	answers := make(chan sendOutcome, timedInFlight)
 	var reader sync.WaitGroup
 	reader.Go(func() {
 		failed := false
 		for answer := range answers {
-			if err := answer(); err != nil && !failed {
+			if _, err := answer(); err != nil && !failed {
 				failed = true
 				b.Errorf("the stream's answer to a timed send: %v", err)
 			}

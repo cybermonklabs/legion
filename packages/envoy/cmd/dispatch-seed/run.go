@@ -68,6 +68,9 @@ func (r *seedRun) startDraw() error {
 		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
 		r.sizes.Events = r.sizes.TotalEvents - required
 	}
+	if r.sizes.answered.Total > 0 {
+		return r.planAnsweredQuestions(r.sizes.answered)
+	}
 	return nil
 }
 

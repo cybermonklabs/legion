@@ -349,7 +349,7 @@ func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
 	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	id := stagingDayRow(t, rig.Database, "cybermonklabs/legion", at, nil)
 	const endpoint = "/api/v2/merge-bot/staging?day=2026-12-07&repo="
-	const issue = "/api/v1/issues/READER-1"
+	const issue = "/api/v2/issues/READER-1"
 	if res := rig.Serve(caller.Presenting(t, http.MethodGet, endpoint+"cybermonklabs%2Flegion", token, nil)); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), id.String()) {
 		t.Fatalf("publisher cannot read its receipt: %d %s", res.Code, res.Body.String())
 	}

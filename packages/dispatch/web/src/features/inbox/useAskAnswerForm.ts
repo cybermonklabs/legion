@@ -15,7 +15,7 @@ import {
 } from "react";
 
 import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
-import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
+import { inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough, readWithinBound } from "../../api/read-bound";
 import type {
@@ -100,6 +100,7 @@ import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
+  drawsRequest?: boolean;
   findingsSend?: string;
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
@@ -235,6 +236,7 @@ function changeAnswerWords(): AnswerWords {
 
 export function useAskAnswerForm({
   ask,
+  drawsRequest = false,
   findingsSend,
   getAskThread,
   initialThread,
@@ -368,6 +370,7 @@ export function useAskAnswerForm({
         }));
       }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
+      void queryClient.invalidateQueries({ queryKey: inboxKey });
       settlePress(at);
     }
     if (
@@ -577,8 +580,9 @@ export function useAskAnswerForm({
   });
 
   const threadAsk = threadQuery.data?.ask;
+  const readsThread = askChanged && !drawsRequest;
   const displayedAsk =
-    threadAsk !== undefined && (askChanged || threadAsk.state !== "open") ? threadAsk : ask;
+    threadAsk !== undefined && (readsThread || threadAsk.state !== "open") ? threadAsk : ask;
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersionsOf(displayedAsk));
   const pickedFor = useRef<ApiError | undefined>(undefined);
   useLayoutEffect(() => {

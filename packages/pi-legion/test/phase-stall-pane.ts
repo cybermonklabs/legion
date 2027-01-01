@@ -15,6 +15,7 @@ import {
   type LegionPaneOptions,
   type LegionPaneProgress,
   messageStream,
+  natsConnection,
   ompNatsGuard,
   type PaneStep,
   type RelayConnection,
@@ -457,7 +458,7 @@ const NOTICE_BY_MS = 30_000;
 
 const SPAN_SLACK_MS = 1_000;
 
-export async function heldUntilNotice(notice: Promise<void>): Promise<void> {
+async function heldUntilNotice(notice: Promise<void>): Promise<void> {
   if (timeLeft() < NOTICE_BY_MS + SPAN_SLACK_MS) {
     return settled("the notice that releases the held reply", notice);
   }
@@ -601,7 +602,11 @@ async function stallPane(
   const topic = roleTopic(`legion-stall-stall-2-${role}`);
   const roleMessage = async (requests: readonly Request[], summary: string): Promise<void> => {
     if (connection === undefined) {
-      const opened = await connect({ servers: run.nats });
+      const opened = await natsConnection(
+        connect,
+        run.nats,
+        `the role message ${JSON.stringify(summary)}`
+      );
       cleanup.push(() => opened.close());
       await deleteRelayCapturingStreams(opened);
       connection = opened;

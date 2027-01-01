@@ -27,6 +27,7 @@ let requests: string[] = [];
 let stateDir = "";
 let refuseDeletedList = false;
 let deleteAnswer: (() => Response) | undefined;
+let deleteKeys: (string | null)[] = [];
 
 beforeEach(() => {
   documents = [
@@ -51,6 +52,7 @@ beforeEach(() => {
   requests = [];
   refuseDeletedList = false;
   deleteAnswer = undefined;
+  deleteKeys = [];
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -168,6 +170,7 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
         : deletedAnswer({ ...document, deleted: document.deleted });
     }
     if (request.method === "DELETE" && byId[2] === undefined) {
+      deleteKeys.push(request.headers.get("Idempotency-Key"));
       if (deleteAnswer !== undefined) return deleteAnswer();
       if (document.primary) {
         return Response.json(
@@ -246,9 +249,9 @@ describe("a command that names a deleted document", () => {
     expect(code).not.toBe(0);
     expect(stdout).toContain(DESIGN_GONE);
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
       `GET /api/v1/issues/DSP-1/artifacts/${reference}`,
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
       "GET /api/v1/artifacts/design-2",
     ]);
   });
@@ -374,7 +377,7 @@ describe("dispatch artifact-delete", () => {
     expect(code, stdout).toBe(0);
     expect(documents.find((document) => document.id === "design-2")).toBeUndefined();
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
       "DELETE /api/v2/artifacts/design-2",
     ]);
   });
@@ -396,8 +399,8 @@ describe("dispatch artifact-delete", () => {
       "design.md (design-md) of DSP-1 was already deleted by session ses-other at 2026-11-29T08:00:00Z; this delete changed nothing, and this Dispatch does not restore documents yet.\n"
     );
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
       "DELETE /api/v2/artifacts/design-2",
     ]);
   });
@@ -415,55 +418,28 @@ describe("dispatch artifact-delete", () => {
     expect(stdout).toContain("ARTIFACT_NOT_UNTOUCHED: artifact spec (spec.md) is not untouched");
   });
 
-  test("a delete stopped before its commit prints Dispatch's refusal and is sent once", async () => {
-    const stopped =
-      "the request ran past the 5s bound of one server transaction and was stopped before its commit, so nothing was written, and sending it again is safe";
-    deleteAnswer = () =>
-      Response.json({ code: "TRANSACTION_TIMEOUT", error: stopped }, { status: 503 });
+  test.each([
+    ["stopped before its commit", "TRANSACTION_TIMEOUT"],
+    ["lost the answer of its commit for", "TRANSACTION_OUTCOME_UNKNOWN"],
+  ])(
+    "a delete that Dispatch %s is sent again under its key and ends deleted",
+    async (_what, code) => {
+      deleteAnswer = () => {
+        deleteAnswer = undefined;
+        return Response.json({ code, error: "the 5s bound ended" }, { status: 503 });
+      };
 
-    const { code, stdout } = await run([
-      "artifact-delete",
-      "--issue",
-      "DSP-1",
-      "--artifact",
-      "design.md",
-    ]);
+      const deleted = await run(["artifact-delete", "--issue", "DSP-1", "--artifact", "design.md"]);
 
-    expect(code).not.toBe(0);
-    expect(stdout).toContain(`TRANSACTION_TIMEOUT: ${stopped}`);
-    expect(stdout).not.toContain("may or may not have taken effect");
-    expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
-      "DELETE /api/v2/artifacts/design-2",
-    ]);
-  });
-
-  test("a delete whose commit's answer was lost says the outcome is unknown and that sending it again is safe", async () => {
-    deleteAnswer = () =>
-      Response.json(
-        {
-          code: "TRANSACTION_OUTCOME_UNKNOWN",
-          error: "the 5s bound of one server transaction ended while the request's commit ran",
-        },
-        { status: 503 }
-      );
-
-    const { code, stdout } = await run([
-      "artifact-delete",
-      "--issue",
-      "DSP-1",
-      "--artifact",
-      "design.md",
-    ]);
-
-    expect(code).not.toBe(0);
-    expect(stdout).toContain("TRANSACTION_OUTCOME_UNKNOWN: ");
-    expect(stdout).toContain("outcome is unknown");
-    expect(stdout).toContain("sending it again is safe");
-    expect(stdout).not.toContain("may or may not have taken effect");
-    expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
-      "DELETE /api/v2/artifacts/design-2",
-    ]);
-  });
+      expect(deleted.code, deleted.stdout).toBe(0);
+      expect(documents.map(({ id }) => id)).toEqual(["spec-1", "runbook-3"]);
+      expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
+        "DELETE /api/v2/artifacts/design-2",
+        "DELETE /api/v2/artifacts/design-2",
+      ]);
+      expect(deleteKeys).toEqual([expect.any(String), deleteKeys[0] ?? null]);
+    }
+  );
 });
 
 describe("dispatch artifact-restore", () => {

@@ -4,10 +4,13 @@ package credentialform
 
 import (
 	"cmp"
+	"encoding/base64"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Mark stands in the place of each masked credential.
@@ -151,6 +154,104 @@ func Replace(text string, spans []Span) string {
 	}
 	out.WriteString(text[end:])
 	return out.String()
+}
+
+const begunSignedToken = `eyJ(?:[A-Za-z0-9_-]*|[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_.\-]*)`
+
+var begunForms = func() []*regexp.Regexp {
+	begun := []*regexp.Regexp{regexp.MustCompile(begunSignedToken + `\z`)}
+	for _, token := range Tokens {
+		begun = append(begun, regexp.MustCompile(token.Prefix+token.Body+`*\z`))
+	}
+	return begun
+}()
+
+// BegunAtEnd is the span of a credential's start that runs to the end of text, and whether text ends
+// in one. It is what a cut leaves of a credential that crossed it: too short for the least length of
+// its form, and still its first bytes. Ask it only of a text that a cut ended, since other text can
+// end this way too, such as base64 text that starts with eyJ. What is left of a signed JWT can end in
+// any of its parts: a header that ended before the cut has the least length of a whole one's, and one
+// that the cut ran through can have any. A PEM private key needs no rule here, since its whole form
+// runs to the text's end.
+//
+// Each form has an expression of its own, which opens with the form's first letters, so a search
+// skips to them. One expression for all of them would open with none and try every byte.
+func BegunAtEnd(text string) (Span, bool) {
+	from := len(text)
+	for _, form := range begunForms {
+		if found := form.FindStringIndex(text); found != nil {
+			from = min(from, found[0])
+		}
+	}
+	return Span{from, len(text)}, from < len(text)
+}
+
+const maskCutReads = 16 << 10
+
+// MaskCut is text with its credentials masked and then cut to at most limit bytes, at the start of a
+// character, and whether the cut left anything out. It is for a text that somebody else sent and the
+// log keeps in part: a cut before the mask leaves the start of a credential that the mask no longer
+// knows. It reads the first 16 KiB of text and no more, since a sender chooses how long the text is,
+// and it masks a credential that only begins there too. A text that is cut or masked and is the base64
+// of bytes that open a credential keeps nothing, since the mask of a line knows base64 by the whole of
+// it. The result is a copy, so keeping it keeps no other part of text in memory.
+func MaskCut(text string, limit int) (masked string, cut bool) {
+	return maskCut(text, limit, false)
+}
+
+// MaskCutAgain is MaskCut for a text that an earlier cut ended before anything masked it, such as an
+// id that was stored cut. It masks also the start of a credential that runs to the text's end.
+func MaskCutAgain(text string, limit int) string {
+	masked, _ := maskCut(text, limit, true)
+	return masked
+}
+
+func maskCut(text string, limit int, cut bool) (string, bool) {
+	read := upTo(text, maskCutReads)
+	cut = cut || len(read) < len(text)
+	whole := read
+	if MayHold(read) {
+		spans := Spans(read)
+		if cut {
+			if begun, ok := BegunAtEnd(read); ok {
+				spans = append(spans, begun)
+			}
+		}
+		whole = Replace(read, spans)
+	}
+	masked := upTo(whole, limit)
+	cut = cut || len(masked) < len(whole)
+	if (cut || whole != read) && opensInBase64(read) {
+		return "", true
+	}
+	return strings.Clone(masked), cut
+}
+
+// MaskBound is MaskCut with the length of the whole text behind a text that it cut: "… (N bytes)".
+func MaskBound(text string, limit int) string {
+	masked, cut := MaskCut(text, limit)
+	if !cut {
+		return masked
+	}
+	return fmt.Sprintf("%s… (%d bytes)", masked, len(text))
+}
+
+var lineBreaks = strings.NewReplacer("\r", "", "\n", "")
+
+func opensInBase64(text string) bool {
+	text = lineBreaks.Replace(text)
+	bytes, err := base64.StdEncoding.DecodeString(text[:len(text)/4*4])
+	return err == nil && MayHold(string(bytes))
+}
+
+func upTo(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit]
 }
 
 // MaskPrivateKeys is text with each PEM private key block in it replaced by Mark, and no other form
