@@ -735,6 +735,13 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 					}
 				default:
 				}
+				select {
+				case denial := <-flushed:
+					if denial != nil {
+						return none, denial
+					}
+				default:
+				}
 				return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 			}
 		}
