@@ -1,4 +1,5 @@
 import type { Actor, DisplayTree, IssueDetails } from "@legion/contracts";
+import { shortDay } from "@legion/design/forms";
 import { hashKey, type QueryKey, useQuery } from "@tanstack/react-query";
 import {
   Children,
@@ -68,7 +69,6 @@ import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
 import { NodeEdges, useRowOnScreen } from "../NodeRow";
-import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import type { OutlineReads } from "../outline-reads";
 import { useTakeOutlineRequest } from "../outline-request";

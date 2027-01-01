@@ -4,11 +4,11 @@ import { referenceTargetsQuery } from "../../api/queries";
 import { blockPointers } from "../doc/block-pointers";
 import { addAskedReference } from "../refs/asked-references";
 import { withBlock } from "../refs/block-reference";
-import { buildDispatchReference, documentRoute } from "../refs/routes";
+import { buildDispatchReference, documentRoute, type ItemReference } from "../refs/routes";
 
 export interface PlanTask {
   readonly id: string;
-  readonly reference: string;
+  readonly reference: ItemReference;
   readonly serves: readonly string[];
   readonly needs: readonly string[];
 }

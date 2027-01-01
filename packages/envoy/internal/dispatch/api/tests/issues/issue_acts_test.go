@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestAnIssueActAnswersWhatItWrote(t *testing.T) {
@@ -35,8 +36,8 @@ func TestAnIssueActAnswersWhatItWrote(t *testing.T) {
 	if claimed.Claim == nil || claimed.Claim.Actor.ID != "alice" {
 		t.Fatalf("the claim is %+v, want alice's", claimed.Claim)
 	}
-	if released := apitest.ReleaseIssueClaim(t, handler, created.Key, nil, "alice"); released.Key != created.Key || released.Claim != nil {
-		t.Fatalf("the release answered %+v, want %s with no claim", released, created.Key)
+	if released := apitest.ReleaseIssueClaim(t, handler, created.Key, nil, "alice"); released.Key != created.Key {
+		t.Fatalf("the release answered %+v, want %s", released, created.Key)
 	}
 
 	child := apitest.CreateIssue(t, handler, map[string]any{"project": "ACTS", "title": "A child", "parent": created.Key}, "alice")
@@ -65,8 +66,11 @@ func TestASessionReleasesTheClaimItMade(t *testing.T) {
 	if claimed := apitest.ClaimIssue(t, bearer, key, session, ""); claimed.Claim == nil || claimed.Claim.Actor.ID != "session-one" {
 		t.Fatalf("the claim is %+v, want session-one's", claimed.Claim)
 	}
-	if released := apitest.ReleaseIssueClaim(t, bearer, key, session, ""); released.Key != key || released.Claim != nil {
-		t.Fatalf("the release answered %+v, want %s with no claim", released, key)
+	if released := apitest.ReleaseIssueClaim(t, bearer, key, session, ""); released.Key != key {
+		t.Fatalf("the release answered %+v, want %s", released, key)
+	}
+	if read := apitest.ReadIssue(t, handler, key, "alice"); read.Claim != nil {
+		t.Fatalf("after its release the issue holds the claim %+v, want none", read.Claim)
 	}
 }
 
@@ -96,6 +100,12 @@ func (s *stoppedTest) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
+func answering(body string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body))
+	})
+}
+
 func TestAnIssueActRefusesAnAnswerItCannotRead(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -110,9 +120,28 @@ func TestAnIssueActRefusesAnAnswerItCannotRead(t *testing.T) {
 			apitest.ListIssues(t, handler, "project=SHAPES&changed_after=0", "alice")
 		}},
 		{"a list that is no page", []string{"GET /api/v2/issues?project=SHAPES&", "decode no page"}, func(t testing.TB) {
-			apitest.ListIssues(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte("no page"))
-			}), "project=SHAPES", "alice")
+			apitest.ListIssues(t, answering("no page"), "project=SHAPES", "alice")
+		}},
+		{"a list without items", []string{"GET /api/v2/issues?project=SHAPES&", "answers no items"}, func(t testing.TB) {
+			apitest.ListIssues(t, answering(`{"total":0}`), "project=SHAPES", "alice")
+		}},
+		{"one page without items", []string{"answers no items"}, func(t testing.TB) {
+			apitest.DecodeV2IssueListPage(t, apitest.DispatchRequest(t, answering(`{"total":0}`), http.MethodGet, "/api/v2/issues", nil, "alice"))
+		}},
+		{"an issue without the part asked for", []string{"?include=reach", anotherAnswer}, func(t testing.TB) {
+			apitest.ReadIssuePart[model.IssueRouteReach](t, answering(`{"key":"SHAPES-1"}`), keys[0], "reach", "alice")
+		}},
+		{"an issue with null for the part asked for", []string{"?include=referenced_by_count", anotherAnswer}, func(t testing.TB) {
+			apitest.ReadIssuePart[int](t, answering(`{"key":"SHAPES-1","referenced_by_count":null}`), keys[0], "referenced_by_count", "alice")
+		}},
+		{"a list of asks without items", []string{"want one page"}, func(t testing.TB) {
+			apitest.OutsideAsksOf(t, answering(`{}`), keys[0], "all")
+		}},
+		{"an ask without the thread asked for", []string{"the ask way holds no thread"}, func(t testing.TB) {
+			apitest.OutsideAsksOf(t, answering(`{"items":[{"id":"way"}],"total":1}`), keys[0], "all")
+		}},
+		{"a release that states no claim", []string{anotherAnswer}, func(t testing.TB) {
+			apitest.ReleaseIssueClaim(t, answering(`{"key":"SHAPES-1"}`), keys[0], nil, "alice")
 		}},
 		{"a status change with a field that only a preview takes", []string{"status=400", "require dry_run"}, func(t testing.TB) {
 			apitest.ChangeIssueStatus(t, handler, keys[0], map[string]any{"status": "done", "repo": "acme/gadgets"}, "alice")

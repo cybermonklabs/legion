@@ -1,4 +1,5 @@
 import type { Actor, Artifact } from "@legion/contracts";
+import { shortDay } from "@legion/design/forms";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -29,7 +30,6 @@ import {
   useRowOnScreen,
 } from "../NodeRow";
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
-import { shortDay } from "../node-time";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
 import { useOutlineWriter } from "../outline-writer";
 import { authorText, pageChrome } from "../page-structure";
