@@ -19,19 +19,24 @@ import (
 type Mover struct {
 	Records  Records
 	OldSide  OldSide
+	NewSide  NewSide
 	SignIn   SignIn
 	Clock    clock.Clock
 	NewID    func() string
 	Progress io.Writer
 }
 
-// Command is one call of the operator. Check writes nothing. Rewrite writes the damaged record of a
-// session that has never moved anew, and moves nothing.
+// Command is one call of the operator. To is the side that the session moves to, the native one where it is
+// empty. Check writes nothing. Rewrite writes the damaged record of a session that has never moved anew, and moves
+// nothing. Served counts for a move to the native side alone. WithoutStores goes back to the old side also where
+// nothing but the log of the native side can be read.
 type Command struct {
-	Session string
-	Served  Roles
-	Check   bool
-	Rewrite bool
+	Session       string
+	To            native.Side
+	Served        Roles
+	Check         bool
+	Rewrite       bool
+	WithoutStores bool
 }
 
 const (
@@ -93,6 +98,8 @@ func (m Mover) Run(ctx context.Context, c Command) Result {
 	case entry.Damage != nil:
 		why, _ := r.damage(path, entry)
 		return r.refuse(ctx, why)
+	case r.To == native.SideLegacy && entry.Record.State != native.TransferUnknown:
+		return r.goBack(ctx, path, entry)
 	case r.record.State == native.TransferOpen:
 		return r.takeOver(ctx)
 	case entry.Record.State == native.TransferUnknown:
@@ -212,6 +219,8 @@ func (r *run) goOn(ctx context.Context) Result {
 
 func (r *run) done() Result {
 	switch change := r.record.Change; {
+	case r.To == native.SideLegacy && !r.Rewrite:
+		return wentBack(r.record, r.why, r.Clock.Now())
 	case r.Rewrite:
 		return Result{ExitDone, fmt.Sprintf("written anew: legacy serves %s, and its record says so and names no change.\n", r.Session)}
 	case change != nil && change.Side == native.SideNative:
@@ -703,7 +712,7 @@ func isRecordFault(err error) bool {
 
 func (r *run) awaitEntry(ctx context.Context) (Entry, error) {
 	for {
-		entry, err := r.Records.Read(ctx, r.Session)
+		entry, err := r.readRecord(ctx)
 		if err == nil || isRecordFault(err) || ctx.Err() != nil {
 			return entry, err
 		}
@@ -764,7 +773,7 @@ func (r *run) writeOnce(ctx context.Context, record native.Transfer) (uint64, er
 		}
 		return revision, wrote
 	}
-	r.stored, r.storedErr = r.Records.Read(limited, r.Session)
+	r.stored, r.storedErr = r.readRecord(limited)
 	err := r.storedErr
 	if err == nil && r.stored.Revision == r.revision {
 		err = wrote
@@ -776,5 +785,10 @@ func (r *run) writeOnce(ctx context.Context, record native.Transfer) (uint64, er
 func (r *run) readOnce(ctx context.Context) (Entry, error) {
 	ctx, cancel := r.Clock.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
-	return r.Records.Read(ctx, r.Session)
+	return r.readRecord(ctx)
+}
+
+func (r *run) readRecord(ctx context.Context) (Entry, error) {
+	entry, err := r.Records.Read(ctx, r.Session)
+	return entry.forMoveTo(r.To), err
 }

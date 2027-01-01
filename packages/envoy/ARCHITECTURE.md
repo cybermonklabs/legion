@@ -170,7 +170,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
   A record that holds a part of a way back to the old path has a version of its own (`native.Transfer.Version`).
   The read service takes both versions: it goes by where the new path begins, with which topics, and since when that place has been known.
-  The listener and the command refuse that version until they act on those parts: the listener would serve from a wrong place, and the command would take the move over and close it without its place.
+  The listener refuses that version until it acts on those parts, since it would serve from a wrong place, and so does a move to the native path, which would close the way back without its place.
   The command never takes silence for an answer: where the sign-in service has not said which path it stores, the output says so, and the move stays open.
   A run that ends without a result speaks from the stored record, which it reads once more: a later run can have ended the move, and a write without an answer can still go through.
   `internal/sessionmove` holds the steps and every word of the output, and imports no network package, so its tests cut a run at each call; `internal/sessionmove/live` reads the hub and asks the sign-in service.
@@ -185,6 +185,17 @@ The four share one module, which pins their dependency versions, and one image; 
   A listener that restarts a delivery deletes the consumer and makes it anew within 10 seconds, so before the command closes a move on the old path, it takes a consumer for gone only after a second look 15 seconds later.
   It counts and names topics, and prints no message text and no text of a refusal that it did not write itself.
   `deploy/session-move.md` is the operator's page.
+
+- A way back of a session to the old path (`internal/sessionmove`, `NewSide`) has its steps and its output, and no command yet: `envoy-admin` offers the move to the native path alone.
+  It goes only forward from the change of the path on, since turning round would lead to a side that cannot deliver.
+  A program that is connected on the native path stays served there until its login ends, and then nobody serves the session until the record closes.
+  The old side begins after the last message that the session has finished, and never after fan-out's second look at the log: a message that the first look missed would otherwise reach nobody.
+  Fan-out's place is read first and the session's list last, so no message that is copied between two reads is passed over.
+  The log alone says where the old side may begin, so no way back starts while the log cannot be read, and an open one waits for it without limit.
+  The other stores of the native path hold an open one for 15 minutes, and then the place is unknown and the agent hears of a gap.
+  While another session gets the session's mail, the old side serves only after the end of the session's list, however long that takes, since its place is the end's own.
+  In every other case an end that the read service does not write within a minute stays owed in the closed record, and the same command asks for it again.
+  Once the old consumer stands, the command compares what fan-out read last with the log: from then on that consumer brings each message, so no later look can find another gap.
 
 - The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail.
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.

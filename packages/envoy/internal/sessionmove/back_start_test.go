@@ -1,0 +1,198 @@
+package sessionmove_test
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/sessionmove"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+type begins struct {
+	seq    uint64
+	source native.StartSource
+	reason native.FloorUnknownReason
+	log    string
+	topics []string
+	lost   string
+	unread string
+	at     string
+	places bool
+}
+
+func clockText(at time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	return at.Format("02 15:04:05")
+}
+
+func lostText(lost []native.TransferLoss) string {
+	text := ""
+	for _, loss := range lost {
+		text += clockText(loss.Since)
+		if loss.OpenStart {
+			text += " or earlier"
+		}
+	}
+	return text
+}
+
+func (n *nativeSide) requireStart(t testing.TB, want begins) {
+	t.Helper()
+	start := n.start()
+	if want.log == "" {
+		want.log = "log-one"
+	}
+	if want.source == "" {
+		want.source = native.StartSourceNewSide
+	}
+	if want.topics == nil {
+		want.topics = []string{taken, followed}
+	}
+	got := begins{seq: start.Seq, source: start.Source, reason: start.Reason, log: start.Log, topics: start.Topics, lost: lostText(start.Lost), at: clockText(start.At)}
+	if start.Back != nil {
+		got.unread, got.places = clockText(start.Back.UnreadSince), start.Back.Places != nil
+	}
+	if !slices.Equal(got.topics, want.topics) {
+		t.Errorf("the old side serves the topics %q, want %q", got.topics, want.topics)
+	}
+	got.topics, want.topics = nil, nil
+	if gotText, wantText := got, want; gotText.seq != wantText.seq || gotText.source != wantText.source || gotText.reason != wantText.reason || gotText.log != wantText.log ||
+		gotText.lost != wantText.lost || gotText.unread != wantText.unread || gotText.at != wantText.at || gotText.places != wantText.places {
+		t.Errorf("the old side begins at\n%+v, want\n%+v", got, want)
+	}
+}
+
+// TestWhereTheOldSideBegins takes a session back from each state of the native side.
+func TestWhereTheOldSideBegins(t *testing.T) {
+	t.Parallel()
+	const waitingTopic = "notifications.github.example.other.pull.4"
+	finishes := func(count int) func(n *nativeSide) { return func(n *nativeSide) { n.finished = count } }
+	unstated := func(n *nativeSide) { n.entries, n.copies, n.finished = nil, nil, 0 }
+	for _, tc := range []struct {
+		name  string
+		begun bool
+		set   func(n *nativeSide)
+		want  begins
+	}{
+		{name: "after the last message that it has finished", set: finishes(2), want: begins{seq: 610, unread: "02 09:12:22"}},
+		{name: "where the native side began, with nothing finished", set: finishes(0), want: begins{seq: 480, unread: "02 09:10:12"}},
+		{name: "where fan-out has looked twice, with nothing unread", set: finishes(4), want: begins{seq: 890}},
+		{name: "where fan-out has looked twice, with a later message finished and the next unread", set: func(n *nativeSide) { n.finished, n.look = 3, 650 }, want: begins{seq: 650, unread: "02 09:13:02"}},
+		{name: "after the last copy, while fan-out is behind for it", set: func(n *nativeSide) {
+			n.finished, n.mark = 4, &sessionmove.Mark{LogID: logID, Seq: 800, Stay: 1}
+		}, want: begins{seq: 880, unread: "02 09:16:52"}},
+		{name: "at the mark, with no later copy", set: func(n *nativeSide) {
+			n.copies, n.finished, n.mark = []uint64{520, 610}, 2, &sessionmove.Mark{LogID: logID, Seq: 650, Stay: 1}
+		}, want: begins{seq: 650, unread: "02 09:13:02"}},
+		{name: "with a mark that owes a gap", set: func(n *nativeSide) {
+			n.copies, n.finished = []uint64{520, 610}, 2
+			n.mark = &sessionmove.Mark{LogID: logID, Seq: 650, Stay: 1, OwesSince: morning.Add(-3 * time.Hour)}
+		}, want: begins{seq: 650, unread: "02 09:13:02", lost: "02 07:02:11 or earlier"}},
+		{name: "past a mark and a copy of an earlier stay", set: func(n *nativeSide) {
+			n.copyStay, n.finished, n.mine = 7, 0, nil
+			n.mark = &sessionmove.Mark{LogID: logID, Seq: 650, Stay: 7, OwesSince: morning.Add(-3 * time.Hour)}
+		}, want: begins{seq: 890}},
+		{name: "after it signed in over a handover", set: func(n *nativeSide) {
+			n.handsOver(620)
+			n.states(750, 1, taken)
+			n.copies, n.finished = []uint64{520, 610, 880}, 1
+		}, want: begins{seq: 750, unread: "02 09:14:42", topics: []string{taken}}},
+		{name: "with topics that wait for a judgement", set: func(n *nativeSide) {
+			n.last().List.Waiting = &listentry.Waiting{Since: morning.Add(-2 * time.Hour).UnixMilli(), Topics: []string{followed, waitingTopic}}
+		}, want: begins{seq: 610, unread: "02 09:12:22", topics: []string{taken, followed, waitingTopic}, lost: "02 08:02:11"}},
+		{name: "without a list on this stay", set: unstated, want: begins{seq: 480, source: native.StartSourceServer, topics: []string{taken}, at: "01 09:02:11"}},
+		{name: "without a list on this stay, and one of an earlier stay", set: func(n *nativeSide) {
+			unstated(n)
+			n.states(470, 0, followed)
+		}, want: begins{seq: 480, source: native.StartSourceServer, topics: []string{taken}, at: "01 09:02:11"}},
+		{name: "without a list on this stay, in another log than the move there", set: func(n *nativeSide) {
+			unstated(n)
+			n.logIsLost("log-two")
+		}, want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownStreamReplaced, log: "log-two", topics: []string{taken}}},
+		{name: "with lost mail of the move there that nobody has judged", set: func(n *nativeSide) {
+			n.lostOnTheWayThere()
+			n.lostOf = 1
+		}, want: begins{seq: 610, unread: "02 09:12:22", lost: "28 10:02:11 or earlier"}},
+		{name: "with lost mail of the move there that it has been told", set: (*nativeSide).lostOnTheWayThere, want: begins{seq: 610, unread: "02 09:12:22"}},
+		{name: "without a list on this stay, with lost mail of the move there", set: func(n *nativeSide) {
+			unstated(n)
+			n.lostOnTheWayThere()
+		}, want: begins{seq: 480, source: native.StartSourceServer, topics: []string{taken}, at: "01 09:02:11", lost: "28 10:02:11 or earlier"}},
+		{name: "in numbers from before the log lost its end", set: func(n *nativeSide) {
+			n.copies, n.finished, n.before, n.through = []uint64{520, 610}, 2, logID, 640
+			n.mark = &sessionmove.Mark{LogID: logID, Seq: 650, Stay: 1}
+			n.id = "log-one.b2"
+		}, want: begins{seq: 640, unread: "02 09:12:52"}},
+		{name: "in a log that has lost its end since the move there", set: func(n *nativeSide) {
+			n.copies, n.finished, n.before, n.through, n.id, n.renamed = []uint64{310, 520}, 0, logID, 300, "log-one.b2", morning.Add(-20*time.Hour)
+		}, want: begins{seq: 300, unread: "02 09:07:12"}},
+		{name: "in a log that had lost its end before the move there", set: func(n *nativeSide) {
+			n.finished, n.before, n.through, n.id, n.renamed = 0, logID, 300, "log-one.b2", morning.Add(-48*time.Hour)
+		}, want: begins{seq: 480, unread: "02 09:10:12"}},
+		{name: "begun on native", begun: true, set: finishes(2), want: begins{seq: 610, unread: "02 09:12:22"}},
+		{name: "begun on native, and it has stated no list", begun: true, set: unstated, want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownNoList, topics: []string{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			n := onNative(t)
+			if tc.begun {
+				n = begunOnNative(t)
+			}
+			tc.set(n)
+			out := n.goBack()
+			if out.Code != sessionmove.ExitDone {
+				t.Fatalf("the move ended with %d and\n%s%s", out.Code, out.progress, out.Text)
+			}
+			n.requireStart(t, tc.want)
+			n.requireNoMailLost()
+			if n.ends != 1 && n.last() != nil {
+				t.Errorf("the read service wrote %d ends", n.ends)
+			}
+		})
+	}
+}
+
+func (n *nativeSide) lostOnTheWayThere() {
+	record := n.record()
+	record.Change.Start.Lost = []native.TransferLoss{
+		{Since: morning.Add(-48 * time.Hour), AccessFacts: []byte(`{"project":"ALPHA"}`)},
+		{Since: morning.Add(-24 * time.Hour), OpenStart: true},
+	}
+	n.store(record)
+}
+
+// TestNoMailIsPassedOverBetweenTwoReads lets fan-out act right before each read of its stores.
+func TestNoMailIsPassedOverBetweenTwoReads(t *testing.T) {
+	t.Parallel()
+	behindFor := func(n *nativeSide, seq uint64) { n.mark = &sessionmove.Mark{LogID: logID, Seq: seq - 1, Stay: 1} }
+	for _, tc := range []struct {
+		name string
+		set  func(n *nativeSide)
+		acts func(n *nativeSide)
+	}{
+		{name: "it copies a message", acts: func(n *nativeSide) { n.copies = append(n.copies, n.fanOutPasses()) }},
+		{name: "it has no room for a message", acts: func(n *nativeSide) { behindFor(n, n.fanOutPasses()) }},
+		{name: "it copies a message that it had no room for", set: func(n *nativeSide) { behindFor(n, n.fanOutPasses()) }, acts: func(n *nativeSide) {
+			n.copies, n.mark = append(n.copies, n.slice), nil
+		}},
+	} {
+		for _, read := range []string{"read the log", "read the places", "read the mark", "read the row", "read the session's record", "read the list"} {
+			n := onNative(t)
+			n.finished = 4
+			if tc.set != nil {
+				tc.set(n)
+			}
+			n.on(n.step(native.TransferStepRead), func() { n.world.before(read, func() { tc.acts(n) }) })
+			if out := n.goBack(); out.Code != sessionmove.ExitDone {
+				t.Fatalf("%s before the run can %s: the move ended with %d and\n%s", tc.name, read, out.Code, out.Text)
+			}
+			if missed := n.unfinished(n.start().Seq); len(missed) > 0 {
+				t.Errorf("%s before the run can %s: the old side starts after %d, and nobody has handled %v", tc.name, read, n.start().Seq, missed)
+			}
+		}
+	}
+}

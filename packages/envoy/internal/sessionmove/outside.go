@@ -1,7 +1,7 @@
-// Package sessionmove moves a session from the listener's path to the native one. The session's
-// record says at each moment who serves it and what comes next, so a run that is cut anywhere is
-// gone on with by the next one. The package reaches the network only through Records, OldSide and
-// SignIn.
+// Package sessionmove moves a session from the listener's path to the native one, and back. The
+// session's record says at each moment who serves it and what comes next, so a run that is cut
+// anywhere is gone on with by the next one. The package reaches the network only through Records,
+// OldSide, NewSide and SignIn.
 package sessionmove
 
 import (

@@ -1,0 +1,617 @@
+package sessionmove
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"reflect"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	askForEnd       = time.Minute
+	pollSettle      = 15 * time.Second
+	comparesAtMost  = 20_000
+	triesOfCompare  = 2
+	nativeStores    = "the stores of the native side"
+	theReadService  = "the read service"
+	withoutTheFlag  = ". To go back all the same, use --without-stores"
+	noEndWithoutLog = "the log cannot be read, and it alone says where legacy starts: "
+)
+
+type back struct {
+	*run
+
+	stay      uint64
+	stayKnown bool
+	named     *ListEntry
+	waiting   time.Time
+	counting  time.Time
+	refusedIt bool
+}
+
+func (r *run) goBack(ctx context.Context, path Path, entry Entry) Result {
+	b := &back{run: r}
+	switch {
+	case r.record.State != native.TransferOpen:
+		return b.begin(ctx, path, entry)
+	case r.record.To != native.SideLegacy:
+		return Result{ExitRefused, fmt.Sprintf("refused: move %s of %s to %s is open. Nothing was written.\n%s", r.record.TransferID, r.Session, r.record.To,
+			Reason{"other_move", fmt.Sprintf("only a command to %s goes on with it", r.record.To)}.line())}
+	}
+	return b.takeOver(ctx)
+}
+
+func isSame(newest *Change, change *native.TransferChange) bool {
+	if newest == nil || change == nil {
+		return newest == nil && change == nil
+	}
+	return newest.TransferID == change.TransferID && newest.Place == change.Place && newest.Side == change.Side
+}
+
+func (b *back) begin(ctx context.Context, path Path, entry Entry) Result {
+	newest, change := path.newest(), dated(entry.Record)
+	isBack := change != nil && change.Side == native.SideLegacy
+	switch {
+	case !isSame(newest, change):
+		return b.refuse(ctx, Reason{"record_disagrees", fmt.Sprintf("the sign-in service names %s, and the record %s", changeWords(newest), changeWords(recorded(change)))})
+	case isOldPath(path.Path) && isBack:
+		b.hold(entry.Record, entry.Revision)
+		if b.Check {
+			return b.done()
+		}
+		return b.settle(ctx)
+	case path.Path == string(native.SideLegacy), path.Path == string(native.SideNative) && isBack:
+		return b.refuse(ctx, Reason{"no_recorded_move", fmt.Sprintf("it is on %s, and no recorded move brought it there", path.Path)})
+	}
+	var against []Reason
+	if !native.ValidLegacySessionID(b.Session) {
+		against = append(against, Reason{"id_too_long", fmt.Sprintf("its id has %d bytes, and the old path carries at most %d", len(b.Session), native.LegacySessionIDMaxBytes)})
+	}
+	if path.Path == PathNone {
+		against = append(against, refusalReason("no_path", native.SideLegacy))
+	}
+	if !slices.Contains(path.Programs, native.SideLegacy) {
+		against = append(against, refusalReason("program_too_old", native.SideLegacy))
+	}
+	log, left, unread, fatal := b.before(ctx, change)
+	if ctx.Err() != nil {
+		return *b.end(ctx, nil)
+	}
+	against = append(against, fatal...)
+	if !b.WithoutStores {
+		against = append(against, unread...)
+	}
+	if len(against) > 0 {
+		return b.refuse(ctx, against...)
+	}
+	if b.Check {
+		return Result{ExitDone, fmt.Sprintf("could go back: %s serves %s. Nothing was written.\n%s", path.Path, b.Session, leftWords(left)+lines(unread))}
+	}
+	b.revision = entry.Revision
+	if end := b.write(ctx, openedBack(change, b.Session, b.NewID(), log.stream(), path.Link, b.Clock.Now())); end != nil {
+		return *end
+	}
+	b.say("opened", fmt.Sprintf("move %s. %s Its mail is kept.", b.record.TransferID, servedWords(b.record)))
+	for _, line := range slices.Concat(leftLines(left), unread) {
+		b.say("", line.words())
+	}
+	return b.goOn(ctx)
+}
+
+func (b *back) before(ctx context.Context, change *native.TransferChange) (log LogState, left *native.TransferLeft, unread, fatal []Reason) {
+	stay, earlier := stayOf(change)
+	found, err := b.look(ctx, stay)
+	if err != nil {
+		return LogState{}, nil, nil, []Reason{unreadReason("log_unread", noEndWithoutLog, "", err)}
+	}
+	if found.unread != nil {
+		unread = append(unread, unreadReason("stores_unread", nativeStores+" cannot be read: ", withoutTheFlag, found.unread))
+	}
+	start, _ := found.start(stay, earlier, found.log.stream())
+	request := MoveEndRequest{RequestID: b.NewID(), Entry: entryOf(found.owed(stay)), OldSideFrom: fromOf(start, found.log), CountOnly: true}
+	result, err := b.NewSide.MoveEnd(ctx, b.Session, request)
+	if err != nil {
+		return found.log, nil, append(unread, unreadReason("count_unread", theReadService+" does not say what stays behind: ", withoutTheFlag, err)), nil
+	}
+	return found.log, leftOf(result.Left, nil, 0), unread, nil
+}
+
+func unreadReason(code, what, next string, err error) Reason {
+	if errors.Is(err, ErrDenied) {
+		code = "no_right"
+	}
+	return Reason{code, what + err.Error() + next}
+}
+
+func (b *back) look(ctx context.Context, stay uint64) (reading, error) {
+	var found reading
+	var err error
+	if found.log, err = b.NewSide.Log(ctx); err != nil {
+		return reading{}, err
+	}
+	found.unread = b.lookAtStores(ctx, &found)
+	if found.entries, err = b.NewSide.Entries(ctx, b.Session); err != nil {
+		return reading{}, err
+	}
+	if found.entries.LogID != found.log.ID {
+		return reading{}, errors.New("the log was replaced while it was read")
+	}
+	if found.unread == nil {
+		_, _, found.unread = found.settled(stay)
+	}
+	b.stay, b.stayKnown, b.named = stay, true, found.entries.last()
+	return found, nil
+}
+
+func (b *back) lookAtStores(ctx context.Context, found *reading) error {
+	places, err := b.NewSide.Places(ctx, b.Session)
+	if err != nil {
+		return err
+	}
+	found.places = &places
+	if found.mark, err = b.NewSide.Mark(ctx, b.Session); err != nil {
+		return err
+	}
+	if found.newest, err = b.NewSide.Newest(ctx, b.Session); err != nil {
+		return err
+	}
+	found.session, err = b.NewSide.Session(ctx, b.Session)
+	return err
+}
+
+func (b *back) takeOver(ctx context.Context) Result {
+	since := timeText(b.record.StepSince, b.Clock.Now())
+	if b.Check {
+		return Result{ExitDone, fmt.Sprintf("open: move %s waits for %s, since %s. Nothing was written.\n  %s %s The same command without --check goes on with it.\n",
+			b.record.TransferID, waitsFor(b.record), since, sideWords(b.path), servedWords(b.record))}
+	}
+	if end := b.write(ctx, b.record); end != nil {
+		return *end
+	}
+	b.say("goes on", fmt.Sprintf("move %s waits for %s, since %s. %s", b.record.TransferID, waitsFor(b.record), since, servedWords(b.record)))
+	return b.goOn(ctx)
+}
+
+func (b *back) goOn(ctx context.Context) Result {
+	for {
+		if b.record.State != native.TransferOpen {
+			return b.settle(ctx)
+		}
+		if ctx.Err() != nil {
+			return *b.end(ctx, nil)
+		}
+		var end *Result
+		switch {
+		case b.record.Request != nil:
+			end = b.send(ctx)
+		case b.record.Step == native.TransferStepLogins:
+			end = b.awaitLogins(ctx)
+		case b.record.Step == native.TransferStepRead:
+			end = b.read(ctx)
+		default:
+			end = b.endList(ctx)
+		}
+		if end != nil {
+			return *end
+		}
+	}
+}
+
+func (b *back) send(ctx context.Context) *Result {
+	outcome, ok := b.ask(ctx, native.SideLegacy)
+	if !ok {
+		return nil
+	}
+	if outcome.Refused != nil {
+		return b.refusedChange(ctx, outcome.Refused.Code)
+	}
+	return b.changed(ctx, outcome.Answer.Change)
+}
+
+func (b *back) changed(ctx context.Context, change Change) *Result {
+	if end := b.write(ctx, changedBack(b.record, change, b.Clock.Now())); end != nil {
+		return end
+	}
+	b.say("path", fmt.Sprintf("%s, change %d. Up to 12 minutes until the native logins end.", change.Side, change.Place))
+	b.say("", "From here the move goes only forward.")
+	return nil
+}
+
+func (b *back) refusedChange(ctx context.Context, code string) *Result {
+	why := refusalReason(code, native.SideLegacy)
+	switch code {
+	case "change_open":
+		b.waits(ctx, "the sign-in service", errChangeOpen, retry)
+		return nil
+	case "other_path", "no_path", "program_too_old", "transfer_used", "old_path_ended":
+	default:
+		return b.end(ctx, &why)
+	}
+	path, end := b.askPath(ctx)
+	if path == nil {
+		return end
+	}
+	newest, earlier := path.newest(), b.record.Change
+	before, _ := stayOf(earlier)
+	switch {
+	case path.Path == string(native.SideLegacy) && newest != nil && newest.Side == native.SideLegacy && newest.Place == before+1:
+		b.say("other", fmt.Sprintf("another request has set the path to legacy. This move goes on as that one, %s.", newest.TransferID))
+		return b.changed(ctx, *newest)
+	case path.Path != string(native.SideLegacy) && isSame(newest, earlier):
+		b.why = []Reason{why}
+		return b.write(ctx, closed(b.record))
+	}
+	return b.end(ctx, &Reason{"record_disagrees", fmt.Sprintf("the sign-in service refused the change to legacy and names %s, and the record %s", changeWords(newest), changeWords(recorded(earlier)))})
+}
+
+func (b *back) legacyPath(ctx context.Context) (*Path, *Result) {
+	path, end := b.askPath(ctx)
+	if path == nil {
+		return nil, end
+	}
+	newest := path.newest()
+	switch {
+	case !isOldPath(path.Path):
+		return nil, b.end(ctx, wrongPath(path.Path, native.SideLegacy))
+	case path.Path == PathNone && newest == nil:
+		return path, nil
+	case newest == nil || newest.Side != native.SideLegacy:
+		return nil, b.end(ctx, contradiction(*path, native.SideLegacy))
+	case !newest.Ended:
+		b.pause(ctx, pollLogins)
+		return nil, nil
+	}
+	return path, nil
+}
+
+func (b *back) awaitLogins(ctx context.Context) *Result {
+	path, end := b.legacyPath(ctx)
+	if path == nil {
+		return end
+	}
+	return b.write(ctx, atStep(b.record, native.TransferStepRead, b.Clock.Now()))
+}
+
+func (b *back) read(ctx context.Context) *Result {
+	stay, earlier := stayOf(b.record.Before)
+	found, err := b.look(ctx, stay)
+	if err != nil {
+		b.waits(ctx, "the log", err, retry)
+		return nil
+	}
+	if found.unread != nil && !b.WithoutStores && !timeIsOver(b.record, b.Clock.Now()) {
+		b.waits(ctx, nativeStores, found.unread, retry)
+		return nil
+	}
+	start, waited := found.start(stay, earlier, b.record.Log)
+	since, err := b.firstUnread(ctx, start, waited)
+	if err != nil {
+		b.waits(ctx, "the log", err, retry)
+		return nil
+	}
+	if path, end := b.legacyPath(ctx); path == nil {
+		return end
+	}
+	record := endingBack(b.record, found, since, b.Clock.Now())
+	b.say("place", startWords(start))
+	b.say("topics", fmt.Sprintf("%d taken along", len(start.Topics)))
+	return b.write(ctx, record)
+}
+
+func (b *back) firstUnread(ctx context.Context, start native.TransferStart, waited bool) (time.Time, error) {
+	if !waited {
+		return time.Time{}, nil
+	}
+	next, err := b.NewSide.NextMessage(ctx, start.Seq)
+	if err != nil || next == nil {
+		return time.Time{}, err
+	}
+	return next.StoredAt, nil
+}
+
+func entryOf(owed *native.TransferEndOwed) *LogPosition {
+	if owed.LogID == "" {
+		return nil
+	}
+	return &LogPosition{LogID: owed.LogID, LogSeq: owed.LogSeq}
+}
+
+func fromOf(start native.TransferStart, log LogState) *LogPosition {
+	switch {
+	case start.Source == native.StartSourceEnd:
+		return nil
+	case start.Log != log.stream():
+		start.Seq = log.beforeOldest()
+	}
+	return &LogPosition{LogID: log.ID, LogSeq: max(start.Seq, 1)}
+}
+
+func (b *back) askEnd(ctx context.Context) (MoveEndResult, LogState, error) {
+	log, err := b.NewSide.Log(ctx)
+	if err != nil {
+		return MoveEndResult{}, log, err
+	}
+	start := *b.record.Change.Start
+	b.stay, b.stayKnown = start.Back.EndOwed.Stay, true
+	result, err := b.NewSide.MoveEnd(ctx, b.Session, MoveEndRequest{
+		RequestID: b.NewID(), Entry: entryOf(start.Back.EndOwed), Move: b.record.Change.Place, OldSideFrom: fromOf(start, log),
+	})
+	return result, log, err
+}
+
+func (b *back) passed(since *time.Time) bool {
+	if since.IsZero() {
+		*since = b.Clock.Now()
+	}
+	return b.Clock.Now().Sub(*since) >= askForEnd
+}
+
+func againAfter(err error) time.Duration {
+	var refused *MoveEndRefused
+	if errors.As(err, &refused) && refused.Again > 0 {
+		return min(max(refused.Again, time.Second), longestRetry)
+	}
+	return retry
+}
+
+func isForGood(err error) bool {
+	var refused *MoveEndRefused
+	return errors.As(err, &refused) && refused.Code == CodeBadRequest
+}
+
+var errBadRequest = Reason{"bad_request", "the read service does not take the request of this command for the end of the session's list. Use the version of the command that belongs to the service"}
+
+func (b *back) endList(ctx context.Context) *Result {
+	if path, end := b.legacyPath(ctx); path == nil {
+		return end
+	}
+	source := b.record.Change.Start.Source
+	result, log, err := b.askEnd(ctx)
+	switch {
+	case ctx.Err() != nil:
+		return nil
+	case err != nil && source == native.StartSourceEnd && isForGood(err):
+		return b.end(ctx, &errBadRequest)
+	case err != nil && (source == native.StartSourceEnd || !isForGood(err) && !b.passed(&b.waiting)):
+		b.waits(ctx, theReadService, err, againAfter(err))
+		return nil
+	case err != nil:
+		return b.closeOwing(ctx, err)
+	case result.Status == MoveEndChanged:
+		b.waiting = time.Time{}
+		return b.correct(ctx)
+	case result.Status == MoveEndLaterStay:
+		return b.close(ctx, answered(b.record, result, nil, log.beforeOldest()))
+	}
+	b.waiting = time.Time{}
+	record := answered(b.record, result, nil, log.beforeOldest())
+	names, err := b.NewSide.Subagents(ctx, b.Session, record.Change.Start.Seq)
+	if (err != nil || result.Left == nil || !result.Left.Known) && !b.passed(&b.counting) {
+		b.pause(ctx, retry)
+		return nil
+	}
+	if err != nil {
+		result.Left = nil
+	}
+	subagents, more := named(names)
+	return b.close(ctx, answered(b.record, result, leftOf(result.Left, subagents, more), log.beforeOldest()))
+}
+
+func (b *back) closeOwing(ctx context.Context, err error) *Result {
+	b.refusedIt = isForGood(err)
+	b.say("owed", fmt.Sprintf("the end of its list on native: %v", err))
+	names, unread := b.NewSide.Subagents(ctx, b.Session, b.record.Change.Start.Seq)
+	subagents, more := named(names)
+	session, err := b.NewSide.Session(ctx, b.Session)
+	counted := &MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.Alone}
+	return b.close(ctx, withStart(b.record, func(_ *native.TransferStart, back *native.TransferBack) {
+		back.Left = leftOf(counted, subagents, more)
+	}))
+}
+
+func (b *back) close(ctx context.Context, record native.Transfer) *Result {
+	path, end := b.legacyPath(ctx)
+	if path == nil {
+		return end
+	}
+	if end := b.write(ctx, closedBack(record, path.newest(), b.Clock.Now())); end != nil {
+		return end
+	}
+	b.say("closed", fmt.Sprintf("legacy serves %s from now on.", b.Session))
+	return nil
+}
+
+var errStillAnother = errors.New("it names another last entry than the log does")
+
+func (b *back) correct(ctx context.Context) *Result {
+	owed, known := b.record.Change.Start.Back.EndOwed, b.named
+	found, err := b.look(ctx, owed.Stay)
+	if err != nil {
+		b.waits(ctx, "the log", err, retry)
+		return nil
+	}
+	var lostSince, unreadSince time.Time
+	if last := found.entries.last(); last != nil && owed.LogID == found.entries.LogID && last.Seq < owed.LogSeq {
+		lostSince = last.StoredAt
+		if known != nil && known.Seq == owed.LogSeq {
+			lostSince = known.StoredAt
+		}
+	}
+	if b.record.State == native.TransferOpen {
+		start, waited, _ := correctedStart(b.record, found)
+		if unreadSince, err = b.firstUnread(ctx, start, waited); err != nil {
+			b.waits(ctx, "the log", err, retry)
+			return nil
+		}
+	}
+	record := corrected(b.record, found, lostSince, unreadSince)
+	if reflect.DeepEqual(record, b.record) {
+		b.waits(ctx, theReadService, errStillAnother, retry)
+		return nil
+	}
+	b.say("place", startWords(*record.Change.Start))
+	return b.write(ctx, record)
+}
+
+func (b *back) settle(ctx context.Context) Result {
+	last := b.Clock.Now().Add(placesWaitFor)
+	for ctx.Err() == nil {
+		change := b.record.Change
+		if change == nil || change.Side != native.SideLegacy || change.Start == nil || change.Start.Back == nil {
+			break
+		}
+		start := change.Start
+		places, now := start.Back.Places, b.Clock.Now()
+		if places != nil && !now.Before(places.Until) {
+			places = nil
+		}
+		owesEnd := start.Back.EndOwed != nil && !b.refusedIt
+		if places == nil && (!owesEnd || !now.Before(last)) {
+			break
+		}
+		var end *Result
+		if owesEnd {
+			end = b.settleEnd(ctx)
+		}
+		if end == nil && places != nil {
+			end = b.settlePlaces(ctx, places.Since)
+		}
+		if end != nil {
+			return *end
+		}
+	}
+	return b.done()
+}
+
+func (b *back) settleEnd(ctx context.Context) *Result {
+	result, log, err := b.askEnd(ctx)
+	switch {
+	case ctx.Err() != nil:
+		return nil
+	case isForGood(err):
+		b.refusedIt = true
+		return nil
+	case err != nil:
+		b.waits(ctx, theReadService, err, max(againAfter(err), pollSettle))
+		return nil
+	case result.Status == MoveEndChanged:
+		return b.correct(ctx)
+	}
+	left := b.record.Change.Start.Back.Left
+	if result.Status == MoveEndEnded {
+		if (result.Left == nil || !result.Left.Known) && !b.passed(&b.counting) {
+			b.pause(ctx, retry)
+			return nil
+		}
+		var subagents native.TransferLeft
+		if left != nil {
+			subagents = *left
+		}
+		left = leftOf(result.Left, subagents.Subagents, subagents.MoreSubagents)
+	}
+	b.say("end", "its list on native has ended")
+	return b.write(ctx, answered(b.record, result, left, log.beforeOldest()))
+}
+
+func (b *back) settlePlaces(ctx context.Context, since time.Time) *Result {
+	old, err := b.OldSide.Look(ctx, b.Session)
+	stands := err == nil && old.PlaceErr == nil && old.Place != nil && old.Place.Source != native.StartSourceNote
+	if !stands {
+		b.tell("for the listener to make the session's consumer, which it does once the program is connected")
+		b.pause(ctx, pollSettle)
+		return nil
+	}
+	same, mark := b.compare(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
+	var lost []native.TransferLoss
+	if !same {
+		lost = append(lost, native.TransferLoss{Since: since})
+	}
+	if mark != nil && (mark.Stay == b.stay || !b.stayKnown && mark.Stay < b.record.Change.Place) {
+		lost = append(lost, owing(mark))
+	}
+	if !same {
+		b.say("compared", "fan-out may have missed mail, and the agent is told")
+	} else {
+		b.say("compared", "fan-out had read all that the log holds")
+	}
+	return b.write(ctx, compared(b.record, lost))
+}
+
+func (b *back) compare(ctx context.Context) (same bool, mark *Mark) {
+	for tries := 1; ; tries++ {
+		same, mark, err := b.compareOnce(ctx)
+		if err == nil || tries == triesOfCompare || ctx.Err() != nil {
+			return same && err == nil, mark
+		}
+		b.waits(ctx, nativeStores, err, retry)
+	}
+}
+
+var (
+	errCannotCompare = errors.New("the log no longer holds all that fan-out read last")
+	errTooMany       = fmt.Errorf("fan-out's second look is more than %d messages behind", comparesAtMost)
+)
+
+func (b *back) compareOnce(ctx context.Context) (same bool, mark *Mark, err error) {
+	mark, err = b.NewSide.Mark(ctx, b.Session)
+	if err != nil {
+		return false, nil, err
+	}
+	places, err := b.NewSide.Places(ctx, b.Session)
+	if err != nil {
+		return false, mark, err
+	}
+	log, err := b.NewSide.Log(ctx)
+	if err != nil {
+		return false, mark, err
+	}
+	first, last := uint64(math.MaxUint64), uint64(0)
+	sums := make([]LookSum, len(places.Each))
+	for i, place := range places.Each {
+		if sums[i] = b.NewSide.NewLookSum(); place.LogID != log.ID {
+			return false, mark, errOtherStore
+		}
+		if place.Seq > place.LookSeq {
+			first, last = min(first, place.LookSeq), max(last, place.Seq)
+		}
+	}
+	for at, read := first, 0; at < last; read++ {
+		if read == comparesAtMost {
+			return false, mark, errTooMany
+		}
+		message, err := b.NewSide.NextMessage(ctx, at)
+		if err != nil {
+			return false, mark, err
+		}
+		if message == nil {
+			break
+		}
+		for i, place := range places.Each {
+			if message.Seq > place.LookSeq && message.Seq <= place.Seq {
+				sums[i].Add(*message)
+			}
+		}
+		at = message.Seq
+	}
+	now, err := b.NewSide.Log(ctx)
+	if err != nil {
+		return false, mark, err
+	}
+	if now.ID != log.ID || last > 0 && now.First > first+1 {
+		return false, mark, errCannotCompare
+	}
+	for i, place := range places.Each {
+		if sums[i].String() != place.LookSum {
+			return false, mark, nil
+		}
+	}
+	return true, mark, nil
+}

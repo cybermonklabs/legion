@@ -73,6 +73,8 @@ type world struct {
 	idsHanded         int
 	deletes           int
 
+	newSide sessionmove.NewSide
+	always  func()
 	events  []*event
 	befores map[string]func()
 	trace   []string
@@ -153,6 +155,9 @@ func (w *world) asks(to native.Side) func() bool {
 }
 
 func (w *world) settle() {
+	if w.always != nil {
+		defer w.always()
+	}
 	for i := 0; i < len(w.events); i++ {
 		if e := w.events[i]; e.when != nil && e.when() {
 			e.when = nil
@@ -299,7 +304,7 @@ type output struct {
 }
 
 func (w *world) mover(progress *strings.Builder) sessionmove.Mover {
-	return sessionmove.Mover{Records: records{w}, OldSide: oldSide{w}, SignIn: w, Clock: w.clock, NewID: w.newID, Progress: progress}
+	return sessionmove.Mover{Records: records{w}, OldSide: oldSide{w}, NewSide: w.newSide, SignIn: w, Clock: w.clock, NewID: w.newID, Progress: progress}
 }
 
 func (w *world) run(ctx context.Context, command sessionmove.Command) (out output) {

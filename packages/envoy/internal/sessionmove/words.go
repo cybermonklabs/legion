@@ -141,10 +141,12 @@ func (r *run) recordWords() string {
 		return saysUnknown
 	case entry.Revision == 0 && (r.revision > 0 || r.newest != nil && r.path != string(native.SideNative)):
 		return noRecord
-	case entry.Revision == 0, string(entry.side()) == r.path, entry.side() == native.SideLegacy && r.path == PathNone:
+	}
+	side := sideOf(entry.Record, r.path)
+	if entry.Revision == 0 || string(side) == r.path || side == native.SideLegacy && r.path == PathNone {
 		return ""
 	}
-	return fmt.Sprintf("says %s", entry.side())
+	return fmt.Sprintf("says %s", side)
 }
 
 func notKnown(sessionID, path, record string, why *Reason, fault Reason) Result {
@@ -202,9 +204,17 @@ func waitsFor(record native.Transfer) string {
 		return "the sign-in service"
 	}
 	switch record.Step {
+	case native.TransferStepEnd:
+		return "the end of its list on native"
 	case native.TransferStepLogins:
+		if record.To == native.SideLegacy {
+			return "the native logins to end"
+		}
 		return "the old logins to end"
 	case native.TransferStepRead:
+		if record.To == native.SideLegacy {
+			return "the stores of the native side"
+		}
 		return "the old side's place and topics"
 	case native.TransferStepDelete:
 		return "the listener to delete the old consumer"
@@ -226,7 +236,7 @@ func stillOpen(record native.Transfer, path string, person *Reason, now time.Tim
 	if person != nil {
 		text = fmt.Sprintf("still open: move %s waits for a person, since %s.\n%s", record.TransferID, since, person.line())
 	}
-	return Result{ExitOpen, fmt.Sprintf("%s  %s Nobody serves %s now. Run the same command again.\n", text, sideWords(path), record.SessionID)}
+	return Result{ExitOpen, fmt.Sprintf("%s  %s %s Run the same command again.\n", text, sideWords(path), servedWords(record))}
 }
 
 func stoppedBeforeTheMove(sessionID, path, record string) Result {
@@ -239,13 +249,9 @@ func stoppedBeforeTheMove(sessionID, path, record string) Result {
 
 func takenOver(record native.Transfer, path string) Result {
 	if record.State == native.TransferOpen {
-		return Result{ExitOpen, fmt.Sprintf("still open: run %s took over, and it works on move %s.\n  %s Nobody serves %s now.\n", record.Run, record.TransferID, sideWords(path), record.SessionID)}
+		return Result{ExitOpen, fmt.Sprintf("still open: run %s took over, and it works on move %s.\n  %s %s\n", record.Run, record.TransferID, sideWords(path), servedWords(record))}
 	}
-	side := native.SideLegacy
-	if record.Change != nil {
-		side = record.Change.Side
-	}
-	return Result{ExitOpen, fmt.Sprintf("taken over: run %s has ended move %s. The record says that %s serves %s.\n", record.Run, record.TransferID, side, record.SessionID)}
+	return Result{ExitOpen, fmt.Sprintf("taken over: run %s has ended move %s. The record says that %s serves %s.\n", record.Run, record.TransferID, sideOf(record, path), record.SessionID)}
 }
 
 func placeWords(start native.TransferStart) string {
