@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../../features/doc/readers-place";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
+import { isEditableTarget } from "../../features/shell/keymap";
 import { watchPageMainLandings } from "../../features/shell/roving";
 import { useHistoryEntry } from "../../lib/page-address";
 
@@ -68,7 +69,9 @@ export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean):
           : null;
       if (row !== null) left.current = idOf(row);
     };
-    const hold = () => {
+    const hold = (event: Event) => {
+      if (event instanceof KeyboardEvent && (event.repeat || isEditableTarget(event.target)))
+        return;
       const box = listNow.current();
       if (box !== null && left.current !== undefined) keep(box, left.current);
     };

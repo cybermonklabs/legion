@@ -536,7 +536,7 @@ for (const under of PAGES) {
     await reply.click();
     await page.keyboard.type(DRAFT);
     await page.keyboard.press("Escape");
-    await expect(threadsRow(page, later), "Escape put the focus on the row").toBeFocused();
+    await expect(reply, "Escape left the reply box").not.toBeFocused();
     const at = addressOf(page);
     const top = await topOf(threadsRow(page, later));
     const next = await rowAfter(page, LIST, later);
