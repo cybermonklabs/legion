@@ -32,6 +32,7 @@ alias(
     visibility = [
         "//bazel/images/postgres:__pkg__",
         "//packages/envoy/deploy/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/api/tests/search:__pkg__",
     ],
 )
 
@@ -41,7 +42,10 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:share/locale/C.utf8/LC_CTYPE",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:share/locale/C.utf8/LC_CTYPE",
     }),
-    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/deploy/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/api/tests/search:__pkg__",
+    ],
 )
 
 alias(
