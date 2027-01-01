@@ -61,11 +61,7 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 
 	for _, issue := range issues {
 		for _, move := range []struct{ status, askState string }{{"done", "resolved"}, {"todo", "open"}} {
-			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.key, map[string]any{"status": move.status}, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("PATCH /api/v1/issues/%s (%s) to %s, the decisions step having retired its decisions document %s: status=%d body=%s, want 200",
-					issue.key, issue.what, move.status, issue.decisions, response.Code, response.Body.String())
-			}
+			apitest.ChangeIssue(t, handler, issue.key, map[string]any{"status": move.status}, "alice")
 			if issue.ask == "" {
 				continue
 			}

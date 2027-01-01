@@ -71,10 +71,16 @@ type TB interface {
 
 // On is the writes alone, on the database of a Dispatch that runs elsewhere and sends its own notes.
 func On(pool *pgxpool.Pool) *Dispatch {
-	return &Dispatch{database: &store.Store{Pool: store.NewPool(pool)}, events: events.NewBroker()}
+	return &Dispatch{database: &store.Store{Pool: store.NewPool(pool)}, events: events.NewBroker(), stopSending: func() {}}
 }
 
-// New starts Dispatch without a sender. The importing package's TestMain sets storetest up.
+// Run runs a package's tests, some of which start a Dispatch: its TestMain calls Run, or one of storetest's
+// own. A run without Dispatch's database only runs the tests.
+func Run(run func() int) int {
+	return storetest.RunProcesses(0, 0, func(int) int { return run() }, false)
+}
+
+// New starts Dispatch without a sender, in a package that runs its tests through Run or storetest.
 func New(t testing.TB) *Dispatch {
 	t.Helper()
 	d := &Dispatch{

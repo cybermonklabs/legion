@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The Envoy tools and `slack_post` take a call that still holds Oh My Pi's intent field `i`. With `tools.intentTracing` off, Oh My Pi 19.9 leaves the field in the call, and a model that had sent it earlier in its session was refused with `i` named as an unknown field.
+time: 2026-12-31T22:00:02Z
+custom:
+  Issue: INFRA-7923

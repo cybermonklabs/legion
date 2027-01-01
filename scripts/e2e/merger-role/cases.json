@@ -1,7 +1,9 @@
 {
   "before": {"rules": "train.json", "claimed": true, "expect": "train"},
   "cutover": {"rules": "bot.json", "claimed": true, "expect": "bot"},
-  "cutover-held": {"rules": "bot.json", "claimed": true, "checks": {"merge-window": {"conclusion": "FAILURE", "title": "Held by #987650"}}, "expect": "bot"},
+  "cutover-held": {"rules": "bot.json", "claimed": true, "held": true, "checks": {"Legion merge order": {"conclusion": "FAILURE", "title": "Held by #987650"}}, "expect": "bot"},
+  "cutover-old-run": {"rules": "bot.json", "claimed": true, "held": true, "checks": {"Legion merge order": null, "merge-window": {"conclusion": "FAILURE", "title": "Held by #987650"}}, "expect": "bot"},
+  "cutover-no-run": {"rules": "bot.json", "claimed": true, "held": true, "checks": {"Legion merge order": null, "merge-window": null}, "expect": "bot"},
   "way-back": {"rules": "train.json", "claimed": true, "checks": {"merge-bot": "FAILURE"}, "expect": "train"},
   "cutover-ci-failure": {"rules": "bot.json", "claimed": true, "failed": "ci", "expect": "return"},
   "fork": {"rules": "bot.json", "claimed": true, "fork": true, "expect": "fork"},

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
-import { STOP_NOT_SAVED_COMMAND } from "@legion/pi-shared/stop-told";
+import { OMP_STOP_NOT_KNOWN, STOP_NOT_SAVED_COMMAND } from "@legion/pi-shared/stop-told";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -24,6 +24,7 @@ import {
   cutShort,
   giveCardAtStep,
   holdRequest,
+  issueComment,
   leftOut,
   MINUTE,
   names,
@@ -32,6 +33,7 @@ import {
   passStopLimit,
   pictured,
   queueAnotherFirst,
+  type RecordedTestHost,
   type Return,
   RUNLINE,
   reached,
@@ -86,6 +88,192 @@ async function onlyRetryShows(host: StoppedHost, inbox: string, raw: string): Pr
   expect(recorded(journal)).toBe("stop-not-known");
   expect(host.dispatch.replies).toEqual([toldNotKnown()]);
 }
+
+const cardNotKnown = {
+  ...toldNotKnown(),
+  body: expect.objectContaining({ attempt: 1, error: OMP_STOP_NOT_KNOWN }),
+};
+
+function refusingTakes(): RecordedDispatch {
+  const dispatch = service();
+  dispatch.refusesTakes = { status: 401, code: "UNAUTHENTICATED" };
+  return dispatch;
+}
+
+async function queueCard(host: RecordedTestHost, raw = personMail()): Promise<string> {
+  const inbox = host.relay(1, raw);
+  await until(
+    "Oh My Pi to queue the card",
+    rowProbe(() => host.queuedCards() > 0)
+  );
+  return inbox;
+}
+
+async function stopNamesNothing(host: RecordedTestHost): Promise<void> {
+  const withdrawn = await host.pressStop();
+  await host.abortTurn();
+  await until(
+    "the Stop's answer",
+    rowProbe(() => host.stopAnswers().length > 0)
+  );
+  expect(withdrawn()).toEqual([]);
+}
+
+describe("a Stop meets a person's message that waits as a card", () => {
+  test(
+    "its person is told once that the outcome is not known, over two Stops and a kill, and the agent still reads it",
+    inRow(async () => {
+      const raw = personMail();
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("stop-card", journal, { dispatch: refusingTakes() });
+      await host.startTurn();
+      const inbox = await queueCard(host, raw);
+      await stopNamesNothing(host);
+      expect(host.dispatch.replies).toEqual([cardNotKnown]);
+      await settlement(host, inbox);
+      expect(host.settled(inbox)).toEqual(["done"]);
+      expect(recorded(journal)).toBe("stop-not-known");
+
+      await host.startTurn();
+      await stopNamesNothing(host);
+      await host.endTurn();
+      expect(host.shown(WORDS)).toHaveLength(1);
+      expect(host.dispatch.replies).toEqual([cardNotKnown]);
+      expect(recorded(journal)).toBe("stop-not-known");
+
+      const back = await comeBack("the process is killed", host, "stop-card-back");
+      const again = back.relay(1, raw, { delivered: 2 });
+      await settlement(back, again);
+      expect(back.settled(again)).toEqual(["done"]);
+      expect(back.shown(WORDS)).toEqual([]);
+      expect(back.dispatch.replies).toEqual([]);
+    })
+  );
+
+  test(
+    "its person is told although the agent reads the card before the Stop is saved",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("stop-card-read-late", journal, {
+        dispatch: refusingTakes(),
+      });
+      await host.startTurn();
+      const inbox = await queueCard(host);
+      journal.hold((row) => row.type === "custom");
+      await host.pressStop();
+      await host.abortTurn();
+      await host.endTurn();
+      expect(host.shown(WORDS)).toHaveLength(1);
+      expect(host.dispatch.replies).toEqual([]);
+
+      journal.release();
+      await settlement(host, inbox);
+      expect(host.settled(inbox)).toEqual(["done"]);
+      expect(host.dispatch.replies).toEqual([cardNotKnown]);
+      expect(recorded(journal)).toBe("stop-not-known");
+    })
+  );
+
+  test(
+    "Dispatch stores one notice where the process is killed while the notice is on its way",
+    inRow(async () => {
+      const raw = personMail();
+      const dispatch = refusingTakes();
+      const answer = dispatch.answer.bind(dispatch);
+      const held = Promise.withResolvers<void>();
+      let sent = 0;
+      dispatch.answer = (url, init) => {
+        if (!url.pathname.endsWith("/reply")) return answer(url, init);
+        sent += 1;
+        return held.promise.then(() => answer(url, init) ?? Response.error());
+      };
+      const host = await bootRecordedHost("stop-card-killed", new ConfirmedJournal(), { dispatch });
+      await host.startTurn();
+      await queueCard(host, raw);
+      await host.pressStop();
+      await until(
+        "the notice to be on its way",
+        rowProbe(() => sent === 1)
+      );
+      const kept = host.journal().reopened();
+      await host.kill();
+
+      const back = await bootRecordedHost("stop-card-killed-back", kept, { dispatch });
+      const again = back.relay(1, raw, { delivered: 2 });
+      await until(
+        "the notice to be sent again",
+        rowProbe(() => sent === 2)
+      );
+      held.resolve();
+      await settlement(back, again);
+      expect(back.settled(again)).toEqual(["done"]);
+      expect(dispatch.replies).toEqual([cardNotKnown]);
+      expect(recorded(back.journal())).toBe("stop-not-known");
+      expect(back.shown(WORDS)).toEqual([]);
+    })
+  );
+
+  test(
+    "a notice that Dispatch refused is sent again under a new key",
+    inRow(async () => {
+      const dispatch = refusingTakes();
+      dispatch.keepsRefusals = true;
+      dispatch.refusesReplies = { status: 403, code: "FORBIDDEN" };
+      const host = await bootRecordedHost("stop-card-refused", new ConfirmedJournal(), {
+        dispatch,
+      });
+      await host.startTurn();
+      const inbox = await queueCard(host);
+      await stopNamesNothing(host);
+      await host.endTurn();
+      expect(dispatch.refusedReplies).toHaveLength(1);
+
+      dispatch.refusesReplies = undefined;
+      await until("the notice to be sent again", async () => {
+        await host.beat();
+        return dispatch.refusedReplies.length + dispatch.replies.length > 1;
+      });
+      expect(dispatch.replies).toEqual([cardNotKnown]);
+      await settlement(host, inbox);
+      expect(recorded(host.journal())).toBe("stop-not-known");
+      expect(host.shown(WORDS)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "its person is not told where the agent read the card before the Stop",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("stop-card-read", journal, { dispatch: refusingTakes() });
+      await host.startTurn();
+      const inbox = await queueCard(host);
+      await host.step();
+      await settlement(host, inbox);
+
+      await stopNamesNothing(host);
+      expect(host.dispatch.replies).toEqual([]);
+      expect(recorded(journal)).toBe("conversation");
+    })
+  );
+
+  test(
+    "the person whose comment on an issue waits as a card is not told",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("stop-card-comment", journal, { dispatch: service() });
+      await host.startTurn();
+      const comment = "77777777-7777-4777-8777-777777777777";
+      const inbox = await queueCard(host, issueComment(comment, WORDS));
+      await stopNamesNothing(host);
+      expect(host.dispatch.replies).toEqual([]);
+
+      await host.endTurn();
+      await settlement(host, inbox);
+      expect(host.shown(WORDS)).toHaveLength(1);
+      expect(recorded(journal, 1, comment)).toBe("conversation");
+    })
+  );
+});
 
 describe("a Stop says only what it knows", () => {
   test(

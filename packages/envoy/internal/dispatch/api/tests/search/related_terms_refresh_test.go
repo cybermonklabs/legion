@@ -14,13 +14,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -212,11 +213,9 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 				t.Fatalf("ask on the issue: status=%d body=%s", response.Code, response.Body.String())
 			}
 			ask = apitest.DecodeBody[model.Ask](t, response).ID
-			if _, err := database.Pool.Exec(context.Background(), `
+			facts.ExecItems(t, database.Pool, `
 				update asks set block_id = 'ask-1', block_artifact_id = $2, question = $3 where id = $1
-			`, ask, issue.PrimaryArtifactID, "Which azimuth do we keep?"); err != nil {
-				t.Fatalf("attach the ask to a block: %v", err)
-			}
+			`, ask, issue.PrimaryArtifactID, "Which azimuth do we keep?")
 		}},
 		{"a message", func(t *testing.T) {
 			created := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "The survey is booked."}, "alice")
@@ -329,7 +328,7 @@ func TestRefreshCountsAProjectCreatedSinceTheLastPass(t *testing.T) {
 		}
 	}
 
-	if outcome, err := api.RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
+	if outcome, err := search.RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
 		t.Fatalf("refresh every project's term statistics: %+v, %v", outcome, err)
 	}
 
@@ -365,7 +364,7 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 		t.Fatal("the delete queued nothing, so the test holds nothing")
 	}
 
-	if outcome, err := api.RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
+	if outcome, err := search.RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
 		t.Fatalf("refresh every project's term statistics: %+v, %v", outcome, err)
 	}
 
@@ -665,8 +664,8 @@ func TestOnePassDrainsAQueueDeeperThanOneBatch(t *testing.T) {
 	if queued := queuedChanges(t, fixture.database); queued != 2000 {
 		t.Fatalf("search_term_queue holds %d changes before upkeep, want the 2000 committed comments", queued)
 	}
-	if drain := api.DrainSearchItemsQueueForTest(ctx, fixture.database); drain != api.SearchItemsDrainedForTest {
-		t.Fatalf("the search items worker's pass ended %d, want its queue drained (%d)", drain, api.SearchItemsDrainedForTest)
+	if drain := search.DrainSearchItemsQueueForTest(ctx, fixture.database); drain != search.SearchItemsDrainedForTest {
+		t.Fatalf("the search items worker's pass ended %d, want its queue drained (%d)", drain, search.SearchItemsDrainedForTest)
 	}
 	var itemsQueued, indexed int
 	if err := fixture.database.Pool.QueryRow(ctx, `

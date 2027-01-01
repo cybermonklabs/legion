@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  `natsgrant.Grants(sessionID, machineIDs, projects, daemonAccount, generation)` returns every
+  `natsgrant.Grants(sessionID, machineIDs, projects, storeWords, daemonAccount)` returns every
   grant the package builds, keyed by the call that builds it (`Daemon()`, `Listener(<machine id>)`,
   `Operator(held)`). The package's own tests and the auth service's check that no grant opens a
   direction both walk it, so a new grant is listed in one place, and a test fails while an exported

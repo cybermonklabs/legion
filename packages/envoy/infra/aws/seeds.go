@@ -3,6 +3,7 @@ package aws
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -18,6 +19,8 @@ var (
 	stringPtrInputType   = reflect.TypeFor[pulumi.StringPtrInput]()
 	stringArrayInputType = reflect.TypeFor[pulumi.StringArrayInput]()
 )
+
+var natsSeedSecretArnShape = regexp.MustCompile(`^arn:aws(?:-[a-z0-9-]+)?:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$`)
 
 func refuseSeededName(typ, name string) error {
 	if bus.HoldsSeed(name) {

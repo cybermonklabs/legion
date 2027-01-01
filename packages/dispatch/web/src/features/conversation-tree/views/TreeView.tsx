@@ -1,5 +1,6 @@
 import { type ReactNode, useMemo } from "react";
 
+import { KeptSelection } from "../../../components/KeptSelection";
 import type { AssembledTree } from "../assemble";
 import { READING_PAPER } from "../TreeRow";
 import { DecisionsView } from "./DecisionsView";
@@ -17,6 +18,7 @@ export interface TreeViewProps {
   readonly maySettle: boolean;
   readonly onOpen: (rowId: string) => void;
   readonly hrefOf?: (rowId: string) => string;
+  readonly children?: ReactNode;
 }
 
 const VIEWS: Record<TreeViewName, () => ReactNode> = {
@@ -32,6 +34,7 @@ export function TreeView({
   maySettle,
   onOpen,
   hrefOf,
+  children,
 }: TreeViewProps): ReactNode {
   const hands = useMemo(
     () => ({ hrefOf, issueKey, maySettle, onOpen, tree }),
@@ -46,7 +49,12 @@ export function TreeView({
         data-conversation-tree=""
         data-tree-view={view}
       >
-        <Drawn />
+        {children}
+        <KeptSelection within="[data-tree-view]">
+          <div>
+            <Drawn />
+          </div>
+        </KeptSelection>
       </section>
     </ViewProvider>
   );

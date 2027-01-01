@@ -33,6 +33,9 @@ func (s *modeStepStore) StagingEvidenceNumbers(context.Context, string) ([]int, 
 func (*modeStepStore) IsLegionPR(context.Context, string, string, int, string) (bool, error) {
 	return true, nil
 }
+func (*modeStepStore) TaskDesignReady(context.Context, string) (bool, bool, error) {
+	return false, false, nil
+}
 func (s *modeStepStore) DesignGate(context.Context, string) (*bool, bool, bool, error) {
 	return new(true), true, true, nil
 }

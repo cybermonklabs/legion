@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,16 +24,20 @@ type Frame struct {
 
 // Frames reads the run's state and up to FrameBatch frames after the cursor in one snapshot.
 // A terminal state cannot be observed before the frames of the transaction that ended it.
-func Frames(ctx context.Context, pool *store.Pool, id, login string, after int64) (string, []Frame, error) {
+func Frames(ctx context.Context, pool *store.Pool, id string, caller model.Actor, after int64) (string, []Frame, error) {
+	args, err := readBy(id, caller, after, FrameBatch)
+	if err != nil {
+		return "", nil, err
+	}
 	rows, err := pool.Query(ctx, `
 		select r.state, e.sequence, e.name, e.data
 		from going_runs r
 		left join lateral (
 			select sequence, name, data from going_run_events
-			where run_id = r.id and sequence > $4 order by sequence limit $5
+			where run_id = r.id and sequence > $7 order by sequence limit $8
 		) e on true
 		where `+visibleRun+` order by e.sequence
-	`, id, login, kept.Seconds(), after, FrameBatch)
+	`, args...)
 	if err != nil {
 		return "", nil, err
 	}

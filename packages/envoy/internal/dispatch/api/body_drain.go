@@ -6,10 +6,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -31,7 +31,7 @@ func expectsContinue(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Expect")), "100-continue")
 }
 
-var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", "Vary", "X-Content-Type-Options", core.TokenExpiresHeader}
+var drainKeptHeaders = [...]string{"Deprecation", "Link", "Vary", "X-Content-Type-Options", core.TokenExpiresHeader}
 
 func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	form := route.RefusalFormForAPI()
@@ -43,6 +43,7 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 		}
 		body := &drainedBody{ReadCloser: fixedTextFor(form, r.Body), ask: s.lateBodyAsk(r)}
 		r.Body = body
+		ctx, staleEpoch := core.WithStaleEpochAnswered(r.Context())
 		handler(&drainingWriter{
 			ResponseWriter: w,
 			req:            r,
@@ -51,13 +52,13 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			limit:          limit,
 			tooLarge:       tooLarge,
 			askedContinue:  expectsContinue(r),
+			staleEpoch:     staleEpoch,
 			readFor:        s.readFor,
 			refuse: func(refusal error) {
-				core.ForgetCaller(r.Context())
-				w.Header().Del(core.TokenExpiresHeader)
+				core.ForgetEndedCaller(r.Context(), w.Header(), refusal)
 				s.WriteAuthenticationError(w, r, refusal)
 			},
-		}, r)
+		}, r.WithContext(ctx))
 	}
 }
 
@@ -117,12 +118,7 @@ func (s *server) lateBodyAsk(r *http.Request) func() error {
 			return nil
 		}
 		asked = now
-		session := accesslog.ActingSession(r.Context())
-		err := s.callerResolvesAgain(r)
-		if session != "" {
-			accesslog.NoteActingSession(r.Context(), session)
-		}
-		return err
+		return s.callerResolvesAgain(r)
 	}
 }
 
@@ -168,6 +164,7 @@ type drainingWriter struct {
 	limit         int64
 	tooLarge      *apicode.Refused
 	askedContinue bool
+	staleEpoch    *atomic.Bool
 	readFor       func(http.ResponseWriter) (lift func())
 	begun         bool
 	replaced      bool
@@ -194,7 +191,7 @@ func (w *drainingWriter) begin(status int) {
 		w.replace(func() { w.refuse(body.refusal) }, lost)
 	case lost:
 		w.ResponseWriter.Header().Set("Connection", "close")
-	case unread && err == nil && !bodyBoundKeepsStatus(status):
+	case unread && err == nil && !bodyBoundKeepsStatus(status) && !w.staleEpoch.Load():
 		w.replace(func() {
 			apirefusal.WriteAt(w.ResponseWriter, w.req, w.form, w.tooLarge.Code, 0, w.tooLarge.Message)
 		}, false)

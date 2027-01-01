@@ -7,7 +7,7 @@
  		}
  	}
  	l.logLists(listsErr)
--	if lostErr != nil {
+-	if endsErr != nil {
 -		return nil
 -	}
  	return l.ends.Looked(ctx, hubPart)
