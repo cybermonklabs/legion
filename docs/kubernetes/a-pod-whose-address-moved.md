@@ -1,11 +1,11 @@
 # A pod whose address moved
 
 A role process's addresses are fixed when it is launched, and nothing changes a running process's argv or environment.
-The daemon hands every role process, the daemon-launched controller's included, six from its configuration.
+The daemon hands every role process, the daemon-launched controller's included, seven from its configuration.
 The worker stream listener, `tcp://<advertise_host, or bind with none set>:<worker_stream_port>`, is in every launcher container's command (item 2 of [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)), so it is fixed for the pod's life:
 a launcher dials it and never redials elsewhere.
-The other five reach a generation's Oh My Pi in the start command its launcher receives, never in the pod spec, so they are fixed for that generation's life:
-`LEGION_DAEMON_URL` (`daemon_url`), `ENVOY_NATS_URL` (`nats_urls`), `ENVOY_URL` (`envoy_url`), `DISPATCH_URL` (`dispatch_url`) and, when the runtime enrolls pods, `AGENT_SECRETS_URL` (`runtime.kubernetes.agent_secrets.url`);
+The other six reach a generation's Oh My Pi in the start command its launcher receives, never in the pod spec, so they are fixed for that generation's life:
+`LEGION_DAEMON_URL` (`daemon_url`), `ENVOY_NATS_URL` (`nats_urls`), `ENVOY_NATIVE_NATS_URL` (`native_nats_urls`, where the file names it), `ENVOY_URL` (`envoy_url`), `DISPATCH_URL` (`dispatch_url`) and, when the runtime enrolls pods, `AGENT_SECRETS_URL` (`runtime.kubernetes.agent_secrets.url`);
 Each moves when the daemon restarts with its key changed, and with no `advertise_host` set the stream also moves when the daemon restarts on another host.
 A daemon that restarts re-adopts each live claim by its recorded locator (the boot orphan sweep), and re-adoption alone would leave the role holding the old addresses:
 a launcher dialling a stale stream never reaches the new daemon, and a stale `LEGION_DAEMON_URL` fails every call the agent makes to the daemon's API (its phase completion, its record read) while its stream still works.
@@ -19,12 +19,13 @@ So the runtime compares a role's addresses with what it hands now on every evalu
   Like the stream, both are fixed for the pod's life, so turning `runtime.kubernetes.agent_secrets` on, or changing its `audience` or `token_expiry_seconds`, leaves every running workflow role holding a pod that lacks them.
   Where the block names an `exchange_audience`, the `agent-secrets-exchange` volume's projection of the exchange token (its audience, expiry and path) is read the same way, and a pod that lacks it, or projects another audience, has drifted as an enrollment that lacks its token has.
 
-- **The other five** are read from a record on the issue Sandbox (`addresses.go`).
-  Before it sends a generation's start command, the daemon merge-patches the role's own annotation, `legion.dev/addresses-<role>`, with the generation and, for each of the five, its variable, its name and the sha256 of its whole value.
+- **The other six** are read from a record on the issue Sandbox (`addresses.go`).
+  Before it sends a generation's start command, the daemon merge-patches the role's own annotation, `legion.dev/addresses-<role>`, with the generation and, for each of the six, its variable, its name and the sha256 of its whole value.
   The patch carries the Sandbox's uid, so a Sandbox deleted and recreated meanwhile is never written, and it leaves every other role's annotation as it was.
   A later daemon reads the record from its informer cache, with no API read of its own, and compares the digests once the role's launcher reports it runs that generation.
   A role with no record, or a record of another generation, is never stale, so a generation started before records existed is not relaunched for want of one;
   a record that cannot be read is reported stale, and the relaunch writes a fresh one.
+  A record written before the daemon knew `native_nats_urls` names no `ENVOY_NATIVE_NATS_URL`, and it is stale for that only where the file names the key now.
   The record holds no raw value: a URL's credentials travel only in the start command, never into a cluster object.
 
 A role holding any other value is reported `stale_address` rather than `alive` (`ObservationKind`, `internal/runtime/runtime.go`), and the observation's detail names each address that moved, with the name it holds and the one a generation started now is handed (`--connect
@@ -33,7 +34,7 @@ https://ENVOY.INTERNAL.EXAMPLE`, or `agent-secrets-token audience=agent-secrets 
 path=token, now audience=agent-secrets-next expiry=3600s path=token`).
 The supervisor logs that detail, so every printed endpoint is constructed from its scheme, host and port alone, or, when userinfo is present, its scheme and `[a URL with credentials]`, since a password holding an unencoded `@` leaves its tail after the last `@`, where a host would be.
 Path, query and fragment never appear, which also protects a value an earlier daemon accepted before the current endpoint grammar refused queries and fragments, and a value that yields no scheme and host is named only `xxxxx`.
-`ENVOY_NATS_URL` is named entry by entry from the URLs the loader accepted, never by splitting the joined value, since raw commas are valid in userinfo.
+`ENVOY_NATS_URL` and `ENVOY_NATIVE_NATS_URL` are each named entry by entry from the URLs the loader accepted, never by splitting the joined value, since raw commas are valid in userinfo.
 A role this daemon started always compares equal, so only the roles a daemon under another configuration started are ever reported, from the boot that re-adopts them; nobody runs a command for it.
 The operator's own variables (`runtime.kubernetes.pod.env`) are not compared: a change there reaches the pods created after it.
 
@@ -57,4 +58,4 @@ The stale observation is never charged, since the process did nothing wrong; a r
 A turn the stale process was in used the addresses it holds and ends with the relaunch, so the turn is lost:
 its task goes back to waiting and is sent again once the relaunched agent is ready, the recovery a death in a turn gets.
 
-The record costs one API write per generation started, the annotation's patch (844 bytes in the runtime's tests, with Dispatch and the broker unset), where a start in a running issue pod made none before.
+The record costs one API write per generation started, the annotation's patch (about 1 kB, with Dispatch, the broker and `native_nats_urls` unset), where a start in a running issue pod made none before.
