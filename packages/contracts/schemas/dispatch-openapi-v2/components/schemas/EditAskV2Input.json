@@ -62,7 +62,7 @@
       "type": "string"
     },
     "uploads": {
-      "description": "Only with the query dry_run=true: images to upload before the edit, each one more picture after pictures, in order; without pictures, the uploads alone are the ask's pictures from now on. Dispatch gives each upload the address its upload would get once the earlier ones are stored.",
+      "description": "Images to upload before the edit, for a dry run (the query dry_run=true): each one more picture after pictures, in order; without pictures, the uploads alone are the ask's pictures from now on. Dispatch gives each upload the address its upload would get once the earlier ones are stored. A write that names any upload here is 400 INVALID_ASK.",
       "items": {
         "$ref": "#/components/schemas/AskPictureUpload"
       },

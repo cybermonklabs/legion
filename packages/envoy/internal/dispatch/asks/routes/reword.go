@@ -44,7 +44,7 @@ type EditAskV2Input struct {
 	EditAskInput
 	AskedOf       *string            `json:"asked_of"`
 	WordsRevision *string            `json:"words_revision" description:"The revision of the ask's words that the reword was made over, as the conversation tree read's words_revision or the answer of the last reword gave it. A reword that names another one than the ask has now is refused 409 NODE_CHANGED and stores nothing; one that names none is written over whatever the ask holds. A hand-on takes none."`
-	Uploads       []AskPictureUpload `json:"uploads,omitempty" description:"Only with the query dry_run=true: images to upload before the edit, each one more picture after pictures, in order; without pictures, the uploads alone are the ask's pictures from now on. Dispatch gives each upload the address its upload would get once the earlier ones are stored."`
+	Uploads       []AskPictureUpload `json:"uploads,omitempty" description:"Images to upload before the edit, for a dry run (the query dry_run=true): each one more picture after pictures, in order; without pictures, the uploads alone are the ask's pictures from now on. Dispatch gives each upload the address its upload would get once the earlier ones are stored. A write that names any upload here is 400 INVALID_ASK."`
 }
 
 // RefuseTwoEdits refuses a request that both rewords an ask and hands it on, and one that hands it
