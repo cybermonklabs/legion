@@ -455,7 +455,8 @@ func bootReadsBackfillStep(t *testing.T) {
 		env := homeEnvironment(t.TempDir())
 		maps.Copy(env, backfillEnv)
 		var output bytes.Buffer
-		code := runCIBackfill(testwait.Context(t), args, envGetter(env), &output, &output, clk, nil)
+		code := runCIBackfill(testwait.Context(t), args, envGetter(env), &output, &output, clk,
+			http.DefaultTransport.(*http.Transport).Clone())
 		return output.String(), code
 	}
 	run := func(backfill func(...string) (string, int), args ...string) (string, []githubtest.Request, uint64) {
