@@ -493,7 +493,7 @@ func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T)
 			}
 			testcleanup.Add(t, func() { socket.Close(clock.Real(), time.Now().Add(time.Second)) })
 			socket.SetRunSlots(goingagent.RunSlots)
-			testserver.RunPlanner(t, w.Server, func(agent *goingagent.Agent, _ *core.AgentListener) {
+			testserver.RunPlanner(t, w.Server, func(agent *goingagent.Agent, _ *apiMoveGoing.AgentListener) {
 				agent.Wire = agentwire.Client{Path: socket.Path(), Secret: socket.Secret()}
 			})
 			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: fmt.Sprintf(tc.words, target), Line: "do"})
