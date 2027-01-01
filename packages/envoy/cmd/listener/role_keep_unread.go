@@ -527,10 +527,18 @@ func (w *keptWalks) leftBefore(leader bus.StreamLeader, first, counted uint64) (
 	return first > counted && w.leaveOutLocked(bus.KeptGap{Through: first - 1}) != 0
 }
 
-func (w *keptWalks) lackNow(counting keptUnderLeader, count bus.KeptCount) (map[keptLane]uint64, error) {
+func (w *keptWalks) lackNow(counting keptUnderLeader, count bus.KeptCount) (lack map[keptLane]uint64, elsewhere map[keptLane][]uint64, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.led.lackOf(count), w.countsLocked(counting)
+	elsewhere = map[keptLane][]uint64{}
+	for owed := range w.known.owed {
+		_, noted := w.led.next(counting.leader, owed.sequence-1, owed.sequence)
+		_, read := slices.BinarySearch(w.led.subjects[owed.lane.subject()], owed.sequence)
+		if !noted && !read && owed.sequence <= w.led.through {
+			elsewhere[owed.lane] = append(elsewhere[owed.lane], owed.sequence)
+		}
+	}
+	return w.led.lackOf(count), elsewhere, w.countsLocked(counting)
 }
 
 func (w *keptWalks) counts(counting keptUnderLeader, lack map[keptLane]uint64) error {
@@ -691,11 +699,21 @@ func countUnreadKept(ctx context.Context, cfg listenerDeliveryHandlerConfig) (co
 	}
 }
 
-func leaveOutLanesThatEndBefore(ctx context.Context, client *bus.Client, lack map[keptLane]uint64, part uint64) error {
+func leaveOutWhatLiesElsewhere(ctx context.Context, client *bus.Client, lack map[keptLane]uint64, elsewhere map[keptLane][]uint64, part uint64) error {
+	ctx = bus.WithUnreadableUnreported(ctx)
 	for lane := range lack {
-		last, err := client.LastStoredMessage(bus.WithUnreadableUnreported(ctx), lane.subject())
+		for _, seq := range elsewhere[lane] {
+			_, err := client.StoredMessageAt(ctx, lane.subject(), seq)
+			switch {
+			case errors.Is(err, bus.ErrUnreadableSubject):
+				lack[lane] -= min(lack[lane], 1)
+			case err != nil && !errors.Is(err, nats.ErrMsgNotFound):
+				return fmt.Errorf("read role %s's kept message at %d: %w", lane.role, seq, err)
+			}
+		}
+		last, err := client.LastStoredMessage(ctx, lane.subject())
 		switch {
-		case err == nil && last.Sequence < part:
+		case lack[lane] == 0 || err == nil && last.Sequence < part:
 			delete(lack, lane)
 		case err != nil && !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, nats.ErrMsgNotFound):
 			return fmt.Errorf("read the newest kept message of role %s: %w", lane.role, err)
@@ -737,9 +755,9 @@ func countUnreadKeptOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		if walks.leftBefore(counting.leader, first.Sequence, count.First) {
 			continue
 		}
-		lack, err := walks.lackNow(counting, count)
+		lack, elsewhere, err := walks.lackNow(counting, count)
 		if err == nil {
-			err = leaveOutLanesThatEndBefore(ctx, cfg.client, lack, counting.stretches[0].From)
+			err = leaveOutWhatLiesElsewhere(ctx, cfg.client, lack, elsewhere, counting.stretches[0].From)
 		}
 		if err == nil {
 			err = walks.counts(counting, lack)

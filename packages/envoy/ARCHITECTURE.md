@@ -2062,8 +2062,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So one that another listener handed over in between, and that then went bad, is told of too.
   A message that was handed over and went bad before the listener first read it, as after its restart, counts as missing all the same, since nothing says where it lies.
   A drain that ends at such a message reports nothing, since each retry of the lane ends there again.
-  While a part is noted, a damaged message of a lane whose newest message lies in or behind the part counts as one of the part, and the gap's ERROR line is the one that tells of it.
-  Where the lane's cursor lies behind the part already, no gap is written, so neither the role nor the sender hears of that message until another server leads or this one gets a new disk; the WARN line on the part says so.
+  While a part is noted, a damaged message that waited when the listener last read it is known by its number, so it is told of by itself, as without a part.
+  One that the listener had not read before, as after its restart, counts as one of the part where its lane's newest message lies in or behind the part, and the gap's ERROR line is then the one that tells of it.
+  Where the lane's cursor lies behind the part already, no gap is written, so neither the role nor the sender hears of a message that the listener had not read until another server leads or this one gets a new disk; the WARN line on the part says so.
 
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and Envoy's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   The listener writes two of these forms for others: Dispatch's, for a send that names its event's `project`, and the merge state's, where `ENVOY_GITHUB_MERGE_STATE_FORM` is on.

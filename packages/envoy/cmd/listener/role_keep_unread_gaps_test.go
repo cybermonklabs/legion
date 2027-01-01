@@ -903,3 +903,115 @@ func TestALaterForwardWithNoAnswerLeavesNoMessageOfAReadableGapWithoutAWord(t *t
 		t.Errorf("past the hour the cursor is %+v, want it kept at %d with no gap and no forward", cursor, later.sequence)
 	}
 }
+
+func TestAWaitingMessageThatGoesBadBesideAnotherRolesBlockIsTold(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                    string
+		another, second, handed bool
+		want                    []int
+	}{
+		{name: "another server leads", another: true, want: []int{1}},
+		{name: "one server leads throughout", want: []int{1}},
+		{name: "a second block goes bad before the line is out", another: true, second: true, want: []int{1}},
+		{name: "it was handed over", another: true, handed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const role, other = "missing-beside", "missing-beside-other"
+			b := newBlockedLanes(t, takesAll)
+			front := keepUnended(t, b.direct, other)
+			ended := keepUnended(t, b.direct, role)
+			damaged := keepUnended(t, b.direct, role)
+			if row.handed {
+				ended = damaged
+			}
+			writeCursor(t, b.direct, role, bus.KeptRoleCursor{Kept: ended}, 0)
+			newest := b.keep(t, role, "newest")
+			second := keepUnended(t, b.direct, "missing-beside-second")
+			keepUnended(t, b.direct, other)
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, b.cfg, sweep)
+
+			if row.another {
+				leadAnew(b.cfg, sweep)
+			}
+			b.reads.Block(bus.KeptGap{From: front, Through: front})
+			b.reads.Damage(bus.KeptRoleSubject(role), damaged)
+			sweepAgain(t, b.cfg, sweep)
+			b.requireMissing(t, "after one sweep with the damage", role)
+			counted := 1 + len(row.want)
+			if row.second {
+				b.reads.Block(bus.KeptGap{From: second, Through: second})
+				counted++
+			}
+			sweepAgain(t, b.cfg, sweep)
+			b.requireMissing(t, "after two sweeps with the damage", role, row.want...)
+
+			b.hold(t, role)
+			sweepAgain(t, b.cfg, sweep)
+			sweepAgain(t, b.cfg, sweep)
+			b.requireHanded(t, "once the role is held", role, newest)
+			b.requireMissing(t, "once the role is held", role, row.want...)
+			b.requireGapLines(t, "once the role is held", role)
+			if got := b.counted(t); got != counted {
+				t.Errorf("once the role is held the listener has counted %d unreadable subjects, want %d: one for each block and each missing message", got, counted)
+			}
+		})
+	}
+}
+
+func TestAMessageOfABlockIsToldByItsGapWhateverBecomesOfOneOutside(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		damaged, leaves bool
+		want            []int
+	}{
+		{name: "the one outside can be read"},
+		{name: "the one outside goes bad", damaged: true, want: []int{1}},
+		{name: "the one outside leaves the stream", leaves: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const role = "missing-inside"
+			b := newBlockedLanes(t, takesAll)
+			ended := keepUnended(t, b.direct, role)
+			writeCursor(t, b.direct, role, bus.KeptRoleCursor{Kept: ended}, 0)
+			handed := []string{b.keep(t, role, "inside")}
+			inside := streamLastSeq(t, b.direct)
+			outside := b.keep(t, role, "outside")
+			outsideAt := streamLastSeq(t, b.direct)
+			newest := b.keep(t, role, "newest")
+			keepUnended(t, b.direct, "missing-inside-other")
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, b.cfg, sweep)
+
+			block := bus.KeptGap{From: inside, Through: inside}
+			b.reads.Block(block)
+			switch {
+			case row.damaged:
+				b.reads.Damage(bus.KeptRoleSubject(role), outsideAt)
+			case row.leaves:
+				b.remove(t, outsideAt)
+			}
+			for range 3 {
+				sweepAgain(t, b.cfg, sweep)
+			}
+			b.requireGapLines(t, "with a message in the block", role, block)
+			b.requireMissing(t, "with a message in the block", role, row.want...)
+			if got := b.counted(t); got != 1+len(row.want) {
+				t.Errorf("with a message in the block the listener has counted %d unreadable subjects, want %d", got, 1+len(row.want))
+			}
+
+			b.reads.Heal()
+			b.hold(t, role)
+			sweepAgain(t, b.cfg, sweep)
+			if !row.leaves {
+				handed = append(handed, outside)
+			}
+			b.requireHanded(t, "once the block can be read", role, append(handed, newest)...)
+			b.requireGaps(t, "once the block can be read", role)
+		})
+	}
+}
