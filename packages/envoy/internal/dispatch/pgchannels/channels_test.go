@@ -46,7 +46,6 @@ var entries = map[string]entry{
 	"dispatch_deploy_fan_out":         {},
 	"dispatch_edit_notices":           {},
 	"dispatch_embeddings":             {},
-	"dispatch_events":                 {},
 	"dispatch_excerpts_owed":          {},
 	"dispatch_github_authority":       {},
 	"dispatch_legion_settings":        {},
@@ -114,6 +113,7 @@ var entries = map[string]entry{
 
 // unsent holds the channels that a constant names and nothing in the server notifies, with the reason.
 var unsent = map[string]string{
+	"dispatch_events":             "a process wakes its own readers of the event log on it (events.LogWaker), and no connection of the server listens on it",
 	"dispatch_search_items_queue": "a process wakes its own loops on it (events.LogWaker), and no connection listens on it",
 	"dispatch_test_block_index":   "only a test build listens on it",
 }
@@ -269,8 +269,8 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 			"legion/store.go runs \"NOTIFY dispatch_legion_settings\": send with pg_notify"},
 		{"a NOTIFY put together at run time", "legion/store.go", "`select pg_notify($1, '')`, SettingsChannel", "fmt.Sprintf(`notify %s, '%s'`, SettingsChannel, project)",
 			"legion/store.go runs \"notify %s\": send with pg_notify"},
-		{"a NOTIFY that a block in Go text puts together", "legion/store.go", "`select pg_notify($1, '')`, SettingsChannel", "`do $$ begin execute 'notify dispatch_events, ' || quote_literal('`+project+`'); end $$`",
-			"legion/store.go runs \"notify dispatch_events\": send with pg_notify"},
+		{"a NOTIFY that a block in Go text puts together", "legion/store.go", "`select pg_notify($1, '')`, SettingsChannel", "`do $$ begin execute 'notify dispatch_delivery_intents, ' || quote_literal('`+project+`'); end $$`",
+			"legion/store.go runs \"notify dispatch_delivery_intents\": send with pg_notify"},
 		{"a NOTIFY on a channel added at run time", "legion/store.go", "`select pg_notify($1, '')`, SettingsChannel", "`notify `+channel",
 			"legion/store.go runs \"notify {channel}\": send with pg_notify"},
 		{"a NOTIFY on a channel whose end is added at run time", "legion/store.go", "`select pg_notify($1, '')`, SettingsChannel", "`NOTIFY dispatch_`+project+`, 'x'`",
@@ -311,13 +311,13 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 	}
 
 	for _, plant := range []struct{ body, fault string }{
-		{"plpgsql as $$ begin perform pg_notify('dispatch_events', key); end $$", "planted_notify(text) sends key on dispatch_events"},
-		{"sql begin atomic select pg_notify('dispatch_events', key); end", "planted_notify(text) sends key on dispatch_events"},
-		{"plpgsql as $$ begin notify dispatch_events, 'QUILL-7'; end $$", `planted_notify(text) runs "notify dispatch_events": send with pg_notify`},
-		{"plpgsql as $$ begin execute 'notify dispatch_events, ' || quote_literal(key); end $$", `planted_notify(text) runs "notify dispatch_events": send with pg_notify`},
-		{"plpgsql as $$ begin execute 'notify ' || quote_ident('dispatch_events') || ', ' || quote_literal(key); end $$", `planted_notify(text) runs "notify ": send with pg_notify`},
-		{"plpgsql as $$ begin execute $text$notify dispatch_events, $text$ || quote_literal(key); end $$", `planted_notify(text) runs "notify dispatch_events": send with pg_notify`},
-		{"plpgsql as $$ begin execute format('notify %I, %L', 'dispatch_events', key); end $$", `planted_notify(text) runs "notify %I": send with pg_notify`},
+		{"plpgsql as $$ begin perform pg_notify('dispatch_delivery_intents', key); end $$", "planted_notify(text) sends key on dispatch_delivery_intents"},
+		{"sql begin atomic select pg_notify('dispatch_delivery_intents', key); end", "planted_notify(text) sends key on dispatch_delivery_intents"},
+		{"plpgsql as $$ begin notify dispatch_delivery_intents, 'QUILL-7'; end $$", `planted_notify(text) runs "notify dispatch_delivery_intents": send with pg_notify`},
+		{"plpgsql as $$ begin execute 'notify dispatch_delivery_intents, ' || quote_literal(key); end $$", `planted_notify(text) runs "notify dispatch_delivery_intents": send with pg_notify`},
+		{"plpgsql as $$ begin execute 'notify ' || quote_ident('dispatch_delivery_intents') || ', ' || quote_literal(key); end $$", `planted_notify(text) runs "notify ": send with pg_notify`},
+		{"plpgsql as $$ begin execute $text$notify dispatch_delivery_intents, $text$ || quote_literal(key); end $$", `planted_notify(text) runs "notify dispatch_delivery_intents": send with pg_notify`},
+		{"plpgsql as $$ begin execute format('notify %I, %L', 'dispatch_delivery_intents', key); end $$", `planted_notify(text) runs "notify %I": send with pg_notify`},
 	} {
 		if _, err := database.Pool.Exec(testwait.Context(t), "create function planted_notify(key text) returns void language "+plant.body); err != nil {
 			t.Fatalf("plant a function that sends a key: %v", err)
