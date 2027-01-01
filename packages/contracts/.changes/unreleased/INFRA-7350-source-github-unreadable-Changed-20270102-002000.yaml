@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `/api/v2` document lists `GITHUB_UNREADABLE` under 502 for
+  `PUT /projects/{key}/architecture-sources/{owner}/{repo}` and
+  `PUT /projects/{key}/spec-sources/{owner}/{repo}`, which answer it when GitHub limits the rate of the
+  check that the source can be read, fails it or does not answer it.
+time: 2027-01-02T00:20:00Z
+custom:
+    Issue: INFRA-7350
