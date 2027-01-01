@@ -102,8 +102,8 @@ func writeStoredPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Brok
 	if broker != nil {
 		moved = moveEventsOf(judged)
 	}
-	written, issues, checked := storedWrites(judged)
-	if err := writeStoredAttribution(ctx, tx, broker, judged, moved, written, issues); err != nil {
+	written, checked := storedWrites(judged)
+	if err := writeStoredAttribution(ctx, tx, broker, judged, moved, written); err != nil {
 		return 0, nil, err
 	}
 	finalized, err := appendStoredFinalized(ctx, tx, broker, judged, owners)
@@ -113,10 +113,10 @@ func writeStoredPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Brok
 	if _, err := tx.Exec(ctx, markStoredRowsChecked, checked.repos, checked.numbers, checked.readAt); err != nil {
 		return 0, nil, fmt.Errorf("mark the unchanged stored rows checked: %w", err)
 	}
-	return int64(len(issues)), append(moved, finalized...), nil
+	return int64(len(written.issues)), append(moved, finalized...), nil
 }
 
-func writeStoredAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement, moved []model.Event, written storedRows, issues []*string) error {
+func writeStoredAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement, moved []model.Event, written storedRows) error {
 	return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range moved {
 			if err := broker.QueueAppend(batch, event, func(written model.Event) { moved[i] = written }); err != nil {
@@ -130,7 +130,7 @@ func writeStoredAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broke
 					j.head.repo, j.number, issue, string(source))
 			}
 		}
-		batch.Queue("write the stored rows", writeStoredRows, written.repos, written.numbers, issues, written.readAt)
+		batch.Queue("write the stored rows", writeStoredRows, written.repos, written.numbers, written.issues, written.readAt)
 		return nil
 	})
 }
@@ -549,14 +549,16 @@ func (j storedJudgement) moveEvents() []model.Event {
 type storedRows struct {
 	repos   []string
 	numbers []int
+	issues  []*string
 	readAt  []time.Time
 }
 
-func (r *storedRows) add(j storedJudgement) {
-	r.repos, r.numbers, r.readAt = append(r.repos, j.repo), append(r.numbers, j.number), append(r.readAt, j.readAt)
+func (r *storedRows) add(j storedJudgement, issue *string) {
+	r.repos, r.numbers = append(r.repos, j.repo), append(r.numbers, j.number)
+	r.issues, r.readAt = append(r.issues, issue), append(r.readAt, j.readAt)
 }
 
-func storedWrites(judged []storedJudgement) (written storedRows, issues []*string, checked storedRows) {
+func storedWrites(judged []storedJudgement) (written, checked storedRows) {
 	for _, j := range judged {
 		var issue *string
 		switch j.write {
@@ -566,13 +568,12 @@ func storedWrites(judged []storedJudgement) (written storedRows, issues []*strin
 			issue = j.followed
 		}
 		if j.write == writeNothing || sameText(j.issue, issue) {
-			checked.add(j)
+			checked.add(j, issue)
 			continue
 		}
-		written.add(j)
-		issues = append(issues, issue)
+		written.add(j, issue)
 	}
-	return written, issues, checked
+	return written, checked
 }
 
 const writeStoredRows = `

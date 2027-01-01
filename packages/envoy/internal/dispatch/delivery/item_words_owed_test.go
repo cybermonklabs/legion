@@ -323,16 +323,18 @@ func TestARefusedReadOfPushedWordsHidesAndAFailedOneDoesNot(t *testing.T) {
 // event alone. A key in the event's body counts from then on, and the keys that a reader found before stay. That also holds
 // where a repository was made again under its name, and its new pull request has the number of the older one. An event whose
 // commits are read shows the pull request again. So does one without a reader where the row holds the keys of every commit of
-// the same head and base, and no reader found an issue in the body since, because the words are all known then.
+// the same head and base, because the words are all known then.
 func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 	t.Parallel()
 	const named = "The work follows " + hiddenIssue + "."
 	for _, tc := range []struct {
-		name             string
-		read, stated     string
-		madeAgain, whole bool
+		name                 string
+		read, edited, stated string
+		madeAgain, stored    bool
 	}{
-		{name: "the event names the issue after a reader stored the keys of every commit", stated: named, whole: true},
+		{name: "the event names the issue", stated: named},
+		{name: "the event names the issue after a reader stored the keys of every commit", stated: named, stored: true},
+		{name: "a reader stored the keys of every commit and then found the issue", edited: named, stored: true},
 		{name: "a reader found the issue", read: named},
 		{name: "the event names the issue in a repository made again", stated: named, madeAgain: true},
 		{name: "a reader found the issue before the repository was made again", read: named, madeAgain: true},
@@ -343,13 +345,17 @@ func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 			p.body = tc.read
 			p.event(t, "opened")
 			p.recordRun(t, unreadRemovalNumber)
-			if tc.whole {
+			if tc.stored {
 				claimMarkExec(t, p.pool, `update pull_request_heads set commit_keys_head = head_sha, commit_keys_base = base_ref,
 					commit_keys = '{}', commit_trailer_keys = '{}', commit_keys_version = $3 where repo = $1 and number = $2`,
 					gadgetsRepo, unreadRemovalNumber, attributiontext.Version)
 				p.drain(t)
 			}
-			p.requireHidden(t, "once a reader read it", tc.read != "")
+			if tc.edited != "" {
+				p.body, p.updated = tc.edited, firstSourceMerged.Add(time.Minute).Format(time.RFC3339)
+				p.event(t, "edited")
+			}
+			p.requireHidden(t, "once a reader read it", tc.read != "" || tc.edited != "")
 
 			repositoryID, pullID := testRepositoryID(gadgetsRepo), testPullRequestID(gadgetsRepo, unreadRemovalNumber)
 			if tc.madeAgain {
@@ -374,7 +380,7 @@ func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 			later(readerless, "edited", tc.stated, time.Hour)
 			p.requireHidden(t, "after an event without a reader", true)
 			later(readerless, "edited", "", 2*time.Hour)
-			p.requireHidden(t, "after an event without a reader that names no issue", !tc.whole)
+			p.requireHidden(t, "after an event without a reader that names no issue", !tc.stored)
 			if reads := p.reads.Load(); reads != asked {
 				t.Errorf("the events without a reader asked GitHub %d times", reads-asked)
 			}

@@ -1077,8 +1077,8 @@ A write in a function that the test itself creates is a miss too, since the reco
 
 The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement that runs past it, so a statement known to run longer sets a bound of its own, unless its only work is to take a lock or to build an index concurrently.
 In a transaction, send a statement whose only work is to take a lock through a lock-wait helper such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
-Send the statement that takes the locks of value keys (`lock_unfound_item_sources`) as any other, so that the default bounds it, because a save that holds them makes new issues and links wait.
 An advisory lock whose key has a row in the registry goes through its take in `advisorystore` instead, on a transaction and on a session alike ([the registry](advisorystore/README.md)), except the callers that still take through store's helpers until they move to the registry: the take lifts the default by itself.
+Send the statement that takes the locks of value keys (`lock_unfound_item_sources`) as any other, so that the default bounds it, because a save that holds them makes new issues and links wait.
 Send any other lock of a session, on a connection that holds no transaction, through `ExecSessionLockWait`.
 The move of the delivery changes (`DrainPending` in `internal/dispatch/delivery`) queues its lock wait itself, in a pipeline that runs outside a transaction block and whose lock ends with it: `SaveStatementTimeout`, `LiftDefaultStatementTimeout`, the statement of the registry's take (`Take.SQL`) and `RestoreStatementTimeout`, and then the move, which so runs under the bound that was in force before the wait.
 Queue a lock wait that way only where no statement of the pipeline names a table, because pgx prepares them all before the lift runs, and the prepare of a statement that names a table can wait for that table's lock.

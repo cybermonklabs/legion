@@ -2,10 +2,13 @@ package store
 
 import (
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAProjectsNewDefaultRepositoryMarksTheSameIssuesAsBefore compares the marks of the function that searches the links of
-// the project first with those of the function that its down file brings back.
+// the project first with those of the function that its down file brings back. It also waits for the notice that wakes the
+// worker of the marks.
 func TestAProjectsNewDefaultRepositoryMarksTheSameIssuesAsBefore(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -72,5 +75,17 @@ func TestAProjectsNewDefaultRepositoryMarksTheSameIssuesAsBefore(t *testing.T) {
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
+	}
+	listener, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Release()
+	if _, err := listener.Exec(ctx, `listen dispatch_check_states_owed`); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, database, "give the project another default repository", `update projects set default_repo = 'acme/gadgets' where key = 'WORK'`)
+	if _, err := listener.Conn().WaitForNotification(testwait.Context(t)); err != nil {
+		t.Errorf("a project's new default repository wakes nobody for its marks: %v", err)
 	}
 }
