@@ -37,7 +37,7 @@ func changedCaseAnswers(want map[callerRow]callerAnswer, mounts []callerMount, n
 		entry := mount
 		entry.at = nil
 		for _, server := range callerServers {
-			for _, kind := range capturedCallers {
+			for _, kind := range capturedCallers() {
 				was, stood := want[entry.answer(server, kind.id).row()]
 				is, stands := want[mount.answer(server, kind.id).row()]
 				if stood && stands && !was.Reply().movesTo(is.Reply(), named) {

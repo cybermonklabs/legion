@@ -198,7 +198,7 @@ func callerTableAt(cases []callerMount) (whole map[callerRow]callerAnswer, about
 			if !server.sends(mount) {
 				continue
 			}
-			for _, kind := range capturedCallers {
+			for _, kind := range capturedCallers() {
 				if kind.only == nil || slices.Contains(kind.only, mount.Name()) {
 					answer := mount.answer(server, kind.id)
 					whole[answer.row()] = answer
@@ -252,7 +252,7 @@ func TestCallerPartitionNamesTheCaseWithoutRowsAndTheRowWithoutACaller(t *testin
 	}
 	for _, left := range []string{"lease", ""} {
 		with := maps.Clone(whole)
-		answer := cases[0].answer(callerServers[0], capturedCallers[0].id)
+		answer := cases[0].answer(callerServers[0], capturedCallers()[0].id)
 		answer.Case = left
 		with[answer.row()] = answer
 		if problems := about(with); len(problems) > 0 {
@@ -314,7 +314,7 @@ func TestACallerFragmentNamesTheCaseAlone(t *testing.T) {
 		}
 	}
 
-	claim := callerAnswer{Method: http.MethodDelete, Pattern: "/api/v2/made-up-holds", Case: "claim", Hooks: callerSetting(false), Caller: capturedCallers[0].id, Status: http.StatusUnauthorized}
+	claim := callerAnswer{Method: http.MethodDelete, Pattern: "/api/v2/made-up-holds", Case: "claim", Hooks: callerSetting(false), Caller: capturedCallers()[0].id, Status: http.StatusUnauthorized}
 	subscription := claim
 	subscription.Case, subscription.Status = "subscription", http.StatusForbidden
 	table := callerTableOf([]callerAnswer{subscription, claim})
