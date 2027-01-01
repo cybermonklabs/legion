@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"crypto/sha512"
 	"fmt"
 	"maps"
 	"slices"
@@ -280,6 +281,85 @@ func TestTheFollowOfTextEditionsReadsNoWholeTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.requireEqual("after the follow")
+}
+
+func (w *editionsWorld) followReads(id, relation string) (reads int) {
+	w.t.Helper()
+	if err := w.step(func(tx pgx.Tx) error {
+		const read = `select idx_scan from pg_stat_xact_all_tables where relid = $1::regclass`
+		var before int
+		if err := tx.QueryRow(w.t.Context(), read, relation).Scan(&before); err != nil {
+			return err
+		}
+		var outcome string
+		if err := tx.QueryRow(w.t.Context(), `select text_editions_follow('comment', $1::uuid)`, id).Scan(&outcome); err != nil || outcome != "right" {
+			return fmt.Errorf("the follow says %q: %w", outcome, err)
+		}
+		if err := tx.QueryRow(w.t.Context(), read, relation).Scan(&reads); err != nil {
+			return err
+		}
+		reads -= before
+		return nil
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+	return reads
+}
+
+// TestTextEditionsReadsItsEditionsOnceForAllPartsThatComeBack: the edition in which a part was made stands
+// in an earlier edition when the part comes back. With a search for each such part, the commit would take
+// longer with each edition and with each part. The counters of a transaction still hold what earlier ones of
+// its connection read, so followReads takes the difference.
+func TestTextEditionsReadsItsEditionsOnceForAllPartsThatComeBack(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	reads := map[int]int{}
+	for _, parts := range []int{3, 30} {
+		var id string
+		w.save(func(s *editionsSave) { id = s.post("A") })
+		w.save(func(s *editionsSave) { s.reword(id, manyParts("A", parts)); s.index(id) })
+		w.save(func(s *editionsSave) { s.reword(id, "A"); s.index(id) })
+		w.before(func() {
+			w.save(func(s *editionsSave) { s.reword(id, manyParts("A", parts)); s.index(id) })
+		})
+		reads[parts] = w.followReads(id, "text_editions")
+		if made := w.read(`select part_made::text from text_editions where comment_id = $1 and words_in = 'item'`, id); made[0] != "{0"+strings.Repeat(",0", parts)+"}" {
+			t.Errorf("%d parts came back with %s as the editions in which they were made, want those of the first edition", parts, made)
+		}
+	}
+	if reads[3] != reads[30] {
+		t.Errorf("the follow read text_editions %d times for 3 parts that came back and %d times for 30", reads[3], reads[30])
+	}
+	w.requireEqual("at the end")
+}
+
+// TestTextEditionsReadsTheWordsOfACommentInPieces: a long comment stands in a table beside comments, and
+// each look at its words fetches all of them from there. One look for each part that ends in white space
+// would make the commit of a comment of 1 MB take seconds.
+func TestTextEditionsReadsTheWordsOfACommentInPieces(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	words := w.read(`select reltoastrelid::regclass::text from pg_class where oid = 'comments'::regclass`)[0]
+	const parts = 30
+	reads := map[string]int{}
+	for _, end := range []string{".", "\t"} {
+		var body strings.Builder
+		for part := range parts {
+			fmt.Fprintf(&body, "<div>%x</b>%s\n\n", sha512.Sum512([]byte(strconv.Itoa(part))), end)
+		}
+		var id string
+		w.before(func() {
+			w.save(func(s *editionsSave) { id = s.post(body.String()); s.index(id) })
+		})
+		reads[end] = w.followReads(id, words)
+		if ends := w.read(`select count(*)::text from comment_block_texts where comment_id = $1 and right(text, 1) = $2`, id, end); ends[0] != strconv.Itoa(parts) {
+			t.Errorf("%s parts end in %q, want %d", ends, end, parts)
+		}
+	}
+	if reads["."] == 0 || reads["."] != reads["\t"] {
+		t.Errorf("the follow fetched the words %d times, and %d times where each part ends in white space", reads["."], reads["\t"])
+	}
+	w.requireEqual("at the end")
 }
 
 // TestTextEditionsLeavesACommentOfVeryManyPartsToTheJob: a save holds the lock of its issue while the

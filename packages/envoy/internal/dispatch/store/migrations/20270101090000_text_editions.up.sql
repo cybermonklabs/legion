@@ -40,8 +40,9 @@
 --
 -- text_editions_comment_parts finds the places of the parts from the last one to the first: each ends
 -- where the one behind it begins, less the white space between them. It reads the body in pieces, since
--- PostgreSQL counts the characters of a text from its start each time. Only a part that ends in white
--- space is read from the body itself. A question has no such places.
+-- PostgreSQL counts the characters of a text from its start each time. A question has no such places.
+-- A part that comes back keeps its part_made. The earlier editions are read once for all such parts, since
+-- a comment can have many editions and very many parts that come back in one save.
 -- A connection keeps the plan that it made for a statement, and can have made it while a table was empty.
 -- Each part would then read the whole table, so text_editions_follow and what it calls read by an index.
 -- text_editions_follow_ask finds the words of each earlier edition in the events of the question: the
@@ -132,8 +133,10 @@ declare
   tail text := '';
   tail_from integer := length(body);
   bare integer;
+  kept integer;
   step integer;
   stood integer;
+  earlier jsonb;
 begin
   ids := '{}'; types := '{}'; made := '{}'; changed := '{}'; places_from := '{}'; places_to := '{}';
   for part in
@@ -154,28 +157,30 @@ begin
     words := case when feeds_only then replace(part.text, E'\r\n', E'\n') else part.text end;
     bare := length(rtrim(words, E' \t\r\n'));
     loop
-      tail := rtrim(tail, E' \t\r\n');
-      exit when length(tail) >= bare or tail_from = 0;
+      kept := length(rtrim(tail, E' \t\r\n'));
+      tail := left(tail, kept + length(words) - bare);
+      exit when kept >= bare or tail_from = 0;
       step := least(tail_from, greatest(8192, length(words)));
       tail_from := tail_from - step;
       tail := substr(body, tail_from + 1, step) || tail;
     end loop;
-    if length(tail) < bare or public.text_edition_sum(replace(case when bare = length(words) then right(tail, bare)
-      else substr(body, tail_from + length(tail) - bare + 1, length(words)) end, E'\r\n', E'\n')) <> part.text_sha256 then
+    if kept < bare or public.text_edition_sum(replace(substr(tail, kept - bare + 1), E'\r\n', E'\n')) <> part.text_sha256 then
       refused := 'text_sha256';
       return;
     end if;
-    tail := left(tail, length(tail) - bare);
+    tail := left(tail, kept - bare);
     places_from := (tail_from + length(tail)) || places_from;
     places_to := (tail_from + length(tail) + length(words)) || places_to;
     ids := part.block_id || ids;
     types := part.type || types;
     changed := part.changed_revision || changed;
     stood := array_position(before.part_ids, part.block_id);
-    made := coalesce(before.part_made[stood],
-      (select e.part_made[array_position(e.part_ids, part.block_id)] from public.text_editions e
-        where stood is null and part.first_revision < revision and e.comment_id = of_comment and part.block_id = any (e.part_ids)
-        order by e.place desc limit 1),
+    if stood is null and part.first_revision < revision and earlier is null then
+      select coalesce(jsonb_object_agg(held.id, held.made order by e.place), '{}') into earlier
+      from public.text_editions e cross join lateral unnest(e.part_ids, e.part_made) as held (id, made)
+      where e.comment_id = of_comment;
+    end if;
+    made := coalesce(before.part_made[stood], (earlier ->> part.block_id)::integer,
       case when part.came_without then 1 when part.made_at is null then 0 else part.first_revision end) || made;
     if part.changed_revision = revision then
       changed_at := greatest(changed_at, part.changed_at);
