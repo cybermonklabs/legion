@@ -593,6 +593,23 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "day_old_release_test",
+    size = "small",
+    src = ".github/scripts/day-old-release.test.sh",
+    data = [
+        ".github/actions/setup-bazel/day-old-release.sh",
+        ".github/actions/setup-bazel/downloader.cfg",
+        ".github/actions/setup-bazel/home-rc.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "release_pin_test",
     size = "small",
     src = ".github/scripts/release-pin.test.sh",

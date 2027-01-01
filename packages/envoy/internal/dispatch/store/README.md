@@ -508,11 +508,11 @@ Write the release on a line of its own: Squawk reads plain text after `squawk-ig
 Squawk does not read a `do` block or the body of a function, so write each removal as a statement of its own.
 The reviewer checks that the named release has already shipped.
 For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
-In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the previous release on the new schema, and that release writes a project and an issue there and reads its main pages.
-The previous release is the pinned one (`PREVIOUS_RELEASE_COMMIT`), and it can be older than the newest release.
-A removal needs that pin at the release that its waiver names, or at a newer one.
-If the pin is older, move it in the same pull request.
-`bazel/dispatch_release_archives.bzl` then still holds the old release's archive, and Bazel builds the new release from Git until the archive step of [`CONTRIBUTING.md`](../../../../../CONTRIBUTING.md) is done for it.
+`//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the previous release on the new schema, and that release writes a project and an issue there and reads its main pages.
+In CI, the previous release is the newest one that is at least a day older than the tested commit (`.github/actions/setup-bazel/day-old-release.sh`).
+Production skips releases, so the newest release can be one that it never ran.
+A removal therefore waits until the release that its waiver names is a day old.
+Outside CI, and where that search fails, the previous release is the pinned one (`PREVIOUS_RELEASE_COMMIT`), which can be older.
 For a table that no release ever used, the waiver names a release that has already shipped.
 The author of the removal also runs `dispatch_twobuild_previous_test` against the newest release, with `--repo_env=TWO_BUILDS_PREVIOUS=<full commit>`, and names the result on the pull request.
 For a same-name view replacement, run the `previous-release` subtest with a shipped build that uses the view's read interface.
