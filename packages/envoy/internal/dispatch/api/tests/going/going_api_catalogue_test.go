@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
@@ -27,7 +28,7 @@ const (
 )
 
 func servedV2Routes() []core.ApiRouteForTest {
-	return api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})))
+	return requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})))
 }
 
 func TestServersOfOneRouteTableShareItsCatalogue(t *testing.T) {
@@ -187,13 +188,13 @@ func TestTheGoingCatalogueLeavesOutWhatAPersonsSignInCannotCall(t *testing.T) {
 	}
 	name := daemon.Method + " " + daemon.Pattern
 	if _, offered := catalogue.Named(name); offered {
-		t.Fatalf("the catalogue offers %s, which only %s may call", name, api.CallerKindNameForTest(daemon.Caller.Kind))
+		t.Fatalf("the catalogue offers %s, which only %s may call", name, requestkit.CallerKindNameForTest(daemon.Caller.Kind))
 	}
 	left := slices.IndexFunc(catalogue.LeftOut(), func(out goingapi.LeftOut) bool { return out.Name == name })
 	if left < 0 {
 		t.Fatalf("the catalogue neither offers %s nor says why it leaves it out", name)
 	}
-	if reason := catalogue.LeftOut()[left].Reason; !strings.Contains(reason, api.CallerKindNameForTest(daemon.Caller.Kind)) {
+	if reason := catalogue.LeftOut()[left].Reason; !strings.Contains(reason, requestkit.CallerKindNameForTest(daemon.Caller.Kind)) {
 		t.Errorf("%s is left out as %q, which does not name its caller rule", name, reason)
 	}
 	asPerson := slices.Clone(served)

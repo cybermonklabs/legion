@@ -150,3 +150,37 @@ func TestReadDeliveredAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 	releaseUntilConnected(t, hold, conn)
 	reads(t, "once the hold was released")
 }
+
+func TestFlushAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t)
+	conn := client.Connection()
+	consumers := sessionConsumersOn(client, 0, nil)
+	flushes := func(t *testing.T, when string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(testwait.Context(t), time.Hour)
+		defer cancel()
+		if err := consumers.Flush(ctx); err != nil {
+			t.Fatalf("control: Flush %s answered %v, want nil", when, err)
+		}
+	}
+	flushes(t, "before the hold")
+
+	hold.HoldReconnectUntilEnded(t, conn)
+	answers := hold.AnswersWithinAttempt(t, conn, "Flush during the held handshake", func() error {
+		began := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
+		defer cancel()
+		err := consumers.Flush(ctx)
+		if took := time.Since(began); took < heldBound {
+			return fmt.Errorf("%w, after %s, before its bound of %s", err, took, heldBound)
+		}
+		return err
+	})
+	if err := answers[0]; !errors.Is(err, context.DeadlineExceeded) || err.Error() != context.DeadlineExceeded.Error() {
+		t.Errorf("Flush answered %v during the held handshake, want %v at its bound", err, context.DeadlineExceeded)
+	}
+
+	releaseUntilConnected(t, hold, conn)
+	flushes(t, "once the hold was released")
+}

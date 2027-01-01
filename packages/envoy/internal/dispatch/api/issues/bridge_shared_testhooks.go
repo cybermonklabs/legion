@@ -5,8 +5,7 @@ package issues
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -66,7 +65,7 @@ func NewNodeStateWriteForTest(f NodeStateWriteFieldsForTest) *nodeStateWrite {
 	return &nodeStateWrite{allowed: f.Allowed, at: f.At, issue: f.Issue, state: f.State, target: f.Target, who: f.Who}
 }
 
-func NewStateTargetForTest(f core.StateTargetFieldsForTest) *stateTarget {
+func NewStateTargetForTest(f graphkit.StateTargetFieldsForTest) *stateTarget {
 	return &stateTarget{address: f.Address, end: f.End, kind: f.Kind}
 }
 
@@ -103,7 +102,7 @@ type RunReportReturnInputForTest = runReportReturnInput
 
 func StateTargetAddressForTest(v *stateTarget) string { return v.address }
 
-func StateTargetEndForTest(v *stateTarget) *core.StoredEnd { return &v.end }
+func StateTargetEndForTest(v *stateTarget) *graphkit.StoredEnd { return &v.end }
 
 type StateTargetForTest = stateTarget
 
@@ -112,3 +111,33 @@ func StateTargetKindForTest(v *stateTarget) string { return v.kind }
 var SweepIssueContinuationsForTest = SweepIssueContinuations
 
 var WriteNodeStateForTest = writeNodeState
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const AnyAdvancesFilterForTest = AnyAdvancesFilter
+
+const DefaultListLimitForTest = DefaultListLimitForAPI
+
+type IssueListPageV2ForTest = IssueListPageV2
+
+func NewV2IssueListTextKeyForTest(f V2IssueListTextKeyFieldsForTest) *v2IssueListTextKey {
+	return &v2IssueListTextKey{examined: f.Examined, filters: f.Filters, routes: f.Routes}
+}
+
+const NoAdvancesFilterForTest = NoAdvancesFilter
+
+type ReferenceLinkReadForTest = ReferenceLinkRead
+
+type V2IssueFilterSetForTest = v2IssueFilterSet
+
+type V2IssueListTextKeyFieldsForTest struct {
+	Examined bool
+	Filters  v2IssueFilterSet
+	Routes   bool
+}
+
+var V2ReaderCutsForTest = v2ReaderCuts
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.

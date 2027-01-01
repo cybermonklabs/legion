@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -42,21 +43,21 @@ func TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject(t *te
 				on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
 					sent_at = excluded.sent_at, expires_at = excluded.expires_at`, session, tc.project)
 			apitest.SeedExec(t, w.Db, "pair the session with its project", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, tc.project)
-			var listener *core.AgentListener
-			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(_ *goingagent.Agent, a *core.AgentListener) { listener = a })
+			var listener *going.AgentListener
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(_ *goingagent.Agent, a *going.AgentListener) { listener = a })
 			reader := model.Actor{Kind: "user", ID: apitest.CommandWitnessBob, Credential: core.PersonCredentialForTest, Proven: true}
-			var sources core.GoingSourceListForTest
+			var sources going.GoingSourceListForTest
 			before, err := api.ServerViewerOfForTest(w.Server, t.Context(), reader)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := core.AgentListenerRecordReadForTest(listener, t.Context(), &sources, reader, before, "/api/v2/agents",
+			if err := going.AgentListenerRecordReadForTest(listener, t.Context(), &sources, reader, before, "/api/v2/agents",
 				agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(`{"items":[{"session_id":"` + session + `","title":"Rekey the harbour"}],"total":1}`)}); err != nil {
 				t.Fatal(err)
 			}
 			withheld := func() bool {
 				t.Helper()
-				lost, err := api.ServerHiddenSourcesForTest(w.Server, t.Context(), reader, core.GoingSourceListAllForTest(&sources))
+				lost, err := api.ServerHiddenSourcesForTest(w.Server, t.Context(), reader, going.GoingSourceListAllForTest(&sources))
 				if err != nil {
 					t.Fatal(err)
 				}

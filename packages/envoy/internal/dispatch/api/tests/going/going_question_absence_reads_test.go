@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -22,7 +22,7 @@ func TestTheReadsThatConfirmAnAbsenceAnswerARunAsThePerson(t *testing.T) {
 	})
 	const project = "BERTH"
 	issue := testserver.CreateTestIssue(t, w.Alice, project, "Berth plan for the winter")
-	claim, args, err := core.IssueClaimStatement(issue, &model.Actor{Kind: "session", ID: "s-gone"}, time.Now())
+	claim, args, err := issuekit.IssueClaimStatement(issue, &model.Actor{Kind: "session", ID: "s-gone"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

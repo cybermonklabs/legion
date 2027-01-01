@@ -163,11 +163,11 @@ func (s *Server) goingTurnFor(ctx context.Context, caller model.Actor, turn goin
 	shown := goingConversationTurn{Run: answer.Run, Context: turn.Context, Steps: slices.Clone(turn.Steps), Plan: answer.Plan,
 		Undoable: answer.Undoable, Reversals: answer.Reversals, Frames: make([]goingConversationFrame, 0, len(frames)+1)}
 	if lost {
-		data, err := json.Marshal(map[string]string{"text": core.GoingWordsHidden})
+		data, err := json.Marshal(map[string]string{"text": GoingWordsHidden})
 		if err != nil {
 			return goingConversationTurn{}, err
 		}
-		shown.Frames = append(shown.Frames, goingConversationFrame{Name: core.GoingReplyFrame, Data: data})
+		shown.Frames = append(shown.Frames, goingConversationFrame{Name: GoingReplyFrame, Data: data})
 	}
 	for _, frame := range frames {
 		shown.Frames = append(shown.Frames, goingConversationFrame{Sequence: frame.Sequence, Name: frame.Name, Data: frame.Data})
@@ -231,7 +231,7 @@ func (s *Server) readableGoingStops(ctx context.Context, caller model.Actor, lis
 		if stop := listed[index].Latest.StopReason; stop != nil {
 			reason := *stop
 			if !goingReasonDispatchWrote(reason) {
-				reason = core.GoingEndUnknown
+				reason = GoingEndUnknown
 			}
 			listed[index].Latest.StopReason = &reason
 			at, reasons = append(at, index), append(reasons, reason)

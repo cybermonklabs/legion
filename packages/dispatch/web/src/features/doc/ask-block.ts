@@ -184,11 +184,17 @@ export function installTypedBlocks(
   watchPicture: WatchPicture,
   anchoredBlock?: AnchoredBlock,
   askStateOf?: AskStateOf,
-  requirementSlots?: RequirementSlots
+  requirementSlots?: RequirementSlots,
+  witness?: AskBlockHost["witness"]
 ): void {
   const registry = new Map<number, AskBlockHost>();
   const publish = () => {
-    onHostsChange(inDocumentOrder(registry.values(), (host) => host.header));
+    onHostsChange(
+      inDocumentOrder(registry.values(), (host) => host.header).map((host) => ({
+        ...host,
+        witness,
+      }))
+    );
   };
   const nodeViews: Record<string, NodeViewConstructor> = {
     ...view.props.nodeViews,

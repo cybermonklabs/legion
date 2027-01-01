@@ -19,7 +19,7 @@ import type {
   IssueReferenceSummaryDocument,
 } from "../../api/types";
 import { relativeTimeLabel } from "../../components/list/relative-time";
-import { TextAskBlockCard } from "../doc/AskBlockCard";
+import { TextAskBlockCard } from "../doc/TextAskBlockCard";
 import { selectionMarkdown } from "../threads/selection-markdown";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";

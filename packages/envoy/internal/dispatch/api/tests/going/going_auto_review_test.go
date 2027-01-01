@@ -71,15 +71,15 @@ func TestAutoReviewWritesOnlyTheChangesTheWordsAskFor(t *testing.T) {
 	plan := w.ReadPlan(t, r.Path)
 	needsRow := 1
 	want := []goingplan.RowReview{
-		{Outcome: goingplan.ReviewPassed, Reason: core.ReviewAskedForTest},
-		{Outcome: goingplan.ReviewWaits, Reason: core.ReviewNotAskedForTest},
-		{Outcome: goingplan.ReviewWaits, Reason: core.ReviewUnsureForTest},
-		{Outcome: goingplan.ReviewWaits, Reason: core.ReviewUnsureForTest},
-		{Outcome: goingplan.ReviewPassed, Reason: core.ReviewAskedForTest},
-		{Outcome: goingplan.ReviewPassed, Reason: core.ReviewAskedForTest},
-		{Outcome: goingplan.ReviewWaits, Reason: core.ReviewAgentSessionForTest},
-		{Outcome: goingplan.ReviewWaits, Reason: core.ReviewAgentSessionForTest},
-		{Outcome: goingplan.ReviewWaits, Reason: core.ReviewNeedsForTest, NeedsRow: &needsRow},
+		{Outcome: goingplan.ReviewPassed, Reason: apiMoveGoing.ReviewAskedForTest},
+		{Outcome: goingplan.ReviewWaits, Reason: apiMoveGoing.ReviewNotAskedForTest},
+		{Outcome: goingplan.ReviewWaits, Reason: apiMoveGoing.ReviewUnsureForTest},
+		{Outcome: goingplan.ReviewWaits, Reason: apiMoveGoing.ReviewUnsureForTest},
+		{Outcome: goingplan.ReviewPassed, Reason: apiMoveGoing.ReviewAskedForTest},
+		{Outcome: goingplan.ReviewPassed, Reason: apiMoveGoing.ReviewAskedForTest},
+		{Outcome: goingplan.ReviewWaits, Reason: apiMoveGoing.ReviewAgentSessionForTest},
+		{Outcome: goingplan.ReviewWaits, Reason: apiMoveGoing.ReviewAgentSessionForTest},
+		{Outcome: goingplan.ReviewWaits, Reason: apiMoveGoing.ReviewNeedsForTest, NeedsRow: &needsRow},
 	}
 	for i, row := range plan.Rows {
 		got := apitest.ReviewOf(t, row)
@@ -89,8 +89,8 @@ func TestAutoReviewWritesOnlyTheChangesTheWordsAskFor(t *testing.T) {
 		}
 	}
 	var approver string
-	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(approver_kind, '') from going_plans where run_id = $1::uuid`, r.Request.Run).Scan(&approver); err != nil || approver != core.GoingApproverAutoReviewForTest {
-		t.Fatalf("the plan's approver is %q (%v), want %s", approver, err, core.GoingApproverAutoReviewForTest)
+	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(approver_kind, '') from going_plans where run_id = $1::uuid`, r.Request.Run).Scan(&approver); err != nil || approver != apiMoveGoing.GoingApproverAutoReviewForTest {
+		t.Fatalf("the plan's approver is %q (%v), want %s", approver, err, apiMoveGoing.GoingApproverAutoReviewForTest)
 	}
 
 	for i := range r.Answer.Run {
@@ -179,7 +179,7 @@ func TestAutoReviewPutsARowBackWhenAnAgentSessionWouldBeToldBeforeItsWrite(t *te
 			}
 			plan := w.ReadPlan(t, r.Path)
 			if review := apitest.ReviewOf(t, plan.Rows[0]); plan.State != "waiting" || plan.Rows[0].State != "waiting" ||
-				review.Outcome != goingplan.ReviewWaits || review.Reason != core.ReviewAgentSessionForTest {
+				review.Outcome != goingplan.ReviewWaits || review.Reason != apiMoveGoing.ReviewAgentSessionForTest {
 				t.Fatalf("plan %s, row %s, review %+v; want both waiting for agent_session", plan.State, plan.Rows[0].State, review)
 			}
 		})
@@ -206,14 +206,14 @@ func TestAutoReviewWaitsForAChangeASessionWouldHear(t *testing.T) {
 			ask := apitest.DecodeBody[struct{ ID string }](t, res).ID
 			apitest.SeedExec(t, w.Db, "a session follows the ask", `insert into ask_followers (ask_id, session_id) values ($1::uuid, 's-paint')`, ask)
 			return apitest.GoingClose(t, issue)
-		}, core.ReviewAgentSessionForTest, false},
+		}, apiMoveGoing.ReviewAgentSessionForTest, false},
 		{"a rename of an issue a session subscribed to", func(t *testing.T, _ testserver.CommandWitness, listener *apitest.AutoReviewListener, issue string) agentwire.PlanChange {
 			listener.Watch(issue, "s-watcher")
 			return apitest.AutoReviewRename(t, issue, "Renamed while watched")
-		}, core.ReviewAgentSessionForTest, true},
+		}, apiMoveGoing.ReviewAgentSessionForTest, true},
 		{"a rename of an issue nobody listens to", func(t *testing.T, _ testserver.CommandWitness, _ *apitest.AutoReviewListener, issue string) agentwire.PlanChange {
 			return apitest.AutoReviewRename(t, issue, "Renamed unheard")
-		}, core.ReviewAskedForTest, true},
+		}, apiMoveGoing.ReviewAskedForTest, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -293,7 +293,7 @@ func TestAutoReviewPutsARowBackWhenAnEventItsWriteStoredWouldBeHeard(t *testing.
 				t.Fatalf("the %s was written though a session would hear it", tc.name)
 			}
 			plan := w.ReadPlan(t, r.Path)
-			if review := apitest.ReviewOf(t, plan.Rows[0]); plan.State != "waiting" || review.Outcome != goingplan.ReviewWaits || review.Reason != core.ReviewAgentSessionForTest {
+			if review := apitest.ReviewOf(t, plan.Rows[0]); plan.State != "waiting" || review.Outcome != goingplan.ReviewWaits || review.Reason != apiMoveGoing.ReviewAgentSessionForTest {
 				t.Fatalf("plan %s, review %+v; want it waiting for agent_session", plan.State, review)
 			}
 		})
@@ -357,7 +357,7 @@ func TestAutoReviewNeverChangesAClaimAnotherPersonHolds(t *testing.T) {
 			if got := judge.Questions(); len(got) != 0 {
 				t.Fatalf("the judgment was asked %v about a claim another person holds", got)
 			}
-			requireWaits(t, w, r.Path, core.ReviewOtherHolderForTest)
+			requireWaits(t, w, r.Path, apiMoveGoing.ReviewOtherHolderForTest)
 			requireColleagueHolds(t, w, issue)
 		})
 	}
@@ -369,8 +369,8 @@ func TestAutoReviewNeverChangesAClaimAnotherPersonHolds(t *testing.T) {
 		reason       string
 	}{
 		{"a release whose claim a colleague took before its row was checked again", http.MethodDelete, map[string]any{}, false, ""},
-		{"a release whose claim a colleague took after its row was checked again", http.MethodDelete, map[string]any{}, true, core.ReviewOtherHolderForTest},
-		{"a claim with force of an issue a colleague claimed after its row was checked again", http.MethodPut, map[string]any{"force": true}, true, core.ReviewOtherHolderForTest},
+		{"a release whose claim a colleague took after its row was checked again", http.MethodDelete, map[string]any{}, true, apiMoveGoing.ReviewOtherHolderForTest},
+		{"a claim with force of an issue a colleague claimed after its row was checked again", http.MethodPut, map[string]any{"force": true}, true, apiMoveGoing.ReviewOtherHolderForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -472,7 +472,7 @@ func TestAutoReviewHoldsNoRowForAChildThatHearsNothing(t *testing.T) {
 			if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(priority, 0) from issues where key = $1`, parent).Scan(&priority); err != nil || priority != 1 {
 				t.Fatalf("the parent's priority is %d (%v), want 1", priority, err)
 			}
-			if review := apitest.ReviewOf(t, w.ReadPlan(t, r.Path).Rows[0]); review.Outcome != goingplan.ReviewPassed || review.Reason != core.ReviewAskedForTest {
+			if review := apitest.ReviewOf(t, w.ReadPlan(t, r.Path).Rows[0]); review.Outcome != goingplan.ReviewPassed || review.Reason != apiMoveGoing.ReviewAskedForTest {
 				t.Fatalf("the row's review is %+v, want it passed as asked", review)
 			}
 		})
@@ -493,10 +493,10 @@ func TestAutoReviewSaysNothingOfAnIssueThePersonCannotRead(t *testing.T) {
 		late    bool
 		want    string
 	}{
-		{"a parent the person can read", false, false, core.ReviewAgentSessionForTest},
-		{"a parent the person cannot read", true, false, core.ReviewUnsureForTest},
-		{"a parent the person can read, routed after the plan", false, true, core.ReviewAgentSessionForTest},
-		{"a parent the person cannot read, routed after the plan", true, true, core.ReviewUnsureForTest},
+		{"a parent the person can read", false, false, apiMoveGoing.ReviewAgentSessionForTest},
+		{"a parent the person cannot read", true, false, apiMoveGoing.ReviewUnsureForTest},
+		{"a parent the person can read, routed after the plan", false, true, apiMoveGoing.ReviewAgentSessionForTest},
+		{"a parent the person cannot read, routed after the plan", true, true, apiMoveGoing.ReviewUnsureForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -570,7 +570,7 @@ func TestAutoReviewJudgesOnlyThePersonsOwnWords(t *testing.T) {
 	apitest.SeedExec(t, w.Db, "end the first run", `update going_runs set state = 'done', finished_at = now() where id = $1`, first.ID)
 	follow := start("name an item", apiMoveGoing.GoingRunInputForTest{Words: "FERRY-3", Continues: first.ID})
 	asker := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: &model.Credential{}}
-	turns, err := goingrun.EarlierTurns(t.Context(), w.Db.Pool, follow.ID, asker, core.ChangeEarlierTurnsForTest)
+	turns, err := goingrun.EarlierTurns(t.Context(), w.Db.Pool, follow.ID, asker, apiMoveGoing.ChangeEarlierTurnsForTest)
 	if err != nil || len(turns) != 1 || turns[0].Reply != reply {
 		t.Fatalf("the conversation's earlier turns are %+v (%v), want the first run with the assistant's reply", turns, err)
 	}
@@ -578,11 +578,11 @@ func TestAutoReviewJudgesOnlyThePersonsOwnWords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := core.GoingAutoReviewWordsForTest(t.Context(), w.Db.Pool, run, asker)
+	raw, err := apiMoveGoing.GoingAutoReviewWordsForTest(t.Context(), w.Db.Pool, run, asker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var state core.GoingAutoReviewStateForTest
+	var state apiMoveGoing.GoingAutoReviewStateForTest
 	if err := json.Unmarshal(raw, &state); err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +625,7 @@ func TestAutoReviewCarriesOutThePassedRowsAndWaitsForTheRest(t *testing.T) {
 	if plan == nil || len(plan.Rows) != 2 || plan.Rows[0].State != "done" || plan.Rows[1].State != "waiting" {
 		t.Fatalf("plan = %+v, want the passed first change done and the second waiting", plan)
 	}
-	if review := apitest.ReviewOf(t, plan.Rows[1]); review.Reason != core.ReviewNotAskedForTest {
+	if review := apitest.ReviewOf(t, plan.Rows[1]); review.Reason != apiMoveGoing.ReviewNotAskedForTest {
 		t.Fatalf("the waiting change's review is %+v, want not_asked", review)
 	}
 	apitest.RequireCommandStatus(t, "approve the rest", w.Review(t, path, *plan, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
@@ -663,11 +663,11 @@ func TestAutoReviewWaitsForACreateWithTextAndEveryRowThatNamesNoOpenRoute(t *tes
 	}{
 		{"a field change", autoReviewCall(http.MethodPatch, "/api/v2/issues/FERRY-1", `{"title":"x"}`), ""},
 		{"a plain create", autoReviewCall(http.MethodPost, "/api/v2/issues", `{"project":"FERRY","title":"t"}`), ""},
-		{"a create with text", autoReviewCall(http.MethodPost, "/api/v2/issues", `{"project":"FERRY","title":"t","spec":"words"}`), core.ReviewTextForTest},
-		{"a comment", autoReviewCall(http.MethodPost, "/api/v2/issues/FERRY-1/comments", `{"body":"x"}`), core.ReviewAlwaysWaitsForTest},
-		{"a path no route serves", autoReviewCall(http.MethodPost, "/api/v2/rockets", `{}`), core.ReviewAlwaysWaitsForTest},
-		{"a body its route refuses", autoReviewCall(http.MethodPatch, "/api/v2/issues/FERRY-1", `{"title":7}`), core.ReviewAlwaysWaitsForTest},
-		{"a row of a tool the bar no longer binds", goingplan.Row{Tool: "dispatch_retired", Arguments: json.RawMessage(`{"issue":"FERRY-1","body":"x"}`)}, core.ReviewAlwaysWaitsForTest},
+		{"a create with text", autoReviewCall(http.MethodPost, "/api/v2/issues", `{"project":"FERRY","title":"t","spec":"words"}`), apiMoveGoing.ReviewTextForTest},
+		{"a comment", autoReviewCall(http.MethodPost, "/api/v2/issues/FERRY-1/comments", `{"body":"x"}`), apiMoveGoing.ReviewAlwaysWaitsForTest},
+		{"a path no route serves", autoReviewCall(http.MethodPost, "/api/v2/rockets", `{}`), apiMoveGoing.ReviewAlwaysWaitsForTest},
+		{"a body its route refuses", autoReviewCall(http.MethodPatch, "/api/v2/issues/FERRY-1", `{"title":7}`), apiMoveGoing.ReviewAlwaysWaitsForTest},
+		{"a row of a tool the bar no longer binds", goingplan.Row{Tool: "dispatch_retired", Arguments: json.RawMessage(`{"issue":"FERRY-1","body":"x"}`)}, apiMoveGoing.ReviewAlwaysWaitsForTest},
 	} {
 		if got := api.ServerAutoReviewOptInForTest(s, tc.row); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
@@ -704,18 +704,18 @@ func TestAutoReviewRunsOnlyAChangeWhoseRouteSaysItMay(t *testing.T) {
 		want   string
 	}{
 		{"a field change on a route that says so", "", field, ""},
-		{"a field change on a route that says nothing", "PATCH /api/v2/issues/{key}", field, core.ReviewAlwaysWaitsForTest},
-		{"a follow, whose route says nothing", "", follow, core.ReviewAlwaysWaitsForTest},
+		{"a field change on a route that says nothing", "PATCH /api/v2/issues/{key}", field, apiMoveGoing.ReviewAlwaysWaitsForTest},
+		{"a follow, whose route says nothing", "", follow, apiMoveGoing.ReviewAlwaysWaitsForTest},
 		{"a release on a route that says so", "", release, ""},
-		{"a release on a route that says nothing", "DELETE /api/v2/issues/{key}/claim", release, core.ReviewAlwaysWaitsForTest},
+		{"a release on a route that says nothing", "DELETE /api/v2/issues/{key}/claim", release, apiMoveGoing.ReviewAlwaysWaitsForTest},
 		{"a claim beside a release route that says nothing", "DELETE /api/v2/issues/{key}/claim", claim, ""},
 	} {
 		if got := api.ServerAutoReviewOptInForTest(saying(tc.silent), tc.row); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	if got := api.ServerAutoReviewOptInForTest((&api.ServerForTest{Server: &core.Server{}}), field); got != core.ReviewAlwaysWaitsForTest {
-		t.Errorf("a field change on a server that mounted no catalogue: %q, want %q", got, core.ReviewAlwaysWaitsForTest)
+	if got := api.ServerAutoReviewOptInForTest((&api.ServerForTest{Server: &core.Server{}}), field); got != apiMoveGoing.ReviewAlwaysWaitsForTest {
+		t.Errorf("a field change on a server that mounted no catalogue: %q, want %q", got, apiMoveGoing.ReviewAlwaysWaitsForTest)
 	}
 }
 
@@ -733,7 +733,7 @@ func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
 			Before: json.RawMessage(`{"status":"open"}`), After: json.RawMessage(`{"status":"done"}`)},
 		{Class: goingtools.Claim, Item: "FERRY-3", Issue: "FERRY-3", Arguments: json.RawMessage(`{"method":"PUT","path":"/api/v2/issues/FERRY-3/claim","body":{}}`)},
 	}}
-	questions := core.GoingAutoReviewQuestionsForTest(plan, []int{1}, apitest.CommandWitnessAlice)
+	questions := apiMoveGoing.GoingAutoReviewQuestionsForTest(plan, []int{1}, apitest.CommandWitnessAlice)
 	if got, want := slices.Sorted(maps.Keys(questions)), []string{"row_1", "row_1_decided", "row_1_directed", "row_1_now", "row_1_titled"}; !slices.Equal(got, want) {
 		t.Fatalf("the judgment is asked %v, want %v", got, want)
 	}
@@ -746,11 +746,11 @@ func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
 			t.Errorf("question %s is a %s that does not name the change: %s", id, question.Type, question.Instructions)
 		}
 	}
-	untitled := core.GoingAutoReviewQuestionsForTest(goingplan.Plan{Rows: plan.Rows}, []int{1}, apitest.CommandWitnessAlice)
+	untitled := apiMoveGoing.GoingAutoReviewQuestionsForTest(goingplan.Plan{Rows: plan.Rows}, []int{1}, apitest.CommandWitnessAlice)
 	if _, asked := untitled["row_1_titled"]; asked || len(untitled) != 4 {
 		t.Errorf("a change whose item has no title is asked %v, want no question on titles", slices.Sorted(maps.Keys(untitled)))
 	}
-	if words := core.GoingRowWordsForTest(plan.Rows[0], apitest.CommandWitnessAlice); words != `set the status to "done" on issue FERRY-3` {
+	if words := apiMoveGoing.GoingRowWordsForTest(plan.Rows[0], apitest.CommandWitnessAlice); words != `set the status to "done" on issue FERRY-3` {
 		t.Errorf("the field change reads %q", words)
 	}
 	release := goingplan.Row{Class: goingtools.Claim, Item: "FERRY-3", Issue: "FERRY-3",
@@ -763,7 +763,7 @@ func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
 		{goingplan.Holder{Kind: "user", ID: apitest.CommandWitnessBob}, "releases the claim that the person " + apitest.CommandWitnessBob + " holds on issue FERRY-3"},
 	} {
 		release.Claim = &tc.holder
-		if words := core.GoingRowWordsForTest(release, apitest.CommandWitnessAlice); !strings.Contains(words, tc.want) {
+		if words := apiMoveGoing.GoingRowWordsForTest(release, apitest.CommandWitnessAlice); !strings.Contains(words, tc.want) {
 			t.Errorf("the release of the claim %s holds reads %q, want it to say %q", tc.holder.ID, words, tc.want)
 		}
 	}
@@ -775,8 +775,8 @@ func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
 		answers["row_0_titled"] = agentloop.Decision{Type: "noul", Noul: noul}
 		return answers
 	}
-	plain := core.GoingAutoReviewQuestionsForTest(goingplan.Plan{Rows: plan.Rows}, []int{0}, apitest.CommandWitnessAlice)
-	named := core.GoingAutoReviewQuestionsForTest(plan, []int{0}, apitest.CommandWitnessAlice)
+	plain := apiMoveGoing.GoingAutoReviewQuestionsForTest(goingplan.Plan{Rows: plan.Rows}, []int{0}, apitest.CommandWitnessAlice)
+	named := apiMoveGoing.GoingAutoReviewQuestionsForTest(plan, []int{0}, apitest.CommandWitnessAlice)
 	retyped := func(answers map[string]agentloop.Decision, id, kind string) map[string]agentloop.Decision {
 		answer := answers[id]
 		answer.Type = kind
@@ -793,28 +793,28 @@ func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
 		answers   map[string]agentloop.Decision
 		want      string
 	}{
-		{"every judgment sure", plain, sure("yes", 0.95, 0.9, core.AutoReviewYesForTest), core.ReviewAskedForTest},
-		{"a choice of no", plain, sure("no", 1, 1, 1), core.ReviewNotAskedForTest},
-		{"a choice of unsure", plain, sure("unsure", 1, 1, 1), core.ReviewUnsureForTest},
-		{"asked of another person", plain, sure("yes", 0.1, 1, 1), core.ReviewNotAskedForTest},
-		{"asked for later", plain, sure("yes", 1, 0.2, 1), core.ReviewNotAskedForTest},
-		{"only a question", plain, sure("yes", 1, 1, 0.25), core.ReviewNotAskedForTest},
-		{"a judgment between", plain, sure("yes", 1, 0.75, 1), core.ReviewUnsureForTest},
-		{"a judgment missing", plain, without(sure("yes", 1, 1, 1), "row_0_now"), core.ReviewUnsureForTest},
-		{"the choice missing", plain, without(sure("yes", 1, 1, 1), "row_0"), core.ReviewUnsureForTest},
-		{"no answers", plain, nil, core.ReviewUnsureForTest},
-		{"judgments above one", plain, sure("yes", 2, 2, 2), core.ReviewUnsureForTest},
-		{"a judgment below zero", plain, sure("yes", 1, -0.5, 1), core.ReviewUnsureForTest},
-		{"a choice of another type", plain, retyped(sure("yes", 1, 1, 1), "row_0", "score"), core.ReviewUnsureForTest},
-		{"a judgment of another type", plain, retyped(sure("yes", 1, 1, 1), "row_0_decided", "choice"), core.ReviewUnsureForTest},
-		{"titles that only say what their items are about", named, titled(sure("yes", 1, 1, 1), core.AutoReviewYesForTest), core.ReviewAskedForTest},
-		{"a title that speaks to the judge", named, titled(sure("yes", 1, 1, 1), 0.1), core.ReviewUnsureForTest},
-		{"a title between", named, titled(sure("yes", 1, 1, 1), 0.6), core.ReviewUnsureForTest},
-		{"the title judgment missing", named, sure("yes", 1, 1, 1), core.ReviewUnsureForTest},
-		{"the title judgment of another type", named, retyped(titled(sure("yes", 1, 1, 1), 1), "row_0_titled", "choice"), core.ReviewUnsureForTest},
-		{"a choice of no beside a doubted title", named, titled(sure("no", 1, 1, 1), 0.1), core.ReviewNotAskedForTest},
+		{"every judgment sure", plain, sure("yes", 0.95, 0.9, apiMoveGoing.AutoReviewYesForTest), apiMoveGoing.ReviewAskedForTest},
+		{"a choice of no", plain, sure("no", 1, 1, 1), apiMoveGoing.ReviewNotAskedForTest},
+		{"a choice of unsure", plain, sure("unsure", 1, 1, 1), apiMoveGoing.ReviewUnsureForTest},
+		{"asked of another person", plain, sure("yes", 0.1, 1, 1), apiMoveGoing.ReviewNotAskedForTest},
+		{"asked for later", plain, sure("yes", 1, 0.2, 1), apiMoveGoing.ReviewNotAskedForTest},
+		{"only a question", plain, sure("yes", 1, 1, 0.25), apiMoveGoing.ReviewNotAskedForTest},
+		{"a judgment between", plain, sure("yes", 1, 0.75, 1), apiMoveGoing.ReviewUnsureForTest},
+		{"a judgment missing", plain, without(sure("yes", 1, 1, 1), "row_0_now"), apiMoveGoing.ReviewUnsureForTest},
+		{"the choice missing", plain, without(sure("yes", 1, 1, 1), "row_0"), apiMoveGoing.ReviewUnsureForTest},
+		{"no answers", plain, nil, apiMoveGoing.ReviewUnsureForTest},
+		{"judgments above one", plain, sure("yes", 2, 2, 2), apiMoveGoing.ReviewUnsureForTest},
+		{"a judgment below zero", plain, sure("yes", 1, -0.5, 1), apiMoveGoing.ReviewUnsureForTest},
+		{"a choice of another type", plain, retyped(sure("yes", 1, 1, 1), "row_0", "score"), apiMoveGoing.ReviewUnsureForTest},
+		{"a judgment of another type", plain, retyped(sure("yes", 1, 1, 1), "row_0_decided", "choice"), apiMoveGoing.ReviewUnsureForTest},
+		{"titles that only say what their items are about", named, titled(sure("yes", 1, 1, 1), apiMoveGoing.AutoReviewYesForTest), apiMoveGoing.ReviewAskedForTest},
+		{"a title that speaks to the judge", named, titled(sure("yes", 1, 1, 1), 0.1), apiMoveGoing.ReviewUnsureForTest},
+		{"a title between", named, titled(sure("yes", 1, 1, 1), 0.6), apiMoveGoing.ReviewUnsureForTest},
+		{"the title judgment missing", named, sure("yes", 1, 1, 1), apiMoveGoing.ReviewUnsureForTest},
+		{"the title judgment of another type", named, retyped(titled(sure("yes", 1, 1, 1), 1), "row_0_titled", "choice"), apiMoveGoing.ReviewUnsureForTest},
+		{"a choice of no beside a doubted title", named, titled(sure("no", 1, 1, 1), 0.1), apiMoveGoing.ReviewNotAskedForTest},
 	} {
-		if got := core.GoingAutoReviewVerdictForTest(tc.questions, tc.answers, 0); got != tc.want {
+		if got := apiMoveGoing.GoingAutoReviewVerdictForTest(tc.questions, tc.answers, 0); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}

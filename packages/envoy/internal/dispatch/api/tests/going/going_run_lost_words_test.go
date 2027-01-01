@@ -63,7 +63,7 @@ func TestARunThatRecordedNoSourceKeepsWordsThatOnlyLookLikeAKey(t *testing.T) {
 	if _, err := w.Db.Pool.Exec(t.Context(), `update going_run_steps set body = body - 'made_from' where run_id = $1::uuid`, c.Last); err != nil {
 		t.Fatal(err)
 	}
-	if says := barRunSays(t, w.Bob, c.Last); !strings.Contains(says, "SHA-256 signs them") || strings.Contains(says, core.GoingWordsHiddenForTest) {
+	if says := barRunSays(t, w.Bob, c.Last); !strings.Contains(says, "SHA-256 signs them") || strings.Contains(says, apiMoveGoing.GoingWordsHiddenForTest) {
 		t.Errorf("bob lost nothing, and his run says:\n%s\nwant its answer", says)
 	}
 }
@@ -305,7 +305,7 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				if loss == "before the call" {
 					w.LeaveVault(t, source)
 				}
-				claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "planner-writes"})
+				claim, refusal := apiMoveGoing.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "planner-writes"})
 				if refusal != nil || claim.Run == nil || len(claim.Run.Rows) != 1 {
 					t.Fatalf("claim the approved run: %+v, %v", claim.Run, refusal)
 				}
@@ -325,7 +325,7 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				for _, saved := range claimed.History {
 					step = max(step, saved.Step+1)
 				}
-				_, refusal = core.AgentListenerCallForTest(planner, ctx, agentwire.CallRequest{Run: claimed.ID, LeaseToken: claimed.LeaseToken, Step: step + row.Row, Call: 1,
+				_, refusal = apiMoveGoing.AgentListenerCallForTest(planner, ctx, agentwire.CallRequest{Run: claimed.ID, LeaseToken: claimed.LeaseToken, Step: step + row.Row, Call: 1,
 					Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments, Last: true})
 				if written := strings.Contains(tc.holds(t, w, ferry), apitest.HarbourCode); written == loses {
 					t.Errorf("the target holds the secret: %t (the call answered %v), want %t", written, refusal, !loses)
@@ -340,7 +340,7 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				for name, part := range map[string]string{"the run": "", "the plan": "/plan"} {
 					said := read(t, w, path+part)
 					switch {
-					case loses && (strings.Contains(said, apitest.HarbourCode) || !strings.Contains(said, core.GoingWordsHiddenForTest)):
+					case loses && (strings.Contains(said, apitest.HarbourCode) || !strings.Contains(said, apiMoveGoing.GoingWordsHiddenForTest)):
 						t.Errorf("after alice lost VAULT, %s reads %s, want the change without the secret", name, said)
 					case loses && !strings.Contains(said, ferry.key) && !strings.Contains(said, ferry.artifact):
 						t.Errorf("after alice lost VAULT, %s reads %s, want it still to name what the change targets", name, said)
@@ -358,21 +358,21 @@ func TestAKeyAReadAnsweredAsItsOwnIsASourceAfterNoIssueStandsUnderIt(t *testing.
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	hidden := unseenIssue(t, w)
-	var listener *core.AgentListener
-	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(_ *goingagent.Agent, a *core.AgentListener) { listener = a })
+	var listener *apiMoveGoing.AgentListener
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(_ *goingagent.Agent, a *apiMoveGoing.AgentListener) { listener = a })
 	reader := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredentialForTest, Proven: true}
 	withheld := func(path, body string) bool {
 		t.Helper()
-		var sources core.GoingSourceListForTest
+		var sources apiMoveGoing.GoingSourceListForTest
 		before, err := api.ServerViewerOfForTest(w.Server, ctx, reader)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := core.AgentListenerRecordReadForTest(listener, ctx, &sources, reader, before, path,
+		if err := apiMoveGoing.AgentListenerRecordReadForTest(listener, ctx, &sources, reader, before, path,
 			agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(body)}); err != nil {
 			t.Fatal(err)
 		}
-		lost, err := api.ServerHiddenSourcesForTest(w.Server, ctx, reader, core.GoingSourceListAllForTest(&sources))
+		lost, err := api.ServerHiddenSourcesForTest(w.Server, ctx, reader, apiMoveGoing.GoingSourceListAllForTest(&sources))
 		if err != nil {
 			t.Fatal(err)
 		}

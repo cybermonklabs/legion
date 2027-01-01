@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -40,14 +41,14 @@ func TestAnAnswersLinkReadsTheAsksItNames(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read what %s may see: %v", reader, err)
 		}
-		items := core.NewGoingAnswerItemsForTest(core.GoingAnswerItemsFieldsForTest{Ctx: core.WithHeldViewerForTest(t.Context(), viewer), Q: rig.Database.Pool,
+		items := going.NewGoingAnswerItemsForTest(core.GoingAnswerItemsFieldsForTest{Ctx: core.WithHeldViewerForTest(t.Context(), viewer), Q: rig.Database.Pool,
 			Reader: refs.VisibilityArg(actor), Sees: access.VisibilityArgument(viewer)})
 		public := asks[apitest.BrokerTestProject]
-		if written, found := items.ItemText("ask", public.IssueKey, public.ID); core.GoingAnswerItemsErrForTest(items) != nil || !found || written != public.Question {
-			t.Errorf("a link of %s to the ask on %s reads %q, %t, %v, want its question", reader, public.IssueKey, written, found, core.GoingAnswerItemsErrForTest(items))
+		if written, found := items.ItemText("ask", public.IssueKey, public.ID); going.GoingAnswerItemsErrForTest(items) != nil || !found || written != public.Question {
+			t.Errorf("a link of %s to the ask on %s reads %q, %t, %v, want its question", reader, public.IssueKey, written, found, going.GoingAnswerItemsErrForTest(items))
 		}
-		if written, found := items.ItemText("ask", public.IssueKey, apitest.MissingResult); core.GoingAnswerItemsErrForTest(items) != nil || found {
-			t.Errorf("a link of %s to an ask that does not exist reads %q, %t, %v, want none", reader, written, found, core.GoingAnswerItemsErrForTest(items))
+		if written, found := items.ItemText("ask", public.IssueKey, apitest.MissingResult); going.GoingAnswerItemsErrForTest(items) != nil || found {
+			t.Errorf("a link of %s to an ask that does not exist reads %q, %t, %v, want none", reader, written, found, going.GoingAnswerItemsErrForTest(items))
 		}
 	}
 }

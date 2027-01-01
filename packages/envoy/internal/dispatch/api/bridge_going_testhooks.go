@@ -10,20 +10,23 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-func AgentListenerSForTest(v *core.AgentListener) *server {
+func AgentListenerSForTest(v *apigoing.AgentListener) *server {
 	return func(state *core.Server) *server {
 		if state == nil {
 			return nil
@@ -42,33 +45,18 @@ var GoingAPIServedForTest = goingAPIServed
 
 var GoingReadSourcesForTest = goingReadSources
 
-type GoingRunRefusedFieldsForTest struct {
-	Key   string
-	Login string
-}
-
-type GoingRunRefusedKeyForTest = goingRunRefusedKey
-
-type GoingToolRouteForTest = goingToolRoute
-
 func GoingUndoRefusalsForTest(route core.ApiRoute) []apicode.Code {
 	p, facts := mountedPolicy(route), routeFactsOf(route)
-	return slices.Concat(handlerOnlyRefusalCodes(p, facts), operationCodes(p, facts), slowWriteLayerCodes(), []apicode.Code{apicode.DatabaseUnavailable})
+	return slices.Concat(handlerOnlyRefusalCodes(p, facts), operationCodes(p, facts), platform.SlowWriteLayerCodes(), []apicode.Code{apicode.DatabaseUnavailable})
 }
 
-var ServerAutoReviewOptInForTest = (*server).AutoReviewOptIn
+var ServerAutoReviewOptInForTest = func(s *server, row goingplan.Row) string {
+	return apigoing.Of(s.Server).AutoReviewOptIn(row)
+}
 
 func ServerGoingAPIForTest(v *server) goingapi.Catalogue { return v.GoingAPI }
 
 func ServerGoingTurnLimitForTest(v *server) *time.Duration { return &v.GoingTurnLimit }
-
-var GoingToolRoutesForTest = goingToolRoutes
-
-func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused {
-	return &goingRunRefused{key: f.Key, login: f.Login}
-}
-
-func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
 
 func ServerAgentReadingForTest(v *server) *core.AgentReadQueue { return &v.AgentReading }
 
@@ -76,23 +64,35 @@ var ServerCancelGoingRunForTest = func(apiMoveServer *server, arg0 context.Conte
 	return apigoing.ServerCancelGoingRunForTest(&apigoing.Server{Server: apiMoveServer.Server}, arg0, arg1, arg2)
 }
 
-var ServerConfirmGoingSignInOnForTest = (*server).ConfirmGoingSignInOn
+var ServerConfirmGoingSignInOnForTest = func(s *server, ctx context.Context, q core.Queryer, grant core.GoingGrant) error {
+	return apigoing.Of(s.Server).ConfirmGoingSignInOn(ctx, q, grant)
+}
 
 var ServerCreateGoingRequestV2ForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
 	(&apigoing.Server{Server: apiMoveServer.Server}).CreateGoingRequestV2(arg0, arg1)
 }
 
-var ServerGoingGrantCallerOnForTest = (*server).GoingGrantCallerOn
+var ServerGoingGrantCallerOnForTest = func(s *server, ctx context.Context, q core.Queryer, run string, leaseEnds time.Time, hold bool) (core.ResolvedCaller, error) {
+	return apigoing.Of(s.Server).GoingGrantCallerOn(ctx, q, run, leaseEnds, hold)
+}
 
-var ServerGoingPlanReaderForTest = (*server).GoingPlanReader
+var ServerGoingPlanReaderForTest = func(s *server, ctx context.Context, q core.Queryer, person model.Actor) (*apigoing.PlanBackend, error) {
+	return apigoing.Of(s.Server).GoingPlanReader(ctx, q, person)
+}
 
-var ServerGoingRunSightsForTest = (*server).GoingRunSights
+var ServerGoingRunSightsForTest = func(s *server, ctx context.Context, reader model.Actor, runs []string) (map[string]apigoing.GoingRunSightForTest, error) {
+	return apigoing.Of(s.Server).GoingRunSights(ctx, reader, runs)
+}
 
 func ServerGoingWritesForTest(v *server) **http.ServeMux { return &v.GoingWrites }
 
-var ServerHiddenSourcesForTest = (*server).HiddenSources
+var ServerHiddenSourcesForTest = func(s *server, ctx context.Context, reader model.Actor, wanted apigoing.GoingSourcesForTest) (apigoing.GoingSourcesForTest, error) {
+	return apigoing.Of(s.Server).HiddenSources(ctx, reader, wanted)
+}
 
-var ServerHidesRunWordsForTest = (*server).HidesRunWords
+var ServerHidesRunWordsForTest = func(s *server, ctx context.Context, reader model.Actor, run string) (bool, error) {
+	return apigoing.Of(s.Server).HidesRunWords(ctx, reader, run)
+}
 
 var ServerHoldShortCardForTest = func(apiMoveServer *server, arg0 context.Context, arg1 context.CancelCauseFunc, arg2 apigoing.GoingRequest) *duty.Hold {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).HoldShortCard(arg0, arg1, arg2)
@@ -114,6 +114,6 @@ var ServerReadGoingStreamAtForTest = func(apiMoveServer *server, arg0 context.Co
 	return (&apigoing.Server{Server: apiMoveServer.Server}).ReadGoingStreamAt(arg0, arg1, arg2, arg3)
 }
 
-var ServerServeAgentReadForTest = (*server).ServeAgentRead
-
-var V2DecoderArmOfForTest = (*v2Decoder).armOf
+var ServerServeAgentReadForTest = func(s *server, ctx context.Context, caller core.ResolvedCaller, path string) agentwire.CallAnswer {
+	return apigoing.Of(s.Server).ServeAgentRead(ctx, caller, path)
+}

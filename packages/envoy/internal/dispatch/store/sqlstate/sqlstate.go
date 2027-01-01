@@ -74,6 +74,10 @@ func (s State) ProgramLimitExceeded() bool {
 	return pgerrcode.IsProgramLimitExceeded(s.code) || strings.HasPrefix(s.code, pgerrcode.ProgramLimitExceeded[:2])
 }
 
+func (s State) PLpgSQLError() bool {
+	return pgerrcode.IsPLpgSQLError(s.code) || strings.HasPrefix(s.code, pgerrcode.PLpgSQLError[:2])
+}
+
 type Cancellation int
 
 const (

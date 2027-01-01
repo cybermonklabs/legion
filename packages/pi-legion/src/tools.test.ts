@@ -255,6 +255,14 @@ test("the Legion tool omits guidance for the retired rerun_child operation", () 
   expect(description).not.toContain("rerun_child");
 });
 
+test("the Legion tool tells a controller that a pod update asks no role and has no bound", () => {
+  const { description } = toolFor(CONTROLLER_SESSION);
+  expect(description).toContain("Legion asks no role to answer.");
+  expect(description).toContain("The round replaces the pod once nothing holds it, with no time limit");
+  expect(description).not.toContain("update-stalled");
+  expect(description).not.toContain("its bound");
+});
+
 test("the schema exposed to Oh My Pi includes the phase operation fields", () => {
   const schema = z.toJSONSchema(toolFor(claimSession("implementer")).parameters as z.ZodType);
   const fields = Object.keys(schema.properties ?? {});
@@ -4445,9 +4453,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   );
   const pausedLine =
     "paused: pause 1 since 2126-09-22T09:18:00Z by the controller (session ses_controller): " +
-    "the model provider is refusing every turn; waits on 8 claims — LEGION-207 implementer, " +
-    "LEGION-208 architect, LEGION-208 implementer, LEGION-218 implementer, LEGION-218 reviewer, " +
-    "LEGION-219 implementer, LEGION-219 reviewer, LEGION-220 implementer; holds 2 rows";
+    "the model provider is refusing every turn; waits on no claim; holds 2 rows";
   expect(pauseLines(paused)).toEqual([pausedLine]);
   expect(
     pauseLines(await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon))

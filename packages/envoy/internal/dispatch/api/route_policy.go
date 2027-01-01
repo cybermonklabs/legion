@@ -6,6 +6,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
@@ -14,7 +16,7 @@ func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
 	}
-	if !core.CallerKindFactsOf(p.Caller.Kind).NoCredential || len(callerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0 {
+	if !core.CallerKindFactsOf(p.Caller.Kind).NoCredential || len(requestkit.CallerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0 {
 		codes = append(codes, CallerCodes()...)
 	}
 	if p.RefusesClosedOwner {
@@ -37,10 +39,10 @@ func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	if facts.Keyed {
 		codes = append(codes, apicode.KeyInFlight)
 	}
-	if facts.Method != http.MethodGet && !callerRuleRaisesFence(p.Caller) {
+	if facts.Method != http.MethodGet && !requestkit.CallerRuleRaisesFence(p.Caller) {
 		codes = append(codes, apicode.StaleEpoch)
 	}
-	if namesControllerRule(p) {
+	if requestkit.NamesControllerRule(p) {
 		codes = append(codes, apicode.OAuthScopeRequired)
 	}
 	return codes
@@ -54,10 +56,11 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable)...),
+		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable, apicode.ShuttingDown)...),
 		LayerCodes: apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
 			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
-		}, slowWriteLayerCodes())...),
+			apicode.ShuttingDown,
+		}, platform.SlowWriteLayerCodes())...),
 		CheckLayer: true,
 		Hooks:      routePolicyHooks(),
 	}

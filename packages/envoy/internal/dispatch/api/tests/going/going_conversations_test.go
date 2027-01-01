@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"net/http"
@@ -175,7 +174,7 @@ func TestASavedConversationLeavesOutWhatItsPersonLost(t *testing.T) {
 		t.Fatalf("the conversation holds no answer while bob may read what it was made from: %s", kept)
 	}
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	if after := saved(); strings.Contains(after, apitest.HarbourCode) || strings.Contains(after, "VAULT") || !strings.Contains(after, core.GoingWordsHiddenForTest) {
+	if after := saved(); strings.Contains(after, apitest.HarbourCode) || strings.Contains(after, "VAULT") || !strings.Contains(after, apiMoveGoing.GoingWordsHiddenForTest) {
 		t.Errorf("after bob lost the project, the conversation reads %s; want the sentence that its words are hidden", after)
 	}
 }

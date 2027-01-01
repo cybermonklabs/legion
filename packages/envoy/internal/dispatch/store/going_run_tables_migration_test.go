@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const goingRunTablesVersion = 20261222141900
@@ -52,8 +50,7 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 	refused := func(t *testing.T, what, code, constraint, statement string) {
 		t.Helper()
 		_, err := db.Pool.Exec(ctx, statement)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != code || pgErr.ConstraintName != constraint {
+		if state := ReadSQLState(err); !state.Is(code) || state.PgError().ConstraintName != constraint {
 			t.Errorf("%s: %v, want %s to refuse it (SQLSTATE %s)", what, err, constraint, code)
 		}
 	}

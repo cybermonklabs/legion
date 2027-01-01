@@ -120,10 +120,10 @@
 // Only Dispatch's own event writes hold H back. A transaction in another database on the Postgres
 // instance (another service's on the same Cloud SQL instance, an operator's open psql session, a
 // database being dropped) holds no event id, and neither does a transaction of this database that
-// writes no row of events, itself or through a trigger: none of them holds H back, whatever
-// transaction id it holds. A transaction that adds a session, or changes who may read one, does
-// hold H back: the trigger of agent_sessions updates the events that name that session, and that
-// statement takes the writers' lock even when it finds none.
+// runs no insert, update or delete of events, itself or through a trigger: none of them holds H
+// back, whatever transaction id it holds. A transaction that adds a session, or changes who may read
+// one, does hold H back: the trigger of agent_sessions updates the events that name that session,
+// and that statement takes the writers' lock even when it finds none.
 // So H trails the longest event write open in Dispatch's database. That delays only the readers
 // that read up to H; it blocks no writer. A pending observation older than five seconds logs a
 // warning naming the event writer that began first and what it waits for, so a stall can be found.
@@ -353,7 +353,7 @@ type horizonQueries interface {
 //
 // Callers share an observation by a flight of its own and not by singleflight, which joins a caller to
 // whichever call runs: a caller here takes only an observation numbered after its own point, and none
-// that its starter abandoned or that ran past its bound, and Safe answers no horizon from one that
+// that its starter abandoned or that a caller passed over, and Safe answers no horizon from one that
 // began before a Reset.
 type Horizon struct {
 	db      horizonQueries

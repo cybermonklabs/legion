@@ -6,7 +6,10 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -39,6 +42,11 @@ func (h countsHooks) runAfterRecountInputsLocked() {
 	if h.afterRecountInputsLocked != nil {
 		h.afterRecountInputsLocked()
 	}
+}
+
+// DevDepsForTest lets a test drain the queue from a package that may not import embed.
+func DevDepsForTest(database *store.Store) Deps {
+	return Deps{Store: database, Embedder: embed.NewDev(), Holder: uuid.New()}
 }
 
 func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {

@@ -23,7 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -57,7 +57,7 @@ type agentListener interface {
 	AgentExited(ctx context.Context, stopping bool) (bool, error)
 }
 
-var _ agentListener = (*core.AgentListener)(nil)
+var _ agentListener = (*going.AgentListener)(nil)
 
 type agentBounds struct {
 	slots          int

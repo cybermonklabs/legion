@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -228,7 +229,7 @@ func (f CommandDocumentFixture) Document(t *testing.T) CommandDocumentState {
 	t.Helper()
 	res := apitest.DispatchRequest(t, f.Alice, http.MethodGet, "/api/v2/artifacts/"+f.Artifact+"?include=text", nil, "")
 	apitest.RequireCommandStatus(t, "read live spec and its version history count", res, http.StatusOK)
-	got := apitest.DecodeBody[core.ArtifactV2ForTest](t, res)
+	got := apitest.DecodeBody[documentkit.ArtifactV2ForTest](t, res)
 	if got.ID != f.Artifact || got.Markdown == nil || got.LatestVersion == nil || got.VersionCount < 1 {
 		t.Fatalf("read did not find the seeded versioned spec: %s", res.Body)
 	}

@@ -59,7 +59,7 @@ func (rig checkedAdmissionRig) Check(t *testing.T) (<-chan *httptest.ResponseRec
 
 // A checked admission reads its blockers at READ COMMITTED, so it must not read a blocker while a
 // write of that blocker is still open. A person's reopen of the blocker is held inside its
-// transaction after its locks (server.afterIssueLoad), and the daemon's checked admission of the
+// transaction after its locks (server.AfterIssueLoadForAPI), and the daemon's checked admission of the
 // waiter is sent meanwhile: it takes the blocker's owner lock beside its own, so it waits for the
 // reopen, then reads the blocker open and refuses. An admission that read the blocker without
 // waiting would read it done and admit the waiter while the reopen commits. The reopen is a plain

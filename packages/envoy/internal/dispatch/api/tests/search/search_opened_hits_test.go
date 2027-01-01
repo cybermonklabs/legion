@@ -22,7 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -391,7 +392,7 @@ func TestAPersonalTokenOrAServiceAccountOpensAHitOfItsOwnSearchWhileAProjectIsHi
 	rank := rankOnPage(t, page, "issue", open.Key)
 	serviceSearch, servicePage := searchPageAs(t, rig, service, "/api/v1/search?q=ferngallow")
 	serviceRank := rankOnPage(t, servicePage, "issue", open.Key)
-	if record := oneSearchRecord(t, rig.Database, "id = $1::uuid", serviceSearch); record.CallerKind != "service" {
+	if record := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", serviceSearch); record.CallerKind != "service" {
 		t.Fatalf("the service account's search is recorded for a caller of kind %s, want service", record.CallerKind)
 	}
 
@@ -444,8 +445,8 @@ func TestALimitedMemberOpensAHitOfTheirOwnSearch(t *testing.T) {
 	lostKey, lostKeyPage := searchPageAs(t, rig, maker, "/api/v1/search?kind=issue&q="+lost.Key)
 	lostKeyRank := rankOnPage(t, lostKeyPage, "issue", lost.Key)
 	for _, id := range []string{keyed, lostKey} {
-		if record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.Shape != core.SearchShapeIssueKey {
-			t.Fatalf("frank's search for an issue key has the shape %s, want %s", record.Shape, core.SearchShapeIssueKey)
+		if record := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.Shape != searchkit.SearchShapeIssueKey {
+			t.Fatalf("frank's search for an issue key has the shape %s, want %s", record.Shape, searchkit.SearchShapeIssueKey)
 		}
 	}
 

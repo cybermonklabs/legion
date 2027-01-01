@@ -38,7 +38,7 @@ func processIDTestHook(func() string, *routes.AppContextOptions) {}
 
 func registrationTestHooks(*processes.Registration) {}
 
-func testHookAgentNow(settingValues) func() time.Time { return nil }
+func testHookAgentClock(settingValues) clock.Clock { return nil }
 
 func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer) error { return nil }
 

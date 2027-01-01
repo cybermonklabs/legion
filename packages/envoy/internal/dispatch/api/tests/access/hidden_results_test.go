@@ -119,13 +119,21 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 	alone := results.record(t, results.child, "hidden", hiddenResultRun)
 	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
 	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
-	for _, path := range []string{
-		"/api/v1/issues/" + results.parent + "/results", "/api/v1/issues/" + results.parent + "/results?results=standing",
-		"/api/v1/issues/" + results.parent + "/results?" + past, "/api/v1/issues/" + results.parent + "/results?results=standing&" + past,
-		"/api/v1/issues/" + results.parent + "/results?check=both&at=" + apitest.FormerA, "/api/v2/issues/" + results.parent + "/checks",
+	list := "/api/v1/issues/" + results.parent + "/results"
+	for _, read := range []struct {
+		path                 string
+		standingOnly, atPast bool
+	}{
+		{path: list},
+		{path: list + "?results=standing", standingOnly: true},
+		{path: list + "?" + past, atPast: true},
+		{path: list + "?results=standing&" + past, standingOnly: true, atPast: true},
+		{path: list + "?check=both&at=" + apitest.FormerA},
+		{path: "/api/v2/issues/" + results.parent + "/checks"},
 	} {
+		path := read.path
 		every, _ := results.checks(t, path, apitest.SightControl)
-		if both := resultIDs(every["both"]); !slices.Contains(both, hidden.ID) || !strings.Contains(path, "standing") && !slices.Contains(both, shown.ID) {
+		if both := resultIDs(every["both"]); !slices.Contains(both, hidden.ID) || !read.standingOnly && !slices.Contains(both, shown.ID) {
 			t.Fatalf("GET %s answers a member of HIDDEN the results %v, want %s, and %s where every result is asked for", path, both, hidden.ID, shown.ID)
 		}
 		if only, asked := every["hidden"]; asked && !slices.Contains(resultIDs(only), alone.ID) {
@@ -143,7 +151,7 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 			}
 			for _, block := range []string{"both", "hidden"} {
 				check, asked := seen[block]
-				if !asked || strings.Contains(path, past) {
+				if !asked || read.atPast {
 					continue
 				}
 				whole, evidence := every[block], []string{}
@@ -221,6 +229,9 @@ func TestAHiddenPassGivesItsAnswerAndNoEvidence(t *testing.T) {
 			conflict.Reason != model.PassStandsReasonPassAndFail || !slices.Equal(conflict.Results, []string{passed}) {
 			t.Errorf("%s reads that conflict stands by %+v, want unknown, for a pass and a fail, by %s alone", reader, conflict, passed)
 		}
+		if role := subjectOf(seen["role"]); role.Answer != model.PassStandsYes || len(role.Roles) != 0 || len(role.Results) != 0 {
+			t.Errorf("%s reads that role stands by %+v, want yes and no evidence", reader, role)
+		}
 		for check, want := range map[string]displaymodel.CheckPassStands{
 			"both": {}, "role": {}, "hidden-trunk": {}, "trunk": {NoRole: true, Results: []string{shown.ID}, Commit: apitest.FormerA},
 		} {
@@ -252,6 +263,41 @@ func TestTheAnswerOfARetractionNamesNoHiddenEarlierResult(t *testing.T) {
 			if strings.Contains(answer.Body.String(), said) != names {
 				t.Errorf("the retraction by %s names %q: %t, want %t: %s", reader, said, !names, names, answer.Body)
 			}
+		}
+	}
+}
+
+func TestTheRepeatOfARetractionNamesNoEarlierResultThatItsCallerLost(t *testing.T) {
+	t.Parallel()
+	results := newHiddenResults(t, testserver.TestServerOptions{})
+	hidden := results.record(t, results.child, "both", hiddenResultRun)
+	results.HiddenNoLonger(t)
+	retract := map[string]func() *httptest.ResponseRecorder{}
+	first := map[string]string{}
+	for _, reader := range []string{apitest.SightControl, apitest.SightOutsider} {
+		shown, key := results.record(t, results.parent, "both", shownResultRun), uuid.NewString()
+		apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
+		retract[reader] = func() *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, results.Rig.Handler, http.MethodPut, "/api/v2/results/"+shown.ID+"/state",
+				map[string]any{"state": "retracted", "reason": "It ran on the wrong host."}, reader, key)
+		}
+		answer := retract[reader]()
+		apitest.RequireTaken(t, "retract the shown result as "+reader, answer, http.StatusOK)
+		if first[reader] = answer.Body.String(); !strings.Contains(first[reader], hidden.ID) {
+			t.Fatalf("while HIDDEN is public, the retraction by %s answers %s, want it to name %s", reader, first[reader], hidden.ID)
+		}
+	}
+	apitest.SeedExec(t, results.Rig.Database, "make HIDDEN private again", `update projects set visibility = 'private' where key = $1`, apitest.SightHidden)
+	member, outsider := retract[apitest.SightControl](), retract[apitest.SightOutsider]()
+	if !apitest.Replayed(member) || member.Body.String() != first[apitest.SightControl] {
+		t.Errorf("a member of HIDDEN repeats: %d %s, want the first answer %s", member.Code, member.Body, first[apitest.SightControl])
+	}
+	if !apitest.Replayed(outsider) || outsider.Code != http.StatusOK || !strings.Contains(outsider.Body.String(), `"retracted"`) {
+		t.Errorf("an outsider repeats: %d %s, want the kept retraction", outsider.Code, outsider.Body)
+	}
+	for _, said := range []string{hidden.ID, "The gateway was repaired.", "supersession"} {
+		if strings.Contains(outsider.Body.String(), said) {
+			t.Errorf("the repeat by an outsider names %q: %s", said, outsider.Body)
 		}
 	}
 }
@@ -293,6 +339,43 @@ func TestASupersessionAnswersAHiddenEarlierResultAsAMissingOne(t *testing.T) {
 	}
 	apitest.RequireTaken(t, "a member of HIDDEN names its result",
 		apitest.DispatchRequest(t, results.Rig.Handler, http.MethodPut, path, body(hidden.ID), apitest.SightControl), http.StatusOK)
+}
+
+func TestTheRepeatOfASupersessionIsRefusedOnceItsCallerLostTheEarlierResult(t *testing.T) {
+	t.Parallel()
+	options, github := testserver.AfterMergeGitHubOptions(t, nil)
+	results := newHiddenResults(t, options)
+	github.Carry("main", apitest.FormerA)
+	testserver.SetDefaultRepository(t, results.Rig.Handler, apitest.SightSeen, hiddenResultsRepo)
+	hidden := results.record(t, results.child, "both", shownResultRun)
+	results.HiddenNoLonger(t)
+	const key = "explained-while-public"
+	explain := map[string]func(earlier, key string) *httptest.ResponseRecorder{}
+	first := map[string]string{}
+	for _, reviewer := range []string{apitest.SightControl, apitest.SightOutsider} {
+		path := "/api/v2/results/" + results.record(t, results.parent, "both", shownResultRun).ID + "/supersession"
+		explain[reviewer] = func(earlier, key string) *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, results.Rig.Handler, http.MethodPut, path,
+				apitest.SupersessionBody(earlier, "The second run repeats the check on a repaired gateway."), reviewer, key)
+		}
+		answer := explain[reviewer](hidden.ID, key)
+		apitest.RequireTaken(t, "explain the later result as "+reviewer, answer, http.StatusOK)
+		if first[reviewer] = answer.Body.String(); !strings.Contains(first[reviewer], hidden.ID) {
+			t.Fatalf("while HIDDEN is public, the explanation by %s answers %s, want it to name %s", reviewer, first[reviewer], hidden.ID)
+		}
+	}
+	if again := explain[apitest.SightOutsider](hidden.ID, key); !apitest.Replayed(again) || again.Body.String() != first[apitest.SightOutsider] {
+		t.Errorf("while HIDDEN is public, the outsider repeats: %d %s, want the first answer %s", again.Code, again.Body, first[apitest.SightOutsider])
+	}
+	apitest.SeedExec(t, results.Rig.Database, "make HIDDEN private again", `update projects set visibility = 'private' where key = $1`, apitest.SightHidden)
+	if again := explain[apitest.SightControl](hidden.ID, key); !apitest.Replayed(again) || again.Body.String() != first[apitest.SightControl] {
+		t.Errorf("a member of HIDDEN repeats: %d %s, want the first answer %s", again.Code, again.Body, first[apitest.SightControl])
+	}
+	again, missing := explain[apitest.SightOutsider](hidden.ID, key), explain[apitest.SightOutsider](uuid.NewString(), uuid.NewString())
+	apitest.RequireRefusal(t, "the outsider names a result that nobody has", missing, "RESULT_SUPERSESSION_INPUT", "")
+	if again.Code != missing.Code || again.Body.String() != missing.Body.String() {
+		t.Errorf("the outsider repeats: %d %s, want the answer to a result that nobody has: %d %s", again.Code, again.Body, missing.Code, missing.Body)
+	}
 }
 
 func TestACarryTakesItsWordsFromAPassItsWriterSees(t *testing.T) {

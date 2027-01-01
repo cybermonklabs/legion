@@ -69,13 +69,14 @@ type SessionEntry struct {
 	// rewritten the start, ConsumerHoldsStored answers that the consumer holds it. Zero for a
 	// session on the core path, and for one whose entry an earlier release wrote, which the
 	// fan-out reads as today: the consumer holds every stored message of it.
-	ConsumerStart    uint64   `json:"consumer_start,omitempty"`
-	Plugin           string   `json:"plugin,omitempty"`
-	PluginVersion    string   `json:"plugin_version,omitempty"`
-	ClientInstanceID string   `json:"client_instance_id,omitempty"`
-	Projects         []string `json:"projects"`
-	BrokerToken      bool     `json:"broker_token,omitempty"`
-	CredentialAt     int64    `json:"credential_at,omitempty"`
+	ConsumerStart     uint64    `json:"consumer_start,omitempty"`
+	ConsumerCreatedAt time.Time `json:"consumer_created_at,omitzero"`
+	Plugin            string    `json:"plugin,omitempty"`
+	PluginVersion     string    `json:"plugin_version,omitempty"`
+	ClientInstanceID  string    `json:"client_instance_id,omitempty"`
+	Projects          []string  `json:"projects"`
+	BrokerToken       bool      `json:"broker_token,omitempty"`
+	CredentialAt      int64     `json:"credential_at,omitempty"`
 	// NarrowedUntil is set while Projects holds only what a registration that is still under way
 	// left of them (SessionRegistry.NarrowTokenProjectsWithin): the latest moment that registration
 	// can end, in Unix milliseconds on the clock that stamps UpdatedAt. Narrowing reads it. A role
@@ -191,6 +192,10 @@ func encodeSessionEntry(entry SessionEntry) ([]byte, error) {
 
 func (e SessionEntry) CredentialRecorded() bool {
 	return e.CredentialAt != 0 && e.CredentialAt == e.UpdatedAt
+}
+
+func (e SessionEntry) ScopeRecorded() bool {
+	return len(e.Projects) > 0 || e.CredentialRecorded()
 }
 
 type TmuxPlace = listenerwire.TmuxPlace
@@ -312,7 +317,7 @@ func (c cachedSession) expired(now time.Time) bool {
 }
 
 type lastSeenSession struct {
-	lastSeen  int64
+	entry     SessionEntry
 	expiresAt time.Time
 }
 
@@ -352,6 +357,7 @@ type SessionRegistry struct {
 	nextChange uint64
 
 	changed    []Change
+	changes    uint64
 	lapsed     []string
 	deleted    []string
 	ownDeletes map[string]int
@@ -362,9 +368,12 @@ type SessionRegistry struct {
 // Change is one change of a session's cached entry, as OnChange reports it: the session, the entry
 // the cache held for it before the change, nil where it held none (an entry it first loads), and
 // the entry the change left, nil where the change removed it. Both point into rows the cache no
-// longer changes, and are for reading only.
+// longer changes, and are for reading only. Order is the change's place among all that this cache
+// recorded, from 1 on (GetOrdered): the calls can run out of order, and an entry's revision orders
+// none across a bucket that was made again.
 type Change struct {
 	SessionID string
+	Order     uint64
 	Previous  *SessionEntry
 	Entry     *SessionEntry
 }
@@ -385,7 +394,7 @@ type Change struct {
 //
 // changed runs outside the registry's lock, on the goroutine that made the change: the watcher's,
 // the expiry timer's, or a caller's of Put, Delete, Refresh or PruneLapsed. Calls can therefore run
-// concurrently and out of revision order, so a caller that acts on the session's current state reads
+// concurrently and out of their order (Change.Order), so a caller that acts on the session's current state reads
 // it (Get) rather than trusting the order of its calls, and changed must not block. stop
 // unregisters it.
 func (r *SessionRegistry) OnChange(changed func(Change)) (stop func()) {
@@ -455,6 +464,8 @@ func callHooks[T any](r *SessionRegistry, hooks *map[uint64]func(T), events []T)
 }
 
 func (r *SessionRegistry) changedLocked(change Change) {
+	r.changes++
+	change.Order = r.changes
 	r.changed = append(r.changed, change)
 }
 
@@ -788,7 +799,7 @@ func (r *SessionRegistry) ReadErr() error {
 }
 
 func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
-	_, _, err := r.PutWithin(context.Background(), sessionID, entry, nil)
+	_, err := r.PutWithin(context.Background(), sessionID, entry, nil)
 	return err
 }
 
@@ -819,10 +830,9 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
 // while this registry's own copy held it until its watcher delivered it (write).
 //
-// It answers revision, the revision the entry landed at, and updatedAt, the registration time the
-// write that landed stamped on the entry (SessionEntry.UpdatedAt, Unix milliseconds), and 0 for
-// both with an error. cmd/listener's subscribeHandler renews the session's role claims at that
-// time (store.Registry.RenewRoleClaims), so a claim's renewal is the very time a role lookup judges
+// It answers what the write that landed did, and the zero Written with an error. cmd/listener's
+// subscribeHandler renews the session's role claims at its UpdatedAt
+// (store.Registry.RenewRoleClaims), so a claim's renewal is the very time a role lookup judges
 // its holder's registration by. sent is the series the caller counts this write's attempts on, nil
 // for none: each compare-and-swap it sends, a refused one and a retry after it included, counted
 // as it is sent (write, writeEntryAt).
@@ -834,7 +844,7 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // Each of checks judges the entry that the write replaces, on every attempt. An entry that one
 // refuses in this registry's copy is read from the leader and judged again, and the refusal of the
 // leader's entry is the error, with nothing written.
-func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent, checks ...EntryCheck) (revision uint64, updatedAt int64, err error) {
+func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent, checks ...EntryCheck) (Written, error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		next := stampClaim(sessionID, cur, found, entry, now)
 		if next.ToldResumeGap == nil && found {
@@ -844,6 +854,17 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 	}, sent, checks)
 }
 
+// Written is what a registration's write did. Revision is the revision the entry landed at, and
+// UpdatedAt the registration time that the write stamped on it (SessionEntry.UpdatedAt, Unix
+// milliseconds). Replaced is the record that the write replaced, nil where the bucket held none
+// that decodes: the write is a compare-and-swap on that record, so no other record of the session
+// came between the two.
+type Written struct {
+	Revision  uint64
+	UpdatedAt int64
+	Replaced  *SessionEntry
+}
+
 // PutSettingTold is PutWithin writing entry's told resume point (SessionEntry.ToldResumeGap) as it
 // is, none included, where the stored registration still records recorded, compared by value: a
 // registration whose earlier write recorded that point as told, and whose answer then tells no gap
@@ -851,7 +872,7 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 // registration with the point is compared again rather than read as told. Where another write
 // since recorded another point, or none, the write keeps the stored one, as that write's answer
 // told it.
-func (r *SessionRegistry) PutSettingTold(ctx context.Context, sessionID string, entry SessionEntry, recorded *ToldResumePoint, sent bus.Sent, checks ...EntryCheck) (revision uint64, updatedAt int64, err error) {
+func (r *SessionRegistry) PutSettingTold(ctx context.Context, sessionID string, entry SessionEntry, recorded *ToldResumePoint, sent bus.Sent, checks ...EntryCheck) (Written, error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		next := stampClaim(sessionID, cur, found, entry, now)
 		if found && !sameToldPoint(cur.ToldResumeGap, recorded) {
@@ -868,7 +889,7 @@ func sameToldPoint(a, b *ToldResumePoint) bool {
 	return *a == *b
 }
 
-func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry, sent bus.Sent, checks []EntryCheck) (uint64, int64, error) {
+func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry, sent bus.Sent, checks []EntryCheck) (Written, error) {
 	kv, epoch := r.watcher.Handle()
 	cur, revision, found := r.cachedEntry(epoch, sessionID)
 	read, fromLeader := !found, false
@@ -876,12 +897,12 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		if read {
 			var err error
 			if cur, revision, found, err = r.readStored(ctx, kv, epoch, sessionID, fromLeader); err != nil {
-				return 0, 0, err
+				return Written{}, err
 			}
 		}
 		if err := checkEntry(checks, cur, found); err != nil {
 			if fromLeader {
-				return 0, 0, err
+				return Written{}, err
 			}
 			read, fromLeader = true, true
 			continue
@@ -889,7 +910,7 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		entry := merge(cur, found, r.now().UnixMilli())
 		entry.SessionID = sessionID
 		if entry.MachineID == "" {
-			return 0, 0, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
+			return Written{}, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 		}
 		entry.RepositoryGap = ""
 		if found {
@@ -897,14 +918,18 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		}
 		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, cur.UpdatedAt, revision, sent)
 		if err != nil {
-			return 0, 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
+			return Written{}, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
 		if !lost {
-			return written, entry.UpdatedAt, nil
+			answer := Written{Revision: written, UpdatedAt: entry.UpdatedAt}
+			if found {
+				answer.Replaced = &cur
+			}
+			return answer, nil
 		}
 		read, fromLeader = true, true
 	}
-	return 0, 0, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+	return Written{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
 }
 
 func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEntry, uint64, bool) {
@@ -1259,7 +1284,7 @@ func claimAuthorityOf(record KnownSession) claimAuthority {
 
 // WithAuthority keeps the claim's known scope tied to the authority its check read.
 func (c ClaimRegistration) WithAuthority(admission Admission) ClaimRegistration {
-	authority := claimAuthorityOf(leaderRegistration(admission.head))
+	authority := claimAuthorityOf(admission.admitted.record)
 	c.authority = &authority
 	return c
 }
@@ -1368,7 +1393,7 @@ func (c ClaimRegistration) AuthoritySettled(admission Admission, principal, key 
 	if token.names(principal, key) {
 		return true
 	}
-	record := leaderRegistration(admission.head)
+	record := admission.admitted.record
 	return token.ofPrincipal(record.Principal) && token.ofKey(record.KeyThumbprint)
 }
 
@@ -1651,6 +1676,21 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 	return cs.entry, nil
 }
 
+// GetOrdered is Get with the Order of the newest change that this cache recorded, 0 where it
+// recorded none. Both come from one read of the cache, so each change of a later Order came after
+// the entry that it answers.
+func (r *SessionRegistry) GetOrdered(sessionID string) (SessionEntry, uint64, error) {
+	now := r.now()
+	r.mu.RLock()
+	cs, ok := r.cache.Get(sessionID)
+	order := r.changes
+	r.mu.RUnlock()
+	if !ok || cs.expired(now) {
+		return SessionEntry{}, order, nats.ErrKeyNotFound
+	}
+	return cs.entry, order, nil
+}
+
 // GetRevision is Get with the revision of the newest record of sessionID this cache took: its
 // entry's; or, where it holds no entry, the delete or purge marker's that removed the entry, or the
 // removed row's own where the cache removed it at its deadline; and 0 where the cache retains no
@@ -1789,25 +1829,58 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 }
 
 func (r *SessionRegistry) LastSeen(sessionID string) int64 {
+	return r.LastSeenEntry(sessionID).UpdatedAt
+}
+
+func (r *SessionRegistry) LastSeenEntry(sessionID string) SessionEntry {
 	now := r.now()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.lastSeenLocked(sessionID, now)
+}
+
+// GoneIDs lists, sorted, every session the registry reads gone that it still knows of: each row the
+// cache holds whose state is gone (Lookup: past the gone horizon, or past its deadline while it is
+// retained), and each whose row left the cache within the retention, which LastSeen answers a final
+// heartbeat for. GET /v1/sessions?include=unresponsive reads it for the sessions that have no entry
+// to the routes and may still run (cmd/listener's listedWithoutEntry). It takes only the shared
+// lock and changes nothing.
+func (r *SessionRegistry) GoneIDs() []string {
+	now := r.now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ids := make([]string, 0, len(r.lastSeen))
+	for id := range r.lastSeen {
+		if _, cached := r.cache.Get(id); !cached && r.lastSeenLocked(id, now).UpdatedAt != 0 {
+			ids = append(ids, id)
+		}
+	}
+	for id, cs := range r.cache.All() {
+		if r.stateOf(cs.entry, now) == Gone || r.lastSeenLocked(id, now).UpdatedAt != 0 {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (r *SessionRegistry) lastSeenLocked(sessionID string, now time.Time) SessionEntry {
 	if cs, ok := r.cache.Get(sessionID); ok {
 		if !cs.expired(now) {
-			return 0
+			return SessionEntry{}
 		}
 		if !r.following() {
-			return cs.entry.UpdatedAt
+			return cs.entry
 		}
-		if seen, ok := r.lastSeenRecord(cs.entry.UpdatedAt, r.departedLocked(cs, now)); ok && !seen.expired(now) {
-			return seen.lastSeen
+		if seen, ok := r.lastSeenRecord(cs.entry, r.departedLocked(cs, now)); ok && !seen.expired(now) {
+			return seen.entry
 		}
 	}
 	seen, ok := r.lastSeen[sessionID]
 	if !ok || seen.expired(now) {
-		return 0
+		return SessionEntry{}
 	}
-	return seen.lastSeen
+	return seen.entry
 }
 
 type ListEntry struct {
@@ -1913,7 +1986,7 @@ func (r *SessionRegistry) sweptLocked(sessionID string, removed *cachedSession) 
 
 func (r *SessionRegistry) retireLocked(sessionID string, row *cachedSession, now time.Time) time.Time {
 	left := r.departedLocked(row, now)
-	r.retainLastSeenLocked(sessionID, row.entry.UpdatedAt, left)
+	r.retainLastSeenLocked(sessionID, row.entry, left)
 	return left.Add(r.retention())
 }
 
@@ -1927,8 +2000,8 @@ func (r *SessionRegistry) departedLocked(row *cachedSession, now time.Time) time
 	return row.expiresAt
 }
 
-func (r *SessionRegistry) retainLastSeenLocked(sessionID string, lastSeen int64, left time.Time) {
-	seen, ok := r.lastSeenRecord(lastSeen, left)
+func (r *SessionRegistry) retainLastSeenLocked(sessionID string, entry SessionEntry, left time.Time) {
+	seen, ok := r.lastSeenRecord(entry, left)
 	if !ok {
 		return
 	}
@@ -1938,9 +2011,9 @@ func (r *SessionRegistry) retainLastSeenLocked(sessionID string, lastSeen int64,
 	r.lastSeen[sessionID] = seen
 }
 
-func (r *SessionRegistry) lastSeenRecord(lastSeen int64, left time.Time) (lastSeenSession, bool) {
-	if r.ttl <= 0 || lastSeen <= 0 {
+func (r *SessionRegistry) lastSeenRecord(entry SessionEntry, left time.Time) (lastSeenSession, bool) {
+	if r.ttl <= 0 || entry.UpdatedAt <= 0 {
 		return lastSeenSession{}, false
 	}
-	return lastSeenSession{lastSeen: lastSeen, expiresAt: left.Add(r.retention())}, true
+	return lastSeenSession{entry: entry, expiresAt: left.Add(r.retention())}, true
 }

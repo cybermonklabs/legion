@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_test_binary")  # keep
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
@@ -101,6 +102,7 @@ go_test(
         "//packages/envoy/internal/fanout/state",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
@@ -160,10 +162,9 @@ go_control_run_test(
 )
 
 # keep
-go_test(
+go_test_binary(
     name = "fanouttest_control_test",
-    size = "small",
-    timeout = "short",
+    testonly = True,
     srcs = [
         "arrangement_test.go",
         "claim_live_test.go",
@@ -171,10 +172,11 @@ go_test(
         "pace_live_test.go",
         "stage_test.go",
     ],
-    deadline = 60,
     embed = [":fanouttest"],
-    gotags = ["natslive"],
-    tags = ["manual"],
+    gotags = [
+        "natslive",
+        "testhooks",
+    ],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -266,6 +268,7 @@ go_control_run_test(
         ("claim-not-looked-at", "TestAnOldOwnerWritesNoRowOverTheNewOwners", "the row that stands is \"own\"'s"),
         ("mark-under-the-old-claim", "TestALateWriteCannotUndoANewerOne", "the end of long ago is stored over the newer write"),
         ("missing-answer-counts", "TestAWriteIsSentAgainForAsLongAsNoServerAnswers", "that no server answered 22 times:"),
+        ("slice-asked-for-once", "TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer", "the slice does not begin after one request without an answer:"),
     ]
 ]
 
@@ -315,42 +318,6 @@ go_control_run_test(
 ]
 
 # keep
-go_test(
-    name = "fanouttest_filling_control_test",
-    size = "small",
-    timeout = "short",
-    srcs = [
-        "arrangement_test.go",
-        "fill_live_test.go",
-        "fillplan_test.go",
-        "leader_live_test.go",
-        "pace_live_test.go",
-        "stage_test.go",
-    ],
-    data = ["//bazel/tools:nats_server_2_15_4"],
-    deadline = 60,
-    embed = [":fanouttest"],
-    env = _NATS_SERVER_ENV,
-    gotags = ["natslive"],
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:linux"],
-    deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/fanout/logread",
-        "//packages/envoy/internal/fanout/state",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/listenerwire/native",
-        "//packages/envoy/topology",
-        "@com_github_klauspost_compress//zstd",
-        "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
-        "@com_github_nats_io_nats_server_v2//server",
-    ],
-)
-
-# keep
 [
     go_control_run_test(
         name = "control_" + fault.replace("-", "_"),
@@ -363,7 +330,7 @@ go_test(
         message = message,
         patch = "faults/" + fault + ".patch",
         services = [],
-        test = ":fanouttest_filling_control_test",
+        test = ":fanouttest_filling_test",
     )
     for fault, case, message in [
         ("filling-without-its-comparison", "TestAFillingGivesTheStoresThatItPlanned", "mailboxes with one copy more than the filling planned: <nil>"),
@@ -444,6 +411,7 @@ control_run_inventory_test(
         ":control_renewal_writer_id",
         ":control_server_without_sync",
         ":control_server_without_wait",
+        ":control_slice_asked_for_once",
         ":control_slice_waits_for_one_session",
         ":control_stop_by_hand_counts_every_message",
         ":control_text_above_the_limit_counts_as_it_is",

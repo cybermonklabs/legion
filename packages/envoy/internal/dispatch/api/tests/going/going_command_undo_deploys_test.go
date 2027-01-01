@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -63,7 +65,7 @@ func newUndoDeployRig(t *testing.T, filing func()) undoDeployRig {
 		t.Fatalf("run the approved reopening: HTTP %d %s, %v", answer.Status, answer.Body, err)
 	}
 	apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
-	read, err := rig.Served.ReadCloseChecks(t.Context(), rig.Key, nil, false)
+	read, err := issuekit.Of(rig.Served.Server).ReadCloseChecks(t.Context(), rig.Key, nil, false)
 	if err != nil || read == nil {
 		t.Fatalf("read the reopened issue's live check: %+v, %v", read, err)
 	}
@@ -112,7 +114,7 @@ func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	t.Parallel()
 	rig := newUndoDeployRig(t, func() {})
 	rig.stop(t)
-	release, err := core.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
+	release, err := going.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

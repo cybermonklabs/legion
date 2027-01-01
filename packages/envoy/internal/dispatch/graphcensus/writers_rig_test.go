@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -200,7 +202,7 @@ func newWritersRig(t *testing.T) *writersRig {
 		Events: broker,
 		// The rig's model answers nothing but the runs liveRun holds open (rigAnswerer); the
 		// Decider is there only so the server answers runs at all, since no planning is configured.
-		GoingDepsInput: api.GoingDepsInput{Answerer: rig.answerer, Decider: &core.Decider{}},
+		GoingDepsInput: apigoing.GoingDepsInput{Answerer: rig.answerer, Decider: &core.Decider{}},
 	})
 	if err != nil {
 		t.Fatalf("build the API's dependencies: %v", err)
@@ -377,7 +379,7 @@ func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
 	})
 }
 
-// sweepUntil runs api.RunMaintenanceSweep, with a pass every 500 ms rather than a deployment's one
+// sweepUntil runs usecases.RunMaintenanceSweep, with a pass every 500 ms rather than a deployment's one
 // a minute, until query answers true (awaitTrue), and then stops it and waits until it has stopped.
 // A pass starts no statement past one interval (api's sweepStopped), so the interval is long
 // enough for a pass to reach the runs on a loaded machine.
@@ -388,7 +390,7 @@ func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunMaintenanceSweep(sweeping, r.database.Pool, 500*time.Millisecond, leases)
+		usecases.RunMaintenanceSweep(sweeping, r.database.Pool, 500*time.Millisecond, leases)
 	}()
 	defer func() {
 		stop()

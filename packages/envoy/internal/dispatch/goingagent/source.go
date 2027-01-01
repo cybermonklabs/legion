@@ -450,7 +450,7 @@ func (w *Work) Decide(ctx context.Context, state json.RawMessage, questions map[
 		if fault = answer.Decision.Fault; fault == "" {
 			return answer.Decision.Answers, nil
 		}
-		if err := pauseFor(ctx, retryPause); err != nil {
+		if err := w.a.clock().Sleep(ctx, retryPause); err != nil {
 			return nil, err
 		}
 	}

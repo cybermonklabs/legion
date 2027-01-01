@@ -2,7 +2,60 @@
 
 package going
 
-import "slices"
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// What the tests of going alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var AgentFrameCodesForTest = agentFrameCodes
+
+var AgentListenerCallForTest = (*AgentListener).call
+
+func AgentListenerCallTimeForTest(v *AgentListener) *time.Duration { return &v.callTime }
+
+func AgentListenerCallsForTest(v *AgentListener) *duty.Work { return &v.calls }
+
+var AgentListenerClaimForTest = (*AgentListener).claim
+
+var AgentListenerClaimOneForTest = (*AgentListener).claimOne
+
+func AgentListenerDecisionTimeForTest(v *AgentListener) *time.Duration { return &v.DecisionTime }
+
+var AgentListenerEndForTest = (*AgentListener).end
+
+var AgentListenerFramesForTest = (*AgentListener).frames
+
+var AgentListenerHelloForTest = (*AgentListener).hello
+
+func AgentListenerLeaseSlotsForTest(v *AgentListener) *atomic.Int64 { return &v.leaseSlots }
+
+var AgentListenerRecordReadForTest = (*AgentListener).recordRead
+
+var AgentListenerRenewForTest = (*AgentListener).renew
+
+func AgentListenerSlotsForTest(v *AgentListener) chan struct{} { return v.Slots }
+
+var AgentListenerStepForTest = (*AgentListener).step
+
+const AutoReviewYesForTest = autoReviewYes
+
+const ChangeEarlierTurnsForTest = goingEarlierTurns
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
@@ -13,9 +66,39 @@ var EdgeFamiliesForTest = edgeFamilies
 
 var ErrGoingRunGoneForTest = errGoingRunGone
 
+func GoingAgentResponseBodyForTest(v *goingAgentResponse) *bytes.Buffer { return &v.body }
+
+type GoingAgentResponseForTest = goingAgentResponse
+
+func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
+
+func GoingAnswerReferenceForTest(field string) bool { return goingAnswerReferences[field] }
+
+func GoingAnswerTextForTest(field string) bool { return goingAnswerText[field] }
+
 type GoingApprovalModeForTest = goingApprovalMode
 
+const GoingApproverAutoReviewForTest = goingApproverAutoReview
+
+var GoingAutoReviewAskedForTest = goingAutoReviewAsked
+
+var GoingAutoReviewQuestionsForTest = goingAutoReviewQuestions
+
+type GoingAutoReviewStateForTest = goingAutoReviewState
+
+type GoingAutoReviewTurnForTest = goingAutoReviewTurn
+
+var GoingAutoReviewVerdictForTest = goingAutoReviewVerdict
+
+var GoingAutoReviewWordsForTest = goingAutoReviewWords
+
+const GoingBoundContinueForTest = goingBoundContinue
+
+var GoingCLIOnlyForTest = GoingCLIOnly
+
 const GoingCallSlotsForTest = goingCallSlots
+
+const GoingCallTimeForTest = GoingCallTime
 
 var GoingCancelEndingsForTest = goingCancelEndings
 
@@ -24,6 +107,8 @@ const GoingCancelStoppedForTest = goingCancelStopped
 type GoingCancellationForTest = goingCancellation
 
 type GoingCapabilityForTest = goingCapability
+
+const GoingClaimWaitForTest = goingClaimWait
 
 type GoingContextInputForTest = goingContextInput
 
@@ -35,9 +120,33 @@ func GoingConversationReadGoingConversationForTest(v *goingConversationRead) goi
 	return v.goingConversation
 }
 
+const GoingDocumentMovedWordsForTest = goingDocumentMovedWords
+
+var GoingEndReasonForTest = GoingEndReason
+
 const GoingEventsAfterForTest = goingEventsAfter
 
+type GoingGrantEndedForTest = GoingGrantEnded
+
+const GoingGrantMembershipEndedForTest = goingGrantMembershipEnded
+
+const GoingGrantSessionEndedForTest = goingGrantSessionEnded
+
+const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
+
+const GoingGrantSourceLostForTest = goingGrantSourceLost
+
+const GoingGrantTokenRevokedForTest = goingGrantTokenRevoked
+
+const GoingHeldBesideForTest = goingHeldBeside
+
+const GoingHeldByKeyForTest = goingHeldByKey
+
+const GoingHeldBySubjectForTest = goingHeldBySubject
+
 var GoingHitOfForTest = goingHitOf
+
+var GoingIdentityNamesForTest = goingIdentityNames
 
 var GoingLaterWriterAmongForTest = goingLaterWriterAmong
 
@@ -47,13 +156,80 @@ type GoingLineInputForTest = goingLineInput
 
 var GoingNamedIssuesForTest = goingNamedIssues
 
+func GoingNodeRuleHolderForTest(v *goingNodeRule) string { return v.holder }
+
+func GoingNodeRuleOpenForTest(v *goingNodeRule) string { return v.open }
+
+func GoingNodeRuleSourceForTest(v *goingNodeRule) string { return v.source }
+
+func GoingNodeRuleUnknownForTest(v *goingNodeRule) string { return v.unknown }
+
+var GoingNodeRulesForTest = goingNodeRules
+
+var GoingOneOfArgumentsForTest = goingOneOfArguments
+
+const GoingPartPlacedForTest = goingPartPlaced
+
+const GoingPartShapeForTest = goingPartShape
+
+const GoingPartWordsForTest = goingPartWords
+
+const GoingPlanSummaryWordsForTest = GoingPlanSummaryWords
+
 const GoingPlannerDecisionTimeForTest = goingPlannerDecisionTime
+
+var GoingPublicAddressForTest = goingPublicAddress
+
+var GoingReadRowsOfForTest = goingReadRowsOf
+
+var GoingReadSourcesByHandForTest = goingReadSourcesByHand
+
+const GoingRenewWaitForTest = goingRenewWait
+
+const GoingReplyFrameForTest = GoingReplyFrame
+
+var GoingRequestBodyForTest = GoingRequestBody
+
+func GoingRowEventsForTest(ctx context.Context, s *Server, q store.Queryer, row goingplan.Row, login string) ([]model.Event, error) {
+	call, _, err := s.goingRowCall(row)
+	if err != nil {
+		return nil, err
+	}
+	listed, err := goingRowEvents(row, call, login, goingRowLookupsOn(ctx, q))
+	events := make([]model.Event, 0, len(listed))
+	for _, one := range listed {
+		events = append(events, one.event)
+	}
+	return events, err
+}
+
+const GoingRowMovedWordsForTest = goingRowMovedWords
+
+var GoingRowPartsForTest = goingRowParts
+
+const GoingRowRefusedWordsForTest = goingRowRefusedWords
+
+const GoingRowUnknownWordsForTest = goingRowUnknownWords
+
+const GoingRowUntriedWordsForTest = goingRowUntriedWords
+
+const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
+
+var GoingRowWordsForTest = goingRowWords
 
 var GoingRowlessRunsForTest = goingRowlessRuns
 
 var GoingRunIsTheCallersForTest = GoingRunIsTheCallers
 
 const GoingRunLeaseForTest = goingRunLease
+
+type GoingRunSightForTest = goingRunSight
+
+func GoingRunSightHiddenForTest(v *goingRunSight) bool { return v.Hidden }
+
+func GoingRunSightListedForTest(v *goingRunSight) bool { return v.Listed }
+
+func GoingRunSightMadeFromForTest(v *goingRunSight) goingSources { return v.madeFrom }
 
 var GoingRunStateOfForTest = goingRunStateOf
 
@@ -63,18 +239,103 @@ var GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
 const GoingSentNotUndoneWordsForTest = goingSentNotUndoneWords
 
+type GoingSourceFieldsForTest struct {
+	Id   string
+	Kind string
+}
+
+var GoingSourceListAllForTest = (*goingSourceList).all
+
+type GoingSourceListForTest = goingSourceList
+
+type GoingSourcesForTest = goingSources
+
+var GoingSourcesReadFromForTest = goingSources.readFrom
+
 const GoingStreamPollForTest = goingStreamPoll
 
 var GoingToolsLeftOutForTest = GoingToolsLeftOut
 
 func GoingUnwrittenKindsForTest() []string { return slices.Clone(goingUnwrittenKinds) }
 
+const GoingWebReadTimeForTest = goingWebReadTime
+
+func GoingWebReaderAdmitForTest(v *GoingWebReader) *goingWebAdmit { return &v.admit }
+
+var GoingWebReaderReadForTest = GoingWebReader.read
+
+const GoingWordsHiddenForTest = GoingWordsHidden
+
+func GoingWorkerErrorForTest(call, run string, err error) *apirefusal.AgentRefusal {
+	return Of(&core.Server{}).GoingWorkerError(call, run, err)
+}
+
 var KeptGoingFieldForTest = keptGoingField
+
+func NewGoingAnswerItemsForTest(f core.GoingAnswerItemsFieldsForTest) *goingAnswerItems {
+	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
+}
+
+func NewGoingSourceForTest(f GoingSourceFieldsForTest) *goingSource {
+	return &goingSource{id: f.Id, kind: f.Kind}
+}
 
 var ReadGoingTerminalEventForTest = readGoingTerminalEvent
 
 var ReleaseShortCardForTest = releaseShortCard
 
+const ReviewAgentSessionForTest = reviewAgentSession
+
+const ReviewAlwaysWaitsForTest = reviewAlwaysWaits
+
+const ReviewAskedForTest = reviewAsked
+
+const ReviewNeedsForTest = reviewNeeds
+
+const ReviewNotAskedForTest = reviewNotAsked
+
+const ReviewOtherHolderForTest = reviewOtherHolder
+
+const ReviewTextForTest = reviewText
+
+const ReviewUnsureForTest = reviewUnsure
+
+var RunsMadeFromForTest = runsMadeFrom
+
+var ServeGoingWriteForTest = func(s *core.Server, ctx context.Context, caller core.ResolvedCaller, call goingplan.Call, header http.Header, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, http.Header) {
+	return Of(s).serveGoingWrite(ctx, caller, call, header, atCommit)
+}
+
 var ServerCancelGoingRunForTest = (*Server).cancelGoingRun
 
+var ServerConfirmGoingApprovalForTest = func(s *core.Server, ctx context.Context, q core.Queryer, run string, plan int, login string) error {
+	return Of(s).confirmGoingApproval(ctx, q, run, plan, login)
+}
+
+var ServerGoingRowCheckRefusalForTest = func(s *core.Server, run, reason string, err error) *apirefusal.AgentRefusal {
+	return Of(s).goingRowCheckRefusal(run, reason, err)
+}
+
 var ServerReadFirstLineForTest = (*Server).readFirstLine
+
+var ServerSerializeGoingWritesForTest = func(s *core.Server, ctx context.Context, id string) (release func(), err error) {
+	return Of(s).serializeGoingWrites(ctx, id)
+}
+
+const SourceAskForTest = sourceAsk
+
+const SourceCommentForTest = sourceComment
+
+const SourceDocumentForTest = sourceDocument
+
+const SourceMessageForTest = sourceMessage
+
+const SourceOpenForTest = sourceOpen
+
+const SourceOwnForTest = sourceOwn
+
+const SourcePersonForTest = sourcePerson
+
+const SourceProjectForTest = sourceProject
+
+const SourceSessionForTest = sourceSession

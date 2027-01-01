@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -470,6 +471,7 @@ func WaitBackgroundOf(t testing.TB, served *api.ServerForTest) {
 	t.Helper()
 	apitest.ReleaseHeld(t)
 	apitest.FinishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
+		api.ServerBackgroundForTest(served).Stop()
 		api.ServerWaitBackgroundForTest(served)
 		return nil
 	})
@@ -487,7 +489,24 @@ func DirectServer(deps core.Deps) *api.ServerForTest {
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun
+	api.ServerGithubSnippetsForTest(served).Exit = context.Background()
 	return served
+}
+
+func JoinOf(served *api.ServerForTest) func() {
+	if served.DeliveryHub == nil {
+		served.DeliveryHub = &core.DeliveryHubForTest{}
+	}
+	if relay := api.ServerEventRelayForTest(served); *relay == nil {
+		*relay = &events.EventStreamRelay{}
+	}
+	if served.DeliveryChanges == nil {
+		served.DeliveryChanges = &delivery.ChangeMover{}
+	}
+	return func() {
+		api.ServerBackgroundForTest(served).Stop()
+		api.ServerWaitBackgroundForTest(served)
+	}
 }
 
 func AwaitBackgroundWrites(t testing.TB, srv *api.ServerForTest) {
@@ -599,7 +618,7 @@ func AwaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 			clocks = append(clocks, quiet.documentClock)
 		}
 	}
-	ctx := testwait.Context(t)
+	ctx := testwait.GiveUpContext(t)
 	what := "the work the servers on database " + name + " run past their requests to end and no other backend to hold an xid (busy at the last read)"
 	if settled {
 		what = "every document to settle, " + what

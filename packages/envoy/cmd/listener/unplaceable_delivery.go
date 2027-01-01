@@ -157,6 +157,26 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 			}
 		}
 	}
+	if cfg.edge != nil {
+		decideStoppedAgentMessage(cfg, message, item, sessionID)
+		return
+	}
+	heard, err := probeRelaySubject(context.Background(), cfg.clk(), cfg.client, cfg.probeRequest, sessionID)
+	switch verdict := judgeSession(sessionReading{heard: heard}); {
+	case verdict.runs():
+		heldForRunningSession(cfg, message, item, sessionID)
+	case verdict == sessionUnread:
+		cfg.logger.DeliveryLog(slog.LevelWarn, "listener could not probe the session's relay subject",
+			sessionID, item.Topic, item.EventID, "probe_unread", slog.String("error", err.Error()))
+		if !waitsAgain(cfg, message, item, sessionID) {
+			decideStoppedAgentMessage(cfg, message, item, sessionID)
+		}
+	default:
+		decideStoppedAgentMessage(cfg, message, item, sessionID)
+	}
+}
+
+func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
 	scope, verdict := message.scope(sessionID), framePasses()
 	if cfg.private != nil || visible.HasPrivateName(scope.subject, scope.origin) {
 		verdict = cfg.private.handOffVerdict(scope)
@@ -173,6 +193,30 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 		return
 	}
 	reportNoRecordWake(cfg, message, item, sessionID, read)
+}
+
+func heldForRunningSession(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+	if waitsAgain(cfg, message, item, sessionID) {
+		return
+	}
+	applyDeliveryOutcome(cfg, item, deliveryOutcome{sessionID: sessionID, metricStatus: "skipped", clearAttempt: true})
+	message.finalize(false)
+}
+
+func waitsAgain(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
+	metadata := message.metadata
+	if metadata == nil || metadata.NumDelivered >= consumerMaxDeliver || cfg.agentWait() <= 0 {
+		return false
+	}
+	if cfg.deferredUnplaceable.take(metadata.Sequence.Stream) {
+		sendAgentMessageBack(cfg, message, item, sessionID)
+		return true
+	}
+	if metadata.NumDelivered > 1 {
+		cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
+			slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
+	}
+	return false
 }
 
 const consumerUnreadLine = "listener could not read how far the session's consumer has read"

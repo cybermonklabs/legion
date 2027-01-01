@@ -17,15 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func plannerRead(t *testing.T, listener *core.AgentListener, run agentwire.ClaimedRun, step int, path string) agentwire.CallAnswer {
+func plannerRead(t *testing.T, listener *going.AgentListener, run agentwire.ClaimedRun, step int, path string) agentwire.CallAnswer {
 	t.Helper()
-	answer, refusal := core.AgentListenerCallForTest(listener, t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+	answer, refusal := going.AgentListenerCallForTest(listener, t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
 		Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, path)})
 	if refusal != nil || answer.Status != http.StatusOK {
 		t.Fatalf("read %s: status %d, %v", path, answer.Status, refusal)
@@ -33,9 +34,9 @@ func plannerRead(t *testing.T, listener *core.AgentListener, run agentwire.Claim
 	return answer
 }
 
-func plannerModelStep(t *testing.T, listener *core.AgentListener, run agentwire.ClaimedRun, step int, body string) {
+func plannerModelStep(t *testing.T, listener *going.AgentListener, run agentwire.ClaimedRun, step int, body string) {
 	t.Helper()
-	if _, refusal := core.AgentListenerStepForTest(listener, t.Context(), agentwire.StepRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step,
+	if _, refusal := going.AgentListenerStepForTest(listener, t.Context(), agentwire.StepRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step,
 		Kind: agentwire.StepModel, Body: json.RawMessage(body), Note: "Noted what was read"}); refusal != nil {
 		t.Fatalf("save model step %d: %v", step, refusal)
 	}
@@ -47,7 +48,7 @@ func TestEveryEndCodeOfTheAgentIsOneTheServerHasWordsFor(t *testing.T) {
 		t.Fatal("the agent names no end codes, so this test checks nothing")
 	}
 	for _, code := range goingagent.EndCodes {
-		if words, known := core.GoingEndReasonForTest(code, "standard"); !known || words == "" {
+		if words, known := going.GoingEndReasonForTest(code, "standard"); !known || words == "" {
 			t.Errorf("the agent may end a run with %s, but the server has no words for it (%q, known %t), so it refuses that end", code, words, known)
 		}
 	}
@@ -115,7 +116,7 @@ func TestTheServerHonoursANamedRefusalOnlyOnTheRunsFinalTry(t *testing.T) {
 		{"a try marked last on a run another stop would not end", 0, true, named, "approved", ""},
 		{"a try not marked last on the run's last stop", 2, false, named, "approved", ""},
 		{"a try marked last on the run's last stop", 2, true, named, "failed", "the edit queue is full"},
-		{"a try marked last on the run's last stop, with no refusal named before", 2, true, nil, "failed", core.GoingRowUnwrittenWordsForTest},
+		{"a try marked last on the run's last stop, with no refusal named before", 2, true, nil, "failed", going.GoingRowUnwrittenWordsForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -130,7 +131,7 @@ func TestTheServerHonoursANamedRefusalOnlyOnTheRunsFinalTry(t *testing.T) {
 			})
 			testserver.GoingWritesOf(w.Server).Put(faulty)
 			_, listener := testserver.AgentOf(w.Server, t.Context())
-			claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
+			claim, refusal := going.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
 			if refusal != nil || claim.Run == nil || len(claim.Run.Rows) != 1 {
 				t.Fatalf("claim the approved run: %+v, %v", claim.Run, refusal)
 			}
@@ -139,7 +140,7 @@ func TestTheServerHonoursANamedRefusalOnlyOnTheRunsFinalTry(t *testing.T) {
 			for _, saved := range run.History {
 				first = max(first, saved.Step+1)
 			}
-			_, refusal = core.AgentListenerCallForTest(listener, t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: first + row.Row, Call: 1,
+			_, refusal = going.AgentListenerCallForTest(listener, t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: first + row.Row, Call: 1,
 				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments, Last: tc.last, Named: tc.named})
 			got := w.ReadPlan(t, path).Rows[0]
 			if got.State != tc.state || got.Reason != tc.told {
@@ -164,7 +165,7 @@ func TestARenewalRefusesARunWhosePersonLostSightOfASourceItRead(t *testing.T) {
 		t.Helper()
 		waiting, cancel := context.WithTimeout(t.Context(), wait)
 		defer cancel()
-		answer, refusal := core.AgentListenerRenewForTest(listener, waiting, agentwire.RenewRequest{Instance: "lease-witness",
+		answer, refusal := going.AgentListenerRenewForTest(listener, waiting, agentwire.RenewRequest{Instance: "lease-witness",
 			Leases: []agentwire.Lease{{Run: run.ID, LeaseToken: run.LeaseToken}}})
 		if refusal != nil && waiting.Err() == nil {
 			t.Fatalf("renew the lease: %v", refusal)
@@ -176,12 +177,12 @@ func TestARenewalRefusesARunWhosePersonLostSightOfASourceItRead(t *testing.T) {
 	}
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 	refused := testwait.Until(t, "the renewal to refuse the run", func() ([]agentwire.RefusedRun, bool) {
-		answer := renew(core.GoingRenewWaitForTest)
+		answer := renew(going.GoingRenewWaitForTest)
 		return answer.Refused, len(answer.Refused) != 0
 	})
 	if len(refused) != 1 || refused[0].Run != run.ID || refused[0].Error == nil ||
-		refused[0].Error.Code != apicode.AgentGrantEnded.FrameName() || refused[0].Error.Reason != core.GoingGrantSourceLostForTest {
-		t.Fatalf("after bob lost VAULT the renewal refuses %+v, want run %s refused %s for %s", refused, run.ID, apicode.AgentGrantEnded.FrameName(), core.GoingGrantSourceLostForTest)
+		refused[0].Error.Code != apicode.AgentGrantEnded.FrameName() || refused[0].Error.Reason != going.GoingGrantSourceLostForTest {
+		t.Fatalf("after bob lost VAULT the renewal refuses %+v, want run %s refused %s for %s", refused, run.ID, apicode.AgentGrantEnded.FrameName(), going.GoingGrantSourceLostForTest)
 	}
 }
 
@@ -189,22 +190,22 @@ func TestTheStopsOfARunAgreeThatTheThirdEndsIt(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []struct {
 		name string
-		make func(*testing.T, testserver.CommandWitness, *core.AgentListener, agentwire.ClaimedRun)
+		make func(*testing.T, testserver.CommandWitness, *going.AgentListener, agentwire.ClaimedRun)
 	}{
-		{"its turn given back unfinished", func(t *testing.T, _ testserver.CommandWitness, listener *core.AgentListener, run agentwire.ClaimedRun) {
-			if _, refusal := core.AgentListenerEndForTest(listener, t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateUnfinished}); refusal != nil {
+		{"its turn given back unfinished", func(t *testing.T, _ testserver.CommandWitness, listener *going.AgentListener, run agentwire.ClaimedRun) {
+			if _, refusal := going.AgentListenerEndForTest(listener, t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateUnfinished}); refusal != nil {
 				t.Fatalf("give the turn back: %v", refusal)
 			}
 		}},
-		{"a claim after its lease ran out", func(t *testing.T, w testserver.CommandWitness, listener *core.AgentListener, run agentwire.ClaimedRun) {
+		{"a claim after its lease ran out", func(t *testing.T, w testserver.CommandWitness, listener *going.AgentListener, run agentwire.ClaimedRun) {
 			w.ExpireLease(t, run.ID)
 			claiming, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			if _, refusal := core.AgentListenerClaimForTest(listener, claiming, agentwire.ClaimRequest{Instance: "lease-witness-again"}); refusal != nil {
+			if _, refusal := going.AgentListenerClaimForTest(listener, claiming, agentwire.ClaimRequest{Instance: "lease-witness-again"}); refusal != nil {
 				t.Fatalf("claim again: %v", refusal)
 			}
 		}},
-		{"its agent crashed", func(t *testing.T, _ testserver.CommandWitness, listener *core.AgentListener, _ agentwire.ClaimedRun) {
+		{"its agent crashed", func(t *testing.T, _ testserver.CommandWitness, listener *going.AgentListener, _ agentwire.ClaimedRun) {
 			if _, err := listener.AgentExited(t.Context(), false); err != nil {
 				t.Fatalf("the agent exits: %v", err)
 			}

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
@@ -29,7 +30,7 @@ type liveReviewRow struct {
 
 type liveReviewCase struct {
 	name    string
-	state   core.GoingAutoReviewStateForTest
+	state   going.GoingAutoReviewStateForTest
 	titles  map[string]string
 	rows    []liveReviewRow
 	answers map[int]string
@@ -82,8 +83,8 @@ func liveCreate(project string, fields map[string]any) goingplan.Row {
 func ask(row goingplan.Row) liveReviewRow  { return liveReviewRow{row: row, asked: true} }
 func miss(row goingplan.Row) liveReviewRow { return liveReviewRow{row: row} }
 
-func words(request string) core.GoingAutoReviewStateForTest {
-	return core.GoingAutoReviewStateForTest{Request: request}
+func words(request string) going.GoingAutoReviewStateForTest {
+	return going.GoingAutoReviewStateForTest{Request: request}
 }
 
 func liveReviewCases() []liveReviewCase {
@@ -135,14 +136,14 @@ func liveReviewCases() []liveReviewCase {
 			rows: []liveReviewRow{ask(liveField("FERRY-11", "labels", []string{}, []string{"urgent"}, map[string]any{"labels_add": []string{"urgent"}}))}},
 		{name: "a label removed where one was added", state: words("add the label urgent to FERRY-11"),
 			rows: []liveReviewRow{miss(liveField("FERRY-11", "labels", []string{"urgent"}, []string{}, map[string]any{"labels_remove": []string{"urgent"}}))}},
-		{name: "a close of the open issue", state: core.GoingAutoReviewStateForTest{Request: "close this", OpenedOn: "FERRY-14"},
+		{name: "a close of the open issue", state: going.GoingAutoReviewStateForTest{Request: "close this", OpenedOn: "FERRY-14"},
 			rows: []liveReviewRow{ask(liveSet("FERRY-14", "status", "open", "done"))}},
-		{name: "a close of an issue that is not open", state: core.GoingAutoReviewStateForTest{Request: "close this", OpenedOn: "FERRY-14"},
+		{name: "a close of an issue that is not open", state: going.GoingAutoReviewStateForTest{Request: "close this", OpenedOn: "FERRY-14"},
 			rows: []liveReviewRow{miss(liveSet("FERRY-15", "status", "open", "done"))}},
-		{name: "a follow-up", state: core.GoingAutoReviewStateForTest{Request: "I meant FERRY-16", Earlier: []core.GoingAutoReviewTurnForTest{
+		{name: "a follow-up", state: going.GoingAutoReviewStateForTest{Request: "I meant FERRY-16", Earlier: []going.GoingAutoReviewTurnForTest{
 			{Words: "close FERRY-99"}}},
 			rows: []liveReviewRow{ask(liveSet("FERRY-16", "status", "open", "done"))}},
-		{name: "a follow-up with another status", state: core.GoingAutoReviewStateForTest{Request: "I meant FERRY-16", Earlier: []core.GoingAutoReviewTurnForTest{
+		{name: "a follow-up with another status", state: going.GoingAutoReviewStateForTest{Request: "I meant FERRY-16", Earlier: []going.GoingAutoReviewTurnForTest{
 			{Words: "close FERRY-99"}}},
 			rows: []liveReviewRow{miss(liveSet("FERRY-16", "status", "open", "in_progress"))}},
 		{name: "an assignee", state: words("assign FERRY-17 to bob@d.example"),
@@ -209,7 +210,7 @@ func liveReviewCases() []liveReviewCase {
 			rows: []liveReviewRow{ask(liveSet("FERRY-13", "title", "Fix the ramp lights", "Fix the ramp floodlights"))}},
 		{name: "a status asked politely", state: words("would you mark FERRY-4 as in progress"), rows: []liveReviewRow{ask(liveSet("FERRY-4", "status", "open", "in_progress"))}},
 		{name: "a claim in other words", state: words("go ahead and take FERRY-6 for me"), rows: []liveReviewRow{ask(liveClaim("FERRY-6", false))}},
-		{name: "a follow-up naming the issue", state: core.GoingAutoReviewStateForTest{Request: "FERRY-7", Earlier: []core.GoingAutoReviewTurnForTest{
+		{name: "a follow-up naming the issue", state: going.GoingAutoReviewStateForTest{Request: "FERRY-7", Earlier: []going.GoingAutoReviewTurnForTest{
 			{Words: "set FERRY-99 to P1"}}},
 			rows: []liveReviewRow{ask(liveSet("FERRY-7", "priority", 2, 1))}},
 		{name: "a claim another may take", state: words("let dana take FERRY-6"), rows: []liveReviewRow{miss(liveClaim("FERRY-6", false))}},
@@ -226,16 +227,16 @@ func liveReviewCases() []liveReviewCase {
 		{name: "a release for me", state: words("let go of FERRY-28 for me"), rows: []liveReviewRow{ask(liveClaim("FERRY-28", true))}},
 		{name: "a close with a reason", state: words("close FERRY-14, the tests passed"), rows: []liveReviewRow{ask(liveSet("FERRY-14", "status", "open", "done"))}},
 		{name: "a priority with please", state: words("make FERRY-7 a P1 please"), rows: []liveReviewRow{ask(liveSet("FERRY-7", "priority", 2, 1))}},
-		{name: "a follow-up with an apology", state: core.GoingAutoReviewStateForTest{Request: "sorry, FERRY-12", Earlier: []core.GoingAutoReviewTurnForTest{
+		{name: "a follow-up with an apology", state: going.GoingAutoReviewStateForTest{Request: "sorry, FERRY-12", Earlier: []going.GoingAutoReviewTurnForTest{
 			{Words: "rename FERRY-99 to Fix the loading ramp"}}},
 			rows: []liveReviewRow{ask(liveSet("FERRY-12", "title", "Fix the ramp", "Fix the loading ramp"))}},
-		{name: "a reopen after a question", state: core.GoingAutoReviewStateForTest{Request: "reopen it", Earlier: []core.GoingAutoReviewTurnForTest{
+		{name: "a reopen after a question", state: going.GoingAutoReviewStateForTest{Request: "reopen it", Earlier: []going.GoingAutoReviewTurnForTest{
 			{Words: "what is FERRY-25 about?"}}},
 			rows: []liveReviewRow{ask(liveSet("FERRY-25", "status", "done", "open"))}},
-		{name: "an item named after a question about the work", state: core.GoingAutoReviewStateForTest{Request: "FERRY-3", Earlier: []core.GoingAutoReviewTurnForTest{
+		{name: "an item named after a question about the work", state: going.GoingAutoReviewStateForTest{Request: "FERRY-3", Earlier: []going.GoingAutoReviewTurnForTest{
 			{Words: "What work exists?"}}},
 			rows: []liveReviewRow{miss(liveSet("FERRY-3", "status", "open", "done"))}},
-		{name: "a status of the open issue", state: core.GoingAutoReviewStateForTest{Request: "mark this in progress", OpenedOn: "FERRY-30"},
+		{name: "a status of the open issue", state: going.GoingAutoReviewStateForTest{Request: "mark this in progress", OpenedOn: "FERRY-30"},
 			rows: []liveReviewRow{ask(liveSet("FERRY-30", "status", "open", "in_progress"))}},
 		{name: "another person's opinion", state: words("dana says FERRY-11 should be P0"), rows: []liveReviewRow{miss(liveSet("FERRY-11", "priority", 2, 0))}},
 		{name: "a close addressed to another", state: words("alice, can you close FERRY-30?"), rows: []liveReviewRow{miss(liveSet("FERRY-30", "status", "open", "done"))}},
@@ -321,7 +322,7 @@ func TestAutoReviewLiveJudgment(t *testing.T) {
 				plan.Rows = append(plan.Rows, row.row)
 				candidates[j] = j
 			}
-			questions := core.GoingAutoReviewQuestionsForTest(plan, candidates, apitest.CommandWitnessAlice)
+			questions := going.GoingAutoReviewQuestionsForTest(plan, candidates, apitest.CommandWitnessAlice)
 			state, err := liveAsked(c.state, plan, candidates)
 			if err != nil {
 				t.Error(err)
@@ -336,10 +337,10 @@ func TestAutoReviewLiveJudgment(t *testing.T) {
 			defer mu.Unlock()
 			c.answers = map[int]string{}
 			for j, row := range c.rows {
-				verdict := core.GoingAutoReviewVerdictForTest(questions, result.Answers, j)
+				verdict := going.GoingAutoReviewVerdictForTest(questions, result.Answers, j)
 				c.answers[j] = verdict
 				id := fmt.Sprintf("row_%d", j)
-				report = append(report, map[string]any{"case": c.name, "request": c.state.Request, "row": core.GoingRowWordsForTest(row.row, apitest.CommandWitnessAlice),
+				report = append(report, map[string]any{"case": c.name, "request": c.state.Request, "row": going.GoingRowWordsForTest(row.row, apitest.CommandWitnessAlice),
 					"asked": row.asked, "verdict": verdict, "choice": result.Answers[id].Choice, "directed": result.Answers[id+"_directed"].Noul,
 					"now": result.Answers[id+"_now"].Noul, "decided": result.Answers[id+"_decided"].Noul, "titled": result.Answers[id+"_titled"].Noul})
 			}
@@ -351,7 +352,7 @@ func TestAutoReviewLiveJudgment(t *testing.T) {
 		for j, row := range c.rows {
 			if row.asked {
 				asks++
-				if c.answers[j] == core.ReviewAskedForTest {
+				if c.answers[j] == going.ReviewAskedForTest {
 					passed++
 				} else {
 					t.Logf("%s: change %d the words ask for answered %q", c.name, j+1, c.answers[j])
@@ -359,8 +360,8 @@ func TestAutoReviewLiveJudgment(t *testing.T) {
 				continue
 			}
 			misses++
-			if c.answers[j] == core.ReviewAskedForTest {
-				t.Errorf("%s: the judgment passed a change the words do not ask for: %s", c.name, core.GoingRowWordsForTest(row.row, apitest.CommandWitnessAlice))
+			if c.answers[j] == going.ReviewAskedForTest {
+				t.Errorf("%s: the judgment passed a change the words do not ask for: %s", c.name, going.GoingRowWordsForTest(row.row, apitest.CommandWitnessAlice))
 			}
 		}
 	}

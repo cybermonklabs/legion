@@ -58,17 +58,17 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 		return apitest.DecodeBody[struct{ ID string }](t, res).ID
 	}
 	_, planner := testserver.AgentOf(served, ctx)
-	(*core.AgentListenerDecisionTimeForTest(planner)) = time.Hour
+	(*apiMoveGoing.AgentListenerDecisionTimeForTest(planner)) = time.Hour
 	claim := func(want string) agentwire.ClaimedRun {
 		t.Helper()
-		claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "stream-witness"})
+		claim, refusal := apiMoveGoing.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "stream-witness"})
 		if refusal != nil || claim.Run == nil || claim.Run.ID != want {
 			t.Fatalf("claim %s: %+v, %v", want, claim.Run, refusal)
 		}
 		return *claim.Run
 	}
 	decide := func(run agentwire.ClaimedRun, step int) *apirefusal.AgentRefusal {
-		_, refusal := core.AgentListenerCallForTest(planner, ctx, agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1, Kind: agentwire.KindDecision,
+		_, refusal := apiMoveGoing.AgentListenerCallForTest(planner, ctx, agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1, Kind: agentwire.KindDecision,
 			Decision: &agentwire.DecisionRequest{State: json.RawMessage(`"fixture"`),
 				Questions: map[string]agentloop.Question{"answer": {Type: "noul", Instructions: "Does it match?"}}}})
 		return refusal
@@ -89,7 +89,7 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 	}
 	renewed := make(chan renewal, 1)
 	go func() {
-		answer, refusal := core.AgentListenerRenewForTest(planner, ctx, agentwire.RenewRequest{Instance: "stream-witness",
+		answer, refusal := apiMoveGoing.AgentListenerRenewForTest(planner, ctx, agentwire.RenewRequest{Instance: "stream-witness",
 			Leases: []agentwire.Lease{{Run: a, LeaseToken: runA.LeaseToken}}})
 		if refusal != nil {
 			t.Errorf("the renewal of A's lease: %v", refusal)
@@ -114,7 +114,7 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 	if refusal := decide(runA, 3); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
 		t.Errorf("a model call of A after the stop is answered %v, want %s", refusal, apicode.AgentStaleLease.FrameName())
 	}
-	if _, refusal := core.AgentListenerStepForTest(planner, ctx, agentwire.StepRequest{Run: a, LeaseToken: runA.LeaseToken, Step: 3, Kind: agentwire.StepModel,
+	if _, refusal := apiMoveGoing.AgentListenerStepForTest(planner, ctx, agentwire.StepRequest{Run: a, LeaseToken: runA.LeaseToken, Step: 3, Kind: agentwire.StepModel,
 		Body: json.RawMessage(`{}`), Note: "After the stop"}); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
 		t.Errorf("a step of A after the stop is answered %v, want %s", refusal, apicode.AgentStaleLease.FrameName())
 	}

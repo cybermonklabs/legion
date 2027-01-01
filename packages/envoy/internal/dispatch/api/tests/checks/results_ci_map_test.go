@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,7 +58,7 @@ func assertMappedDerived(t *testing.T, check displaymodel.CheckBlock, verdict, c
 	result := check.Results[0]
 	completedAt, _ := time.Parse(time.RFC3339, apitest.CiRunCompletedAt)
 	if result.ID != id || result.Run != strings.Join(names, " + ") || result.Verdict != verdict || result.CommitSHA != sha ||
-		result.Role != core.CiResultRoleForTest || result.Actor.Kind != core.CiResultActorKindForTest || result.Actor.ID != "github-actions" ||
+		result.Role != core.CiResultRoleForTest || result.Actor.Kind != checkkit.CiResultActorKindForTest || result.Actor.ID != "github-actions" ||
 		!result.CreatedAt.Equal(completedAt) || result.NegativeControl != check.NegativeControl || result.CheckBlockID != "c1" {
 		t.Fatalf("c1's derived result = %+v, want %s, the %s of %v at %s by github-actions", result, id, verdict, names, sha)
 	}
@@ -116,7 +117,7 @@ func TestARenamedJobResolvesThroughTheMapAtANewHead(t *testing.T) {
 	apitest.WriteHead(t, database, "Acme/Widgets", 9, spelledHead, "open", spelled)
 	apitest.DeliverCIRuns(t, record, "Acme/Widgets", spelledHead, []map[string]any{apitest.CompletedRun(53, ciMapUnit, "success")})
 
-	assertNoMappedResult(t, apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1"), core.CiCaseAbsentForTest,
+	assertNoMappedResult(t, apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1"), checkkit.CiCaseAbsentForTest,
 		fmt.Sprintf("No CI run named %s is on %s", ciMapOldJob, apitest.NewHeadCommit))
 
 	storeCIJobMap(t, database, ciMapUnit)
@@ -150,7 +151,7 @@ func TestARenamedJobResolvesThroughTheMapAtANewHeadInLegacyMode(t *testing.T) {
 	github.Set("Acme/Widgets", spelledHead, apitest.CompletedRun(53, ciMapUnit, "success"))
 	github.Deliver(t, "Acme/Widgets", 9, spelledHead)
 
-	assertNoMappedResult(t, apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1"), core.CiCaseAbsentForTest,
+	assertNoMappedResult(t, apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1"), checkkit.CiCaseAbsentForTest,
 		fmt.Sprintf("No CI run named %s is on %s", ciMapOldJob, apitest.NewHeadCommit))
 
 	storeCIJobMap(t, database, ciMapUnit)
@@ -260,7 +261,7 @@ func TestACheckMappedToSeveralNamesPassesOnlyWhenEachHasPassed(t *testing.T) {
 			derived: []ciMappedRun{{62, ciMapUnit, "success"}, {61, ciMapRace, "success"}},
 			detail:  []string{ciMapUnit + " (concluded success)", ciMapRace + " (concluded success)"}},
 		{name: "one not completed", runs: []map[string]any{apitest.CompletedRun(63, ciMapUnit, "success"), apitest.PendingRun(64, ciMapRace, "in_progress")},
-			ciCase: core.CiCaseNotCompletedForTest, detail: []string{ciMapUnit + " (concluded success)", ciMapRace + " (in_progress, not concluded)"}},
+			ciCase: checkkit.CiCaseNotCompletedForTest, detail: []string{ciMapUnit + " (concluded success)", ciMapRace + " (in_progress, not concluded)"}},
 		{name: "one skipped", runs: []map[string]any{apitest.CompletedRun(65, ciMapUnit, "success"), apitest.CompletedRun(66, ciMapRace, "skipped")},
 			ciCase: "skipped", detail: []string{ciMapUnit + " (concluded success)", ciMapRace + " (concluded skipped)"}},
 		{name: "neutral before skipped", runs: []map[string]any{apitest.CompletedRun(68, ciMapRace, "skipped"), apitest.CompletedRun(67, ciMapUnit, "neutral")},
@@ -298,10 +299,10 @@ func TestACheckMappedToSeveralNamesWithOneMissingIsAbsent(t *testing.T) {
 	t.Parallel()
 	readMapRows(t, "RESMA", []ciMapRow{
 		{name: "one with no run", runs: []map[string]any{apitest.CompletedRun(81, ciMapUnit, "success")},
-			ciCase: core.CiCaseAbsentForTest, detail: []string{ciMapUnit + " (concluded success)", ciMapRace + " (no run)"}},
+			ciCase: checkkit.CiCaseAbsentForTest, detail: []string{ciMapUnit + " (concluded success)", ciMapRace + " (no run)"}},
 		{name: "one whose run is another App's", runs: []map[string]any{apitest.CompletedRun(82, ciMapUnit, "success"),
 			runOfApp(83, ciMapRace, "success", ciOtherAppID, ciOtherAppSlug)},
-			ciCase: core.CiCaseAbsentForTest, detail: []string{ciMapUnit + " (concluded success)", ciMapRace + " (no run by App 15368",
+			ciCase: checkkit.CiCaseAbsentForTest, detail: []string{ciMapUnit + " (concluded success)", ciMapRace + " (no run by App 15368",
 				fmt.Sprintf("App %d (%s)", ciOtherAppID, ciOtherAppSlug)}},
 	})
 }
@@ -361,7 +362,7 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	if mapReads != 1 {
 		t.Errorf("the read with no map stored sent %d statements that read the CI checks maps, want 1 for both repositories", mapReads)
 	}
-	if ci := apitest.CheckOf(t, unmapped, "c1").CI; ci.Case != core.CiCaseAbsentForTest {
+	if ci := apitest.CheckOf(t, unmapped, "c1").CI; ci.Case != checkkit.CiCaseAbsentForTest {
 		t.Errorf("with no map stored, c1 reads %+v at #70, want absent: no run there is named go-checks", *ci)
 	}
 
@@ -439,7 +440,7 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t
 		t.Errorf("the read with no map stored sent %d statements that read the CI checks maps and %d that ask a whole read, want 1 for both repositories and none",
 			unmappedCost.mapReads, unmappedCost.asks)
 	}
-	if ci := apitest.CheckOf(t, unmapped, "c1").CI; ci.Case != core.CiCaseAbsentForTest {
+	if ci := apitest.CheckOf(t, unmapped, "c1").CI; ci.Case != checkkit.CiCaseAbsentForTest {
 		t.Errorf("with no map stored, c1 reads %+v at #70, want absent: no run there is named go-checks", *ci)
 	}
 
@@ -504,19 +505,19 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t
 // to a hundred names is no longer than one run's.
 func TestAResultThroughTheMapCarriesTheOutputBoundOfOneRun(t *testing.T) {
 	t.Parallel()
-	long := strings.Repeat("é", 3*core.CiObservedOutputRunesForTest)
+	long := strings.Repeat("é", 3*checkkit.CiObservedOutputRunesForTest)
 	runs := []*core.CiRunForTest{
-		core.NewCiRunForTest(core.CiRunFieldsForTest{Id: 71, Name: ciMapUnit, Status: core.CiRunCompletedForTest, Conclusion: "success", Summary: long, HtmlURL: apitest.CiRunURL(71)}),
+		core.NewCiRunForTest(core.CiRunFieldsForTest{Id: 71, Name: ciMapUnit, Status: checkkit.CiRunCompletedForTest, Conclusion: "success", Summary: long, HtmlURL: apitest.CiRunURL(71)}),
 		nil,
-		core.NewCiRunForTest(core.CiRunFieldsForTest{Id: 72, Name: ciMapRace, Status: core.CiRunCompletedForTest, Conclusion: "success", Summary: long, HtmlURL: apitest.CiRunURL(72)}),
+		core.NewCiRunForTest(core.CiRunFieldsForTest{Id: 72, Name: ciMapRace, Status: checkkit.CiRunCompletedForTest, Conclusion: "success", Summary: long, HtmlURL: apitest.CiRunURL(72)}),
 	}
 	check := displaymodel.CheckBlock{BlockID: "c1"}
 	head := delivery.NewestHead{Repo: "acme/widgets", Number: 1, HeadSHA: apitest.CiMapCommit}
-	result, url := core.CiMappedResultForTest(check, head, runs, model.CIStatePass)
+	result, url := checkkit.CiMappedResultForTest(check, head, runs, model.CIStatePass)
 	if url != "" {
 		t.Fatalf("the aggregate result has a single-job URL %q, want none", url)
 	}
-	if _, url := core.CiMappedResultForTest(check, head, runs[:1], model.CIStatePass); url != apitest.CiRunURL(71) {
+	if _, url := checkkit.CiMappedResultForTest(check, head, runs[:1], model.CIStatePass); url != apitest.CiRunURL(71) {
 		t.Fatalf("the single-run mapped result's job URL is %q, want %q", url, apitest.CiRunURL(71))
 	}
 	if result.ID != core.CiResultIDPrefixForTest+"71+72" {
@@ -527,8 +528,8 @@ func TestAResultThroughTheMapCarriesTheOutputBoundOfOneRun(t *testing.T) {
 		t.Fatalf("the observed text holds %d runs' parts, want 2: %q", len(parts), result.Observed)
 	}
 	for index, part := range parts {
-		if got := strings.Count(part, "é"); got != core.CiObservedOutputRunesForTest/2 {
-			t.Errorf("run %d's part carries %d runes of its output, want its share, %d", index, got, core.CiObservedOutputRunesForTest/2)
+		if got := strings.Count(part, "é"); got != checkkit.CiObservedOutputRunesForTest/2 {
+			t.Errorf("run %d's part carries %d runes of its output, want its share, %d", index, got, checkkit.CiObservedOutputRunesForTest/2)
 		}
 		if !strings.Contains(part, apitest.CiRunURL(int64(71+index))) {
 			t.Errorf("run %d's part %q names no URL of its run", index, part)
@@ -556,7 +557,7 @@ func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecks(t *testing.T
 
 	read := apitest.ReadResults(t, handler, issue.Key)
 	check := apitest.CheckOf(t, read, "c1")
-	apitest.AssertCI(t, check, "go-checks", model.CIStateUnread, core.CiCaseReadFailedForTest, apitest.CiUnconcludedLineOf("c1", "go-checks", core.CiCaseReadFailedForTest))
+	apitest.AssertCI(t, check, "go-checks", model.CIStateUnread, checkkit.CiCaseReadFailedForTest, apitest.CiUnconcludedLineOf("c1", "go-checks", checkkit.CiCaseReadFailedForTest))
 	if want := "CI checks map of acme/widgets"; !strings.Contains(check.CI.Detail, want) {
 		t.Errorf("c1's detail %q does not name the %s", check.CI.Detail, want)
 	}
@@ -604,7 +605,7 @@ func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecksInLegacyMode(
 	storeUndecodableCIChecksMap(t, database)
 
 	check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1")
-	apitest.AssertCI(t, check, "go-checks", model.CIStateUnread, core.CiCaseReadFailedForTest, apitest.CiUnconcludedLineOf("c1", "go-checks", core.CiCaseReadFailedForTest))
+	apitest.AssertCI(t, check, "go-checks", model.CIStateUnread, checkkit.CiCaseReadFailedForTest, apitest.CiUnconcludedLineOf("c1", "go-checks", checkkit.CiCaseReadFailedForTest))
 	if want := "CI checks map of acme/widgets"; !strings.Contains(check.CI.Detail, want) {
 		t.Errorf("c1's detail %q does not name the %s", check.CI.Detail, want)
 	}

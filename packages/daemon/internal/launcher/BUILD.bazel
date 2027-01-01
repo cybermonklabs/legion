@@ -1,4 +1,20 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The live cases need the launcher's guard to run as the first process of its own container.
+# Ordinary runs skip them unless the live-test opt-in is set.
+# keep
+LIVE_TESTS = [
+    "TestControllerPodMemoryGuardLiveSandbox",
+    "TestIssuePodMemoryGuardLiveSandbox",
+]
+
+# keep
+CONTROLLER_MEMORYGUARD_TESTS = [
+    "TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall",
+    "TestControllerPodMemoryGuardEndsTheLargestWhenTheReadingJumpsAboveTheMark",
+    "TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess",
+]
 
 # keep
 POOL_WSS_TESTS = [
@@ -232,6 +248,7 @@ go_test(
         "testpg_recovery_test.go",
         "testpg_reset_line_test.go",
         "testpg_test.go",
+        "unsaved_test.go",
         "virtual_test.go",
         "volumedelete_deleter_test.go",
         "volumedelete_reply_test.go",
@@ -255,7 +272,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(POOL_WSS_TESTS),
+        anchored(POOL_WSS_TESTS + CONTROLLER_MEMORYGUARD_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -368,4 +385,37 @@ go_test_part(
         "jj",
         "watchman",
     ],
+)
+
+# The controller guard cases use fixture cgroup files and need no user namespace.
+# keep
+go_test_part(
+    name = "launcher_controller_memoryguard_test",
+    size = "small",
+    timeout = "short",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(CONTROLLER_MEMORYGUARD_TESTS),
+    ],
+    deadline = 60,
+    env = {},
+    race = "on",
+    services = [],
+    tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# On demand: build launcher_live_binary, set LEGION_MEMORY_GUARD_LIVE=1, and run it
+# as PID 1 in its own gVisor container with a cgroup v1 memory limit and python3.
+# Use -test.run to name the test and set its scenario from memoryguard_live_test.go.
+# launcher_controller_memoryguard_test uses fixture cgroup files in CI.
+# keep
+go_test_by_hand(
+    name = "launcher_live",
+    of = "launcher_test",
+    tests = LIVE_TESTS,
 )

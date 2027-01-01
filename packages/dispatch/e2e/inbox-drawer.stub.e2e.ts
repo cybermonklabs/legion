@@ -24,9 +24,10 @@ test("over an issue page the drawer opens from the header, keeps its page, and E
   scene,
 }, testInfo) => {
   await page.goto(`/issues/${scene.issueKey}`);
-  await expect(
-    page.getByTestId("issue-header").getByRole("heading", { level: 1, name: "Drawer issue" })
-  ).toBeVisible();
+  const title = page
+    .getByTestId("issue-header")
+    .getByRole("heading", { level: 1, name: "Drawer issue" });
+  await expect(title).toBeVisible();
   const trigger = peekTrigger(page);
   const loaded = page.waitForResponse((response) =>
     /\/assets\/inbox-surface-[\w-]+\.js$/.test(new URL(response.url()).pathname)
@@ -37,14 +38,13 @@ test("over an issue page the drawer opens from the header, keeps its page, and E
   await trigger.click();
   await expect(drawer(page).getByTestId(`ask-${scene.askId}`)).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}$`));
+  await expect(title, "the issue behind the drawer can still be read").toHaveCount(0);
   await attachShot(page, testInfo, "inbox-drawer-over-issue");
 
   await page.keyboard.press("Escape");
   await expect(drawer(page)).toHaveCount(0);
   await expect(trigger).toBeFocused();
-  await expect(
-    page.getByTestId("issue-header").getByRole("heading", { level: 1, name: "Drawer issue" })
-  ).toBeVisible();
+  await expect(title).toBeVisible();
 
   await trigger.click();
   await expect(drawer(page)).toBeVisible();

@@ -6,7 +6,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button, Field, Input, Kbd } from "@legion/design/ui";
+import { Button, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -48,6 +48,7 @@ import {
   card,
   surfaceMutedBg,
   textMutedOnSurface,
+  textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
@@ -242,10 +243,9 @@ function PaletteOption({
 }): ReactNode {
   return (
     <ReferenceHostIs host="control">
-      {/* biome-ignore lint/plugin/native-control: a base-ui ComboboxItem needs its own Combobox input, which would replace the search box's aria-activedescendant keyboard model. */}
-      <div
-        aria-selected={active}
-        className={`relative isolate min-h-11 cursor-pointer px-3 ${spacing} ${layout}`}
+      <ListboxRow
+        active={active}
+        className={`cursor-pointer px-3 ${spacing} ${layout}`}
         id={id}
         onClick={(event) => onSelect(pressOf(event))}
         onKeyDown={(event) => {
@@ -254,9 +254,6 @@ function PaletteOption({
             onSelect(pressOf(event));
           }
         }}
-        onMouseDown={(event) => event.preventDefault()}
-        role="option"
-        tabIndex={-1}
         {...(reference === undefined ? undefined : referenceTriggerProps(reference))}
       >
         {active && marked ? (
@@ -272,7 +269,7 @@ function PaletteOption({
             className={`pointer-events-none absolute inset-0 border ${selectedCardBorder}`}
           />
         ) : null}
-      </div>
+      </ListboxRow>
     </ReferenceHostIs>
   );
 }
@@ -476,7 +473,9 @@ function CommandHint({ row }: { row: CommandRow }): ReactNode {
   }
   if (row.kind === "project") {
     return (
-      <span className={`shrink-0 font-mono text-xs ${textMutedOnSurface}`}>{row.project.key}</span>
+      <span className={`shrink-0 font-mono text-xs ${textMutedOnSurfaceMuted}`}>
+        {row.project.key}
+      </span>
     );
   }
   return null;
@@ -550,9 +549,7 @@ function CommandGroup({
       <div aria-hidden="true" className={BAND} id={section.id} role="presentation">
         {section.label}
       </div>
-      <fieldset aria-labelledby={section.id} className="min-w-0">
-        {options}
-      </fieldset>
+      <ListboxGroup aria-labelledby={section.id}>{options}</ListboxGroup>
     </>
   );
 }
@@ -1362,10 +1359,14 @@ function PaletteDialog({
                 <div
                   className={`border ${leadActive ? `${selectedCardBg} ${selectedCardBorder}` : borderTransparent}`}
                 >
-                  {/* biome-ignore lint/plugin/native-control: the line on top is a one-option list the bar's combobox points into; the shared lists draw no combobox popup. */}
-                  <div aria-label="Next step" id={NEXT_STEP_ID} role="listbox">
+                  <Listbox
+                    aria-label="Next step"
+                    grouped
+                    id={NEXT_STEP_ID}
+                    onMouseDown={(event) => event.preventDefault()}
+                  >
                     {stepOption(lead, false)}
-                  </div>
+                  </Listbox>
                   {answer === null ? null : (
                     <div className="px-3 pb-3" data-testid="going-answer-slot">
                       {answer}
@@ -1374,8 +1375,12 @@ function PaletteDialog({
                 </div>
               )}
               {restRows === 0 ? null : (
-                // biome-ignore lint/plugin/native-control: the hits are the list the bar's combobox points into; the shared lists draw no combobox popup.
-                <div aria-label="Search results" id={RESULTS_ID} role="listbox">
+                <Listbox
+                  aria-label="Search results"
+                  grouped
+                  id={RESULTS_ID}
+                  onMouseDown={(event) => event.preventDefault()}
+                >
                   {secondRows.map((row) => (
                     <fieldset
                       aria-label={SECOND_ROW_NAMES[row.id] ?? "Change"}
@@ -1466,7 +1471,7 @@ function PaletteDialog({
                       {stepOption(row, true)}
                     </fieldset>
                   ))}
-                </div>
+                </Listbox>
               )}
             </div>
           ) : null}

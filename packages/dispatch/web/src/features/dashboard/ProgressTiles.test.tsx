@@ -82,6 +82,25 @@ test("an open question whose words have not projected reads the word for an ask,
   );
 });
 
+test("an Enter held down on a tile opens its list once", async () => {
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={new QueryClient()}>
+        <Tiles asks={ASKS} coverage={undefined} issue={ISSUE} results={undefined} viewer={READER} />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    const name = new RegExp(`^${DASHBOARD_WORDS.tiles.questions}`, "u");
+    const tile = screen.getByRole("button", { name });
+    act(() => tile.focus());
+    await userEvent.keyboard("{Enter>2/}");
+    expect(tile).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    view.unmount();
+  }
+});
+
 function childrenDrawn(client: QueryClient, count: number, from = 0): ReactNode {
   const [child] = ISSUE.children ?? [];
   if (child === undefined) throw new Error("the fixture has no child");

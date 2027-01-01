@@ -266,3 +266,28 @@ test("a block drawn inside a document carries that document's reference on any p
     selection: "The sextant sights the horizon.",
   });
 });
+
+test("with the cursor in a diagram's source, the chip names the block by that source alone", () => {
+  const editable = document.createElement("div");
+  editable.setAttribute("contenteditable", "true");
+  editable.innerHTML =
+    `<div ${BLOCK_ID_ATTRIBUTE}="b-1"><div contenteditable="false">Unable to render.</div>` +
+    '<details open><summary contenteditable="false">Mermaid source</summary>' +
+    "<pre><code>graph TD\n  Reader --&gt; Writer</code></pre></details></div>";
+  document.body.append(editable);
+  try {
+    editable.focus();
+    const source = editable.querySelector("code")?.firstChild;
+    if (source == null) throw new Error("the diagram has no source");
+    window.getSelection()?.collapse(source, 3);
+
+    expect(scopeAtCursor()).toEqual({
+      blocks: [{ document: "", id: "b-1" }],
+      name: { lead: "the block ", name: "“graph TD Reader --> Writer”" },
+      text: "",
+    });
+  } finally {
+    window.getSelection()?.removeAllRanges();
+    editable.remove();
+  }
+});

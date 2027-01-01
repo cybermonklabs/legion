@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -73,7 +74,7 @@ func TestAnAnswerFromTheReadOfManyRecordsIsWithheldOnceItsReaderLosesTheirProjec
 
 type vaultSources struct {
 	server   *api.ServerForTest
-	listener *core.AgentListener
+	listener *going.AgentListener
 	reader   model.Actor
 	issue    string
 }
@@ -86,8 +87,8 @@ func newVaultReader(t *testing.T) (testserver.CommandWitness, vaultSources, func
 	bobInVault := "/api/v2/projects/VAULT/access/persons/" + apitest.CommandWitnessBob
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 	apitest.RequireCommandStatus(t, "let bob see VAULT", apitest.DispatchRequest(t, w.Alice, http.MethodPut, bobInVault, nil, ""), http.StatusOK)
-	var listener *core.AgentListener
-	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(_ *goingagent.Agent, a *core.AgentListener) { listener = a })
+	var listener *going.AgentListener
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(_ *goingagent.Agent, a *going.AgentListener) { listener = a })
 	reader := model.Actor{Kind: "user", ID: apitest.CommandWitnessBob, Credential: core.PersonCredentialForTest, Proven: true}
 	lose := func(t *testing.T) {
 		t.Helper()
@@ -96,23 +97,23 @@ func newVaultReader(t *testing.T) (testserver.CommandWitness, vaultSources, func
 	return w, vaultSources{server: w.Server, listener: listener, reader: reader, issue: issue}, lose
 }
 
-func (v vaultSources) record(t *testing.T, path string, body []byte) *core.GoingSourceListForTest {
+func (v vaultSources) record(t *testing.T, path string, body []byte) *going.GoingSourceListForTest {
 	t.Helper()
 	before, err := api.ServerViewerOfForTest(v.server, t.Context(), v.reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var sources core.GoingSourceListForTest
-	if err := core.AgentListenerRecordReadForTest(v.listener, t.Context(), &sources, v.reader, before, path,
+	var sources going.GoingSourceListForTest
+	if err := going.AgentListenerRecordReadForTest(v.listener, t.Context(), &sources, v.reader, before, path,
 		agentwire.CallAnswer{Status: http.StatusOK, Body: body}); err != nil {
 		t.Fatal(err)
 	}
 	return &sources
 }
 
-func (v vaultSources) of(t *testing.T, sources *core.GoingSourceListForTest) bool {
+func (v vaultSources) of(t *testing.T, sources *going.GoingSourceListForTest) bool {
 	t.Helper()
-	lost, err := api.ServerHiddenSourcesForTest(v.server, t.Context(), v.reader, core.GoingSourceListAllForTest(sources))
+	lost, err := api.ServerHiddenSourcesForTest(v.server, t.Context(), v.reader, going.GoingSourceListAllForTest(sources))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
@@ -40,19 +40,19 @@ func TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue(t *testing.T) {
 		status   string
 		want     string
 	}{
-		{"a park, a session claims the child", park, false, false, "before", "", core.ReviewAgentSessionForTest},
-		{"a move to the icebox, a session claims the child", map[string]any{"status": "icebox"}, false, false, "before", "", core.ReviewAgentSessionForTest},
-		{"a move to triage, a session claims the child", map[string]any{"status": "triage"}, false, false, "before", "", core.ReviewAgentSessionForTest},
-		{"a removal of the legion label, a session claims the child", map[string]any{"labels": []string{}}, true, false, "before", "", core.ReviewAgentSessionForTest},
-		{"a park, a session claims a child the person cannot read", park, false, true, "before", "", core.ReviewUnsureForTest},
-		{"a removal of the legion label, a session claims a child the person cannot read", map[string]any{"labels": []string{}}, true, true, "before", "", core.ReviewUnsureForTest},
-		{"a park, a session claims the child after the plan", park, false, false, "after", "", core.ReviewAgentSessionForTest},
-		{"a park, a session claims a child the person cannot read after the plan", park, false, true, "after", "", core.ReviewUnsureForTest},
-		{"a park, the child is in progress and nobody claims it", park, false, false, "before", "in_progress", core.ReviewAgentSessionForTest},
-		{"a removal of the legion label, the child is in review and nobody claims it", map[string]any{"labels": []string{}}, true, false, "before", "needs_review", core.ReviewAgentSessionForTest},
-		{"a park, a child the person cannot read is in testing and nobody claims it", park, false, true, "before", "testing", core.ReviewUnsureForTest},
-		{"a park, the child goes into its retro after the plan and nobody claims it", park, false, false, "after", "retro", core.ReviewAgentSessionForTest},
-		{"a park, nobody claims the child", park, false, false, "", "", core.ReviewAskedForTest},
+		{"a park, a session claims the child", park, false, false, "before", "", going.ReviewAgentSessionForTest},
+		{"a move to the icebox, a session claims the child", map[string]any{"status": "icebox"}, false, false, "before", "", going.ReviewAgentSessionForTest},
+		{"a move to triage, a session claims the child", map[string]any{"status": "triage"}, false, false, "before", "", going.ReviewAgentSessionForTest},
+		{"a removal of the legion label, a session claims the child", map[string]any{"labels": []string{}}, true, false, "before", "", going.ReviewAgentSessionForTest},
+		{"a park, a session claims a child the person cannot read", park, false, true, "before", "", going.ReviewUnsureForTest},
+		{"a removal of the legion label, a session claims a child the person cannot read", map[string]any{"labels": []string{}}, true, true, "before", "", going.ReviewUnsureForTest},
+		{"a park, a session claims the child after the plan", park, false, false, "after", "", going.ReviewAgentSessionForTest},
+		{"a park, a session claims a child the person cannot read after the plan", park, false, true, "after", "", going.ReviewUnsureForTest},
+		{"a park, the child is in progress and nobody claims it", park, false, false, "before", "in_progress", going.ReviewAgentSessionForTest},
+		{"a removal of the legion label, the child is in review and nobody claims it", map[string]any{"labels": []string{}}, true, false, "before", "needs_review", going.ReviewAgentSessionForTest},
+		{"a park, a child the person cannot read is in testing and nobody claims it", park, false, true, "before", "testing", going.ReviewUnsureForTest},
+		{"a park, the child goes into its retro after the plan and nobody claims it", park, false, false, "after", "retro", going.ReviewAgentSessionForTest},
+		{"a park, nobody claims the child", park, false, false, "", "", going.ReviewAskedForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -92,7 +92,7 @@ func TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue(t *testing.T) {
 				}
 				claim()
 				apitest.RequireAgentCode(t, r.Write(t, 0), apicode.AgentRowWaits.FrameName())
-			case tc.want == core.ReviewAskedForTest:
+			case tc.want == going.ReviewAskedForTest:
 				if got := r.Released(); !slices.Equal(got, []int{0}) {
 					t.Fatalf("the plan answer releases %v, want the passed row", got)
 				}
@@ -107,7 +107,7 @@ func TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue(t *testing.T) {
 			if review := apitest.ReviewOf(t, w.ReadPlan(t, r.Path).Rows[0]); review.Reason != tc.want {
 				t.Fatalf("the row's review is %+v, want %s", review, tc.want)
 			}
-			if after := state(); tc.want != core.ReviewAskedForTest && after != before {
+			if after := state(); tc.want != going.ReviewAskedForTest && after != before {
 				t.Fatalf("the parent is %q after a row that waits, want %q as before", after, before)
 			}
 		})
@@ -139,12 +139,12 @@ func TestAutoReviewWaitsForACloseThatTakesMoreThanItsStatus(t *testing.T) {
 		after  func(t *testing.T, w testserver.CommandWitness, issue string)
 		want   string
 	}{
-		{"an issue with an open ask", openAsk, nil, core.ReviewAlwaysWaitsForTest},
-		{"an issue the person claims", claimBy(apitest.CommandWitnessAlice), nil, core.ReviewAlwaysWaitsForTest},
-		{"an issue another person claims", claimBy(apitest.CommandWitnessBob), nil, core.ReviewAlwaysWaitsForTest},
-		{"an issue with an ask opened after the plan", nil, openAsk, core.ReviewAlwaysWaitsForTest},
+		{"an issue with an open ask", openAsk, nil, going.ReviewAlwaysWaitsForTest},
+		{"an issue the person claims", claimBy(apitest.CommandWitnessAlice), nil, going.ReviewAlwaysWaitsForTest},
+		{"an issue another person claims", claimBy(apitest.CommandWitnessBob), nil, going.ReviewAlwaysWaitsForTest},
+		{"an issue with an ask opened after the plan", nil, openAsk, going.ReviewAlwaysWaitsForTest},
 		{"an issue the person claimed after the plan", nil, claimBy(apitest.CommandWitnessAlice), ""},
-		{"an issue with no ask and no claim", nil, nil, core.ReviewAskedForTest},
+		{"an issue with no ask and no claim", nil, nil, going.ReviewAskedForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -162,7 +162,7 @@ func TestAutoReviewWaitsForACloseThatTakesMoreThanItsStatus(t *testing.T) {
 				}
 				tc.after(t, w, issue)
 				apitest.RequireAgentCode(t, r.Write(t, 0), apicode.AgentRowWaits.FrameName())
-			case tc.want == core.ReviewAskedForTest:
+			case tc.want == going.ReviewAskedForTest:
 				if got := r.Released(); !slices.Equal(got, []int{0}) {
 					t.Fatalf("the plan answer releases %v, want the passed row", got)
 				}
@@ -178,10 +178,10 @@ func TestAutoReviewWaitsForACloseThatTakesMoreThanItsStatus(t *testing.T) {
 			if review := apitest.ReviewOf(t, plan.Rows[0]); tc.want != "" && review.Reason != tc.want {
 				t.Fatalf("the row's review is %+v, want %s", review, tc.want)
 			}
-			if tc.want != core.ReviewAskedForTest && (plan.Rows[0].State != "waiting" || plan.State != "waiting") {
+			if tc.want != going.ReviewAskedForTest && (plan.Rows[0].State != "waiting" || plan.State != "waiting") {
 				t.Fatalf("a close that waits leaves the row %s in a plan %s, want both waiting", plan.Rows[0].State, plan.State)
 			}
-			if tc.want != core.ReviewAskedForTest && testserver.AutoReviewClosed(t, w, issue) {
+			if tc.want != going.ReviewAskedForTest && testserver.AutoReviewClosed(t, w, issue) {
 				t.Fatalf("a close that waits was written")
 			}
 		})
@@ -331,7 +331,7 @@ func goingReachWalk(t *testing.T, pattern string, target func(goingReachFixture)
 	path := strings.ReplaceAll(pattern, "{key}", target(f))
 	r := w.ProposeReviewed(t, change.name, apitest.CommandCall(t, change.method, path, change.body(f)))
 	row := w.ReadPlan(t, r.Path).Rows[0]
-	listed, err := core.GoingRowEventsForTest(t.Context(), w.Server.Server, w.Db.Pool, row, apitest.CommandWitnessAlice)
+	listed, err := going.GoingRowEventsForTest(t.Context(), going.Of(w.Server.Server), w.Db.Pool, row, apitest.CommandWitnessAlice)
 	if err != nil {
 		t.Fatalf("list the events of the row: %v", err)
 	}

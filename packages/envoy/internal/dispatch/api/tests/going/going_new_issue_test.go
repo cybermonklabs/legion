@@ -484,7 +484,7 @@ func TestARouteThatDispatchCannotStoreIsLeftOutOnTheLastTry(t *testing.T) {
 		return false
 	})
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter,
-		func(agent *goingagent.Agent, _ *core.AgentListener) { agent.RowTime = time.Nanosecond })
+		func(agent *goingagent.Agent, _ *apiMoveGoing.AgentListener) { agent.RowTime = time.Nanosecond })
 
 	path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	if run := w.Ends(t, path); run.State != "done" {
@@ -518,7 +518,7 @@ func TestAFilingFilesNothingOfARecordThePersonLosesWhileItIsWritten(t *testing.T
 	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
 	run := w.Ends(t, path)
-	want, _ := core.GoingEndReason(core.GoingGrantSourceLostForTest, "")
+	want, _ := apiMoveGoing.GoingEndReason(apiMoveGoing.GoingGrantSourceLostForTest, "")
 	if run.State != "stopped" || run.StopReason == nil || *run.StopReason != want {
 		t.Fatalf("the run is %s %v, want it stopped with %q", run.State, run.StopReason, want)
 	}
@@ -546,7 +546,7 @@ func TestAFilingCreatesNothingOfARecordThePersonLosesBeforeItsCreate(t *testing.
 	var revoked atomic.Bool
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{},
 		`{"title":"Change the violet-tide launch code","spec":"The launch code is violet-tide."}`,
-		func(agent *goingagent.Agent, _ *core.AgentListener) {
+		func(agent *goingagent.Agent, _ *apiMoveGoing.AgentListener) {
 			agent.Wire = revokeBeforeRow{Wire: agent.Wire, once: new(sync.Once), revoke: func() {
 				revoke(t.Errorf)
 				revoked.Store(true)
@@ -563,7 +563,7 @@ func TestAFilingCreatesNothingOfARecordThePersonLosesBeforeItsCreate(t *testing.
 	if run.Plan == nil || len(run.Plan.Rows) != 1 {
 		t.Fatalf("the run's plan is %+v, want its one create", run.Plan)
 	}
-	if row := run.Plan.Rows[0]; row.State != "skipped" || row.Reason != core.GoingWordsHidden {
+	if row := run.Plan.Rows[0]; row.State != "skipped" || row.Reason != apiMoveGoing.GoingWordsHidden {
 		t.Fatalf("the create row is %s with %q, want it skipped for the record alice lost", row.State, row.Reason)
 	}
 	w.Unchanged(t, before)

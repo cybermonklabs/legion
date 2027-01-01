@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -56,7 +57,7 @@ const (
 	rosterPasses         = 3
 )
 
-var issueKey = regexp.MustCompile(`(?i)\b` + text.IssueKeyShape + `\b`)
+var issueKey = regexp.MustCompile(`(?i)\b` + keyshape.IssueKeyShape + `\b`)
 
 // meWords are the words a person uses for themselves, which Dispatch answers with their own login.
 var meWords = regexp.MustCompile(`(?i)\b(me|my|mine|myself|i|i'm|im|i've)\b`)

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,7 +34,7 @@ func holdDeploymentDependencyLock(t *testing.T, database *store.Store) pgx.Tx {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if err := core.LockDeploymentIssueDependenciesForTest(t.Context(), gate); err != nil {
+	if err := issuekit.LockDeploymentIssueDependenciesForTest(t.Context(), gate); err != nil {
 		t.Fatal(err)
 	}
 	return gate
@@ -64,7 +65,7 @@ func serveBesideTheDependencyLock(t *testing.T, deps core.Deps, gate pgx.Tx, req
 // planned stop (a park into the backlog or the icebox from a status that is not parked) and an
 // acceptance write take the dependency locks; a move between two open statuses, or between two
 // parked ones, takes none. Such a move changes no blocker (issue_unmet_blockers meets a blocker by
-// its done status), no stop's open descendants (stopFanoutOpenSQL) and stops nothing (stopCauseOf).
+// its done status), no stop's open descendants (stopFanoutOpenSQL) and stops nothing (StopCauseOf).
 // Each write runs on a connection of its own beside a transaction that holds the deployment's
 // dependency lock.
 func TestAStatusWriteTakesTheDependencyLockOnlyWhenItCanOpenOrCloseAnIssue(t *testing.T) {
@@ -169,7 +170,7 @@ func checkedAdmissionRequest(t *testing.T, rig testserver.TaskWorkflowRig, key s
 }
 
 // TestACheckedAdmissionTakesTheDependencyLock: the daemon's checked admission reads the issue's
-// blockers (checkIssueAdmission) under the dependency locks, so it queues behind a transaction that
+// blockers (CheckIssueAdmission) under the dependency locks, so it queues behind a transaction that
 // holds the deployment's dependency lock and is admitted once that commits.
 func TestACheckedAdmissionTakesTheDependencyLock(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)

@@ -147,7 +147,7 @@ func TestAPeriodReportsWhatItSpent(t *testing.T) {
 	}
 	writer := &boundWriter{clock: clock, took: 5 * time.Second, written: changeplan.Written{Words: "a title", Tokens: 7, Paced: time.Second}}
 	proser := &boundProser{clock: clock, took: 6 * time.Second, paced: 2 * time.Second, tokens: 5}
-	agent := &Agent{Wire: wire, Writer: writer, Proser: proser, Now: clock.Now}
+	agent := &Agent{Wire: wire, Writer: writer, Proser: proser, Clock: clock}
 	started := clock.Now()
 	work := NewWork(agent, agentwire.ClaimedRun{ID: "run-spend", LeaseToken: "lease-spend"})
 	ctx := t.Context()
@@ -186,7 +186,7 @@ func TestAnEndReportsWhatItsPeriodSpent(t *testing.T) {
 		{PlanRow: agentwire.PlanRow{Plan: 3, Row: 0}, Tool: "dispatch_issue", Arguments: json.RawMessage(`{"issue":"DEMO-1","status":"done"}`)},
 		{PlanRow: agentwire.PlanRow{Plan: 3, Row: 1}, Tool: "dispatch_issue", Arguments: json.RawMessage(`{"issue":"DEMO-2","status":"done"}`)},
 	}}
-	(&Agent{Wire: wire, Now: clock.Now}).Work(t.Context(), run)
+	(&Agent{Wire: wire, Clock: clock}).Work(t.Context(), run)
 	var ends []agentwire.EndRequest
 	for _, e := range wire.seen() {
 		if e.end != nil {

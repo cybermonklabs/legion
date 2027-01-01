@@ -15,6 +15,7 @@ type turnOrder struct {
 type turnWait struct {
 	locks    []turnLock
 	inMemory bool
+	aside    bool
 }
 
 type lockWait struct {
@@ -54,7 +55,7 @@ func (q *turnQueue) order() *turnOrder {
 		if !inMemory {
 			locks = slices.Collect(maps.Keys(t.found))
 		}
-		o.waits[t] = turnWait{locks: locks, inMemory: inMemory}
+		o.waits[t] = turnWait{locks: locks, inMemory: inMemory, aside: o.waitsForARead(t)}
 		switch {
 		case t.step:
 			for _, lock := range locks {
@@ -64,7 +65,7 @@ func (q *turnQueue) order() *turnOrder {
 			}
 		case len(locks) > 0:
 			for lock, mode := range t.known {
-				if !q.standsAside(t, lock) {
+				if !o.standsAside(t, lock) {
 					wait := before[lock]
 					wait.mode = max(wait.mode, mode)
 					before[lock] = wait
@@ -90,7 +91,19 @@ func (t *turn) stops(lock turnLock, mode turnMode) bool {
 }
 
 func (o *turnOrder) wants(t *turn, lock turnLock, mode turnMode) bool {
-	return t.waiting() && t.known[lock].conflicts(mode) && !o.queue.standsAside(t, lock)
+	return t.waiting() && t.known[lock].conflicts(mode) && !o.standsAside(t, lock)
+}
+
+func (o *turnOrder) standsAside(t *turn, lock turnLock) bool {
+	return lock.load == "" && o.waits[t].aside
+}
+
+func (o *turnOrder) waitsForARead(t *turn) bool {
+	return len(o.queue.loads) > 0 && slices.ContainsFunc(t.order, func(lock turnLock) bool {
+		return lock.load != "" && (o.queue.loads[lock] != nil || slices.ContainsFunc(o.queue.byLock[lock], func(other *turn) bool {
+			return o.waits[other].aside && o.holdsUp(other, t, lock)
+		}))
+	})
 }
 
 func (o *turnOrder) passes(t, step *turn) bool {

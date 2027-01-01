@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -49,7 +50,7 @@ func (s *Server) authorizeGoingPlanKey(w http.ResponseWriter, r *http.Request) b
 	return ok
 }
 
-func (s *Server) goingReplayReader(w http.ResponseWriter, r *http.Request) (string, *core.PlanBackend, bool) {
+func (s *Server) goingReplayReader(w http.ResponseWriter, r *http.Request) (string, *PlanBackend, bool) {
 	id, person, signIn, ok := s.signedGoingPerson(w, r)
 	if !ok {
 		return "", nil, false
@@ -60,7 +61,7 @@ func (s *Server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 	}
 	if signIn.Kind == core.GoingGrantSignIn {
 		if err := s.OwnGoingSignInStands(ctx, pool, signIn); err != nil {
-			var ended core.GoingGrantEnded
+			var ended GoingGrantEnded
 			if errors.As(err, &ended) {
 				core.WriteError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
 			} else {
@@ -100,10 +101,10 @@ func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		return false
 	}
 	reader.Run = id
-	said := []core.GoingSaid{{Words: plan.Summary}}
+	said := []GoingSaid{{Words: plan.Summary}}
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
-		said = append(said, core.GoingDispatchSaid(row.Reason))
+		said = append(said, GoingDispatchSaid(row.Reason))
 		before, after := row.Before, row.After
 		err := reader.ReleaseRow(r.Context(), row)
 		var hidden goingplan.Refusal
@@ -136,7 +137,7 @@ func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			return false
 		}
 	}
-	written, err := core.GoingRowWords(plan.Rows)
+	written, err := GoingRowWords(plan.Rows)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
@@ -188,8 +189,8 @@ func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var plan *goingplan.Plan
-	err = s.WithinReviewLimit(r.Context(), core.GoingCallTime, func(ctx context.Context) (err error) {
-		plan, err = s.KeepGoingReview(ctx, core.GoingCallTime, id, person, signIn, input, hidden)
+	err = s.WithinReviewLimit(r.Context(), GoingCallTime, func(ctx context.Context) (err error) {
+		plan, err = s.KeepGoingReview(ctx, GoingCallTime, id, person, signIn, input, hidden)
 		return err
 	})
 	var refused goingplan.Refusal
@@ -213,7 +214,7 @@ func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) WithinReviewLimit(ctx context.Context, limit time.Duration, review func(context.Context) error) error {
 	err := store.Within(ctx, s.Log(), limit, "the review of a command run's plan", review)
-	var commit *core.CommitUnknownError
+	var commit *documentkit.CommitUnknownError
 	unknown := errors.As(err, &commit)
 	if !errors.Is(err, store.ErrLimitReached) {
 		if unknown {
@@ -231,7 +232,7 @@ func (s *Server) WithinReviewLimit(ctx context.Context, limit time.Duration, rev
 
 func (s *Server) KeepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput, lost bool) (*goingplan.Plan, error) {
 	login := model.CanonicalLogin(person.ID)
-	caller := core.GoingBarCaller(model.Actor{Kind: "user", ID: login, Credential: core.PersonCredential, Proven: true}, true, id)
+	caller := GoingBarCaller(model.Actor{Kind: "user", ID: login, Credential: core.PersonCredential, Proven: true}, true, id)
 	sights, err := s.goingReviewSights(ctx, id, caller.Actor, input)
 	if err != nil {
 		return nil, err
@@ -241,7 +242,7 @@ func (s *Server) KeepGoingReview(ctx context.Context, limit time.Duration, id st
 
 func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput, lost bool, sights goingplan.Sights) (*goingplan.Plan, error) {
 	login := model.CanonicalLogin(person.ID)
-	caller := core.GoingBarCaller(model.Actor{Kind: "user", ID: login, Credential: core.PersonCredential, Proven: true}, true, id)
+	caller := GoingBarCaller(model.Actor{Kind: "user", ID: login, Credential: core.PersonCredential, Proven: true}, true, id)
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -268,7 +269,7 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		return nil, core.Errorf(apicode.GoingPlanSourceLost,
 			"you can no longer see something this plan was made from, so you cannot approve it; reject it, or ask again")
 	}
-	_, err = core.ReadGoingGrant(ctx, tx, id, true)
+	_, err = ReadGoingGrant(ctx, tx, id, true)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, core.Errorf(apicode.GoingPlanChanged, "this run no longer holds the credential it acts with; ask again")
@@ -280,7 +281,7 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		return nil, err
 	}
 	reader.Lookups.Sights = sights
-	if err := reader.Release(ctx, plan); err != nil {
+	if err := reader.ReleaseForAPI(ctx, plan); err != nil {
 		return nil, err
 	}
 	next, refreshed := *plan, false
@@ -335,7 +336,7 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		return nil, err
 	}
 	if moved {
-		if _, err := core.ReadGoingGrant(ctx, tx, id, true); err != nil {
+		if _, err := ReadGoingGrant(ctx, tx, id, true); err != nil {
 			return nil, err
 		}
 	}
@@ -347,13 +348,13 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		return nil, err
 	}
 	reader.Lookups.Sights = sights
-	if err := reader.Release(ctx, &next); err != nil {
+	if err := reader.ReleaseForAPI(ctx, &next); err != nil {
 		return nil, err
 	}
 	if err := reader.TellForAPI(ctx, &next); err != nil {
 		return nil, err
 	}
-	if err := core.CommitMarkingUnknown(ctx, tx); err != nil {
+	if err := documentkit.CommitMarkingUnknown(ctx, tx); err != nil {
 		return nil, err
 	}
 	return &next, nil
@@ -374,4 +375,31 @@ func (s *Server) goingReviewSights(ctx context.Context, id string, person model.
 	}
 	sights.SeeReview(ctx, reader.Lookups, *plan, input.Rows)
 	return sights, nil
+}
+
+func (s *Server) OwnGoingSignInStands(ctx context.Context, q core.Queryer, signIn core.GoingGrant) error {
+	defer core.AuthTimeOf(ctx).Span()()
+	return s.GoingSignInStands(ctx, q, signIn, true, CurrentGoingMembership)
+}
+
+// ConfirmGoingSignInOn checks, before a person's review or Undo commits, that the sign-in the request came
+// with still stands, and refuses the request as its start would where it does not.
+func (s *Server) ConfirmGoingSignInOn(ctx context.Context, q core.Queryer, grant core.GoingGrant) error {
+	if grant.Kind == core.GoingGrantSignIn {
+		if err := s.OwnGoingSignInStands(ctx, q, grant); err != nil {
+			return endedSignInRefusal(err)
+		}
+	}
+	return nil
+}
+
+func endedSignInRefusal(err error) error {
+	switch {
+	case errors.Is(err, identity.ErrSignInUnavailable):
+		code, message := identity.Refusal(err)
+		return core.Errorf(code, "%s", message)
+	case goingApprovalDenied(err):
+		return core.Errorf(apicode.NoIdentity, "your sign-in ended, so this write was not saved; sign in again")
+	}
+	return err
 }

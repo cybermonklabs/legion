@@ -18,16 +18,19 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type repairIssue struct {
@@ -138,11 +141,7 @@ func repairAtBoot(ctx context.Context, deps core.Deps, projects []string) error 
 		return err
 	}
 	deps.ParentStatusRule = rule
-	boot, err := api.RunParentStatusRepairAtBootForTest(ctx, deps)
-	if boot != nil {
-		api.ServerDetachedForTest(boot).Wait()
-	}
-	return err
+	return usecases.RunParentStatusRepairAtBoot(ctx, deps)
 }
 
 func (rig repairRig) repair(t *testing.T, projects ...string) []slog.Record {
@@ -238,6 +237,30 @@ func TestTheRepairMovesEachClosedIssueOverAnOpenOneToInProgress(t *testing.T) {
 	rig.requireIssues(t, rig.repaired("ACME", "ZETA"))
 	rig.requireClosedAtCleared(t, repairMoved)
 	requireLoggedReopened(t, records, len(repairMoved))
+}
+
+func TestTheBootRepairReturnsOnceItsHeldTreeStoreEnded(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t)
+	deps := rig.Deps
+	deps.Store = storetest.Reopened(t, rig.Database, func(config *pgxpool.Config) { config.MaxConns = apitest.HeldTreeStorePool })
+	holder := apitest.LockedTable(t, rig.Database, "text_trees")
+	repaired := make(chan error, 1)
+	go func() { repaired <- repairAtBoot(context.Background(), deps, []string{"ACME", "ZETA"}) }()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	testwait.Until(t, "the repair to commit every issue it moves, its tree stores held", func() (int64, bool) {
+		moved := apitest.CountRows(t, rig.Database, `select count(*) from issues where key = any($1) and status = 'in_progress'`, repairMoved)
+		return moved, moved == int64(len(repairMoved))
+	})
+	testwait.Quiet(t, "the boot repair's return", repaired, apitest.HeldTreeStoreQuiet,
+		"the repair has committed every issue, its tree stores wait on the test's lock of text_trees, and no state shows a return that the stores' end did not precede")
+	apitest.ReleaseLock(t, holder)
+	if err := testwait.Receive(t, "the boot repair to return once its tree store ended", repaired); err != nil {
+		t.Fatalf("the repair at a start: %v", err)
+	}
+	if stored := apitest.CountRows(t, rig.Database, `select count(*) from text_trees`); stored == 0 {
+		t.Fatal("the repair returned with no display tree stored, want its tree store ended before it returned")
+	}
 }
 
 func TestTheRepairTouchesOnlyTheListedProjects(t *testing.T) {
@@ -519,7 +542,7 @@ func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the reopen of ACME-921: %v", err)
 	}
-	if core.IssueWriteResultWroteForTest(&written) {
+	if issuekit.IssueWriteResultWroteForTest(&written) {
 		t.Errorf("the reopen of ACME-921 wrote, with no open issue below it any more")
 	}
 	apitest.AssertUnchanged(t, "the reopen of an issue with nothing open below it", before, apitest.DatabaseFingerprint(t, rig.Database))

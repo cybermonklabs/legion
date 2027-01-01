@@ -34,7 +34,7 @@ var judgedEventTypes = []string{
 	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
 	"issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",
-	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released",
+	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.role_failed",
 	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
 	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",
 	"message.delivery", "message.edited", "message.withdrawn", "node.changed", "plan.recorded", "priority.updated",
@@ -125,8 +125,8 @@ const unnamedHolderWaits = `t.kind = 'issue' and t.target_project_keys is null a
 // everything that the run has read, before the run stores what it made from it. Nothing says where the steps, frames and
 // plans of an earlier shape come from, so their keys stay unfinished. No server works on a run of a later shape than its
 // own, so none adds such rows to a run of this shape. No server notes the sources of a run yet, so this shape is above
-// each shape that a server stores, Auto-review's (goingrun.AutoReviewShape, 2) too. Migration 20261229080210 named shape 2
-// here, and 20261231170000 renders those stamps again at this shape.
+// each shape that a server stores, Auto-review's (goingrun.AutoReviewShape, 2) too. Migrations 20261229080210 and
+// 20261231231143 named shape 2 here, and 20270101045622 renders those stamps again at this shape.
 const GoingRunShapeWithSources = 3
 
 var goingRunRecords = []string{"going_run_steps", "going_run_events", "going_plans"}
@@ -141,14 +141,14 @@ func beforeAutoReview(classes RowSecurityList) RowSecurityList {
 }
 
 // RowSecurityGoingAutoReviewSQL renders the stamps of the steps, events and plans of a run at GoingRunShapeWithSources,
-// for migration 20261231170000. Migration 20261229080210 rendered them at shape 2, the shape of an Auto-review run.
+// for migration 20270101045622. Migrations 20261229080210 and 20261231231143 rendered them at shape 2, the shape of an
+// Auto-review run.
 func RowSecurityGoingAutoReviewSQL() (string, error) {
 	return goingRunStampsSQL(RowSecurityClasses)
 }
 
 // RowSecurityGoingAutoReviewDownSQL renders the stamps of the steps, events and plans of a run as migration
-// 20261229080210 made them, with the settings that 20261231060000_one_plan gave them since, for the down file of
-// 20261231170000.
+// 20261231231143_primary_key_stamp_read left them, for the down file of 20270101045622.
 func RowSecurityGoingAutoReviewDownSQL() (string, error) {
 	return goingRunStampsSQL(beforeAutoReview(maps.Clone(RowSecurityClasses)))
 }
@@ -344,6 +344,7 @@ func init() {
 	}
 	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
 	markOnePlan(RowSecurityClasses, true)
+	markPrimaryKeyRead(RowSecurityClasses, true)
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {

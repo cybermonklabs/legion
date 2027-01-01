@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,16 +36,16 @@ type goingReadsRig struct {
 	mux    http.Handler
 	db     *store.Store
 	served *api.ServerForTest
-	agent  *core.AgentListener
+	agent  *going.AgentListener
 	client agentwire.Client
 }
 
-func newGoingReadsRig(t *testing.T, settle ...func(*core.AgentListener)) goingReadsRig {
+func newGoingReadsRig(t *testing.T, settle ...func(*going.AgentListener)) goingReadsRig {
 	t.Helper()
 	return newGoingReadsRigOn(t, testserver.TestServerOptions{}, settle...)
 }
 
-func newGoingReadsRigOn(t *testing.T, options testserver.TestServerOptions, settle ...func(*core.AgentListener)) goingReadsRig {
+func newGoingReadsRigOn(t *testing.T, options testserver.TestServerOptions, settle ...func(*going.AgentListener)) goingReadsRig {
 	t.Helper()
 	mux, db, _, served := testserver.NewRegisteredTestServer(t, options)
 	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
@@ -141,8 +141,8 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 	}))
 	testcleanup.Add(t, web.Close)
 	loopback := netip.MustParseAddrPort(web.Listener.Addr().String()).Addr()
-	rig := newGoingReadsRig(t, func(agent *core.AgentListener) {
-		*core.GoingWebReaderAdmitForTest(&agent.Web) = func(address netip.Addr) bool { return address == loopback || core.GoingPublicAddressForTest(address) }
+	rig := newGoingReadsRig(t, func(agent *going.AgentListener) {
+		*going.GoingWebReaderAdmitForTest(&agent.Web) = func(address netip.Addr) bool { return address == loopback || going.GoingPublicAddressForTest(address) }
 	})
 	named := func(t *testing.T, host string) string {
 		t.Helper()
@@ -170,7 +170,7 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 		answer, err := rig.webRead(t, run, token, 1, web.URL+"/slow")
 		took := time.Since(started)
 		if err != nil || answer.Status != http.StatusOK || len(answer.Body) != 1024 || !answer.Cut ||
-			took < core.GoingWebReadTimeForTest || took > core.GoingWebReadTimeForTest+5*time.Second {
+			took < going.GoingWebReadTimeForTest || took > going.GoingWebReadTimeForTest+5*time.Second {
 			t.Fatalf("a read of 15 s answered %d with %d bytes, cut %v, after %s, %v; want what it read by 10 s, marked cut",
 				answer.Status, len(answer.Body), answer.Cut, took, err)
 		}
@@ -181,7 +181,7 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 		started := time.Now()
 		_, err := rig.webRead(t, run, token, 1, web.URL+"/silent")
 		apitest.RequireAgentCode(t, err, apicode.AgentWebFailed.FrameName())
-		if took := time.Since(started); took < core.GoingWebReadTimeForTest || took > core.GoingWebReadTimeForTest+5*time.Second {
+		if took := time.Since(started); took < going.GoingWebReadTimeForTest || took > going.GoingWebReadTimeForTest+5*time.Second {
 			t.Fatalf("the read of an address that sends nothing was refused after %s, want at 10 s", took)
 		}
 	})
@@ -207,8 +207,8 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 	})
 
 	t.Run("a name that resolves to loopback is refused by the production check", func(t *testing.T) {
-		reader := core.NewGoingWebReader()
-		_, err := core.GoingWebReaderReadForTest(reader, t.Context(), named(t, "localhost"))
+		reader := going.NewGoingWebReader()
+		_, err := going.GoingWebReaderReadForTest(reader, t.Context(), named(t, "localhost"))
 		apitest.RequireAgentCode(t, err, apicode.AgentAddressRefused.FrameName())
 	})
 
@@ -232,7 +232,7 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 			"8.8.8.8":                true,
 			"2606:4700:4700::1111":   true,
 		} {
-			if got := core.GoingPublicAddressForTest(netip.MustParseAddr(address)); got != public {
+			if got := going.GoingPublicAddressForTest(netip.MustParseAddr(address)); got != public {
 				t.Errorf("goingPublicAddress(%s) = %v, want %v", address, got, public)
 			}
 		}

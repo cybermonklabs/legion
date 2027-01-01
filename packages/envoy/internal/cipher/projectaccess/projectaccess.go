@@ -58,9 +58,7 @@ const maxAnswerBytes = 64 << 10
 const maxCached = 4096
 
 const (
-	projectPath         = "/api/v1/projects/"
-	membershipSuffix    = "/membership"
-	personPath          = "/api/v1/access/person"
+	personPath          = "/api/v2/access/person"
 	projectNotFoundCode = "PROJECT_NOT_FOUND"
 )
 
@@ -288,6 +286,11 @@ func isAskedNow(ctx context.Context) bool {
 	return marked || fresh(ctx)
 }
 
+// MembershipPath is the path of the broker's read of a project's membership.
+func MembershipPath(project string) string {
+	return "/api/v2/projects/" + url.PathEscape(project) + "/membership"
+}
+
 func (c *Client) Access(ctx context.Context, project, person string) (Answer, error) {
 	key := accessKey{project: project, person: record.CanonicalLogin(person)}
 	basis := c.basisOf(ctx, key.names()...)
@@ -307,7 +310,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		Answer
 		SlackChannels *[]string `json:"slack_channels"`
 	}
-	status, err := c.get(ctx, projectPath+url.PathEscape(project)+membershipSuffix, query, &wire)
+	status, err := c.get(ctx, MembershipPath(project), query, &wire)
 	switch {
 	case err != nil && c.kept != nil && orKept(ctx) && Unanswered(err):
 		return c.keptProject(ctx, key, err)

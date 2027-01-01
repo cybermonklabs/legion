@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
@@ -83,7 +82,7 @@ func TestALostCallRowIsReportedPossiblyDoneAndNotSentAgain(t *testing.T) {
 		t.Fatalf("a row whose outcome was lost was sent again: %d comments", made)
 	}
 	plan := c.W.ReadPlan(t, c.Path)
-	if row := plan.Rows[0]; row.State != "unknown" || row.Reason != core.GoingRowUnknownWordsForTest || plan.State != "done" {
+	if row := plan.Rows[0]; row.State != "unknown" || row.Reason != apiMoveGoing.GoingRowUnknownWordsForTest || plan.State != "done" {
 		t.Fatalf("the plan reads %s with row %s (%q), want the row possibly done and the plan finished", plan.State, row.State, row.Reason)
 	}
 }
@@ -165,7 +164,7 @@ func TestAnEditMadeBetweenTheCheckAndTheWriteIsNotWrittenOver(t *testing.T) {
 		t.Fatalf("after %d edits the comment holds %q, want the words written after the check kept", edits.Load(), body)
 	}
 	plan := c.W.ReadPlan(t, c.Path)
-	if row := plan.Rows[0]; row.State != "failed" || row.Reason != core.GoingRowMovedWordsForTest {
+	if row := plan.Rows[0]; row.State != "failed" || row.Reason != apiMoveGoing.GoingRowMovedWordsForTest {
 		t.Fatalf("the row reads %s (%q), want it failed because the comment changed after the approval", row.State, row.Reason)
 	}
 

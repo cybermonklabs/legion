@@ -1,11 +1,7 @@
 package core
 
 import (
-	"encoding/json"
-
 	"fmt"
-
-	"strings"
 	"sync"
 )
 
@@ -96,37 +92,4 @@ func (g *GoingRunReaders) Admit(run, login string) (func(), string) {
 			delete(g.byPerson, login)
 		}
 	}, ""
-}
-
-func GoingFrameWords(data []byte) (GoingSaid, error) {
-	var held any
-	if err := json.Unmarshal(data, &held); err != nil {
-		return GoingSaid{}, err
-	}
-	var said GoingSaid
-	var words []string
-	var read func(string, any)
-	read = func(field string, value any) {
-		switch value := value.(type) {
-		case string:
-			words = append(words, value)
-			if field != "" && !goingProseFields[field] && goingProjectWhole(value) {
-				said.Projects = append(said.Projects, value)
-			}
-		case []any:
-			for _, one := range value {
-				read(field, one)
-			}
-		case map[string]any:
-			for name, one := range value {
-				if name != "text" {
-					words = append(words, name)
-				}
-				read(name, one)
-			}
-		}
-	}
-	read("", held)
-	said.Words = strings.Join(words, "\n")
-	return said, nil
 }

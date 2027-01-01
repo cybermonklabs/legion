@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -31,7 +31,7 @@ func TestAFrameNamedAfterAListedProjectKeepsItsSourcesBeforeItIsAppended(t *test
 		t.Fatal(err)
 	}
 	frames := agentwire.FramesRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, Frames: []agentwire.Frame{{Name: question.FrameBlock, Data: block}}}
-	shown, refusal := core.AgentListenerFramesForTest(run.Listener, ctx, frames)
+	shown, refusal := apiMoveGoing.AgentListenerFramesForTest(run.Listener, ctx, frames)
 	if refusal != nil || shown.Sequence == 0 {
 		t.Fatalf("a frame named after a listed project: %+v %v, want appended", shown, refusal)
 	}

@@ -134,7 +134,7 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 			testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
 			run := tc.run(t, w)
 			whole, reply := barRunSays(t, w.Bob, run), barRunReply(t, w.Bob, run)
-			if !strings.Contains(whole, tc.says) || strings.Contains(whole, core.GoingWordsHiddenForTest) {
+			if !strings.Contains(whole, tc.says) || strings.Contains(whole, apiMoveGoing.GoingWordsHiddenForTest) {
 				t.Fatalf("while bob sees VAULT its run says:\n%s\nwant %q in it", whole, tc.says)
 			}
 			var bare int
@@ -151,10 +151,10 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 					t.Errorf("after bob lost VAULT its run still says %q:\n%s", word, lost)
 				}
 			}
-			if strings.Count(lost, core.GoingWordsHiddenForTest) != 1 || strings.Count(lost, "event: end\n") != 1 {
+			if strings.Count(lost, apiMoveGoing.GoingWordsHiddenForTest) != 1 || strings.Count(lost, "event: end\n") != 1 {
 				t.Errorf("after bob lost VAULT its run says:\n%s\nwant the one fixed line and its end", lost)
 			}
-			hidden := core.GoingWordsHiddenForTest
+			hidden := apiMoveGoing.GoingWordsHiddenForTest
 			if reply == "" {
 				hidden = ""
 			}
@@ -207,7 +207,7 @@ func TestATokenHearsOnlyARunWhoseSourcesTheTokenReads(t *testing.T) {
 	for name, run := range map[string]string{"an answer from VAULT": vault, "an answer that follows one from VAULT": after} {
 		requireRunWithheld(t, "a token for "+apitest.CommandWitnessProject+" alone, of "+name, readRunAs(t, token, run))
 	}
-	if limited := barRunSays(t, token, ferry); !strings.Contains(limited, "on its way") || strings.Contains(limited, core.GoingWordsHiddenForTest) {
+	if limited := barRunSays(t, token, ferry); !strings.Contains(limited, "on its way") || strings.Contains(limited, apiMoveGoing.GoingWordsHiddenForTest) {
 		t.Errorf("a token for %s alone hears an answer from %s as:\n%s\nwant it whole", apitest.CommandWitnessProject, apitest.CommandWitnessProject, limited)
 	}
 }
@@ -237,7 +237,7 @@ func TestARunOnWhatItsReaderNeverSawShowsItsWords(t *testing.T) {
 	for _, words := range []string{"what is VAULT-1 about", "how many open issues does VAULT have", "what is NOWHERE-1 about"} {
 		c.Last = ""
 		c.Ask(t, words, "Nothing more is written there.", &apitest.ScriptedDecisions{})
-		if said := barRunSays(t, w.Bob, c.Last); strings.Contains(said, core.GoingWordsHiddenForTest) || !strings.Contains(said, "event: reply\n") {
+		if said := barRunSays(t, w.Bob, c.Last); strings.Contains(said, apiMoveGoing.GoingWordsHiddenForTest) || !strings.Contains(said, "event: reply\n") {
 			t.Errorf("%q answers a reader who never saw VAULT:\n%s\nwant its own words, which do not say that VAULT is there", words, said)
 		}
 	}
@@ -297,12 +297,12 @@ func TestARunThatSaysWhatItReadIsJudgedByThatAndItsEndByTheNamesInIt(t *testing.
 			events := []string{"call Read " + named, "reply " + reply}
 			switch {
 			case !sees && name == "was made from a hidden project":
-				reply, events = core.GoingWordsHiddenForTest, []string{"replace true", "reply " + core.GoingWordsHiddenForTest}
+				reply, events = apiMoveGoing.GoingWordsHiddenForTest, []string{"replace true", "reply " + apiMoveGoing.GoingWordsHiddenForTest}
 			case !sees && name == "names a hidden issue":
 				reply, events = "", nil
 			}
-			events = append(events, "end failed "+core.GoingEndUnknown)
-			if run.Reply != reply || run.StopReason == nil || *run.StopReason != core.GoingEndUnknown {
+			events = append(events, "end failed "+apiMoveGoing.GoingEndUnknown)
+			if run.Reply != reply || run.StopReason == nil || *run.StopReason != apiMoveGoing.GoingEndUnknown {
 				t.Errorf("%s reads the run that %s as %s, want the reply %q and the end told as one Dispatch does not know", reader, name, res.Body, reply)
 			}
 			if got := plainEvents(t, told); !slices.Equal(got, events) {

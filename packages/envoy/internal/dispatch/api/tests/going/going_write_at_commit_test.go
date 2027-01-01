@@ -125,10 +125,10 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 		approvedAs   func(*testing.T, testserver.CommandWitness, string)
 		end          func(*testing.T, testserver.CommandWitness, string)
 	}{
-		{"sign-in", core.GoingGrantSessionEndedForTest, func(*testing.T, testserver.CommandWitness, string) {}, signOut},
-		{"front door", core.GoingGrantMembershipEndedForTest, approvedBehindTheFrontDoor, endMembership},
-		{"personal token", core.GoingGrantTokenRevokedForTest, approvedByToken, revokeRunToken},
-		{"auto_review", core.GoingGrantSessionEndedForTest, approvedByAutoReview, signOut},
+		{"sign-in", apiMoveGoing.GoingGrantSessionEndedForTest, func(*testing.T, testserver.CommandWitness, string) {}, signOut},
+		{"front door", apiMoveGoing.GoingGrantMembershipEndedForTest, approvedBehindTheFrontDoor, endMembership},
+		{"personal token", apiMoveGoing.GoingGrantTokenRevokedForTest, approvedByToken, revokeRunToken},
+		{"auto_review", apiMoveGoing.GoingGrantSessionEndedForTest, approvedByAutoReview, signOut},
 	} {
 		for _, ends := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, grant ends: %t", approver.name, ends), func(t *testing.T) {
@@ -184,9 +184,9 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 		byToken      bool
 		end          func(*testing.T, testserver.CommandWitness, string)
 	}{
-		{"sign-in", core.GoingGrantSessionEndedForTest, false, signOut},
-		{"membership", core.GoingGrantMembershipEndedForTest, false, endMembership},
-		{"personal token", core.GoingGrantTokenRevokedForTest, true, revokeRunToken},
+		{"sign-in", apiMoveGoing.GoingGrantSessionEndedForTest, false, signOut},
+		{"membership", apiMoveGoing.GoingGrantMembershipEndedForTest, false, endMembership},
+		{"personal token", apiMoveGoing.GoingGrantTokenRevokedForTest, true, revokeRunToken},
 	} {
 		for _, ends := range []bool{true, false} {
 			t.Run(fmt.Sprintf("Auto-review releases a rename, %s ends: %t", grant.name, ends), func(t *testing.T) {
@@ -273,7 +273,7 @@ func approvedByToken(t *testing.T, w testserver.CommandWitness, run string) {
 func approvedByAutoReview(t *testing.T, w testserver.CommandWitness, run string) {
 	t.Helper()
 	endNow(t, w, "approve the plan by Auto-review", `update going_plans set approver_kind = $2, approver_generation = null, approver_expires_at = null
-		where run_id = $1::uuid`, run, core.GoingApproverAutoReviewForTest)
+		where run_id = $1::uuid`, run, apiMoveGoing.GoingApproverAutoReviewForTest)
 }
 
 func requireGrantEnded(t *testing.T, what string, answer agentwire.CallAnswer, err error, reason string) {
@@ -460,13 +460,13 @@ func TestAWriteOfTheBarThatHandsOverNoCheckAtCommitIsRefused(t *testing.T) {
 	key, path := approvedRename(t, w)
 	_, listener := testserver.AgentOf(w.Server, t.Context())
 	alice := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredential, Proven: true}
-	caller := core.GoingBarCaller(alice, true, runIDOf(path))
+	caller := apiMoveGoing.GoingBarCaller(alice, true, runIDOf(path))
 	call := goingplan.Call{Method: http.MethodPatch, Path: "/api/v2/issues/" + key, Body: []byte(`{"title":"` + renamedTitle + `"}`)}
-	answer, _, _ := core.ServeGoingWriteForTest(listener.S, t.Context(), caller, call, nil, nil)
+	answer, _, _ := apiMoveGoing.ServeGoingWriteForTest(listener.S, t.Context(), caller, call, nil, nil)
 	if title := w.IssueTitle(t, key); answer.Status != http.StatusInternalServerError || title != heldTitle {
 		t.Fatalf("a write that hands over no check answered %d %s and left %s titled %q; want 500 and %q", answer.Status, answer.Body, key, title, heldTitle)
 	}
-	answer, _, _ = core.ServeGoingWriteForTest(listener.S, t.Context(), caller, call, nil, func(context.Context, pgx.Tx) error { return nil })
+	answer, _, _ = apiMoveGoing.ServeGoingWriteForTest(listener.S, t.Context(), caller, call, nil, func(context.Context, pgx.Tx) error { return nil })
 	if title := w.IssueTitle(t, key); answer.Status != http.StatusOK || title != renamedTitle {
 		t.Fatalf("control: the same write with a check that passes answered %d %s and left %s titled %q; want 200 and %q", answer.Status, answer.Body, key, title, renamedTitle)
 	}

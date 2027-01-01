@@ -307,7 +307,7 @@ func requireTheFirstWriteStands(t *testing.T, w testserver.CommandWitness, c two
 		t.Fatalf("after the Undo of the second write alone the %s is %q, want %q: the first write's value stands; the Undo answered %+v", c.field, got, first, undone.Lines)
 	}
 	requireOwnUndoField(t, undoLineOf(t, undone, 1), c.field, true, "reversed")
-	requireOwnUndoField(t, undoLineOf(t, undone, 0), c.field, false, core.GoingKeptRefusedWords+": the write was refused")
+	requireOwnUndoField(t, undoLineOf(t, undone, 0), c.field, false, apiMoveGoing.GoingKeptRefusedWords+": the write was refused")
 	testserver.GoingWritesOf(w.Server).Put(routes)
 	again := w.Undo(t, path, http.StatusOK)
 	requireOwnUndoField(t, undoLineOf(t, again, 0), c.field, true, "reversed")
@@ -380,7 +380,7 @@ func TestANewIssueUndoneIsPlannedAgainWhenTheConversationAsksForItAgain(t *testi
 	apitest.RequireCommandStatus(t, "ask for the issue again", again, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, again).ID
 	_, listener := testserver.AgentOf(w.Server, t.Context())
-	claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: "asked-again"})
+	claim, refusal := apiMoveGoing.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: "asked-again"})
 	if refusal != nil || claim.Run == nil || claim.Run.ID != id {
 		t.Fatalf("the planner claims %+v (%v), want the request asked again, %s", claim.Run, refusal, id)
 	}

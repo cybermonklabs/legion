@@ -9,10 +9,13 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/swaggest/openapi-go/openapi31"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -23,7 +26,7 @@ const goingAPIVersionPrefix = "/api/v2/"
 // table, as `envoy-dispatch` serves them. A caller outside a request builds it to read what the
 // bar may do.
 func BuildGoingAPI() (goingapi.Catalogue, error) {
-	return buildGoingAPI(servedAt(core.ApiV2, (&server{Server: &core.Server{}}).routes()))
+	return buildGoingAPI(requestkit.ServedAt(core.ApiV2, (&server{Server: &core.Server{}}).routes()))
 }
 
 func buildGoingAPI(served []core.ApiRoute) (goingapi.Catalogue, error) {
@@ -55,6 +58,27 @@ func buildGoingAPI(served []core.ApiRoute) (goingapi.Catalogue, error) {
 		left = append(left, leftOut...)
 	}
 	return goingapi.New(operations, left, definitions)
+}
+
+type goingAPITable struct {
+	registries core.RouteRegistries
+	routes     int
+}
+
+var goingAPIs sync.Map
+
+func goingAPIOf(registries core.RouteRegistries, v2Routes []core.ApiRoute) (goingapi.Catalogue, error) {
+	built, _ := goingAPIs.LoadOrStore(goingAPITable{registries: registries, routes: len(v2Routes)},
+		sync.OnceValues(func() (goingapi.Catalogue, error) { return buildGoingAPI(v2Routes) }))
+	return built.(func() (goingapi.Catalogue, error))()
+}
+
+func registerGoingAPI(s *server, v2Routes []core.ApiRoute) {
+	catalogue, err := goingAPIOf(s.Registries(), v2Routes)
+	if err != nil {
+		panic("api.Register: the route table holds a row the command bar's catalogue cannot hold: " + err.Error())
+	}
+	s.GoingAPI, s.GoingMounts = catalogue, catalogue.Mounts()
 }
 
 func goingAPIDefinitions(spec *openapi31.Spec) (map[string]json.RawMessage, error) {
@@ -108,7 +132,7 @@ func goingAPILeftOut(route core.ApiRoute) string {
 	case route.Going.LeftOut != "":
 		return route.Going.LeftOut
 	case !facts.PersonsOwnSignIn:
-		return "a person's own sign-in cannot call it: it is for " + callerKindName(route.Caller.Kind)
+		return "a person's own sign-in cannot call it: it is for " + requestkit.CallerKindName(route.Caller.Kind)
 	case route.CreatesCredential:
 		return "it makes a credential"
 	case route.AnswerHoldsSecret:
@@ -143,7 +167,7 @@ func goingAPIOperations(
 		Group:         goingAPIGroup(route.Pattern),
 		Query:         query,
 		BodyRequired:  emitted.RequestBody != nil && emitted.RequestBody.RequestBody != nil && emitted.RequestBody.RequestBody.Required != nil && *emitted.RequestBody.RequestBody.Required,
-		Keyed:         core.KeyedMethod(route) && !route.AnswerHoldsSecret && route.KeyedFor == nil,
+		Keyed:         usecases.KeyedMethod(route) && !route.AnswerHoldsSecret && route.KeyedFor == nil,
 		QueryDefaults: route.Going.QueryDefaults,
 		Own:           goingAPIOwn(route),
 		Auto:          route.Going.Auto,

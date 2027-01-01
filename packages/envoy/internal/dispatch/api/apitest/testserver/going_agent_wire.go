@@ -10,55 +10,55 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 )
 
-type listenerWire struct{ a *core.AgentListener }
+type listenerWire struct{ a *apiMoveGoing.AgentListener }
 
 func (l listenerWire) Hello(ctx context.Context, request agentwire.HelloRequest) (agentwire.HelloAnswer, error) {
-	answer, refusal := core.AgentListenerHelloForTest(l.a, ctx, request)
+	answer, refusal := apiMoveGoing.AgentListenerHelloForTest(l.a, ctx, request)
 	return answer, apitest.WireError(refusal)
 }
 
 func (l listenerWire) Claim(ctx context.Context, request agentwire.ClaimRequest) (agentwire.ClaimAnswer, error) {
-	answer, refusal := core.AgentListenerClaimForTest(l.a, ctx, request)
+	answer, refusal := apiMoveGoing.AgentListenerClaimForTest(l.a, ctx, request)
 	return answer, apitest.WireError(refusal)
 }
 
 func (l listenerWire) Renew(ctx context.Context, request agentwire.RenewRequest) (agentwire.RenewAnswer, error) {
-	answer, refusal := core.AgentListenerRenewForTest(l.a, ctx, request)
+	answer, refusal := apiMoveGoing.AgentListenerRenewForTest(l.a, ctx, request)
 	return answer, apitest.WireError(refusal)
 }
 
 func (l listenerWire) Step(ctx context.Context, request agentwire.StepRequest) (agentwire.StepAnswer, error) {
-	answer, refusal := core.AgentListenerStepForTest(l.a, ctx, request)
+	answer, refusal := apiMoveGoing.AgentListenerStepForTest(l.a, ctx, request)
 	return answer, apitest.WireError(refusal)
 }
 
 func (l listenerWire) Frames(ctx context.Context, request agentwire.FramesRequest) (agentwire.FramesAnswer, error) {
-	answer, refusal := core.AgentListenerFramesForTest(l.a, ctx, request)
+	answer, refusal := apiMoveGoing.AgentListenerFramesForTest(l.a, ctx, request)
 	return answer, apitest.WireError(refusal)
 }
 
 func (l listenerWire) Call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
-	answer, refusal := core.AgentListenerCallForTest(l.a, ctx, request)
+	answer, refusal := apiMoveGoing.AgentListenerCallForTest(l.a, ctx, request)
 	return answer, apitest.WireError(refusal)
 }
 
 func (l listenerWire) End(ctx context.Context, request agentwire.EndRequest) error {
-	_, refusal := core.AgentListenerEndForTest(l.a, ctx, request)
+	_, refusal := apiMoveGoing.AgentListenerEndForTest(l.a, ctx, request)
 	return apitest.WireError(refusal)
 }
 
-func AgentOf(s *api.ServerForTest, ctx context.Context) (*goingagent.Agent, *core.AgentListener) {
+func AgentOf(s *api.ServerForTest, ctx context.Context) (*goingagent.Agent, *apiMoveGoing.AgentListener) {
 	ctx, cancel := context.WithCancel(ctx)
 	listener := api.NewAgentListenerForTest(api.AgentListenerFieldsForTest{S: s, Ctx: ctx, Cancel: cancel, Closed: make(chan struct{}),
-		Slots: make(chan struct{}, core.GoingCallSlots), Plans: true, DecisionTime: apiMoveGoing.GoingPlannerDecisionTimeForTest})
-	core.AgentListenerLeaseSlotsForTest(listener).Store(goingagent.RunSlots)
-	agent := &goingagent.Agent{Wire: listenerWire{a: listener}, Log: api.ServerLogForTest(s), Instance: "planner", Catalogue: &s.GoingAPI}
+		Slots: make(chan struct{}, apiMoveGoing.GoingCallSlots), Plans: true, DecisionTime: apiMoveGoing.GoingPlannerDecisionTimeForTest})
+	apiMoveGoing.AgentListenerLeaseSlotsForTest(listener).Store(goingagent.RunSlots)
+	agent := &goingagent.Agent{Wire: listenerWire{a: listener}, Log: api.ServerLogForTest(s), Instance: "planner", Catalogue: &s.GoingAPI,
+		Clock: api.ServerDepsForTest(s).Clock}
 	agent.Writer, agent.Proser = depsWriter{s}, depsProser{s}
 	return agent, listener
 }
@@ -87,7 +87,7 @@ func (d depsProser) Prose(ctx context.Context, bound going.Bound, system, input 
 	return going.Prosed{Words: written.Words, Tokens: written.Tokens, Paced: written.Paced}, err
 }
 
-func stopInTest(a *core.AgentListener) {
+func stopInTest(a *apiMoveGoing.AgentListener) {
 	a.Cancel()
-	core.AgentListenerWgForTest(a).Wait()
+	apiMoveGoing.AgentListenerCallsForTest(a).Wait()
 }

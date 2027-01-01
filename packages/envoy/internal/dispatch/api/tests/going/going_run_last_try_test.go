@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -77,7 +78,7 @@ func TestTheLastTryOfAChangeThatMeetsAServerFaultKeepsItsLastNamedRefusal(t *tes
 		told  string
 	}{
 		{"after a named refusal", apicode.EditQueueFull, "the edit queue is full", "the edit queue is full"},
-		{"after server faults alone", apicode.InternalError, "internal server error", core.GoingRowUnwrittenWordsForTest},
+		{"after server faults alone", apicode.InternalError, "internal server error", going.GoingRowUnwrittenWordsForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -192,7 +193,7 @@ func TestALastTryWhoseIssuesStayLockedFailsEachOfTheirChangesWithItsReasonAndCar
 		if keys[i] == free {
 			want = "done"
 		}
-		if row.State != want || (want == "failed") != (row.Reason == core.GoingRowUnwrittenWordsForTest) {
+		if row.State != want || (want == "failed") != (row.Reason == going.GoingRowUnwrittenWordsForTest) {
 			t.Errorf("after the last try of %s change %d is %s %q, want %s", took, i+1, row.State, row.Reason, want)
 		}
 	}
@@ -272,12 +273,12 @@ func TestALastTryWithMoreChangesThanItsTimeAllowsStoresEachAsFailedWithItsReason
 	rows := w.Reaches(t, path, "done").Plan.Rows
 	tried := true
 	for i, row := range rows {
-		if i > 0 && row.Reason == core.GoingRowUntriedWordsForTest {
+		if i > 0 && row.Reason == going.GoingRowUntriedWordsForTest {
 			tried = false
 		}
-		want := core.GoingRowUnwrittenWordsForTest
+		want := going.GoingRowUnwrittenWordsForTest
 		if !tried {
-			want = core.GoingRowUntriedWordsForTest
+			want = going.GoingRowUntriedWordsForTest
 		}
 		if row.State != "failed" || row.Reason != want {
 			t.Errorf("change %d of %d is %s %q; want failed %q: each change the last try reached in time fails unwritten, as its write needs more than its share, and each change after its time ran out fails untried",
@@ -308,8 +309,8 @@ func TestAChangeTheLastTryReachesAfterItsTimeRanOutIsStoredUntriedAndNotWritten(
 	planner.LastClaimTime = time.Nanosecond
 	planner.Work(t.Context(), run)
 	for i, row := range w.Reaches(t, path, "done").Plan.Rows {
-		if row.State != "failed" || row.Reason != core.GoingRowUntriedWordsForTest {
-			t.Errorf("change %d, which the last try reached after its time ran out, is %s %q; want failed %q", i+1, row.State, row.Reason, core.GoingRowUntriedWordsForTest)
+		if row.State != "failed" || row.Reason != going.GoingRowUntriedWordsForTest {
+			t.Errorf("change %d, which the last try reached after its time ran out, is %s %q; want failed %q", i+1, row.State, row.Reason, going.GoingRowUntriedWordsForTest)
 		}
 	}
 	writes.Lock()
@@ -329,7 +330,7 @@ func TestOnlyALastTryLeavesAnApprovedChangeUntried(t *testing.T) {
 	_, listener, run := w.PlannerClaimsOn(t, time.Minute)
 	request := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindRoute,
 		Row: &run.Rows[0].PlanRow, Tool: run.Rows[0].Tool, Arguments: run.Rows[0].Arguments, Last: true, Untried: true}
-	if _, refusal := core.AgentListenerCallForTest(listener, t.Context(), request); refusal == nil || refusal.Code != apicode.AgentCallRefused.FrameName() {
+	if _, refusal := going.AgentListenerCallForTest(listener, t.Context(), request); refusal == nil || refusal.Code != apicode.AgentCallRefused.FrameName() {
 		t.Fatalf("an untried call on a claim before the last = %v, want CALL_REFUSED", refusal)
 	}
 	w.RequireStillApproved(t, path, before, "an untried call on a claim before the last")
@@ -376,7 +377,7 @@ func TestAFinalCallThatEndsOnItsOwnLimitWithinItsShareStoresTheChangeAsFailed(t 
 	w.LastTryOf(t, path)
 	planner, listener, run := w.PlannerClaimsOn(t, time.Nanosecond)
 	callTime := 2 * time.Second
-	*core.AgentListenerCallTimeForTest(listener) = callTime
+	*going.AgentListenerCallTimeForTest(listener) = callTime
 	gate, err := w.Db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -385,7 +386,7 @@ func TestAFinalCallThatEndsOnItsOwnLimitWithinItsShareStoresTheChangeAsFailed(t 
 	if _, err := gate.Exec(ctx, `set local idle_in_transaction_session_timeout = '60s'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.LockGoingWrites(ctx, gate, run.ID); err != nil {
+	if err := going.LockGoingWrites(ctx, gate, run.ID); err != nil {
 		t.Fatal(err)
 	}
 	started := time.Now()
@@ -401,8 +402,8 @@ func TestAFinalCallThatEndsOnItsOwnLimitWithinItsShareStoresTheChangeAsFailed(t 
 	if took > 15*callTime {
 		t.Fatalf("the last try took %s, want its calls to end on their own limit of %s, long before the change's share", took, callTime)
 	}
-	if row := w.Reaches(t, path, "done").Plan.Rows[0]; row.State != "failed" || row.Reason != core.GoingRowUnwrittenWordsForTest {
-		t.Fatalf("a final call that ended on its own limit within its share left the change %s %q, want failed %q", row.State, row.Reason, core.GoingRowUnwrittenWordsForTest)
+	if row := w.Reaches(t, path, "done").Plan.Rows[0]; row.State != "failed" || row.Reason != going.GoingRowUnwrittenWordsForTest {
+		t.Fatalf("a final call that ended on its own limit within its share left the change %s %q, want failed %q", row.State, row.Reason, going.GoingRowUnwrittenWordsForTest)
 	}
 	w.Unchanged(t, before)
 }

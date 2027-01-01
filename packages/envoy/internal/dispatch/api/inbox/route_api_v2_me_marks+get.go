@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "marks", Kind: core.KindCollectionForAPI, Key: "{kind}/{id}",
 		Going:    goingapi.Declared{Of: "/me/marks/{kind}/{id}", Noun: "mark", Label: "kind"},
 		Query:    markListV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.MarkV2]{}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[MarkV2]{}},
 		Refusals: core.ListRefusals(),
 	}
 })

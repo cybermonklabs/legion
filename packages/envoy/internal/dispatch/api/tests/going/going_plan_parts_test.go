@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
@@ -126,7 +126,7 @@ func TestEveryPartOfAPlanIsClassedAndALostReaderSeesItAsItsClassSays(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := core.GoingRowPartsForTest
+	parts := going.GoingRowPartsForTest
 	walked := map[string]bool{}
 	planParts(reflect.TypeFor[goingplan.Plan](), "", walked)
 	if len(walked) < 20 {
@@ -159,7 +159,7 @@ func TestEveryPartOfAPlanIsClassedAndALostReaderSeesItAsItsClassSays(t *testing.
 		{In: "path", Name: "key", Value: json.RawMessage(`"FERRY-1"`), Type: "string"},
 		{In: "body", Name: "title", Value: json.RawMessage(`"` + partSecret + `rows.values.value"`), Shown: partSecret + "rows.values.shown", Label: "title", Type: "string", Allowed: []any{partSecret + "rows.values.allowed"}, Editable: true},
 	}
-	held, bare := planJSON(t, &plan), planJSON(t, core.PlanWithoutWords(catalogue, &plan))
+	held, bare := planJSON(t, &plan), planJSON(t, going.PlanWithoutWords(catalogue, &plan))
 	kept := map[string]string{"rows.arguments": `"/api/v2/issues/FERRY-1"`, "rows.before": `"version":7`, "rows.after": `"version":7`, "rows.values.value": `"FERRY-1"`}
 	hidden, shown := 0, 0
 	for _, path := range slices.Sorted(maps.Keys(parts)) {
@@ -173,7 +173,7 @@ func TestEveryPartOfAPlanIsClassedAndALostReaderSeesItAsItsClassSays(t *testing.
 			t.Fatal(err)
 		}
 		switch parts[path] {
-		case core.GoingPartShapeForTest:
+		case going.GoingPartShapeForTest:
 			if string(before) != string(after) {
 				t.Errorf("the shape %s changed from %s to %s", path, before, after)
 			} else if string(before) != "null" {
@@ -189,7 +189,7 @@ func TestEveryPartOfAPlanIsClassedAndALostReaderSeesItAsItsClassSays(t *testing.
 				continue
 			}
 			hidden++
-			if want, placed := kept[path]; placed && parts[path] == core.GoingPartPlacedForTest && !strings.Contains(string(after), want) {
+			if want, placed := kept[path]; placed && parts[path] == going.GoingPartPlacedForTest && !strings.Contains(string(after), want) {
 				t.Errorf("the placed part %s lost %s, which its route fixes: %s", path, want, after)
 			}
 		}
@@ -197,7 +197,7 @@ func TestEveryPartOfAPlanIsClassedAndALostReaderSeesItAsItsClassSays(t *testing.
 	if hidden == 0 || shown == 0 {
 		t.Errorf("the plan hid %d parts and kept %d, want at least one of each", hidden, shown)
 	}
-	if says := core.PlanWithoutWords(catalogue, &plan).Rows[0].Says; !strings.Contains(says, "FERRY-1") || !strings.Contains(says, core.GoingWordsHiddenForTest) {
+	if says := going.PlanWithoutWords(catalogue, &plan).Rows[0].Says; !strings.Contains(says, "FERRY-1") || !strings.Contains(says, going.GoingWordsHiddenForTest) {
 		t.Errorf("the row says %q to a reader who lost a source, want what it changes said again without its words", says)
 	}
 }
@@ -230,13 +230,13 @@ func TestALostReaderOfAMessageRowReadsNeitherItsReadersNameNorItsMessageInItsHea
 	if !strings.Contains(row.Says, reader) || !strings.Contains(row.Says, message) || !strings.HasPrefix(row.Says, "Message to") {
 		t.Fatalf("control: the row says %q to its reader, want its head with the reader's name and the message", row.Says)
 	}
-	says := core.RowWithoutWords(catalogue, row).Says
+	says := going.RowWithoutWords(catalogue, row).Says
 	for _, words := range []string{reader, message, "session-tester-01"} {
 		if strings.Contains(says, words) {
 			t.Errorf("a reader who lost a source reads %q in the row's head: %q", words, says)
 		}
 	}
-	if !strings.Contains(says, core.GoingWordsHiddenForTest) {
+	if !strings.Contains(says, going.GoingWordsHiddenForTest) {
 		t.Errorf("the row says %q to a reader who lost a source, want it to say that its words are hidden", says)
 	}
 }
@@ -246,11 +246,11 @@ func TestWhatARowCallsItsRecordIsAmongTheWordsJudgedForItsReader(t *testing.T) {
 	row := goingplan.Row{Observation: goingplan.Observation{Values: []goingapi.Value{
 		{In: "path", Name: "id", Value: json.RawMessage(`"5f0d"`), Shown: "the spec of LANTERN-7"},
 	}}}
-	words, err := core.GoingRowWords([]goingplan.Row{row})
+	words, err := going.GoingRowWords([]goingplan.Row{row})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(words, func(said core.GoingSaid) bool { return strings.Contains(said.Words, "LANTERN-7") }) {
+	if !slices.ContainsFunc(words, func(said going.GoingSaid) bool { return strings.Contains(said.Words, "LANTERN-7") }) {
 		t.Errorf("the words judged for a reader of the row are %+v, want the issue that the row's document is called by", words)
 	}
 }
@@ -401,7 +401,7 @@ func TestEveryWriteOfTheCatalogueShowsALostReaderOnlyWhatItsSchemaFixes(t *testi
 		values := catalogue.Values(operation, call, path)
 		row := goingplan.Row{Tool: agentwire.ToolDispatch, Arguments: arguments, Observation: goingplan.Observation{
 			Item: target, Before: json.RawMessage("null"), After: after, Values: values, Says: goingapi.Said(operation, values)}}
-		shown, err := json.Marshal(core.RowWithoutWords(catalogue, row))
+		shown, err := json.Marshal(going.RowWithoutWords(catalogue, row))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -417,7 +417,7 @@ func TestEveryWriteOfTheCatalogueShowsALostReaderOnlyWhatItsSchemaFixes(t *testi
 			}
 			made++
 		}
-		bare, err := goingapi.ParseCall(core.RowWithoutWords(catalogue, row).Arguments)
+		bare, err := goingapi.ParseCall(going.RowWithoutWords(catalogue, row).Arguments)
 		if err != nil || bare.Method != operation.Method || bare.Path != target {
 			t.Errorf("%s: the bare call is %+v (%v), want its method and path kept", operation.Name, bare, err)
 		}

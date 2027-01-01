@@ -16,8 +16,8 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -81,7 +81,7 @@ const readGroupAsk = "Which group of Dispatch's records holds what `request` ask
 const readCovered = "None: the reads Dispatch makes first give all that `request` asks for, or general knowledge alone answers it."
 
 var (
-	wholeKey   = regexp.MustCompile(`^` + text.IssueKeyShape + `$`)
+	wholeKey   = regexp.MustCompile(`^` + keyshape.IssueKeyShape + `$`)
 	recordUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	nameFirst  = []string{"key", "title", "name", "label", "slug", "question", "state", "status"}
 	titleNames = []string{"title", "name", "label", "question", "slug", "email", "login", "body"}

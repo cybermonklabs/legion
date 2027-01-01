@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,6 +30,7 @@ import (
 )
 
 func TestGeneratedMergerTakeUsesRecordedIssueRepositoryWithoutPull(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer", "merges": true},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
@@ -73,6 +76,7 @@ func TestGeneratedMergerTakeUsesRecordedIssueRepositoryWithoutPull(t *testing.T)
 }
 
 func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.HoldSettlementRepository(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
@@ -234,7 +238,7 @@ func TestTheDefaultPlansMergerAndRetroWaitForAcceptance(t *testing.T) {
 	}
 	architect := f.Worker(t, "session-default-architect")
 	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
 	finish("acceptance", architect, report.Facts{Summary: "Accepted the change", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
 	after := ready()
 	roles := make([]string, 0, len(after))
@@ -248,6 +252,7 @@ func TestTheDefaultPlansMergerAndRetroWaitForAcceptance(t *testing.T) {
 }
 
 func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.HoldSettlementRepository(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
@@ -336,6 +341,7 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 }
 
 func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
+	t.Parallel()
 	contract := testserver.NewTourContract(t)
 	for _, tc := range []struct {
 		name string
@@ -345,6 +351,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 		{name: "protected finalization", base: "main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t,
 				map[string]any{"id": "work", "role": "implementer", "merges": true},
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
@@ -713,7 +720,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)),
 			apicode.ClosePullRequestOpen, "still open")
 		state := close.CloseState(t, close.Daemon)
-		if !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+		if !slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 			return blocker.Rule == apicode.CloseDeliveryMissing.Name() && slices.Contains(blocker.Keys, second.task)
 		}) {
 			t.Fatalf("the open reviewer-only task did not hold delivery and close: %+v", state)
@@ -767,7 +774,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		slices.Sort(keys)
 		testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, keys...)
 		state := close.CloseState(t, close.Daemon)
-		if state.State != "open" || close.Events(t, "issue.closed") != 0 || !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+		if state.State != "open" || close.Events(t, "issue.closed") != 0 || !slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 			return blocker.Rule == apicode.CloseCheckPending.Name() && slices.Equal(slices.Sorted(slices.Values(blocker.Keys)), keys)
 		}) {
 			t.Fatalf("close did not preserve the exact pending production checks %v: %+v", keys, state)
@@ -921,6 +928,7 @@ func generatedRoleOccurrence(t *testing.T, f testserver.TaskSettlementFixture, s
 }
 
 func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		tasks []map[string]any
@@ -946,6 +954,7 @@ func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			unrelated := map[string]any{"id": "unrelated", "role": "reviewer"}
 			rig.SetPlan(t, unrelated)
@@ -967,6 +976,7 @@ func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
 	}
 
 	t.Run("review waits through a join that uses ready work", func(t *testing.T) {
+		t.Parallel()
 		rig := testserver.NewTaskWorkflowRig(t)
 		rig.SetPlan(t,
 			map[string]any{"id": "source", "role": "implementer", "merges": true},
@@ -1067,6 +1077,7 @@ func TestTaskPlanHoldsMergeWorkUntilTheReviewerReportsItsBoundHead(t *testing.T)
 }
 
 func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t)
 	doc := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md",
 		":::plan_task{#join}\nJoin the work.\n:::\n\n:::plan_task{#review}\nReview the work.\n:::\n\n"+
@@ -1159,6 +1170,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 }
 
 func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
 	h := mergewindowtest.NewHarness(t, f.Database)
@@ -1202,7 +1214,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	confirm(review, f.Worker(t, "session-forward-reviewer"), checked)
 	owner := f.Worker(t, "session-forward-architect")
 	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 	accept := f.Take(t, "accept", f.Team)
 	binding := uuid.NewString()
 	apitest.WantStatus(t, "confirm the acceptance on the shared revision without a pull assignment", f.Call(t, http.MethodPut,

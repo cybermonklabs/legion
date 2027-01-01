@@ -257,7 +257,7 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
           {draft === undefined ? null : <DraftToCopy text={draft} />}
           {!isConflict(row.refusal) && !notHeld ? (
             <Button
-              onClick={() => press.press(() => writes.retry(row.id))}
+              onClick={() => press.press("retry", () => writes.retry(row.id))}
               variant="secondary-compact"
             >
               {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
@@ -341,7 +341,7 @@ export function PendingWritesIndicator(): ReactNode {
   return (
     <section
       aria-label="Pending changes"
-      className={`w-full max-w-md rounded-xl border px-3 py-2 text-xs shadow-lg ${surfaceBg} ${
+      className={`w-full max-w-md rounded-lg border px-3 py-2 text-xs shadow-lg ${surfaceBg} ${
         actionable ? calloutWarningBorder : borderDefault
       }`}
       data-testid="pending-writes"

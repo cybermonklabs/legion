@@ -8,7 +8,6 @@ import (
 	"math"
 	"net/http"
 	"strings"
-	"sync"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 type questionWork struct{ *Work }
@@ -279,7 +279,7 @@ func (w questionWork) GetEach(ctx context.Context, labels, paths []string) ([]qu
 	answers := make([]agentwire.CallAnswer, len(held))
 	refusals := make([]*agentwire.Error, len(held))
 	slots := make(chan struct{}, readsAtOnce)
-	var reading sync.WaitGroup
+	var reading duty.Work
 	for n, at := range sending {
 		reading.Go(func() {
 			slots <- struct{}{}

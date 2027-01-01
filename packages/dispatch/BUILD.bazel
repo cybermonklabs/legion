@@ -281,6 +281,19 @@ bun_test(
 )
 
 bun_test(
+    name = "bundle_budget_test",
+    size = "small",
+    srcs = ["scripts/bundle-budget.test.ts"],
+    bun_args = ["scripts/bundle-budget.test.ts"],
+    data = [
+        "web/scripts/bundle-budget.ts",
+        "web/scripts/route-chunks.ts",
+        "web/src/route-data.ts",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
     name = "model_aid_latency_lib_test",
     size = "small",
     srcs = ["e2e/model-aid-latency-lib.test.ts"],

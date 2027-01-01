@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
 func (w ClaimedQuestion) Finishes(t *testing.T, reply string) {
@@ -20,7 +20,7 @@ func (w ClaimedQuestion) Finishes(t *testing.T, reply string) {
 	if err := w.Show(t.Context(), question.FrameReply, map[string]string{"text": reply}); err != nil {
 		t.Fatal(err)
 	}
-	if _, refusal := core.AgentListenerEndForTest(w.Listener, t.Context(), agentwire.EndRequest{Run: w.RunField.ID, LeaseToken: w.RunField.LeaseToken, State: agentwire.StateDone}); refusal != nil {
+	if _, refusal := going.AgentListenerEndForTest(w.Listener, t.Context(), agentwire.EndRequest{Run: w.RunField.ID, LeaseToken: w.RunField.LeaseToken, State: agentwire.StateDone}); refusal != nil {
 		t.Fatal(refusal)
 	}
 }
@@ -67,10 +67,10 @@ func (w CommandWitness) PlanFromTheVault(t *testing.T, summary, title string) st
 	}
 	request := agentwire.CallRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, Step: step, Call: 1, Kind: agentwire.KindPlan,
 		Proposal: &agentwire.PlanProposal{Summary: summary, Changes: []agentwire.PlanChange{apitest.E4Rename(t, "FERRY-1", title)}}}
-	if _, refusal := core.AgentListenerCallForTest(run.Listener, t.Context(), request); refusal != nil {
+	if _, refusal := going.AgentListenerCallForTest(run.Listener, t.Context(), request); refusal != nil {
 		t.Fatal(refusal)
 	}
-	if _, refusal := core.AgentListenerEndForTest(run.Listener, t.Context(), agentwire.EndRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, State: agentwire.StateWaiting}); refusal != nil {
+	if _, refusal := going.AgentListenerEndForTest(run.Listener, t.Context(), agentwire.EndRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, State: agentwire.StateWaiting}); refusal != nil {
 		t.Fatal(refusal)
 	}
 	return apitest.CommandBarRuns + "/" + run.RunField.ID

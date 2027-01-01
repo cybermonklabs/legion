@@ -24,10 +24,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -139,6 +143,12 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	origin := searchorigin.ForAnswerRun(r)
+	worker, admitted := s.Detached.Reserve()
+	if !admitted {
+		s.WriteHandlerError(w, r, core.ErrShuttingDown)
+		return
+	}
+	defer worker.Release()
 	request, err := s.RecordGoingRequest(r.Context(), caller, project, words)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -146,17 +156,17 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	}
 	card, cancel := context.WithCancelCause(answering)
 	s.ShortCardSlotsOnce.Do(func() { s.ShortCardSlots = make(chan struct{}, shortCardSlots) })
-	stopShutdown := context.AfterFunc(s.Lifetime, func() {
+	stopShutdown := core.OnContextEnd(s.Lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
-	s.Detached.Go(func() {
+	worker.Go(func() {
 		defer stopShutdown()
 		defer cancel(nil)
 		s.startGoingRun(answering, card, cancel, origin, request, caller, page)
 	})
 	answer := request
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
-	s.StoreDisplayTrees(r.Context(), request.ID, core.WalkedTexts(answer.texts)...)
+	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), request.ID, graphkit.WalkedTexts(answer.texts)...)
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
@@ -238,7 +248,7 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 			return nil
 		},
 		OnUsage: func(used agentloop.Usage) {
-			record = core.WithUsage(record, used)
+			record = conversationkit.WithUsage(record, used)
 		},
 	}, emit)
 	if !terminal && answering.Err() != nil {
@@ -259,8 +269,8 @@ func (s *Server) GoingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return going.Found{}, err
 		}
-		parameters := core.SearchParameters{Text: q, Project: project, Limit: core.SearchDefaultLimit, Who: author, Viewer: viewer, WaitForMeaning: true}
-		found, err := s.RunSearch(ctx, origin, parameters)
+		parameters := searchkit.SearchParameters{Text: q, Project: project, Limit: searchkit.SearchDefaultLimit, Who: author, Viewer: viewer, WaitForMeaning: true}
+		found, err := searchkit.Of(s.Server).RunSearch(ctx, origin, parameters)
 		if err != nil {
 			return going.Found{}, err
 		}
@@ -357,6 +367,8 @@ func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 		answer, read = &core.GoingAnswerTree{}, 0
 	}
 
+	httpanswer.Declare(w, httpanswer.EventStream)
+	httpanswer.BeginFrame(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -366,7 +378,7 @@ func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	stopShutdown := context.AfterFunc(s.Lifetime, cancel)
+	stopShutdown := core.OnContextEnd(s.Lifetime, cancel)
 	defer stopShutdown()
 	endWithdrawn := func(state GoingRunState) {
 		ending, err := s.goingWithdrawal(ctx, id, state)

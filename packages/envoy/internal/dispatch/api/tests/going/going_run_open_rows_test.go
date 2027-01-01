@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -330,7 +331,7 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 	answered := ""
 	var refusal *agentwire.Error
 	switch _, err := run.Decide(t.Context(), state, question.AsksQuestions()); {
-	case errors.As(err, &refusal) && refusal.Reason == core.GoingGrantSourceLostForTest:
+	case errors.As(err, &refusal) && refusal.Reason == going.GoingGrantSourceLostForTest:
 		t.Logf("the run ends before a model is asked: the public row names a record that this test does not make, which bob may not read")
 		stages[stageDecision], stages[stageChat], stages[stageAnswer] = "not reached", "not reached", "not reached"
 	case err != nil:
@@ -720,7 +721,7 @@ func TestAnOpenListCutAtTheBodyLimitGivesNoRowPrivateOnlyThroughItsSession(t *te
 			})
 			read := func(words string) agentwire.CallAnswer {
 				listener, run := w.PlannerLease(t, w.Bob, words)
-				answer, refusal := core.AgentListenerCallForTest(listener, t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: 1, Call: 1,
+				answer, refusal := going.AgentListenerCallForTest(listener, t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: 1, Call: 1,
 					Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, path)})
 				if refusal != nil {
 					t.Fatalf("read %s: %v", path, refusal)

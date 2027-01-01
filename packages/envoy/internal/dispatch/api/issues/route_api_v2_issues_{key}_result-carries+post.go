@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -16,7 +17,7 @@ var RoutePostIssuesKeyResultCarries = core.DeclareRow(func(s *core.Server) core.
 		Going:       goingapi.Declared{Row: "Carry a pass to", Words: map[string]string{"carried_from": "earlier commit", "check": "check", "commit": "commit"}, Example: "the lint pass still holds on the new commit, carry it over"},
 		Handler:     (&Server{Server: s}).recordResultCarry,
 		Resource:    "result-carries", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CarryCheckResultInput{}},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: checkkit.CarryCheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals:    carryResultRefusals(core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),

@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -24,7 +24,7 @@ var plannerAgents sync.Map
 
 // plannerOf gives a planner listener of the server with an agent wired to it, as the server runs
 // its agent process.
-func plannerOf(server *api.ServerForTest, ctx context.Context) *core.AgentListener {
+func plannerOf(server *api.ServerForTest, ctx context.Context) *going.AgentListener {
 	agent, listener := testserver.AgentOf(server, ctx)
 	plannerAgents.Store(listener, agent)
 	return listener
@@ -33,11 +33,11 @@ func plannerOf(server *api.ServerForTest, ctx context.Context) *core.AgentListen
 // plannedWork is a claimed run's work in the agent, with the listener it reaches the server by.
 type plannedWork struct {
 	*goingagent.Work
-	planner *core.AgentListener
+	planner *going.AgentListener
 	run     agentwire.ClaimedRun
 }
 
-func workOf(planner *core.AgentListener, run agentwire.ClaimedRun) *plannedWork {
+func workOf(planner *going.AgentListener, run agentwire.ClaimedRun) *plannedWork {
 	agent, wired := plannerAgents.Load(planner)
 	if !wired {
 		panic("workOf: the planner was not made by plannerOf")
@@ -71,7 +71,7 @@ func (w *plannedWork) read(ctx context.Context, path string, query url.Values, i
 		return false, err
 	}
 	request.Tool, request.Arguments = agentwire.ToolDispatch, arguments
-	answer, refusal := core.AgentListenerCallForTest(w.planner, ctx, request)
+	answer, refusal := going.AgentListenerCallForTest(w.planner, ctx, request)
 	switch {
 	case refusal != nil:
 		return false, refusal
@@ -91,7 +91,7 @@ func (w *plannedWork) propose(t *testing.T, proposal *agentwire.PlanProposal) {
 		t.Fatal(err)
 	}
 	request.Proposal = proposal
-	if _, refusal := core.AgentListenerCallForTest(w.planner, t.Context(), request); refusal != nil {
+	if _, refusal := going.AgentListenerCallForTest(w.planner, t.Context(), request); refusal != nil {
 		t.Fatal(refusal)
 	}
 }

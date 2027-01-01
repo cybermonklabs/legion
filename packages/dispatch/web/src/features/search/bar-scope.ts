@@ -107,6 +107,13 @@ function caretBlock(editor: HTMLElement, selection: Selection | null): HTMLEleme
   );
 }
 
+function caretNamed(block: HTMLElement, selection: Selection | null): HTMLElement {
+  const anchor = selection?.anchorNode ?? null;
+  const from = anchor instanceof Element ? anchor : anchor?.parentElement;
+  const source = from?.closest("pre");
+  return source != null && block.contains(source) ? source : block;
+}
+
 function selectedText(selection: Selection, range: Range, blocks: readonly HTMLElement[]): string {
   const last = blocks[SELECTED_BLOCKS_MAX - 1];
   let text = selection.toString();
@@ -142,7 +149,7 @@ export function scopeAtCursor(): CursorScope | undefined {
     }
   }
   const block = editor === null ? null : caretBlock(editor, selection);
-  const name = block === null ? undefined : scopeName(block, 1, "");
+  const name = block === null ? undefined : scopeName(caretNamed(block, selection), 1, "");
   return block === null || name === undefined
     ? undefined
     : { blocks: [selectedBlockOf(block)], name, text: "" };

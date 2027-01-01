@@ -44,6 +44,10 @@ func TestARelayWhoseRestartWaitsInLineStillBacksOffAQuickSecondLoss(t *testing.T
 	first, firstSeq := rig.storeEvent(t, agent)
 	requireFrames(t, standIn.receive(t, 1), first)
 	awaitAcked(t, rig.consumers, sessionID, firstSeq)
+	testwait.Until(t, "the relay's full request to wait at the server", func() (int, bool) {
+		info := rig.sessionConsumer(t, sessionID)
+		return info.NumWaiting, info.NumWaiting == 1
+	})
 
 	locks := &rig.deps.consumers.locks
 	release := locks.lock(sessionID)

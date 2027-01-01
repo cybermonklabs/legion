@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -28,11 +29,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "followers", Kind: core.KindItemForAPI, Key: "{session_id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusNoContent},
-		Going: goingapi.Declared{Row: "Stop an agent session following the thread of", Words: goingFollowWords, Example: "stop the reviewer agent from following the thread of this comment"},
+		Going: goingapi.Declared{Row: "Stop an agent session following the thread of", Words: core.GoingFollowWords, Example: "stop the reviewer agent from following the thread of this comment"},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, SessionPath: "session_id",
 		IDs: conversations.V2CommentIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversations.CommentMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversations.CommentMissingRefusal, apiasks.FollowerSessionBlankRefusal, apiasks.FollowOfAnotherSessionRefusal,
 			{Condition: apicode.CommentInAskThread, Code: apicode.AskThread},
 			{Condition: apicode.ThreadWithoutRoot, Code: apicode.ThreadRootless},
 		},

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
@@ -477,7 +477,7 @@ func BlockEditBody(t *testing.T, handler http.Handler, document, markdown string
 	t.Helper()
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil, "alice")
 	apitest.RequireTaken(t, "read the version of the document to edit", read, http.StatusOK)
-	version := apitest.DecodeBody[core.ArtifactV2ForTest](t, read).LatestVersion
+	version := apitest.DecodeBody[documentkit.ArtifactV2ForTest](t, read).LatestVersion
 	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/blocks", nil, "alice")
 	apitest.RequireTaken(t, "read the blocks of the document to edit", listed, http.StatusOK)
 	var paragraph string
@@ -498,9 +498,7 @@ func (tour *RouteTour) SubscribeToDocument(t *testing.T, document string) string
 	if err := tour.Database.Pool.QueryRow(t.Context(), `select project_key, slug from artifacts where id = $1`, document).Scan(&project, &slug); err != nil {
 		t.Fatalf("read the document %s: %v", document, err)
 	}
-	session := "session-tour-subscriber-" + uuid.NewString()[:8]
-	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{contracts.DispatchDocumentSubject(project, slug, ">")}}})
-	return session
+	return tour.subscriber(t, project, contracts.DispatchDocumentSubject(project, slug, ">"))
 }
 
 func (tour *RouteTour) UnloadableDocument(t *testing.T) string {

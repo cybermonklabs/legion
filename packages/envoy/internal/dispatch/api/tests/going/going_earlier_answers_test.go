@@ -161,8 +161,8 @@ func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 		rows, listed := sources[route.Pattern]
 		open := route.Sight == core.SightUntilPrivateForTest || route.Sight == core.SightOpenOnlyForTest
 		wide := deploymentWide[route.Pattern] || route.Sight == core.SightDeploymentForTest
-		derived, decided := core.GoingReadRowsOfForTest(route)
-		hand, byHand := core.GoingReadSourcesByHandForTest[route.Pattern]
+		derived, decided := apiMoveGoing.GoingReadRowsOfForTest(route)
+		hand, byHand := apiMoveGoing.GoingReadSourcesByHandForTest[route.Pattern]
 		switch {
 		case !listed:
 			t.Errorf("the command bar reads %s, and neither its declaration nor goingReadSourcesByHand says what an answer from it is made from", route.Pattern)
@@ -197,13 +197,13 @@ func TestAReadIsMadeFromWhatItsDeclarationNames(t *testing.T) {
 		}
 	}
 	for pattern, want := range map[string]core.GoingReadRowsFieldsForTest{
-		"/api/v2/artifacts/{id}/comments":          {Item: core.SourceDocumentForTest, Kind: core.SourceCommentForTest, Id: "id"},
-		"/api/v2/issues/{key}/asks":                {Kind: core.SourceAskForTest, Replies: core.SourceCommentForTest, Id: "id"},
-		"/api/v2/agents/{session_id}/messages":     {Kind: core.SourceMessageForTest, Id: "id", Open: true},
-		"/api/v2/agents":                           {Kind: core.SourceSessionForTest, Id: "session_id", Open: true},
-		"/api/v2/agents/states":                    {Kind: core.SourceSessionForTest, Id: "session_id", Open: true},
-		"/api/v2/agents/pods":                      {Kind: core.SourceSessionForTest, Id: "session_id", Open: true},
-		"/api/v2/known-sessions":                   {Kind: core.SourceSessionForTest, Id: "session_id", Open: true},
+		"/api/v2/artifacts/{id}/comments":          {Item: apiMoveGoing.SourceDocumentForTest, Kind: apiMoveGoing.SourceCommentForTest, Id: "id"},
+		"/api/v2/issues/{key}/asks":                {Kind: apiMoveGoing.SourceAskForTest, Replies: apiMoveGoing.SourceCommentForTest, Id: "id"},
+		"/api/v2/agents/{session_id}/messages":     {Kind: apiMoveGoing.SourceMessageForTest, Id: "id", Open: true},
+		"/api/v2/agents":                           {Kind: apiMoveGoing.SourceSessionForTest, Id: "session_id", Open: true},
+		"/api/v2/agents/states":                    {Kind: apiMoveGoing.SourceSessionForTest, Id: "session_id", Open: true},
+		"/api/v2/agents/pods":                      {Kind: apiMoveGoing.SourceSessionForTest, Id: "session_id", Open: true},
+		"/api/v2/known-sessions":                   {Kind: apiMoveGoing.SourceSessionForTest, Id: "session_id", Open: true},
 		"/api/v2/me/inbox":                         {Id: "id", Unheld: true, Open: true, Own: true},
 		"/api/v2/me/definitions":                   {Id: "id", Own: true},
 		"/api/v2/members":                          {Id: "email", Open: true},
@@ -211,16 +211,16 @@ func TestAReadIsMadeFromWhatItsDeclarationNames(t *testing.T) {
 		"/api/v2/issues/{key}/events":              {Events: true, Id: "id"},
 		"/api/v2/limit-set":                        {Nothing: true},
 		"/api/v2/settings/text-model":              {Nothing: true},
-		"/api/v2/comments/{id}/corrections":        {Item: core.SourceCommentForTest, Id: "id"},
+		"/api/v2/comments/{id}/corrections":        {Item: apiMoveGoing.SourceCommentForTest, Id: "id"},
 		"/api/v2/projects/{key}/legion/board":      {Id: "id"},
-		"/api/v2/artifacts/{id}/versions/{number}": {Item: core.SourceDocumentForTest, Id: "number"},
+		"/api/v2/artifacts/{id}/versions/{number}": {Item: apiMoveGoing.SourceDocumentForTest, Id: "number"},
 	} {
 		route, declared := routes[pattern]
 		if !declared {
 			t.Errorf("no GET %s is declared", pattern)
 			continue
 		}
-		if got, decided := core.GoingReadRowsOfForTest(route); !decided || got != *core.NewGoingReadRowsForTest(want) {
+		if got, decided := apiMoveGoing.GoingReadRowsOfForTest(route); !decided || got != *core.NewGoingReadRowsForTest(want) {
 			t.Errorf("%s: its declaration says %+v (decided %t), want %+v", pattern, got, decided, want)
 		}
 	}
@@ -230,7 +230,7 @@ func TestAReadIsMadeFromWhatItsDeclarationNames(t *testing.T) {
 		{RouteRow: core.RouteRow{Pattern: "/api/v2/files", Sight: core.SightFiltered, Kind: core.KindBytes}},
 		{RouteRow: core.RouteRow{Pattern: "/api/v2/unclassed", Sight: core.SightUnset, Kind: core.KindCollection}},
 	} {
-		if rows, decided := core.GoingReadRowsOfForTest(undecided); decided {
+		if rows, decided := apiMoveGoing.GoingReadRowsOfForTest(undecided); decided {
 			t.Errorf("%s decides its sources as %+v, want a row by hand", undecided.Pattern, rows)
 		}
 	}
@@ -303,8 +303,8 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 			body: `{"id":"` + one + `","scope_artifact_id":"` + two + `","block_artifact":{"id":"33333333-3333-4333-8333-333333333333","slug":"spec"},"question_document":"44444444-4444-4444-8444-444444444444"}`,
 			want: `{"artifact":["22222222-2222-4222-8222-222222222222","33333333-3333-4333-8333-333333333333","44444444-4444-4444-8444-444444444444"],"ask":["` + one + `"]}`},
 	} {
-		sources := make(core.GoingSourcesForTest)
-		everyProject := core.GoingSourcesReadFromForTest(sources, api.GoingReadSourcesForTest(), tc.pattern, tc.path, []byte(tc.body))
+		sources := make(apiMoveGoing.GoingSourcesForTest)
+		everyProject := apiMoveGoing.GoingSourcesReadFromForTest(sources, api.GoingReadSourcesForTest(), tc.pattern, tc.path, []byte(tc.body))
 		if got, err := json.Marshal(sources); err != nil || string(got) != tc.want || everyProject != tc.everyProject {
 			t.Errorf("%s: made from %s, every project %t (%v), want %s, %t", tc.name, got, everyProject, err, tc.want, tc.everyProject)
 		}
@@ -320,7 +320,7 @@ func TestAnAnswerFromAListThatIsOpenToAllIsKeptWithoutTheProjectItsReaderNeverSa
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 	testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "which work is under no priority", Line: "ask"})
 	agent, listener := testserver.AgentOf(w.Server, ctx)
-	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "open-list-witness"})
+	claim, refusal := apiMoveGoing.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "open-list-witness"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
@@ -335,7 +335,7 @@ func TestAnAnswerFromAListThatIsOpenToAllIsKeptWithoutTheProjectItsReaderNeverSa
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sight := sights[claim.Run.ID]; !core.GoingRunSightListedForTest(&sight) || core.GoingRunSightHiddenForTest(&sight) || !core.GoingRunSightMadeFromForTest(&sight)[*core.NewGoingSourceForTest(core.GoingSourceFieldsForTest{Kind: core.SourceProjectForTest, Id: apitest.CommandWitnessProject})] {
+	if sight := sights[claim.Run.ID]; !apiMoveGoing.GoingRunSightListedForTest(&sight) || apiMoveGoing.GoingRunSightHiddenForTest(&sight) || !apiMoveGoing.GoingRunSightMadeFromForTest(&sight)[*apiMoveGoing.NewGoingSourceForTest(apiMoveGoing.GoingSourceFieldsForTest{Kind: apiMoveGoing.SourceProjectForTest, Id: apitest.CommandWitnessProject})] {
 		t.Fatalf("the run is seen as %+v, want a list that names %s and hides nothing", sight, apitest.CommandWitnessProject)
 	}
 }

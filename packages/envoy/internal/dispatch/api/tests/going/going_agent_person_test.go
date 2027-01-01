@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -31,11 +30,11 @@ func waitingPlan(t *testing.T, w testserver.CommandWitness, as http.Handler, iss
 	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(max(step), 0) + 1 from going_run_steps where run_id = $1::uuid`, run.RunField.ID).Scan(&step); err != nil {
 		t.Fatal(err)
 	}
-	if _, refusal := core.AgentListenerCallForTest(run.Listener, t.Context(), agentwire.CallRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, Step: step, Call: 1,
+	if _, refusal := apiMoveGoing.AgentListenerCallForTest(run.Listener, t.Context(), agentwire.CallRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, Step: step, Call: 1,
 		Kind: agentwire.KindPlan, Proposal: &agentwire.PlanProposal{Summary: "Rename " + issue, Changes: []agentwire.PlanChange{apitest.E4Rename(t, issue, title)}}}); refusal != nil {
 		t.Fatal(refusal)
 	}
-	if _, refusal := core.AgentListenerEndForTest(run.Listener, t.Context(), agentwire.EndRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, State: agentwire.StateWaiting}); refusal != nil {
+	if _, refusal := apiMoveGoing.AgentListenerEndForTest(run.Listener, t.Context(), agentwire.EndRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, State: agentwire.StateWaiting}); refusal != nil {
 		t.Fatal(refusal)
 	}
 	return run.RunField.ID
@@ -106,18 +105,18 @@ func TestTheAgentActsAsThePerson(t *testing.T) {
 	if err != nil || read.Status != http.StatusOK || <-asked != "/repos/acme/ferry/pulls/1" {
 		t.Fatalf("the read of a mapped repository answered %d, %v", read.Status, err)
 	}
-	sights, err := core.RunsMadeFromForTest(ctx, w.Db.Pool, []string{run.RunField.ID})
+	sights, err := apiMoveGoing.RunsMadeFromForTest(ctx, w.Db.Pool, []string{run.RunField.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sight := sights[run.RunField.ID]
-	if made := core.GoingRunSightMadeFromForTest(&sight); !made[*core.NewGoingSourceForTest(core.GoingSourceFieldsForTest{Kind: core.SourceProjectForTest, Id: apitest.CommandWitnessProject})] {
+	if made := apiMoveGoing.GoingRunSightMadeFromForTest(&sight); !made[*apiMoveGoing.NewGoingSourceForTest(apiMoveGoing.GoingSourceFieldsForTest{Kind: apiMoveGoing.SourceProjectForTest, Id: apitest.CommandWitnessProject})] {
 		t.Errorf("the run that read acme/ferry is made from %v, want the project that maps it", made)
 	}
 	run.Finishes(t, "Pull request 1 moves the timetable.")
 	testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "file an issue for that", Line: "do", Continues: run.RunField.ID})
 	_, listener := testserver.AgentOf(w.Server, ctx)
-	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "continuing-witness"})
+	claim, refusal := apiMoveGoing.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "continuing-witness"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the continuing run: %+v, %v", claim, refusal)
 	}

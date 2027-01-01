@@ -15,9 +15,10 @@ type NewIssueSettings struct {
 }
 
 func (s *Server) ConfiguredNewIssue(ctx context.Context) (NewIssueSettings, error) {
-	if set, overridden := s.newIssueOverride(); overridden {
-		return set, nil
-	}
+	return s.aroundNewIssueSettings(s.storedNewIssueSettings)(ctx)
+}
+
+func (s *Server) storedNewIssueSettings(ctx context.Context) (NewIssueSettings, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return NewIssueSettings{}, err

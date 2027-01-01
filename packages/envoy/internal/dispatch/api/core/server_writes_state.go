@@ -9,14 +9,13 @@ import (
 )
 
 type ServerWriteState struct {
-	AfterGoingObserve                                      atomic.Pointer[func(ctx context.Context, key string)] `json:"-" dispatch:"private"`
-	InboxStatementBound                                    time.Duration                                         `json:"-" dispatch:"private"`
-	ClaimWalkStatement                                     string                                                `json:"-" dispatch:"private"`
-	ClaimWalkBound, GoingTurnLimit                         time.Duration                                         `json:"-" dispatch:"private"`
-	RequestKeyLease, RequestKeyRenewal, RequestKeyRunLimit time.Duration                                         `json:"-" dispatch:"private"`
-	Receiving                                              ReceivingBodies                                       `json:"-" dispatch:"private"`
-	NameSteps                                              NameSteps                                             `json:"-" dispatch:"private"`
-	DecodedWriteStepped                                    func()                                                `json:"-" dispatch:"private"`
-	DeleteLeavesSettlement                                 bool                                                  `json:"-" dispatch:"private"`
-	LoneCRCallers                                          auth.CallerLog                                        `json:"-" dispatch:"private"`
+	AfterGoingObserve                  atomic.Pointer[func(ctx context.Context, key string)] `json:"-" dispatch:"private"`
+	InboxStatementBound                time.Duration                                         `json:"-" dispatch:"private"`
+	ClaimWalkStatement                 string                                                `json:"-" dispatch:"private"`
+	ClaimWalkBound, GoingTurnLimit     time.Duration                                         `json:"-" dispatch:"private"`
+	RequestKeyLease, RequestKeyRenewal time.Duration                                         `json:"-" dispatch:"private"`
+	Receiving                          ReceivingBodies                                       `json:"-" dispatch:"private"`
+	NameSteps                          NameSteps                                             `json:"-" dispatch:"private"`
+	DecodedWriteStepped                func()                                                `json:"-" dispatch:"private"`
+	LoneCRCallers                      auth.CallerLog                                        `json:"-" dispatch:"private"`
 }

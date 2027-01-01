@@ -30,9 +30,9 @@ const (
 	// ScopeP0 is the right to make work P0. Setting an issue's own priority to 0 needs it unless
 	// that priority is already 0. A move under another parent or a clear of the issue's own
 	// priority needs it if the issue, or a descendant that inherits its priority, goes to P0
-	// (api's decidePatchP0). A detach never makes an issue P0.
+	// (api's DecidePatchP0). A detach never makes an issue P0.
 	// A new issue with no priority of its own under a parent that reads P0 needs the scope too,
-	// unless the writer's session is that parent's architect (api's refuseNewChildP0WithoutScope).
+	// unless the writer's session is that parent's architect (api's RefuseNewChildP0WithoutScope).
 	// A broker credential that proves the controller session of the written issue's project can
 	// make these P0 writes without the scope, subject to the credential's project restriction.
 	// A person's own sign-in holds it. A personal token holds it only where its maker
@@ -179,7 +179,7 @@ func (c *Credential) IsPerson() bool {
 // names a project writes every project's objects that a credential naming none
 // may write, except a private project that it does not name or that the person
 // it acts for does not see. A target that resolves to no project or to nothing
-// is refused it (api/project_scope.go).
+// is refused it (api/usecases/project_scope.go).
 type Actor struct {
 	Kind       string       `json:"kind"`
 	ID         string       `json:"id"`
@@ -585,6 +585,7 @@ const (
 // read response rather than in it. Every field is null for an issue with no route; RouteHolder
 // names the session when RouteStatus is RouteLive or RouteHolderUnresponsive - the route reaches
 // that session either way - and RouteStatusReason says why only when RouteStatus is RouteUnknown.
+// To a reader who may not see that session, RouteStatus is RouteNoHolder.
 type IssueRouteReach struct {
 	RouteStatus       *string `json:"route_status"`
 	RouteHolder       *string `json:"route_holder"`
@@ -633,7 +634,7 @@ type Artifact struct {
 // ArtifactSlug is the slug Dispatch gives an artifact named name, the word its reference key and
 // every `dispatch://.../artifact/<slug>` reference to it name: the name lower-cased, each run of
 // other characters one dash, no dash at either end, and "artifact" for a name that leaves nothing.
-// An upload's slug (api's nextArtifactSlug) and a priority's id taken from its title
+// An upload's slug (api's NextArtifactSlug) and a priority's id taken from its title
 // (priorityIDFromTitle) are spelled by it.
 func ArtifactSlug(name string) string {
 	var slug strings.Builder
@@ -660,7 +661,7 @@ func ArtifactSlug(name string) string {
 // the one place the two spellings are written. Everything that asks what part a document plays is
 // built from it — api's documentRole, which writes the role on a new row, the SQL predicates that
 // hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
-// read, and documentRoleOf, which names the part one row plays. Read it, never write it.
+// read, and DocumentRoleOf, which names the part one row plays. Read it, never write it.
 var RoleDocumentSlugs = map[string]string{
 	ArtifactRoleVerification: "verification-md",
 	ArtifactRolePlan:         "plan-md",

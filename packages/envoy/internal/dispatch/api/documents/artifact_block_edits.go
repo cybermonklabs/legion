@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -58,7 +59,7 @@ type writtenBlockRun struct {
 
 func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[blockEditsInput](r)
-	r, ok := s.WithDocumentWriter(w, r)
+	r, ok := documentkit.Of(s.Server).WithDocumentWriter(w, r)
 	if !ok {
 		return
 	}
@@ -66,14 +67,14 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	personScoped := s.PersonScoped(r, actor)
-	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	personScoped := s.personScoped(r, actor)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.SuccessorValue(r, "id", artifact.ID)
-	if err := core.EditedDocumentRefusal(r.Context(), s.Deps.Store.Pool, artifact); err != nil {
+	if err := editedDocumentRefusal(r.Context(), s.Deps.Store.Pool, artifact); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -89,7 +90,7 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	stands, unsettled, err := core.VersionOfText(r.Context(), s.Deps.Store.Pool, artifact.ID, text.Kept)
+	stands, unsettled, err := documentkit.VersionOfText(r.Context(), s.Deps.Store.Pool, artifact.ID, text.Kept)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -125,17 +126,17 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidOp, words)
 		return
 	}
-	s.PauseContentWrite(r.Context(), artifact.ID)
+	documentkit.Of(s.Server).PauseContentWrite(r.Context(), artifact.ID)
 	eventOwner := core.OwnerForArtifact(artifact)
 	var status *string
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		if status, err = s.RequireOpenOwnerStatus(ctx, tx, eventOwner); err != nil {
 			return err
 		}
-		if err := core.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
+		if err := documentkit.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
 			return err
 		}
-		if err := core.RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID); err != nil {
+		if err := RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID); err != nil {
 			return err
 		}
 		return core.ClaimDocument(tx, artifact)
@@ -145,7 +146,7 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := s.RequirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
+	if err := documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -155,7 +156,7 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
 	written, err := docs.WriteDocumentText(documentCtx, s.Deps.Docs, artifact.ID, rewrite.Markdown, actor, nil, false,
-		core.DocumentPrecondition(&model.EditPrecondition{Document: rewrite.Token}, input.DeleteCount))
+		DocumentPrecondition(&model.EditPrecondition{Document: rewrite.Token}, input.DeleteCount))
 	var stale *docs.ErrPreconditionFailed
 	if errors.As(err, &stale) {
 		core.WriteError(w, r, apicode.DocumentVersionMoved, versionMovedWords(artifact.Name, input.Version, nil, true))
@@ -179,18 +180,18 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.CommitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name,
+	event, err := documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name,
 		docs.VersionResult{Version: written.Version, Wrote: true, Changes: written.Changes, Blocks: written.Blocks}, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	route := core.RouteName(r.Context())
-	superseded := s.SupersededApprovalAdvice(r.Context(), tx, ledger, route, core.ArtifactIssueKey(artifact), artifact.ID, written.Version.Number)
-	moved := s.MovedApprovalRequestAdvice(r.Context(), tx, ledger, route, core.ArtifactIssueKey(artifact), artifact.ID)
+	superseded := s.supersededApprovalAdvice(r.Context(), tx, ledger, route, core.ArtifactIssueKey(artifact), artifact.ID, written.Version.Number)
+	moved := s.movedApprovalRequestAdvice(r.Context(), tx, ledger, route, core.ArtifactIssueKey(artifact), artifact.ID)
 	var advice *displaymodel.WriteAdvice
 	if artifact.IssueKey != nil && status != nil {
-		advice = s.WriteAdvice(r.Context(), tx, route, *artifact.IssueKey, actor, core.AdviceAsks{}, *status, "", false)
+		advice = documentkit.Of(s.Server).WriteAdvice(r.Context(), tx, route, *artifact.IssueKey, actor, documentkit.AdviceAsks{}, *status, "", false)
 	}
 	if err := ledger.CommitReading(r.Context(), nil); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -204,7 +205,7 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		response.Edits[index] = editedBlock(edit)
 	}
 	if advice == nil {
-		core.WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(response, core.DocumentWriteAdvice{SupersededApproval: superseded, MovedApprovalRequest: moved}))
+		core.WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(response, DocumentWriteAdvice{SupersededApproval: superseded, MovedApprovalRequest: moved}))
 		return
 	}
 	advice.SupersededApproval, advice.MovedApprovalRequest = superseded, moved

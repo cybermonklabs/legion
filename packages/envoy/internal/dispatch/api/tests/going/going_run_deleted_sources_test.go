@@ -128,7 +128,7 @@ func TestAnAnswerMadeFromAListOpenToFullMembersIsWithheldFromARestrictedOne(t *t
 			}
 			testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessBob, "restricted", apitest.CommandWitnessProject)
 			apitest.RequireCommandStatus(t, "the list as a restricted member", apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, ""), http.StatusForbidden)
-			if got, said := barRunReply(t, w.Bob, run.RunField.ID), barRunSays(t, w.Bob, run.RunField.ID); got != core.GoingWordsHiddenForTest || strings.Contains(said, reply) {
+			if got, said := barRunReply(t, w.Bob, run.RunField.ID), barRunSays(t, w.Bob, run.RunField.ID); got != apiMoveGoing.GoingWordsHiddenForTest || strings.Contains(said, reply) {
 				t.Errorf("a restricted member, whom %s refuses, reads %q and the events:\n%s", path, got, said)
 			}
 		})
@@ -160,7 +160,7 @@ func TestWhatAPersonLosesDuringAReadStaysASourceOfIt(t *testing.T) {
 			w.DuringEachReadOf(path, func() { tc.lose(t, w) })
 			run.Reads(t, tc.path, tc.held)
 			run.Finishes(t, "It holds "+tc.held+".")
-			if reply := barRunReply(t, w.Bob, run.RunField.ID); reply != core.GoingWordsHiddenForTest {
+			if reply := barRunReply(t, w.Bob, run.RunField.ID); reply != apiMoveGoing.GoingWordsHiddenForTest {
 				t.Errorf("an answer from what bob lost while it was read is shown to him: %q", reply)
 			}
 		})
@@ -222,7 +222,7 @@ func TestAnAnswerThatNamesAProjectOfTheListIsWithheldOnceItsReaderLosesTheProjec
 				t.Fatalf("while bob sees VAULT he reads %q", reply)
 			}
 			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-			want := core.GoingWordsHiddenForTest
+			want := apiMoveGoing.GoingWordsHiddenForTest
 			if tc.kept {
 				want = tc.reply
 			}
@@ -243,14 +243,14 @@ func TestAShownTableNamedAfterAListedProjectIsWithheldThoughNoReplyFollows(t *te
 	if err := run.Show(t.Context(), question.FrameBlock, going.BlockData{Kind: "table", Title: "Issues in VAULT"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, refusal := core.AgentListenerEndForTest(run.Listener, t.Context(), agentwire.EndRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, State: agentwire.StateFailed}); refusal != nil {
+	if _, refusal := apiMoveGoing.AgentListenerEndForTest(run.Listener, t.Context(), agentwire.EndRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, State: agentwire.StateFailed}); refusal != nil {
 		t.Fatal(refusal)
 	}
 	if says := barRunSays(t, w.Bob, run.RunField.ID); !strings.Contains(says, "Issues in VAULT") {
 		t.Fatalf("while bob sees VAULT the run's events do not show its table:\n%s", says)
 	}
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	if says := barRunSays(t, w.Bob, run.RunField.ID); strings.Contains(says, "Issues in VAULT") || !strings.Contains(says, core.GoingWordsHiddenForTest) {
+	if says := barRunSays(t, w.Bob, run.RunField.ID); strings.Contains(says, "Issues in VAULT") || !strings.Contains(says, apiMoveGoing.GoingWordsHiddenForTest) {
 		t.Errorf("after bob lost VAULT the events of a run that showed a table named after it and ended with no reply are:\n%s", says)
 	}
 }
@@ -295,7 +295,7 @@ func TestAReaderWhomNoListOfProjectsNamesLosesWhatTheyReadOfEach(t *testing.T) {
 			}
 			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 			apitest.RequireCommandStatus(t, "an issue of the project that bob lost", apitest.DispatchRequest(t, w.Bob, http.MethodGet, "/api/v2/issues/VAULT-1", nil, ""), http.StatusNotFound)
-			if reply := barRunReply(t, w.Bob, run.RunField.ID); reply != core.GoingWordsHiddenForTest {
+			if reply := barRunReply(t, w.Bob, run.RunField.ID); reply != apiMoveGoing.GoingWordsHiddenForTest {
 				t.Errorf("an answer from what bob lost is shown to him: %q", reply)
 			}
 		})
@@ -352,8 +352,8 @@ func requireNoModelIsGivenWhatIsLost(t *testing.T, path, held, given string) {
 	written, judged := writer.Count(), decided
 	for name, call := range calls {
 		var refusal *agentwire.Error
-		if err := call(); !errors.As(err, &refusal) || refusal.Reason != core.GoingGrantSourceLostForTest {
-			t.Errorf("after bob lost VAULT %s answers %v, want %s", name, err, core.GoingGrantSourceLostForTest)
+		if err := call(); !errors.As(err, &refusal) || refusal.Reason != apiMoveGoing.GoingGrantSourceLostForTest {
+			t.Errorf("after bob lost VAULT %s answers %v, want %s", name, err, apiMoveGoing.GoingGrantSourceLostForTest)
 		}
 	}
 	if written != 2 || judged != 1 || writer.Count() != written || decided != judged {
@@ -410,7 +410,7 @@ func TestAModelIsTriedAgainOnlyWhileThePersonSeesTheSources(t *testing.T) {
 				defer stop()
 				err = send(ctx, run)
 				var refusal *agentwire.Error
-				gone := errors.As(err, &refusal) && refusal.Reason == core.GoingGrantSourceLostForTest
+				gone := errors.As(err, &refusal) && refusal.Reason == apiMoveGoing.GoingGrantSourceLostForTest
 				if got := asked.Load(); gone != lost || (lost && got != 1) || (!lost && got < 2) {
 					t.Errorf("the model is asked %d times and the run is told %v", got, err)
 				}
@@ -444,7 +444,7 @@ func TestAnEarlierAnswerLostDuringARunReachesNoWriter(t *testing.T) {
 				}](t, read)
 				return got.State + " " + got.Reason, slices.Contains([]string{"waiting", "done", "failed", "stopped"}, got.State)
 			})
-			lost, _ := core.GoingEndReason(core.GoingGrantSourceLostForTest, "")
+			lost, _ := apiMoveGoing.GoingEndReason(apiMoveGoing.GoingGrantSourceLostForTest, "")
 			if given := c.Writer.Since(0); strings.Contains(given, apitest.HarbourCode) || ended != "stopped "+lost {
 				t.Errorf("the run is %q, and its writer was given:\n%s", ended, given)
 			}
@@ -462,7 +462,7 @@ func TestAPlansSummaryIsWithheldWithTheWordsItWasMadeFrom(t *testing.T) {
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 	after := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
 	apitest.RequireCommandStatus(t, "read the plan", after, http.StatusOK)
-	if strings.Contains(after.Body.String(), apitest.HarbourCode) || !strings.Contains(after.Body.String(), core.GoingPlanSummaryWordsForTest) {
+	if strings.Contains(after.Body.String(), apitest.HarbourCode) || !strings.Contains(after.Body.String(), apiMoveGoing.GoingPlanSummaryWordsForTest) {
 		t.Errorf("a plan made from an issue its person no longer sees reads %s", after.Body)
 	}
 }

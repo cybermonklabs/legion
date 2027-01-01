@@ -59,6 +59,9 @@ var UnmarkedGates = []string{
 	"select exists (select 1 from workflow_task_attempts",
 	"from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = $3",
 	"select p.key, p.proven_sessions, coalesce(h.role, '')",
+	"select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')",
+	"select issue_key from check_results where id = $1",
+	"left join check_results result on result.id = listed.id",
 	"select number from pull_request_former_heads",
 	"select project_key from issues where repo = $1 and project_key is not null",
 	"select members from merge_bot_stagings where repo=$1 and id=any($2)",
@@ -261,24 +264,24 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 		{What: "a person's read of the GitHub account their sign-in linked", Gate: "core.TimePrincipal", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/me/github-account", nil, "")
 		}},
-		{What: "a person's read of a run's plan", Gate: "core.(*PlanBackend).Issue", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's read of a run's plan", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			response := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
 			plan = apitest.DecodeBody[goingplan.Plan](t, response)
 			return response
 		}},
-		{What: "a person's approval of a plan's rows", Gate: "core.(*PlanBackend).project", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's approval of a plan's rows", Gate: "going.(*PlanBackend).project", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			response := approve()
 			apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
 			return response
 		}},
 		{What: "the same approval, sent again", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: approve},
-		{What: "what its rows name, read again", Gate: "core.(*PlanBackend).Issue", Status: http.StatusOK, Send: approve},
-		{What: "their sign-in, read again", Gate: "core.(*Server).OwnGoingSignInStands", Status: http.StatusOK, Send: approve},
+		{What: "what its rows name, read again", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: approve},
+		{What: "their sign-in, read again", Gate: "going.(*Server).OwnGoingSignInStands", Status: http.StatusOK, Send: approve},
 		{What: "a person's stream of a run's events", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/events", nil, "")
 		}},
-		{What: "a person's undo of a plan", Gate: "core.(*PlanBackend).Issue", Status: http.StatusOK, Send: undo},
+		{What: "a person's undo of a plan", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: undo},
 		{What: "the same undo, sent again", Gate: "going.storedGoingReversalVisible", Status: http.StatusOK, Send: undo},
-		{What: "the issues that undo names", Gate: "core.(*PlanBackend).VisibleIssues", Status: http.StatusOK, Send: undo},
+		{What: "the issues that undo names", Gate: "going.(*PlanBackend).VisibleIssues", Status: http.StatusOK, Send: undo},
 	}
 }

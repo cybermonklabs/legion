@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -89,7 +88,7 @@ func TestAnAnswerBeingWrittenEndsSoonAfterItsPersonMayNotHaveIt(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"the person loses a project it read", "stopped " + core.GoingGrantSourceLostForTest, func(t *testing.T, w testserver.CommandWitness) {
+		{"the person loses a project it read", "stopped " + apiMoveGoing.GoingGrantSourceLostForTest, func(t *testing.T, w testserver.CommandWitness) {
 			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 		}},
 	} {

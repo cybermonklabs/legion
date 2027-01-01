@@ -286,10 +286,12 @@ type MarkdownBodyProps = {
   chips?: boolean;
   knownIssueKeys?: readonly string[];
   elementTiming?: string | undefined;
+  inheritBlockProse?: boolean;
   keepsPlace?: boolean;
   localizeAgentTimestamps?: boolean;
   markdown: string;
   namesScrollers?: boolean;
+  onCurrentRendered?: () => void;
   pictures?: "framed";
   onRendered?: () => void;
   onPaintFailed?: () => void;
@@ -324,10 +326,12 @@ function PaintedBody({
   editor,
   knownIssueKeys,
   elementTiming,
+  inheritBlockProse = false,
   keepsPlace,
   localizeAgentTimestamps = false,
   markdown,
   namesScrollers = true,
+  onCurrentRendered,
   pictures,
   onRendered,
   onPaintFailed,
@@ -418,7 +422,13 @@ function PaintedBody({
       keepsPlace,
       localizeAgentTimestamps: !inline && localizeTimestamps,
       pictures: inline ? "inline" : (pictures ?? "block"),
-      onRendered: onRendered === undefined ? undefined : () => onRendered(),
+      onRendered:
+        onRendered === undefined && onCurrentRendered === undefined
+          ? undefined
+          : (current) => {
+              onRendered?.();
+              if (current) onCurrentRendered?.();
+            },
       onPaintFailed,
       ...sliceOptions,
       rawHtml: "text",
@@ -465,7 +475,10 @@ function PaintedBody({
   }
   const block = (
     <div
-      className={editor?.className ?? `${markdownClassName} max-w-none`}
+      className={
+        editor?.className ?? (inheritBlockProse ? undefined : `${markdownClassName} max-w-none`)
+      }
+      data-ask-saved-body={inheritBlockProse ? "" : undefined}
       data-markdown-fallback={isFallback || undefined}
       data-markdown-pending={isPending || undefined}
       data-markdown-source={isSource || undefined}

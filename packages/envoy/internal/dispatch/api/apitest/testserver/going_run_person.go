@@ -22,7 +22,7 @@ import (
 type ClaimedQuestion struct {
 	question.Run
 	RunField agentwire.ClaimedRun
-	Listener *core.AgentListener
+	Listener *apiMoveGoing.AgentListener
 	Agent    *goingagent.Agent
 	Work     *goingagent.Work
 }
@@ -31,7 +31,7 @@ func (w CommandWitness) Claimed(t *testing.T, as http.Handler, words string) Cla
 	t.Helper()
 	StartBarRun(t, as, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "ask"})
 	agent, listener := AgentOf(w.Server, t.Context())
-	claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: "claimed-witness"})
+	claim, refusal := apiMoveGoing.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: "claimed-witness"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}

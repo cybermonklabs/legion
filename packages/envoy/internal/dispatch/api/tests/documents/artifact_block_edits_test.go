@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
@@ -49,7 +49,7 @@ func (d blockEditsDocument) Read(t *testing.T) (string, int) {
 	t.Helper()
 	res := apitest.DispatchRequest(t, d.w.Alice, http.MethodGet, "/api/v2/artifacts/"+d.artifact+"?include=text", nil, "")
 	apitest.RequireCommandStatus(t, "read the document", res, http.StatusOK)
-	got := apitest.DecodeBody[core.ArtifactV2ForTest](t, res)
+	got := apitest.DecodeBody[documentkit.ArtifactV2ForTest](t, res)
 	if got.Markdown == nil {
 		t.Fatalf("the read held no text: %s", res.Body)
 	}

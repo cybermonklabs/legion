@@ -29,8 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func AgentWrites(writer goingagent.Writer) func(*goingagent.Agent, *core.AgentListener) {
-	return func(agent *goingagent.Agent, _ *core.AgentListener) {
+func AgentWrites(writer goingagent.Writer) func(*goingagent.Agent, *going.AgentListener) {
+	return func(agent *goingagent.Agent, _ *going.AgentListener) {
 		agent.Writer, agent.Proser = writer, nil
 		if proser, streams := writer.(goingagent.Proser); streams {
 			agent.Proser = proser
@@ -38,7 +38,7 @@ func AgentWrites(writer goingagent.Writer) func(*goingagent.Agent, *core.AgentLi
 	}
 }
 
-func StartChangePlanner(t *testing.T, served *api.ServerForTest, first *apitest.ScriptedDecisions, titles string, limit ...func(*goingagent.Agent, *core.AgentListener)) *atomic.Pointer[apitest.ScriptedDecisions] {
+func StartChangePlanner(t *testing.T, served *api.ServerForTest, first *apitest.ScriptedDecisions, titles string, limit ...func(*goingagent.Agent, *going.AgentListener)) *atomic.Pointer[apitest.ScriptedDecisions] {
 	t.Helper()
 	current := ScriptDecisions(t, served, first)
 	api.ServerDepsForTest(served).ChangeWriter = apitest.ScriptedTitles(titles)
@@ -80,6 +80,12 @@ func ScriptDecisions(t *testing.T, served *api.ServerForTest, first *apitest.Scr
 		}
 		if err != nil {
 			t.Errorf("decode the decision request: %v", err)
+		}
+		select {
+		case <-script.Faults:
+			_, _ = w.Write([]byte("{}"))
+			return
+		default:
 		}
 		if script.Shown != nil {
 			script.Shown.Lock()
@@ -173,7 +179,7 @@ func (c *openingConn) Read(p []byte) (int, error) {
 }
 
 // runPlanner starts a planner of served, as a server starts one, and stops it at the test's end.
-func RunPlanner(t *testing.T, served *api.ServerForTest, limit ...func(*goingagent.Agent, *core.AgentListener)) *core.AgentListener {
+func RunPlanner(t *testing.T, served *api.ServerForTest, limit ...func(*goingagent.Agent, *going.AgentListener)) *going.AgentListener {
 	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
 	agent, listener := AgentOf(served, ctx)

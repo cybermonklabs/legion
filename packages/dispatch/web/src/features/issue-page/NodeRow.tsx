@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -76,6 +77,8 @@ import {
 import { RowText, useOutOfTabOrder } from "./RowText";
 import { ROW_STEPS, rowDepthGuides, rowEdges } from "./row-depth-guides";
 import { titleReading } from "./statement-rules";
+import { TextMargin, TextMarginThread } from "./TextMargin";
+import { rowPathKey } from "./tree-keys";
 
 export function NodeRow({
   answerer,
@@ -135,14 +138,21 @@ export function NodeRow({
   const row = useRef<HTMLDivElement | null>(null);
   const words = useRef<HTMLDivElement | null>(null);
   const stage = useDocumentStage(editing);
+  const addressedThread = useContext(TextMarginThread);
+  const thread =
+    addressedThread !== undefined &&
+    rowPathKey(addressedThread.reveal.map(({ id }) => id)) === rowKey
+      ? addressedThread
+      : undefined;
   const writer = useOutlineWriter();
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
   const own = author.reader && (node.type === "comment" || node.type === "message");
   const tone = context ? "context" : toneOf(node, author.kind);
   const collapsed = expanded === false;
-  const oneLine = collapsed && !body;
+  const oneLine = collapsed && !body && thread === undefined;
   const cuttable =
     !oneLine &&
+    thread === undefined &&
     editing === undefined &&
     (node.type === "ask"
       ? node.state === "answered" && !node.waiting
@@ -194,6 +204,7 @@ export function NodeRow({
       data-node-state={node.state}
       data-node-type={node.type}
       data-row-key={rowKey}
+      data-text-margin-row={thread === undefined ? undefined : ""}
       onFocus={onFocus}
       onPointerDown={press}
       ref={row}
@@ -334,6 +345,15 @@ export function NodeRow({
         <RowMargin author={author} context={context} node={node} tabStops={tabStops} tone={tone} />
         {threadRead === undefined || oneLine ? null : <ThreadReadMark mark={threadRead} />}
       </div>
+      {thread === undefined ? null : (
+        <TextMargin
+          isClosed={isClosed}
+          key={thread.thread.key}
+          landing={thread}
+          row={row}
+          words={words}
+        />
+      )}
     </div>
   );
 }

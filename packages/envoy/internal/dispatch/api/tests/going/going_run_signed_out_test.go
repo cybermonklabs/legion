@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -54,7 +54,7 @@ func TestARunWhoseApproverSignsOutStopsBecauseTheSignInEnded(t *testing.T) {
 			if tc.made == 0 {
 				lapse.armed.Store(true)
 				_, listener := testserver.AgentOf(w.Server, t.Context())
-				claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
+				claim, refusal := going.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
 				if refusal == nil || claim.Run != nil {
 					t.Fatalf("the claim after the sign-out took the run %+v (%v), want it refused", claim.Run, refusal)
 				}

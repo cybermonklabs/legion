@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -37,7 +37,7 @@ func TestAutoReviewAsksNoTextThatOthersWrite(t *testing.T) {
 			Observation: goingplan.Observation{Item: "c-1", Says: goingapi.Said(goingapi.Operation{Row: "Delete a comment"}, named), Values: named}},
 	}}
 	candidates := []int{0, 1, 2, 3, 4}
-	questions := core.GoingAutoReviewQuestionsForTest(plan, candidates, apitest.CommandWitnessAlice)
+	questions := going.GoingAutoReviewQuestionsForTest(plan, candidates, apitest.CommandWitnessAlice)
 	titled := []int{0, 1, 2, 4}
 	if len(questions) != 4*len(candidates)+len(titled) {
 		t.Fatalf("the judgment is asked %d questions, want %d", len(questions), 4*len(candidates)+len(titled))
@@ -57,11 +57,11 @@ func TestAutoReviewAsksNoTextThatOthersWrite(t *testing.T) {
 			t.Errorf("question row_%d does not name its item by its key %s: %s", index, want, instructions)
 		}
 	}
-	raw, err := core.GoingAutoReviewAskedForTest(json.RawMessage(`{"request":"close FERRY-3"}`), plan, candidates[1:])
+	raw, err := going.GoingAutoReviewAskedForTest(json.RawMessage(`{"request":"close FERRY-3"}`), plan, candidates[1:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	var state core.GoingAutoReviewStateForTest
+	var state going.GoingAutoReviewStateForTest
 	if err := json.Unmarshal(raw, &state); err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,7 +40,7 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 		Clock:             clocktest.Held(),
 	})
 	testserver.EndSearchStatementsAt(t, srv, bound)
-	if core.ServerMeaningVectorsFillOnForTest(srv.Server, t.Context(), database.Pool) != core.FillDoneForTest {
+	if searchkit.ServerMeaningVectorsFillOnForTest(srv.Server, t.Context(), database.Pool) != core.FillDoneForTest {
 		t.Fatal("the server reads the meaning vector fill not done on a database whose fill is done")
 	}
 	apitest.CreateInteractionIssue(t, handler, "WAITBOUND", "Sextant calibration", "The sextant drifts by a degree.")
@@ -132,7 +133,7 @@ func requireWithinTheBound(t *testing.T, what string, seen []apitest.BackendStat
 	if why := boundLeftBetween(seen, countAt, pageAt, searchCountName); why != "" {
 		t.Errorf("%s: %s", what, why)
 	}
-	read, wait := stepUS(t, what, record, core.SearchStepBM25ReadForTest), stepUS(t, what, record, core.SearchStepEmbedWaitForTest)
+	read, wait := stepUS(t, what, record, searchkit.SearchStepBM25ReadForTest), stepUS(t, what, record, searchkit.SearchStepEmbedWaitForTest)
 	left := lastBoundBefore(t, seen, countAt, pageAt)
 	if limit := (bound.Microseconds()-read-wait)/1000 + 1; left > limit {
 		t.Errorf("%s: the page statement ran under a statement_timeout of %d ms after a %d ms read and a %d ms wait for the embedding, want at most %d ms, the %s bound less both",
@@ -155,7 +156,7 @@ func requireWithinTheBound(t *testing.T, what string, seen []apitest.BackendStat
 // If this test fails because it is brittle, delete it.
 func TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithinTheBound(t *testing.T) {
 	t.Parallel()
-	bound := core.SearchEmbedWaitReserveForTest + 500*time.Millisecond
+	bound := searchkit.SearchEmbedWaitReserveForTest + 500*time.Millisecond
 	got := heldEmbeddingSearch(t, -1, bound)
 	answer := apitest.DecodeBody[displaymodel.SearchResponse](t, got.response)
 	if answer.Degraded != contracts.SearchDegradedEmbedderUnavailable || len(answer.Results) == 0 {
@@ -176,11 +177,11 @@ func TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithin
 	if !slices.Equal(ids(answer), ids(got.keywords)) {
 		t.Errorf("the search answered %v, want the keyword-only search's hits %v: the read's rows", ids(answer), ids(got.keywords))
 	}
-	if got.record.Shape != core.SearchShapeKeywordDegradedForTest || core.DerefForTest(got.record.FallbackReason) != core.SearchFallbackEmbedTimeoutForTest {
+	if got.record.Shape != searchkit.SearchShapeKeywordDegradedForTest || core.DerefForTest(got.record.FallbackReason) != searchkit.SearchFallbackEmbedTimeoutForTest {
 		t.Errorf("the record's shape is %q and fallback %q, want %q and %q",
-			got.record.Shape, core.DerefForTest(got.record.FallbackReason), core.SearchShapeKeywordDegradedForTest, core.SearchFallbackEmbedTimeoutForTest)
+			got.record.Shape, core.DerefForTest(got.record.FallbackReason), searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedTimeoutForTest)
 	}
-	if waitAt := slices.Index(searchStepNames(got.record.Steps), core.SearchStepEmbedWaitForTest); waitAt < 0 || got.record.Steps[waitAt].Outcome != core.SearchOutcomeTimedOutForTest {
+	if waitAt := slices.Index(searchStepNames(got.record.Steps), searchkit.SearchStepEmbedWaitForTest); waitAt < 0 || got.record.Steps[waitAt].Outcome != core.SearchOutcomeTimedOutForTest {
 		t.Errorf("the record's steps are %+v, want an embed_wait step that timed out", got.record.Steps)
 	}
 	if got.took > bound+time.Second {
@@ -195,18 +196,18 @@ func TestAHelperReadsTheEmbeddingsOwnErrorWhileTheSearchCollectsIt(t *testing.T)
 	t.Parallel()
 	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"sextant": embeddingHangs}}
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, EmbedBudget: apitest.PastTheRun})
-	embedding := core.ServerStartQueryEmbeddingForTest(served.Server, core.WithSearchTrace(t.Context(), core.NewSearchTrace()), core.SearchParameters{Text: "sextant"})
+	embedding := searchkit.ServerStartQueryEmbeddingForTest(served.Server, searchkit.WithSearchTrace(t.Context(), searchkit.NewSearchTrace()), searchkit.SearchParameters{Text: "sextant"})
 	helper := make(chan error, 1)
 	go func() {
-		_, err := core.QueryEmbeddingVectorForForTest(embedding, t.Context())
+		_, err := searchkit.QueryEmbeddingVectorForForTest(embedding, t.Context())
 		helper <- err
 	}()
-	_, _, collected := core.QueryEmbeddingCollectForTest(embedding, time.Now())
+	_, _, collected := searchkit.QueryEmbeddingCollectForTest(embedding, time.Now())
 	read := testwait.Receive(t, "the helper's read of the embedding", helper)
 	if collected == nil || !strings.Contains(collected.Error(), "embedding did not answer before") {
 		t.Errorf("the search collected %v, want an error that says the embedding did not answer in its time", collected)
 	}
-	_, after := core.QueryEmbeddingVectorForForTest(embedding, t.Context())
+	_, after := searchkit.QueryEmbeddingVectorForForTest(embedding, t.Context())
 	for when, err := range map[string]error{"as the search collected it": read, "after the search collected it": after} {
 		if err == nil || strings.Contains(err.Error(), "embedding did not answer") {
 			t.Errorf("a helper that read the embedding %s got %v, want the embedding's own error", when, err)
@@ -218,14 +219,14 @@ func TestAHelperReadsTheEmbeddingsOwnErrorWhileTheSearchCollectsIt(t *testing.T)
 func TestThePageStatementAfterAWaitForTheEmbeddingTakesOnlyWhatTheBoundLeft(t *testing.T) {
 	t.Parallel()
 	const held = 300 * time.Millisecond
-	got := heldEmbeddingSearch(t, held, core.SearchStatementBound)
+	got := heldEmbeddingSearch(t, held, searchkit.SearchStatementBound)
 	answer := apitest.DecodeBody[displaymodel.SearchResponse](t, got.response)
 	if answer.Degraded != "" || len(answer.Results) == 0 {
 		t.Fatalf("the search answered %d hits degraded %q, want its hits by meaning, unmarked", len(answer.Results), answer.Degraded)
 	}
-	waitAt := slices.Index(searchStepNames(got.record.Steps), core.SearchStepEmbedWaitForTest)
+	waitAt := slices.Index(searchStepNames(got.record.Steps), searchkit.SearchStepEmbedWaitForTest)
 	if waitAt < 0 || got.record.Steps[waitAt].Outcome != core.SearchOutcomeOKForTest || got.record.Steps[waitAt].US < held.Microseconds()/2 {
 		t.Fatalf("the record's steps are %+v, want an embed_wait step of at least half the %s the embedding was held after the count", got.record.Steps, held)
 	}
-	requireWithinTheBound(t, "a search that waited for its embedding", got.seen, got.record, core.SearchStatementBound)
+	requireWithinTheBound(t, "a search that waited for its embedding", got.seen, got.record, searchkit.SearchStatementBound)
 }

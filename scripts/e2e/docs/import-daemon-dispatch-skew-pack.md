@@ -45,3 +45,4 @@ It checks that the import rejects:
 - a second pack whose commit needs a blob that only the first import brought, which leaves the scratch repository unchanged.
 
 It also checks that `make-daemon-dispatch-skew-pack.sh` fails when its output path is an existing directory, writes nothing into that directory and leaves no temporary file beside it.
+The same test checks the module files of a pack, as [their page](daemon-dispatch-skew-pack-module-files.md#regression-test) describes, and the failure record of an arm, as [its page](daemon-dispatch-skew-go-failures.md) describes.

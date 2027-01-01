@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,10 +31,10 @@ func TestADeletedCommentIsNoSourceOfTheAnswerAfterIt(t *testing.T) {
 	c := w.Converse(t, w.Alice)
 	c.Ask(t, "what is "+issue+" about", "The winter timetable is on its way.", &apitest.ScriptedDecisions{})
 	says := barRunSays(t, w.Alice, c.Last)
-	if strings.Contains(says, core.GoingWordsHiddenForTest) || !strings.Contains(says, "on its way") {
+	if strings.Contains(says, apiMoveGoing.GoingWordsHiddenForTest) || !strings.Contains(says, "on its way") {
 		t.Fatalf("after a comment of %s was deleted before the question, the run says:\n%s\nwant the answer, and no withheld line", issue, says)
 	}
-	if reply := barRunReply(t, w.Alice, c.Last); reply == core.GoingWordsHiddenForTest {
+	if reply := barRunReply(t, w.Alice, c.Last); reply == apiMoveGoing.GoingWordsHiddenForTest {
 		t.Fatalf("the read of the run holds %q, want the answer: the person lost nothing", reply)
 	}
 }
@@ -78,7 +77,7 @@ func TestAPlanKeepsNoWordsMadeFromASourceItsReaderLost(t *testing.T) {
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 	says := barRunSays(t, w.Bob, run)
 	replace := strings.Index(says, "event: "+question.FrameReplace)
-	if replace < 0 || !strings.Contains(says[replace:min(replace+60, len(says))], `{"blocks":true}`) || replace > strings.Index(says, core.GoingWordsHiddenForTest) {
+	if replace < 0 || !strings.Contains(says[replace:min(replace+60, len(says))], `{"blocks":true}`) || replace > strings.Index(says, apiMoveGoing.GoingWordsHiddenForTest) {
 		t.Errorf("the stream of a run whose reader lost a source does not take back its blocks before the fixed line:\n%s", says)
 	}
 	held := plan()
@@ -102,7 +101,7 @@ func TestARunThatRecordedNoSourceIsJudgedByTheWordsItWrote(t *testing.T) {
 	if _, err := w.Db.Pool.Exec(t.Context(), `update going_run_steps set body = body - 'made_from' where run_id = $1::uuid`, run); err != nil {
 		t.Fatal(err)
 	}
-	if says := barRunSays(t, w.Bob, run); !strings.Contains(says, apitest.HarbourCode) || strings.Contains(says, core.GoingWordsHiddenForTest) {
+	if says := barRunSays(t, w.Bob, run); !strings.Contains(says, apitest.HarbourCode) || strings.Contains(says, apiMoveGoing.GoingWordsHiddenForTest) {
 		t.Fatalf("while bob sees VAULT, a run that recorded no source says:\n%s\nwant its answer", says)
 	}
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
@@ -132,7 +131,7 @@ func TestARunThatNamesNothingItsReaderLostKeepsItsWords(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	if says := barRunSays(t, w.Bob, run); !strings.Contains(says, "on its way") || strings.Contains(says, core.GoingWordsHiddenForTest) {
+	if says := barRunSays(t, w.Bob, run); !strings.Contains(says, "on its way") || strings.Contains(says, apiMoveGoing.GoingWordsHiddenForTest) {
 		t.Errorf("a run that names nothing bob lost says:\n%s\nwant its answer", says)
 	}
 }

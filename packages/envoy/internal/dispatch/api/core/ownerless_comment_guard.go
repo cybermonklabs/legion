@@ -51,14 +51,6 @@ func MissingMessageRefusal(ctx context.Context, q Queryer, id string, missing er
 	return missing, nil
 }
 
-func (s *Server) RefuseMissingMessage(w http.ResponseWriter, r *http.Request, q Queryer, missing error) {
-	refusal, err := MissingMessageRefusal(r.Context(), q, r.PathValue("id"), missing)
-	if err == nil {
-		err = refusal
-	}
-	s.WriteMissingMessage(w, r, err)
-}
-
 func (s *Server) WriteMissingMessage(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, ErrLaterPost) {
 		w.Header().Set("Connection", "close")

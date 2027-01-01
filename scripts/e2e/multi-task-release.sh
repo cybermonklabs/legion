@@ -111,7 +111,7 @@ Work as your role says, with these facts of this deployment:
 
 - Each issue's spec gives its plan as \`plan_task\` blocks in a fenced block.
   A root's architect registers its own issue's plan.
-  A child's work starts the moment it leaves backlog, on the default steps unless it already holds a plan, so its parent's architect gives each child its plan while the child stands in backlog, and the child's own architect registers none.
+  A child becomes eligible for admission once it stands in todo with its own \`legion\` label, and then runs the default steps unless it already holds a plan, so its parent's architect gives each child its plan while the child stands in backlog, and the child's own architect registers none.
   The architect that registers an issue's plan writes those blocks into that issue's \`plan.md\` word for word, without the fence, with each \`<this issue's key>\` replaced by the issue's key, and registers that version.
   It adds, drops or changes no task or attribute.
   If Legion or Dispatch refuses the plan, the architect posts a comment on the issue whose plan was refused that begins with the words \`Plan refused:\` followed by the refusal's reasons, changes nothing, and does nothing more on that issue; a parent's architect whose child's plan was refused goes on with its own issue's work.
@@ -580,8 +580,8 @@ scenario m-done m-two-merges -- m_done
 scenario c1-done -- c1_done
 scenario p-quiet-while-child-open p-own-task-ends -- p_quiet_while_child_open
 begin start-second-child
-set_status "$issue_c2" todo
-note "the person moved C2 to todo"
+hand_to_legion "$issue_c2"
+note "the person moved C2 to todo and labeled it legion"
 pass
 scenario c2-done -- c2_done
 scenario p-done-once c1-done c2-done -- p_done_once

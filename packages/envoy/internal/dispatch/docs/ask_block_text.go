@@ -2,11 +2,13 @@ package docs
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -22,6 +24,12 @@ type AskBlockText struct {
 	Multiple           bool
 	Urgency            string
 	SeveralOptionLists bool
+	Rewrite            *SavedBlockRewrite
+}
+
+type SavedBlockRewrite struct {
+	Original string
+	Receipt  model.BlockRewriteReceipt
 }
 
 type AskBlockEdit struct {
@@ -30,6 +38,7 @@ type AskBlockEdit struct {
 	Multiple         *bool
 	Urgency          *string
 	QuestionMarkdown bool
+	RewriteStarted   time.Time
 	rowText          bool
 }
 
@@ -61,7 +70,25 @@ func (s *Service) SetAskBlockText(
 ) (AskBlockText, error) {
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	var stored *AskBlockText
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	var options liveWriteOptions
+	if !edit.RewriteStarted.IsZero() {
+		options.readSaved = func(snapshot *crdt.Snapshot, saved pmdoc.ValidDocument, changed bool) error {
+			block, err := askBlockOf(saved.Node(), blockID)
+			if err != nil {
+				return err
+			}
+			markdown, err := questionMarkdownOf(block.node)
+			if err != nil {
+				return err
+			}
+			stored.Rewrite.Receipt = model.BlockRewriteReceipt{
+				BlockID: blockID, RunAt: edit.RewriteStarted.UTC(), Saved: markdown, Unchanged: !changed,
+				Snapshot: base64.StdEncoding.EncodeToString(crdt.EncodeSnapshot(snapshot)),
+			}
+			return nil
+		}
+	}
+	err := s.applyLiveOperation(ctx, artifactID, actor, options, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err
@@ -84,6 +111,13 @@ func (s *Service) SetAskBlockText(
 			Multiple:           block.multiple,
 			Urgency:            block.urgency,
 			SeveralOptionLists: len(askBlockLists(block.node)) > 1,
+		}
+		if options.readSaved != nil {
+			original, err := questionMarkdownOf(block.node)
+			if err != nil {
+				return err
+			}
+			want.Rewrite = &SavedBlockRewrite{Original: original}
 		}
 		var attributes pmdoc.BlockValues
 		patch := pmdoc.AskOfValues(&attributes)
@@ -148,7 +182,7 @@ func (s *Service) SetAskBlockText(
 			updateErr = pmdoc.Update(transaction, fragment, next)
 		})
 		return updateErr
-	})
+	}))
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		var unrepresentable *ErrAskBlockUnrepresentable
 		if errors.As(err, &unrepresentable) {
@@ -167,6 +201,9 @@ func (s *Service) SetAskBlockText(
 		}
 		if err := ledger.flushThrough(ctx, ledger.tx, artifactID, write.point); err != nil {
 			return AskBlockText{}, fmt.Errorf("store pending edits to the unchanged decision: %w", err)
+		}
+		if err := s.refuseFailedRoom(artifactID, write.state); err != nil {
+			return AskBlockText{}, err
 		}
 	}
 	return *stored, nil

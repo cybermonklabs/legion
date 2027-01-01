@@ -91,6 +91,7 @@ import { buildDispatchReference, type DocumentOwner, documentRoute } from "../re
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
+import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import {
   DOCUMENT_PLACE,
   heldKeysNow,
@@ -713,7 +714,11 @@ export function ProofDocument({
   const followBlockHash = useCallback(
     (handle: EditorHandle) => {
       const blockLink = window.location.hash;
-      if (!blockLink.startsWith("#b-") || blockLink === followedHashRef.current) {
+      if (
+        !blockLink.startsWith("#b-") ||
+        blockLink === followedHashRef.current ||
+        theReaderCameBack()
+      ) {
         return;
       }
       followedHashRef.current = blockLink;

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -177,12 +178,13 @@ func (f *fakeWire) End(_ context.Context, request agentwire.EndRequest) error {
 }
 
 type fakeClock struct {
+	clock.Clock
 	mu  sync.Mutex
 	now time.Time
 }
 
 func newClock() *fakeClock {
-	return &fakeClock{now: time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)}
+	return &fakeClock{Clock: clock.Real(), now: time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)}
 }
 
 func (c *fakeClock) Now() time.Time {

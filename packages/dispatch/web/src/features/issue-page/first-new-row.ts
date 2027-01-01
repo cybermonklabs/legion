@@ -4,7 +4,7 @@ import { focusLost, ownStopOf } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { ENTRY_CONTROLS } from "../shell/roving";
-import { bringOnScreen } from "./identity-block";
+import { bringOnScreen, inRoom } from "./identity-block";
 
 export function controlOrRow(row: HTMLElement): HTMLElement {
   return row.querySelector<HTMLElement>(ENTRY_CONTROLS) ?? ownStopOf(row);
@@ -34,13 +34,19 @@ function watchScroll(): () => boolean {
 
 function watchSight(control: HTMLElement): () => boolean {
   let inSight = true;
-  const observer = new IntersectionObserver((entries) => {
-    for (const { isIntersecting } of entries) inSight = isIntersecting;
-  });
-  const watch = () => observer.observe(control);
-  control.addEventListener("focus", watch, { once: true });
+  const read = () => {
+    inSight = inRoom(control);
+  };
+  const observer = new IntersectionObserver(read);
+  const watching = new AbortController();
+  const { signal } = watching;
+  const watch = () => {
+    observer.observe(control);
+    window.addEventListener("scroll", read, { capture: true, passive: true, signal });
+  };
+  control.addEventListener("focus", watch, { once: true, signal });
   return () => {
-    control.removeEventListener("focus", watch);
+    watching.abort();
     observer.disconnect();
     return inSight;
   };

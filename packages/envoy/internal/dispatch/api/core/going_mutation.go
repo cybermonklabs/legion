@@ -3,41 +3,36 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type goingMutationKey struct{}
+type GoingMutationKey struct{}
 
 type GoingRouteMutation struct {
-	Item          string   `json:"-" dispatch:"private"`
-	Fields        []string `json:"-" dispatch:"private"`
-	Sequence      *int     `json:"-" dispatch:"private"`
-	session       string
-	following     *bool
+	Item          string                                                      `json:"-" dispatch:"private"`
+	Fields        []string                                                    `json:"-" dispatch:"private"`
+	Sequence      *int                                                        `json:"-" dispatch:"private"`
+	Session       string                                                      `json:"-" dispatch:"private"`
+	Following     *bool                                                       `json:"-" dispatch:"private"`
 	Rank          *string                                                     `json:"-" dispatch:"private"`
 	BeforeIssue   func(context.Context, pgx.Tx) error                         `json:"-" dispatch:"private"`
 	Keep          func(context.Context, pgx.Tx, *goingplan.Effect, int) error `json:"-" dispatch:"private"`
 	Reject        *goingplan.Effect                                           `json:"-" dispatch:"private"`
 	MarkRejection func(kept bool)                                             `json:"-" dispatch:"private"`
-	answerBody    json.RawMessage
-	made          []string
+	AnswerBody    json.RawMessage                                             `json:"-" dispatch:"private"`
+	Made          []string                                                    `json:"-" dispatch:"private"`
 	withdrawn     []string
 	stopped       int
 }
 
-func withGoingMutation(ctx context.Context, m *GoingRouteMutation) context.Context {
-	if m == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, goingMutationKey{}, m)
-}
-
 func GoingMutation(ctx context.Context) *GoingRouteMutation {
-	m, _ := ctx.Value(goingMutationKey{}).(*GoingRouteMutation)
+	m, _ := ctx.Value(GoingMutationKey{}).(*GoingRouteMutation)
 	return m
 }
 
@@ -53,26 +48,12 @@ func (m *GoingRouteMutation) CheckIssue(issue model.Issue) error {
 		return nil
 	}
 	if m.Item != issue.Key {
-		return errGoingMutation
+		return ErrGoingMutation
 	}
 	if m.Sequence == nil || *m.Sequence != issue.LastSeq {
 		return ErrIssueChanged()
 	}
 	return nil
-}
-
-func (s *Server) GoingIssueCommit(ctx context.Context, kind string, before model.Issue, key string, status int) func(context.Context, pgx.Tx) error {
-	m := GoingMutation(ctx)
-	if m == nil {
-		return nil
-	}
-	return func(ctx context.Context, tx pgx.Tx) error {
-		after, err := s.LoadIssue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		return m.KeepIssue(ctx, tx, kind, before, after, status)
-	}
 }
 
 func (m *GoingRouteMutation) KeepIssue(ctx context.Context, tx pgx.Tx, kind string, before, after model.Issue, status int) error {
@@ -83,12 +64,12 @@ func (m *GoingRouteMutation) KeepIssue(ctx context.Context, tx pgx.Tx, kind stri
 	switch {
 	case kind == "create":
 		if m.Item != after.Project {
-			return errGoingMutation
+			return ErrGoingMutation
 		}
 		effect = &goingplan.Effect{Kind: kind, Item: after.Key, Sequence: after.LastSeq,
 			Fields: []string{"status"}, After: GoingIssueValues(after, []string{"status"})}
 	case m.Item != after.Key:
-		return errGoingMutation
+		return ErrGoingMutation
 	case kind == "claim":
 		was, now := GoingClaimValue(before), GoingClaimValue(after)
 		if !goingplan.SameValue(was, now) {
@@ -172,4 +153,57 @@ func GoingValue(value any) json.RawMessage {
 		panic(err)
 	}
 	return encoded
+}
+
+// GoingCallKey marks the context of a write that a command-bar run sends through its canonical route.
+type GoingCallKey struct{}
+
+func goingActs(ctx context.Context) bool {
+	return GoingMutation(ctx) != nil || ctx.Value(GoingCallKey{}) != nil
+}
+
+type goingWriteKey struct{}
+
+type goingWriteCheck struct{ atCommit store.BeforeCommit }
+
+// WithGoingWriteCheck hands atCommit to the write that the command bar sends with ctx through
+// GoingWrites (GoingWriteCheck).
+func WithGoingWriteCheck(ctx context.Context, atCommit store.BeforeCommit) context.Context {
+	return context.WithValue(ctx, goingWriteKey{}, goingWriteCheck{atCommit})
+}
+
+// GoingWriteCheck reports whether ctx is that of a write the command bar sends through GoingWrites,
+// which carries no credential of its own, and gives the check its sender handed over. The write takes
+// the check on its own transaction just before it commits, since the credential it stands on can end
+// while it waits for a lock. A sender that handed over none gives nil, and such a write is refused.
+func GoingWriteCheck(ctx context.Context) (atCommit store.BeforeCommit, sent bool) {
+	held, sent := ctx.Value(goingWriteKey{}).(goingWriteCheck)
+	return held.atCommit, sent
+}
+
+// Withdrew keeps the ids of the open questions the close of the row's issue withdrew, for the
+// row's landing. A close of another issue in the same write is no change of the row's.
+func (m *GoingRouteMutation) Withdrew(key string, withdrawn []string) {
+	if m != nil && m.Item == key {
+		m.withdrawn = withdrawn
+	}
+}
+
+// Stopped keeps how many open issues under the row's issue its write told to stop, for the row's
+// landing.
+func (m *GoingRouteMutation) Stopped(key string, recipients []string) {
+	if m != nil && m.Item == key {
+		m.stopped = len(recipients)
+	}
+}
+
+func (m *GoingRouteMutation) beside(before, after model.Issue) *goingplan.Beside {
+	beside := goingplan.Beside{Withdrawn: m.withdrawn, Stopped: m.stopped}
+	if before.Claim != nil && after.Claim == nil && !slices.Contains(m.Fields, "claim") {
+		beside.Released = &goingplan.Holder{Kind: before.Claim.Actor.Kind, ID: before.Claim.Actor.ID}
+	}
+	if len(beside.Withdrawn) == 0 && beside.Released == nil && beside.Stopped == 0 {
+		return nil
+	}
+	return &beside
 }

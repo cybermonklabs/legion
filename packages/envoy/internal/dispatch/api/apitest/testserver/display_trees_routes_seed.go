@@ -16,8 +16,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -84,7 +86,7 @@ func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 	}
 	apitest.WantStatus(t, "publish the architect for the workflow text fixtures", PeopleRequest(t, f.Tour, http.MethodPut,
 		f.Path+"/role-holder-session-set", f.Daemon, map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
 			"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(f.Issue.Key)},
 		}), http.StatusOK)
 
@@ -477,7 +479,7 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 	rewritten := subject.Text
 	rewritten.Body += " Read the original wording."
-	_, refusal, err := api.ServerApplyAskRewriteForTest(w.Rig.Served, t.Context(), api.AskRewriteRunForTest{Run: asking.Run{Rewriting: asks.Rewriting{AskID: id, Run: run}}}, subject.Text, rewritten,
+	_, refusal, err := api.ServerApplyAskRewriteForTest(w.Rig.Served, t.Context(), apiasks.AskRewriteRunForTest{Run: asking.Run{Rewriting: asks.Rewriting{AskID: id, Run: run}}}, subject.Text, rewritten,
 		model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: person})
 	if err != nil || refusal != "" {
 		t.Fatalf("seed the rewritten ask: refusal=%q error=%v", refusal, err)

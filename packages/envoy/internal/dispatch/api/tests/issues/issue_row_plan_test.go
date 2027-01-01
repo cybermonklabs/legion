@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -30,7 +31,7 @@ func TestTheIssueReadPlansItsRowOnceOnEachConnection(t *testing.T) {
 	const reads = 3
 	for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
 		ctx := context.WithValue(t.Context(), core.MountKeyForTest{}, &core.Mount{Version: version})
-		form := core.IssueRowFormAt(ctx, true)
+		form := issuekit.IssueRowFormAt(ctx, true)
 		for range reads {
 			if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, fixture.Key, false, apiissues.EveryIssueReadPartForTest); err != nil {
 				t.Fatalf("read %s on API v%d: %v", fixture.Key, version, err)
@@ -38,7 +39,7 @@ func TestTheIssueReadPlansItsRowOnceOnEachConnection(t *testing.T) {
 		}
 		var custom, generic int64
 		if err := deps.Store.Pool.QueryRow(ctx, `select custom_plans, generic_plans from pg_prepared_statements where statement = $1`,
-			core.IssueRowStatements[form]).Scan(&custom, &generic); err != nil {
+			issuekit.IssueRowStatements[form]).Scan(&custom, &generic); err != nil {
 			t.Fatalf("read the plans of the row statement of API v%d's issue read: %v", version, err)
 		}
 		if custom != 0 || generic != reads {

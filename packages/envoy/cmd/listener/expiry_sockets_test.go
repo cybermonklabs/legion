@@ -3,9 +3,13 @@
 package main
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -54,16 +58,91 @@ func (r *expiryRig) awaitWordsHeard(t *testing.T, host *relaySocketClient) uint6
 	return after
 }
 
+func (r *expiryRig) requireHandedOutAgain(t *testing.T, sequence uint64) {
+	t.Helper()
+	info := testwait.Until(t, "the consumer to hand the message out again, or to wait for no answer", func() (*jetstream.ConsumerInfo, bool) {
+		info := r.sessionConsumer(t, r.sessionID)
+		return info, info.NumRedelivered > 0 || info.NumAckPending == 0
+	})
+	if info.NumRedelivered == 0 {
+		t.Fatalf("after the host's nak the consumer waits for %d answers and has everything through %d acknowledged, want the message at %d handed out again",
+			info.NumAckPending, info.AckFloor.Stream, sequence)
+	}
+}
+
+func (r *expiryRig) watchConsumerAnswers(t *testing.T) (next func() string) {
+	t.Helper()
+	watcher := testnats.Connect(t, r.url)
+	answers, err := watcher.SubscribeSync("$JS.ACK." + bus.Stream + "." + fixedConsumerName(t, r.sessionID) + ".>")
+	if err != nil {
+		t.Fatalf("watch the relay's answers to the consumer: %v", err)
+	}
+	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("start watching the relay's answers to the consumer: %v", err)
+	}
+	return func() string {
+		t.Helper()
+		answer, err := answers.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("read the relay's next answer to the consumer: %v", err)
+		}
+		delivery := *answer
+		delivery.Reply = answer.Subject
+		meta, err := delivery.Metadata()
+		if err != nil {
+			t.Fatalf("read the delivery that the answer %q names: %v", answer.Subject, err)
+		}
+		kind, _, _ := strings.Cut(string(answer.Data), " ")
+		return consumerAnswer(kind, meta.Sequence.Stream, meta.NumDelivered)
+	}
+}
+
+func consumerAnswer(kind string, sequence, delivery uint64) string {
+	return fmt.Sprintf("%s to message %d, delivery %d", kind, sequence, delivery)
+}
+
+func (r *expiryRig) requireOnlyTheHostsAnswerCounts(t *testing.T, met *metrics.Registry, host *relaySocketClient, frame relayFrameRead, mail uint64, withheld natsgo.Header) {
+	t.Helper()
+	next := r.watchConsumerAnswers(t)
+	conn := r.harness.client.Conn
+	if err := conn.PublishMsg(&natsgo.Msg{Subject: frame.Reply, Header: withheld, Data: []byte(bus.RelayReplyNak)}); err != nil {
+		t.Fatalf("answer the frame nak, withheld: %v", err)
+	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the withheld nak: %v", err)
+	}
+	host.says(bus.RelayReplyDone, frame)
+	if got, want := next(), consumerAnswer("+ACK", mail, 1); got != want {
+		t.Fatalf("the consumer's first answer is %q, want %q: a socket's withheld nak gives back no message that the host has", got, want)
+	}
+	refused := 0.0
+	if withheld.Get(relayHeaderAnswerReason) != "" {
+		refused = 1
+	}
+	requireCounts(t, met, outcomeCounts{
+		outcomeSeries(outcomeSent): 1, outcomeSeries(outcomeRedelivered): 0, handoverReceiptsMetric: 1, outcomeSeries(outcomeNak): 0,
+		refusalSeries(withheldAnswerUnknown): refused, outcomeSeries(outcomeRefused): refused, outcomeSeries(outcomeDone): 1,
+	})
+	after := r.awaitWordsHeard(t, host)
+	if got, want := next(), consumerAnswer("+ACK", after, 1); got != want {
+		t.Fatalf("the consumer's next answer is %q, want %q: the host's done ends the message, and no second copy of it comes", got, want)
+	}
+}
+
 func TestTheHostsWordOutranksASocketsWithheldAnswer(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                    string
-		withheldFirst, answered bool
+		name                           string
+		withheldFirst, answered, naked bool
+		withheldNak                    natsgo.Header
 	}{
 		{name: "received, then withheld"},
 		{name: "withheld, then received", withheldFirst: true},
 		{name: "received, then withheld, then done", answered: true},
 		{name: "withheld, then received, then done", withheldFirst: true, answered: true},
+		{name: "received, then withheld, then nak", naked: true},
+		{name: "received, then a withheld nak, then done", withheldNak: withheldHeader(withheldAnswerUnknown)},
+		{name: "received, then a nak with the bare mark, then done", withheldNak: markedHeader()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -76,6 +155,7 @@ func TestTheHostsWordOutranksASocketsWithheldAnswer(t *testing.T) {
 			forbidden, _ := rig.openSocket(t, proxy.URL(), "INFRA")
 			mail := rig.storeProjectMail(t, relaySocketProject)
 			rig.relays.receiptWait = time.Minute
+			shortenEdgeNakLadder(rig.relays)
 			rig.relays.setOwned(true)
 			frame := nextMsgFrame(t, permitted)
 			testwait.Receive(t, "the withheld answer of the socket that PRIV is forbidden to", held.Held())
@@ -91,8 +171,29 @@ func TestTheHostsWordOutranksASocketsWithheldAnswer(t *testing.T) {
 				withheld()
 			}
 			permitted.says(bus.RelayReplyReceived, frame)
+			if row.withheldNak != nil {
+				rig.requireOnlyTheHostsAnswerCounts(t, met, permitted, frame, mail, row.withheldNak)
+				return
+			}
 			if !row.withheldFirst {
 				withheld()
+			}
+			if row.naked {
+				repeat := proxy.Withhold("", relayHeaderWithheld)
+				t.Cleanup(repeat.Release)
+				permitted.says(bus.RelayReplyNak, frame)
+				rig.requireHandedOutAgain(t, mail)
+				again := nextMsgFrame(t, permitted)
+				counts := outcomeCounts{
+					outcomeSeries(outcomeSent): 2, outcomeSeries(outcomeRedelivered): 0, handoverReceiptsMetric: 1, outcomeSeries(outcomeNak): 1,
+					refusalSeries(withheldProjectNotHeld): 1, outcomeSeries(outcomeRefused): 1, outcomeSeries(outcomeDone): 0,
+				}
+				awaitCounts(t, met, counts)
+				permitted.says(bus.RelayReplyDone, again)
+				awaitAcked(t, rig.consumers, rig.sessionID, mail)
+				counts[outcomeSeries(outcomeDone)] = 1
+				requireCounts(t, met, counts)
+				return
 			}
 			if row.answered {
 				permitted.says(bus.RelayReplyDone, frame)
@@ -127,9 +228,10 @@ func TestTheHostsWordOutranksASocketsWithheldAnswer(t *testing.T) {
 func TestAMessageTheHostHasAfterAnUnsavedWithholdingComesAgain(t *testing.T) {
 	t.Parallel()
 	settings := answerSettings{repeatWait: answerRepeatWait}
-	rig := newAnswerRig(t, settings)
+	rig := answerRigOn(t, edgeExpiryRelay(t), settings, expiryRigOn)
+	rig.join(t, expirySession)
 	met := countOutcomes(rig.relayRig)
-	toldRigOn(t, rig, settings)
+	rig.told(t, settings)
 	rig.deps.consumers.outcomes.follow(rig.relays)
 	frame := answerPaths[0].handOver(t, rig)
 	rig.failWrites(1)

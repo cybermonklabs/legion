@@ -167,7 +167,7 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 	}
 	testserver.EndLeases(t, w, id)
 	_, second := testserver.AgentOf(w.Server, ctx)
-	taken, refusal := core.AgentListenerClaimForTest(second, ctx, agentwire.ClaimRequest{Instance: "second-owner"})
+	taken, refusal := apiMoveGoing.AgentListenerClaimForTest(second, ctx, agentwire.ClaimRequest{Instance: "second-owner"})
 	if refusal != nil || taken.Run == nil || taken.Run.ID != id || taken.Run.LeaseToken == old.Token {
 		t.Fatalf("the second owner takes the run: %+v, %v", taken.Run, refusal)
 	}
@@ -195,17 +195,17 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 	step := agentwire.StepRequest{Run: id, LeaseToken: old.Token, Step: next, Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: "Late"}
 	read := agentwire.CallRequest{Run: id, LeaseToken: old.Token, Step: next + 1, Call: 1, Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch,
 		Arguments: json.RawMessage(`{"method":"GET","path":"/api/v2/me"}`)}
-	if _, refusal := core.AgentListenerStepForTest(first, ctx, step); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
+	if _, refusal := apiMoveGoing.AgentListenerStepForTest(first, ctx, step); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
 		t.Errorf("a step under the old lease is answered %v; want %s", refusal, apicode.AgentStaleLease.FrameName())
 	}
-	if _, refusal := core.AgentListenerCallForTest(first, ctx, read); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
+	if _, refusal := apiMoveGoing.AgentListenerCallForTest(first, ctx, read); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
 		t.Errorf("a call under the old lease is answered %v; want %s", refusal, apicode.AgentStaleLease.FrameName())
 	}
 	step.LeaseToken, read.LeaseToken = taken.Run.LeaseToken, taken.Run.LeaseToken
-	if _, refusal := core.AgentListenerStepForTest(second, ctx, step); refusal != nil {
+	if _, refusal := apiMoveGoing.AgentListenerStepForTest(second, ctx, step); refusal != nil {
 		t.Errorf("a step under the current lease is refused: %v", refusal)
 	}
-	if answer, refusal := core.AgentListenerCallForTest(second, ctx, read); refusal != nil || answer.Status != http.StatusOK {
+	if answer, refusal := apiMoveGoing.AgentListenerCallForTest(second, ctx, read); refusal != nil || answer.Status != http.StatusOK {
 		t.Errorf("a call under the current lease is answered %d, %v; want 200", answer.Status, refusal)
 	}
 }
@@ -285,7 +285,7 @@ func TestAStoppedPlannerMakesEachChangeOnce(t *testing.T) {
 
 			agent, first := testserver.AgentOf(w.Server, process)
 			agent.Instance, agent.RowTime = "first-owner", time.Hour
-			claim, refusal := core.AgentListenerClaimForTest(first, process, agentwire.ClaimRequest{Instance: agent.Instance})
+			claim, refusal := apiMoveGoing.AgentListenerClaimForTest(first, process, agentwire.ClaimRequest{Instance: agent.Instance})
 			if refusal != nil || claim.Run == nil || claim.Run.ID != id {
 				t.Fatalf("the first planner claims the approved run: %+v, %v", claim.Run, refusal)
 			}
@@ -363,11 +363,11 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		_, _, _, two := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: db})
 		apitest.SeedPeople(t, db, logins...)
 		model := holdDecisions(t, one, two)
-		slow := func(_ *goingagent.Agent, a *core.AgentListener) {
-			(*core.AgentListenerDecisionTimeForTest(a)) = time.Hour
+		slow := func(_ *goingagent.Agent, a *apiMoveGoing.AgentListener) {
+			(*apiMoveGoing.AgentListenerDecisionTimeForTest(a)) = time.Hour
 		}
-		named := func(instance string) func(*goingagent.Agent, *core.AgentListener) {
-			return func(agent *goingagent.Agent, _ *core.AgentListener) { agent.Instance = instance }
+		named := func(instance string) func(*goingagent.Agent, *apiMoveGoing.AgentListener) {
+			return func(agent *goingagent.Agent, _ *apiMoveGoing.AgentListener) { agent.Instance = instance }
 		}
 		testserver.RunPlanner(t, one, slow, named("planner-one"))
 		testserver.RunPlanner(t, two, slow, named("planner-two"))
@@ -473,8 +473,8 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 					testserver.ScriptDecisions(t, w.Server, &answers)
 					api.ServerDepsForTest(w.Server).ChangeWriter = prose
 				}
-				testserver.RunPlanner(t, w.Server, func(_ *goingagent.Agent, a *core.AgentListener) {
-					(*core.AgentListenerDecisionTimeForTest(a)) = time.Hour
+				testserver.RunPlanner(t, w.Server, func(_ *goingagent.Agent, a *apiMoveGoing.AgentListener) {
+					(*apiMoveGoing.AgentListenerDecisionTimeForTest(a)) = time.Hour
 				})
 				path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject, Line: "do"})
 				id := apitest.RunIDOf(path)
@@ -518,9 +518,9 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		apitest.SeedPeople(t, db, people...)
 		model := holdDecisions(t, served)
 		w := testserver.CommandWitness{Db: db, Server: served}
-		planner := testserver.RunPlanner(t, served, func(agent *goingagent.Agent, a *core.AgentListener) {
-			(*core.AgentListenerDecisionTimeForTest(a)), agent.Slots = time.Hour, 20
-			core.AgentListenerLeaseSlotsForTest(a).Store(20)
+		planner := testserver.RunPlanner(t, served, func(agent *goingagent.Agent, a *apiMoveGoing.AgentListener) {
+			(*apiMoveGoing.AgentListenerDecisionTimeForTest(a)), agent.Slots = time.Hour, 20
+			apiMoveGoing.AgentListenerLeaseSlotsForTest(a).Store(20)
 		})
 		type begun struct{ id, login string }
 		byWords := map[string]begun{}
@@ -533,7 +533,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 			}
 		}
 		settle(t, model, []*api.ServerForTest{served}, specCallSlots)
-		if peak, slots := model.peak.Load(), len(core.AgentListenerSlotsForTest(planner)); peak != specCallSlots || slots != specCallSlots {
+		if peak, slots := model.peak.Load(), len(apiMoveGoing.AgentListenerSlotsForTest(planner)); peak != specCallSlots || slots != specCallSlots {
 			t.Fatalf("%d decision calls ran at once and %d call slots are in use, want %d", peak, slots, specCallSlots)
 		}
 		if runs := working(t, w, "lease_owner"); len(runs) != 1 || sumOf(runs) != 20 {
@@ -556,7 +556,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		api.ServerGoingRunEventsForTest(served).Wake()
 		testwait.Quiet(t, "an 18th decision call", model.entered, 3*time.Second,
 			"a run that waits for a call slot makes no call, so only its absence over a span shows it waits")
-		if calls, slots := model.inFlight.Load(), len(core.AgentListenerSlotsForTest(planner)); calls != specCallSlots || slots != specCallSlots {
+		if calls, slots := model.inFlight.Load(), len(apiMoveGoing.AgentListenerSlotsForTest(planner)); calls != specCallSlots || slots != specCallSlots {
 			t.Fatalf("after one of %d calls stopped, %d decision calls run and %d call slots are in use, want %d", specCallSlots, calls, slots, specCallSlots)
 		}
 		if ended := testserver.RunCount(t, w, `select count(*) from going_runs where state not in ('queued', 'working') and id <> $1::uuid`, calling.id); ended != 0 {

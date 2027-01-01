@@ -15,6 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -207,7 +210,7 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 		return rig.Serve(request)
 	}
 	var ids, bodies []string
-	for _, cut := range []int{100, 160, core.PersonNodeTitleRunesForTest} {
+	for _, cut := range []int{100, 160, graph.PersonNodeTitleRunesForTest} {
 		prefix, suffix := "Dispatch reopened "+visible+" because ", " with "
 		body := prefix + strings.Repeat("r", cut-len(prefix)-len(suffix)-2) + suffix + hidden + " still open.\n\n- " +
 			hidden + " moved from `icebox` to `done` (`include_children`)"
@@ -247,7 +250,7 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 	whole := func(body string) string { return body }
 	firstLine := func(body string) string { line, _ := refs.FirstLine(body, origins); return line }
 	title := func(body string) string {
-		line, _ := refs.FirstLineWithin(body, origins, core.PersonNodeTitleRunesForTest)
+		line, _ := refs.FirstLineWithin(body, origins, graph.PersonNodeTitleRunesForTest)
 		return line
 	}
 
@@ -375,7 +378,7 @@ func TestDefineReadsAStatusCommentsThreadAsThePersonAskingSeesIt(t *testing.T) {
 		modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t)}},
 	)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Parent of the change", nil)
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Other issue of the change", nil)
@@ -393,12 +396,12 @@ func TestDefineReadsAStatusCommentsThreadAsThePersonAskingSeesIt(t *testing.T) {
 			before := len(stand.Requests())
 			response := as(http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}})
 			apitest.RequireTaken(t, "define the ask's words", response, http.StatusCreated)
-			id := apitest.DecodeBody[core.DefinitionReadForTest](t, response).ID
-			testwait.Until(t, "the definition to finish", func() (core.DefinitionReadForTest, bool) {
+			id := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, response).ID
+			testwait.Until(t, "the definition to finish", func() (graphkit.DefinitionReadForTest, bool) {
 				read := as(http.MethodGet, "/api/v2/definitions/"+id, nil)
 				apitest.RequireTaken(t, "read the definition", read, http.StatusOK)
-				defined := apitest.DecodeBody[core.DefinitionReadForTest](t, read)
-				return defined, defined.State != core.DefinitionDefiningForTest
+				defined := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, read)
+				return defined, defined.State != graphkit.DefinitionDefiningForTest
 			})
 			rewrite := as(http.MethodPost, "/api/v2/asks/"+ask+"/rewrites", nil)
 			apitest.RequireTaken(t, "rewrite the ask", rewrite, http.StatusAccepted)
@@ -427,7 +430,7 @@ func TestAStoppedDefineReadsAStatusCommentForItsProjectAlone(t *testing.T) {
 	t.Parallel()
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: statusThreadDefinition}})
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	const otherProject = "OTHR"
 	apitest.RequireTaken(t, "create the other project",
@@ -447,17 +450,17 @@ func TestAStoppedDefineReadsAStatusCommentForItsProjectAlone(t *testing.T) {
 		`insert into comments (issue_key, author, body, ask_id, created_at) values ($1, $2::jsonb, $3, $4::uuid, now() - interval '1 minute')`,
 		parent, core.ParentStatusRuleActorForTest, listedMoves+"- "+other+" moved from `icebox` to `done`", ask)
 	token := apitest.MintListingToken(t, rig.Handler, apitest.AccessFull, "a token for one project", []string{apitest.PrivateTestProject})
-	finished := func(id string) core.DefinitionReadForTest {
-		return testwait.Until(t, "the definition to finish", func() (core.DefinitionReadForTest, bool) {
+	finished := func(id string) graphkit.DefinitionReadForTest {
+		return testwait.Until(t, "the definition to finish", func() (graphkit.DefinitionReadForTest, bool) {
 			read := apitest.TokenRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions/"+id, nil, token, "")
 			apitest.RequireTaken(t, "read the definition", read, http.StatusOK)
-			defined := apitest.DecodeBody[core.DefinitionReadForTest](t, read)
-			return defined, defined.State != core.DefinitionDefiningForTest
+			defined := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, read)
+			return defined, defined.State != graphkit.DefinitionDefiningForTest
 		})
 	}
 	response := apitest.TokenRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}}, token, "")
 	apitest.RequireTaken(t, "define the ask's words", response, http.StatusCreated)
-	id := apitest.DecodeBody[core.DefinitionReadForTest](t, response).ID
+	id := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, response).ID
 	finished(id)
 	testwait.Returns(t, "the first run to end", rig.Served.Detached.Wait)
 	testserver.StopDefinition(t, rig.Database, id)

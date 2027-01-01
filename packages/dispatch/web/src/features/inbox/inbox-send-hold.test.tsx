@@ -60,7 +60,8 @@ import {
   AskReplyWritesContext,
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
-import { InboxOwnSendContext, useInboxOwnSend } from "./own-send-landing";
+import { useInboxOwnSend } from "./own-send-landing";
+import { InboxOwnSendContext } from "./send-form-landing";
 import { threadSendKey } from "./ThreadBody";
 
 beforeAll(async () => {

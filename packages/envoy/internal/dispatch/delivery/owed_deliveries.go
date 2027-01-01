@@ -60,9 +60,10 @@ type expiredDelivery struct {
 func (r *Reconcile) expireOwedDeliveries(ctx context.Context, cutoff time.Time) error {
 	expired, err := duty.CollectFenced(ctx, r.pool, pgx.RowToStructByPos[expiredDelivery], `
 		delete from delivery_owed_envelopes where delivery_guid in (
-			select delivery_guid from delivery_owed_envelopes where owed_since < $1
+			select delivery_guid from delivery_owed_envelopes
+			where owed_since < $1 and (not $3 or kind = 'pr')
 			order by owed_since, delivery_guid limit $2
-		) returning delivery_guid, subject, kind, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch)
+		) returning delivery_guid, subject, kind, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch, r.pullReplayOnly())
 	for _, delivery := range expired {
 		part := cmp.Or(keptKinds[delivery.Kind].part, partEnvelope)
 		r.logger().Error(eventTooOldLine, "delivery_guid", delivery.GUID, "subject", delivery.Subject, "part", part,
@@ -83,6 +84,51 @@ type owedDelivery struct {
 type owedAttempt struct {
 	delivery owedDelivery
 	err      error
+}
+
+type owedPullPosition struct {
+	since time.Time
+	guid  string
+}
+
+type owedPullHead struct {
+	GUID       string
+	Payload    []byte
+	ReceivedAt time.Time
+	OwedSince  time.Time
+}
+
+func (r *Reconcile) replayOwedPullHeads(ctx context.Context, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
+	defer cancel()
+	rows, err := r.pool.Query(ctx, `
+		select o.delivery_guid, o.payload, o.received_at, o.owed_since from delivery_owed_envelopes o
+		where o.kind = 'pr' and o.owed_since >= $1 and (o.owed_since, o.delivery_guid) > ($2, $3)
+		  and not exists (select from applied_deliveries a where a.delivery_id = o.delivery_guid and a.effect in ($4, $5))
+		order by o.owed_since, o.delivery_guid limit $6`,
+		now.Add(-BackfillWindow), r.pullReplayAfter.since, r.pullReplayAfter.guid, effectPullRequestEvent, effectPullRequestHead, owedDeliveryBatch)
+	if err != nil {
+		return err
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[owedPullHead])
+	if err != nil {
+		return err
+	}
+	for _, pull := range owed {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		delivery := owedDelivery{GUID: pull.GUID, Kind: "pr", Payload: pull.Payload, ReceivedAt: pull.ReceivedAt}
+		readCtx := withReceivedAt(withDeliveryID(ctx, pull.GUID), pull.ReceivedAt)
+		if _, _, err := r.replayOwedDelivery(readCtx, nil, delivery); err != nil {
+			r.logger().Warn("dispatch delivery: the saved pull request head is still owed", "delivery_guid", pull.GUID, "error", githubapp.ShownErr(err))
+		}
+		r.pullReplayAfter = owedPullPosition{since: pull.OwedSince, guid: pull.GUID}
+	}
+	if len(owed) < owedDeliveryBatch {
+		r.pullReplayAfter = owedPullPosition{}
+	}
+	return nil
 }
 
 func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, kinds []string, now time.Time, settingsFollow bool, waiting []owedAttempt) ([]owedAttempt, error) {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -194,7 +195,7 @@ func TestAnAnsweredAgentReadsWriterHoldsNoneOfItsAnswer(t *testing.T) {
 	(*api.ServerAgentReadsForTest(served)) = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(answer))
 		first.Do(func() {
-			written := core.GoingAgentResponseBodyForTest(w.(*core.GoingAgentResponseForTest)).Bytes()
+			written := going.GoingAgentResponseBodyForTest(w.(*going.GoingAgentResponseForTest)).Bytes()
 			runtime.AddCleanup(&written[0], func(freed chan struct{}) { close(freed) }, freed)
 			writers <- w
 		})

@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
 func TestTheToolRefusesAReadOfVersionOneAsACallAndAsASavedRead(t *testing.T) {
@@ -46,7 +46,7 @@ func TestTheToolRefusesAReadOfVersionOneAsACallAndAsASavedRead(t *testing.T) {
 			if err != nil || moved.RowsAffected() != 1 {
 				t.Fatalf("save the read as a read of %s: %d rows, %v", tc.path, moved.RowsAffected(), err)
 			}
-			drawn, refusal := core.AgentListenerCallForTest(saved.Listener, t.Context(), agentwire.CallRequest{Run: saved.RunField.ID, LeaseToken: saved.RunField.LeaseToken,
+			drawn, refusal := going.AgentListenerCallForTest(saved.Listener, t.Context(), agentwire.CallRequest{Run: saved.RunField.ID, LeaseToken: saved.RunField.LeaseToken,
 				Kind: agentwire.KindBlock, Block: json.RawMessage(fmt.Sprintf(`{"kind":"metric","title":"Issues","steps":[{"step":%d,"call":1,"rows":"items"}],"chain":[{"op":"count"}],"field":"count"}`, read.Step))})
 			if refused := refusal != nil || drawn.Status != http.StatusOK; refused != tc.refused {
 				t.Errorf("a block drawn from a saved read of GET %s is refused: %t, want %t (%d %v): %s", tc.path, refused, tc.refused, drawn.Status, refusal, drawn.Body)

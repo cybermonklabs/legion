@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
@@ -167,13 +166,13 @@ func TestAModelCallPastItsDeadlineStopsTheRunAtThatBound(t *testing.T) {
 			}
 			testserver.ScriptDecisions(t, w.Server, decisions)
 			api.ServerDepsForTest(w.Server).ChangeWriter = prose
-			testserver.RunPlanner(t, w.Server, func(_ *goingagent.Agent, a *core.AgentListener) {
-				*core.AgentListenerDecisionTimeForTest(a) = 200 * time.Millisecond
+			testserver.RunPlanner(t, w.Server, func(_ *goingagent.Agent, a *apiMoveGoing.AgentListener) {
+				*apiMoveGoing.AgentListenerDecisionTimeForTest(a) = 200 * time.Millisecond
 			})
 			run := w.Settled(t, w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject, Line: "do"}))
 			testserver.RequireStoppedAtBound(t, w, run, "MODEL_CALL_TIME")
-			if !strings.HasSuffix(testserver.StopReason(run), core.GoingBoundContinueForTest) {
-				t.Errorf("the run says %q; want it to say %q", testserver.StopReason(run), core.GoingBoundContinueForTest)
+			if !strings.HasSuffix(testserver.StopReason(run), apiMoveGoing.GoingBoundContinueForTest) {
+				t.Errorf("the run says %q; want it to say %q", testserver.StopReason(run), apiMoveGoing.GoingBoundContinueForTest)
 			}
 		})
 	}

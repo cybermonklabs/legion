@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/relaywire"
 	"github.com/sjawhar/envoy/testpool"
@@ -311,7 +312,7 @@ func frozenBuild() cmdtest.Command {
 
 func newCutStand(t *testing.T, machines ...string) *cutStand {
 	t.Helper()
-	return newCutStandOn(t, nativeBuild(""), machines...)
+	return newCutStandOn(t, deployedTimesBuild(), machines...)
 }
 
 func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cutStand {
@@ -398,12 +399,29 @@ func (s *cutStand) serverWithoutSignIns(t *testing.T) (alone, beside *testnats.H
 
 type nativeMail struct{ to, from *mail }
 
+func (p pathSession) nativeSubjects(t *testing.T, conn *nats.Conn) (to, from string) {
+	t.Helper()
+	contextID, err := p.contextAt(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heartbeat, err := native.SessionServiceSubject(native.HeartbeatVerb, p.name, contextID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := native.SessionServiceReplyPrefix(p.name, contextID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answers + ".mail", heartbeat
+}
+
 func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) nativeMail {
 	t.Helper()
-	subject := "test.native." + p.name
+	to, from := p.nativeSubjects(t, conn)
 	return nativeMail{
-		to:   startMail(t, "the first mail to "+p.name+" on its native path", subject+".to", s.outsider, conn),
-		from: startMail(t, "the first mail from "+p.name+" on its native path", subject+".from", conn, s.outsider),
+		to:   startMail(t, "the first mail to "+p.name+" on its native path", to, s.outsider, conn),
+		from: startMail(t, "the first mail from "+p.name+" on its native path", from, conn, s.outsider),
 	}
 }
 
@@ -483,7 +501,7 @@ func (s *cutStand) changePath(t *testing.T, session string, asked pathAsked) int
 	if status != http.StatusOK || answer["from_path_ended"] != false {
 		t.Fatalf("the change of %s = %d %v, want 200 with the old path not ended yet", session, status, answer)
 	}
-	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1`, session)
+	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1 order by place desc limit 1`, session)
 }
 
 // Sent counts also the messages that the sender had no connection for any more.
@@ -544,14 +562,15 @@ func requireCutInTime(t *testing.T, conn *nats.Conn, since time.Time, whose stri
 	t.Logf("the connection of %s was cut %s after its right ended", whose, time.Since(since).Round(time.Millisecond))
 }
 
-func (s *cutStand) requireLogged(t *testing.T, user, cause, server string) {
+func (s *cutStand) requireLogged(t *testing.T, user, cause, server string, ends ...int64) {
 	t.Helper()
 	testwait.WithinPolling(t, soon, 50*time.Millisecond, fmt.Sprintf("an auth process to log that it cut %s at %s for %s", user, server, cause), func() bool {
 		return slices.ContainsFunc(s.brokers, func(broker *brokerProcess) bool {
 			return slices.ContainsFunc(recordsWith(broker.Log(), cutOfOne, map[string]any{"user": user, "cause": cause, "server": server, "outcome": "cut"}), func(line map[string]any) bool {
 				_, numbered := line["connection"].(float64)
 				_, sized := line["pending_bytes"].(float64)
-				return numbered && sized
+				of, _ := line["ends"].([]any)
+				return numbered && sized && !slices.ContainsFunc(ends, func(end int64) bool { return !slices.Contains(of, any(float64(end))) })
 			})
 		})
 	})

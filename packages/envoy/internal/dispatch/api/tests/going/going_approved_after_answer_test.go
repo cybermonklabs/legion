@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -87,7 +86,7 @@ func TestAnAnswerCutByARestartIsGivenWhateverItHadRead(t *testing.T) {
 			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "how is " + issue + " going", Line: "ask"})
 			run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 			agent, listener := testserver.AgentOf(w.Server, ctx)
-			claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "before-restart"})
+			claim, refusal := apiMoveGoing.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "before-restart"})
 			if refusal != nil || claim.Run == nil {
 				t.Fatalf("claim the run: %+v, %v", claim, refusal)
 			}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 )
 
@@ -24,12 +25,12 @@ type recordKind struct{ kind, member, value, source string }
 func TestEveryReadOfTheCommandBarRecordsEachRecordItAnswersAsASourceOfItsKind(t *testing.T) {
 	t.Parallel()
 	const addressed, answered = "11111111-1111-4111-8111-111111111111", "33333333-3333-4333-8333-333333333333"
-	session := recordKind{core.SourceSessionForTest, "session_id", "legion-walk-1", "legion-walk-1"}
-	document := recordKind{core.SourceDocumentForTest, "id", answered, answered}
-	ask := recordKind{core.SourceAskForTest, "id", answered, answered}
-	comment := recordKind{core.SourceCommentForTest, "id", answered, answered}
-	message := recordKind{core.SourceMessageForTest, "id", answered, answered}
-	issue := recordKind{core.SourceProjectForTest, "key", "VAULT-7", "VAULT"}
+	session := recordKind{going.SourceSessionForTest, "session_id", "legion-walk-1", "legion-walk-1"}
+	document := recordKind{going.SourceDocumentForTest, "id", answered, answered}
+	ask := recordKind{going.SourceAskForTest, "id", answered, answered}
+	comment := recordKind{going.SourceCommentForTest, "id", answered, answered}
+	message := recordKind{going.SourceMessageForTest, "id", answered, answered}
+	issue := recordKind{going.SourceProjectForTest, "key", "VAULT-7", "VAULT"}
 	kinds := map[string]recordKind{
 		"AgentResponse": session, "agentStateRow": session, "KnownSession": session, "agentPodRow": session,
 		"ArtifactV2": document, "AskV2": ask,
@@ -69,8 +70,8 @@ func TestEveryReadOfTheCommandBarRecordsEachRecordItAnswersAsASourceOfItsKind(t 
 		if err != nil {
 			t.Fatal(err)
 		}
-		made := make(core.GoingSourcesForTest)
-		core.GoingSourcesReadFromForTest(made, sources, route.Pattern, filledPath(route.Pattern, addressed), raw)
+		made := make(going.GoingSourcesForTest)
+		going.GoingSourcesReadFromForTest(made, sources, route.Pattern, filledPath(route.Pattern, addressed), raw)
 		recorded, err := json.Marshal(made)
 		if err != nil {
 			t.Fatal(err)
@@ -133,8 +134,8 @@ func TestEveryReadOfTheCommandBarRecordsWhatItAnswersOrSaysWhyItNeedsNoSource(t 
 		t.Fatalf("%s: %v", goingCatalogueFor, err)
 	}
 	mounts, sources := catalogue.Mounts(), api.GoingReadSourcesForTest()
-	held := map[string]bool{core.SourceProjectForTest: true, core.SourceDocumentForTest: true, core.SourceCommentForTest: true,
-		core.SourceAskForTest: true, core.SourceMessageForTest: true, core.SourceSessionForTest: true, core.SourcePersonForTest: true, "unknown": true}
+	held := map[string]bool{going.SourceProjectForTest: true, going.SourceDocumentForTest: true, going.SourceCommentForTest: true,
+		going.SourceAskForTest: true, going.SourceMessageForTest: true, going.SourceSessionForTest: true, going.SourcePersonForTest: true, "unknown": true}
 	walked := make(map[string]int)
 	for _, route := range served {
 		if route.Method != http.MethodGet || !mounts[[2]string{route.Method, route.Pattern}] {
@@ -154,8 +155,8 @@ func TestEveryReadOfTheCommandBarRecordsWhatItAnswersOrSaysWhyItNeedsNoSource(t 
 		if err != nil {
 			t.Fatal(err)
 		}
-		made := make(core.GoingSourcesForTest)
-		core.GoingSourcesReadFromForTest(made, sources, route.Pattern, filledPath(route.Pattern, "11111111-1111-4111-8111-111111111111"), raw)
+		made := make(going.GoingSourcesForTest)
+		going.GoingSourcesReadFromForTest(made, sources, route.Pattern, filledPath(route.Pattern, "11111111-1111-4111-8111-111111111111"), raw)
 		recorded, err := json.Marshal(made)
 		if err != nil {
 			t.Fatal(err)
@@ -207,8 +208,8 @@ func TestEachMemberOfTheReadOfManyRecordsIsMadeFromWhatItsSingleReadIsMadeFrom(t
 			}
 			query.Add("read", read.Read)
 		}
-		made := make(core.GoingSourcesForTest)
-		core.GoingSourcesReadFromForTest(made, sources, "/api/v2/reference-reads", "/api/v2/reference-reads?"+query.Encode(),
+		made := make(going.GoingSourcesForTest)
+		going.GoingSourcesReadFromForTest(made, sources, "/api/v2/reference-reads", "/api/v2/reference-reads?"+query.Encode(),
 			[]byte(`{"items":[`+strings.Join(members, ",")+`],"total":`+strconv.Itoa(len(members))+`,"limit":10,"offset":0}`))
 		recorded, err := json.Marshal(made)
 		if err != nil {
@@ -223,8 +224,8 @@ func TestEachMemberOfTheReadOfManyRecordsIsMadeFromWhatItsSingleReadIsMadeFrom(t
 	made := madeFrom(`{"read":"/api/v1/agents/legion-ferry-1/artifacts/notes","status":200,"body":{"id":"`+one+`","name":"notes"}}`,
 		`{"read":"/api/v1/comments/`+two+`","status":200,"body":{"id":"`+two+`","body":"Tides"}}`,
 		`{"read":"/api/v1/asks/`+three+`","status":404,"body":{"code":"NOT_FOUND","error":"no such ask"}}`)
-	if !slices.Contains(made[core.SourceSessionForTest], "legion-ferry-1") || !slices.Contains(made[core.SourceCommentForTest], two) ||
-		slices.Contains(made[core.SourceAskForTest], three) {
+	if !slices.Contains(made[going.SourceSessionForTest], "legion-ferry-1") || !slices.Contains(made[going.SourceCommentForTest], two) ||
+		slices.Contains(made[going.SourceAskForTest], three) {
 		t.Errorf("the members are made from %v, want the session whose file one reads and the comment another reads, and nothing of the refused ask", made)
 	}
 	for _, name := range graph.ReferenceReadRoutes {

@@ -5,11 +5,12 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 )
 
 var goingReadSources = sync.OnceValue(func() map[string]core.GoingReadRows {
-	return core.GoingReadSourcesOf((&server{Server: &core.Server{}}).routes(), goingAgentReadRoute,
+	return apigoing.GoingReadSourcesOf((&server{Server: &core.Server{}}).routes(), goingAgentReadRoute,
 		map[string][]string{"/api/v2/reference-reads": graph.ReferenceReadRoutes})
 })
 

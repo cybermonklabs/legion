@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
 // TestAFailedAgentCallNamesNoTextOfItsFault: a call the server could not answer is refused with
@@ -22,7 +22,7 @@ func TestAFailedAgentCallNamesNoTextOfItsFault(t *testing.T) {
 	t.Parallel()
 	fault := fmt.Errorf("read the lease: %w", errors.New(`password authentication failed for user "dispatch_owner" at 10.0.0.7`))
 	for _, call := range []string{agentwire.CallClaim, agentwire.CallCall, agentwire.CallRenew, agentwire.CallEnd} {
-		refusal := core.GoingWorkerErrorForTest(call, "run-1", fault)
+		refusal := going.GoingWorkerErrorForTest(call, "run-1", fault)
 		if refusal == nil || refusal.Code != apicode.AgentCallFailed.FrameName() {
 			t.Fatalf("%s: refusal = %+v, want %s", call, refusal, apicode.AgentCallFailed.FrameName())
 		}
@@ -35,7 +35,7 @@ func TestAFailedAgentCallNamesNoTextOfItsFault(t *testing.T) {
 			t.Errorf("%s: the refusal %q does not name its call", call, refusal.Message)
 		}
 	}
-	if refusal := core.GoingWorkerErrorForTest(agentwire.CallCall, "run-1", pgx.ErrNoRows); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
+	if refusal := going.GoingWorkerErrorForTest(agentwire.CallCall, "run-1", pgx.ErrNoRows); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
 		t.Errorf("a lost lease: refusal = %+v, want %s", refusal, apicode.AgentStaleLease.FrameName())
 	}
 }

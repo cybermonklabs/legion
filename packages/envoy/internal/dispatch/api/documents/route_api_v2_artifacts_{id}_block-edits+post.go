@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -26,11 +27,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: blockEditsInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: blockEditsResponse{}, Advice: displaymodel.WriteAdvice{},
-			OtherAdvice: []any{core.DocumentWriteAdvice{}},
+			OtherAdvice: []any{DocumentWriteAdvice{}},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		WritesContent: true,
-		IDs:           core.V2DocumentIDs(),
+		IDs:           documentkit.V2DocumentIDs(),
 		Going:         goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodPost, Pattern: "/artifacts/{id}/block-edits", Answer: "undo"}, Row: "Edit", Words: map[string]string{"edits": "change"}, Edits: goingapi.EditBlocks, Example: "edit the second paragraph of the plan directly"},
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,

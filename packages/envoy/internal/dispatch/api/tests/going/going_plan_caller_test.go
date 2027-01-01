@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -227,7 +228,7 @@ func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 				from going_runs r where r.id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&state, &reason, &row, &landings); err != nil {
 				t.Fatal(err)
 			}
-			ended, _ := core.GoingEndReasonForTest(core.GoingGrantSessionEndedForTest, "")
+			ended, _ := going.GoingEndReasonForTest(going.GoingGrantSessionEndedForTest, "")
 			if state != "stopped" || reason != ended || row != "approved" || landings != 0 {
 				t.Fatalf("the run is %s %q, its change %s with %d landings; want it stopped %q, since the approval moved the run "+
 					"to the sign-in that ended, and the change unwritten", state, reason, row, landings, ended)
@@ -245,8 +246,8 @@ func TestARowCheckTellsAnApprovalTheIssuerCannotConfirmFromAnEndedSignIn(t *test
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	run := strings.TrimPrefix(w.ApproveClose(t, issue), apitest.CommandBarRuns+"/")
 	check := func() *apirefusal.AgentRefusal {
-		if err := core.ServerConfirmGoingApprovalForTest(w.Server.Server, ctx, w.Db.Pool, run, 1, apitest.CommandWitnessAlice); err != nil {
-			return core.ServerGoingRowCheckRefusalForTest(w.Server.Server, run, "the reviewer's sign-in is no longer current", err)
+		if err := going.ServerConfirmGoingApprovalForTest(w.Server.Server, ctx, w.Db.Pool, run, 1, apitest.CommandWitnessAlice); err != nil {
+			return going.ServerGoingRowCheckRefusalForTest(w.Server.Server, run, "the reviewer's sign-in is no longer current", err)
 		}
 		return nil
 	}
@@ -285,7 +286,7 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", "", false},
 		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed", false},
 		{"ISSUE_CLAIMED", "session s-1 (the sealed rewrite) claimed this issue", apicode.IssueClaimed, "failed", "the issue's claim is held by someone else", false},
-		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", core.GoingRowRefusedWordsForTest, false},
+		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", going.GoingRowRefusedWordsForTest, false},
 		{"STATE_STALE", "the issue's state moved", apicode.StateStale, "failed", "the issue's state moved", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -322,8 +323,8 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 	}{
 		{"a refusal that passes by itself", "a newer build wrote an element of the document", apicode.DocNewerContent, "a newer build wrote an element of the document"},
 		{"a busy issue", "the issue is busy", apicode.EditQueueFull, "the issue is busy"},
-		{"a fault of the server", "internal server error", apicode.InternalError, core.GoingRowUnwrittenWordsForTest},
-		{"a holder that could not be asked", "whether session s-1 (the sealed rewrite) is still working", apicode.EnvoyUnavailable, core.GoingRowRefusedWordsForTest},
+		{"a fault of the server", "internal server error", apicode.InternalError, going.GoingRowUnwrittenWordsForTest},
+		{"a holder that could not be asked", "whether session s-1 (the sealed rewrite) is still working", apicode.EnvoyUnavailable, going.GoingRowRefusedWordsForTest},
 	} {
 		for _, behind := range []struct {
 			name, state, reason string

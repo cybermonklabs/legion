@@ -55,7 +55,8 @@ export async function tapListbox(page: Page, width: number, hybrid: boolean) {
   const button = await clear.boundingBox();
   if (!button) throw new Error("No Clear action");
   await tap(button.x + button.width / 2, button.y + button.height / 2);
-  await expect(page.getByRole("option", { selected: true })).toHaveCount(0);
+  const labels = page.getByRole("listbox", { name: "Labels options" });
+  await expect(labels.getByRole("option", { selected: true })).toHaveCount(0);
   await session?.detach();
   expect(await page.evaluate(() => matchMedia("(pointer: fine)").matches)).toBe(hybrid);
 }

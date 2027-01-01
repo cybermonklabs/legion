@@ -1,9 +1,9 @@
 # Fan-out pace harness
 
-The harness runs one fan-out replica that owns all eight slices against three `nats-server` processes, and gives it the mail of 23 December 2026.
+The harness runs one fan-out replica that owns all eight slices against three `nats-server` processes, and gives it mail.
 It has two forms, which use the same program (`cmd/pace`), servers' part, loader and judge.
-`pace:pace_test` is a smoke on one machine with Docker: it plays the day's first minute against a replica in a container with 2 CPUs and 8 GiB, and asks that every copy is stored once.
-`pace run` plays and judges the measured loads below, on one machine or on [several](#on-several-machines).
+`pace:pace_test` is a smoke on one machine with Docker: it plays one minute of made-up mail against a replica in a container with 2 CPUs and 8 GiB, with each server in a container of its own, and asks that every copy is stored once.
+`pace run` plays and judges the measured loads below, which are mail of 23 December 2026, on one machine or on [several](#on-several-machines).
 It takes `-job-ends=<time>`, the earliest time at which its Job may be ended. No load starts that could last longer than that.
 Its `-short-play=<time>` cuts the window and the time before it to that length. Such a play shows that a run with the same other arguments starts and that its record can be read. It ends as `short play`, which is never a pass, and its summary and `result.json` hold no time of a copy.
 
@@ -99,7 +99,7 @@ A quiet copy that got no answer counts with the time until the replica's end.
 The test writes `record.json.gz` to its outputs before it judges: the settings and every raw time.
 In it, `reads`, `log_times`, `stopped_at` and each `at` of a slice or a write are nanoseconds after the replica's `started`, `Sent` is nanoseconds after the load's `Began`, and `known` is nanoseconds since 1970.
 `pace judge -record <record> -replay <staged day> -out <directory>` judges such a record again by the rules of its own build.
-Give it the staged day that `pace stage` of the same build makes. It does not compare that day with the one that the run played, whose sha256 `summary.txt` and `result.json` name.
+Give it the staged day that `pace stage` of the same build makes, or for a record of `pace:pace_test` the `made-day.zst` beside it. It does not compare that day with the one that the run played, whose sha256 `summary.txt` and `result.json` name.
 The outputs also hold `summary.txt`, `result.json`, and two tables of times:
 
 - `copies.tsv.gz` has a line for each copy. It says when the log stored its message (`message_stored_ns`), and when fan-out sent the copy (`sent_ns`), the mailbox stored it (`copy_stored_ns`) and fan-out had the answer (`answered_ns`). `quiet` says whether the session had rested, and `ready_ns` when the loader was ready to send the message. On several machines `ready_ns` can lie after `message_stored_ns` by at most `D`, since two clocks give them.
@@ -116,7 +116,7 @@ Two members that dial each other at once can each drop the other's route as a se
 A measured run also refuses servers whose leaders do not wait 10 ms between two entries of a stream's Raft log: without the wait a write costs less than in production.
 
 Each server is started by a `Member` (`member.go`), which the rig asks over HTTP: to start and stop the server, for its log, its CPU and its clock, and to watch and time its disk.
-The rig starts three of them in its own process, or takes those that `pace server` runs elsewhere.
+The rig starts three of them in its own process, or takes those that `pace server` runs elsewhere, as `pace:pace_test` does in its containers.
 
 - Each start makes a new directory, and a member refuses one that is there already. So the servers of each run have empty stores.
 - A member answers only a caller that knows its word. The word comes in the environment, so that no record and no list of arguments shows it.
@@ -143,7 +143,7 @@ With `-steady-p99=<time>` the servers start only after one whole minute in which
 
 `-lead=<server>` gives one server, `n1` to `n3`, the lead of the log, the mailboxes and fan-out's bucket before anything is written. Before the first message `pace run` looks again. It plays nothing where that server lacks a lead. A lead that moves during the play gives no result, but a lost or doubled copy stays a miss. With or without the flag the record says who led each stream and since when: once the streams were made, before the first message, at the window's start and after the replica's end. It also names the server of each slice's reader of the log.
 Nor does it play anything where a server started again since the run began, since such a server reads the old blocks of filled stores anew.
-Servers on other machines than the loader get no play either where their clocks can differ by more than 20 ms just before the first message.
+Servers on other machines than the loader get no play either where their clocks can differ by more than `-steady-clocks` allows, 20 ms unless it is set, just before the first message.
 
 - `TestNoPlayStartsWithoutItsLeads` fails under `faults/play-without-its-leads.patch`.
 - `TestNoPlayStartsOnceAServerRestarted` fails under `faults/play-after-a-restart.patch`.
@@ -228,12 +228,13 @@ A slice waits them out: it asks again after a pause that grows from 10 to 250 ms
 - After each wait the slice reads its owner's key at the leader, and writes only if its own process stands there. After a refused row, place or mark it does the same. A slice that lost its claim writes nothing more. A slice renews its own claim only between its writes under it, since the new number would refuse them.
 - A refused row's number is read before the owner's key. So a new owner that takes the slice in between and writes the row makes the late write a refused one; if it has not written the row yet, its own next write is refused, and it reads the row again.
 - After a place or a mark without an answer the slice first writes its owner's key anew. The old write then can no longer land on a later one.
-- The record has each slice's `notes` with their times: each wait with its kind and length, each request that ended at its limit, each new start of a log reader and each unknown error. `owner_reads` counts the reads of the owner's key. The summary has one line of their numbers.
+- The record has each slice's `notes` with their times: each wait with its kind and length, each request that ended at its limit, each new start of a log reader and each unknown error. `owner_reads` counts the reads of the owner's key. The summary has one line of their numbers. The waits before the replica's first message are in none of them: it asks again there too, for its streams, its bucket, its claims and its readers.
 
 A copy that is late because of such a wait counts as late.
 
 - `TestAReplicaGoesOnAfterAServerIsKilled` kills the server that leads the metadata, and the one that leads the three stores.
   Nobody else writes to its log, so a number that the log refuses shows that an earlier try is stored. Each store elects its new leader by itself, so which writes meet the gap differs from run to run.
+- `TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer` fails under `faults/slice-asked-for-once.patch`.
 - `TestAWriteIsSentAgainForAsLongAsNoServerAnswers` fails under `faults/missing-answer-counts.patch`.
 - `TestALateWriteCannotUndoANewerOne` fails under `faults/mark-under-the-old-claim.patch`.
 - `TestAnOldOwnerWritesNoRowOverTheNewOwners` fails under `faults/claim-not-looked-at.patch`.

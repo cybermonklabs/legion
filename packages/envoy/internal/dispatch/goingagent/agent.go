@@ -15,11 +15,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -85,8 +87,10 @@ type Agent struct {
 	Catalogue *goingapi.Catalogue
 	// Log says what the agent did. It names no person's words.
 	Log *slog.Logger
-	// Now reads the clock the agent dates its requests by.
-	Now func() time.Time
+	// Clock is what the agent dates its requests by, waits on and measures a change's tries and a
+	// last claim's time with. The real clock where it is nil; an agent that runs in the server
+	// takes the server's clock.
+	Clock clock.Clock
 	// Instance names this run of the agent to the server. An empty instance takes a new one.
 	Instance string
 	// Slots is the number of runs worked at once, RunSlots where it is zero.
@@ -122,11 +126,15 @@ func (a *Agent) log() *slog.Logger {
 	return slog.Default()
 }
 
-func (a *Agent) now() time.Time {
-	if a.Now != nil {
-		return a.Now()
+func (a *Agent) clock() clock.Clock {
+	if a.Clock != nil {
+		return a.Clock
 	}
-	return time.Now()
+	return clock.Real()
+}
+
+func (a *Agent) now() time.Time {
+	return a.clock().Now()
 }
 
 func (a *Agent) slots() int {
@@ -168,10 +176,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	var renewing sync.WaitGroup
+	var renewing duty.Work
 	renewing.Go(func() { a.renewals(ctx, stop) })
 	defer renewing.Wait()
-	var working sync.WaitGroup
+	var working duty.Work
 	gate := make(chan struct{}, a.slots())
 	for ctx.Err() == nil {
 		select {
@@ -183,12 +191,12 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		if a.pressed() {
 			<-gate
-			if pauseFor(ctx, claimPause) != nil {
+			if a.clock().Sleep(ctx, claimPause) != nil {
 				break
 			}
 			continue
 		}
-		asked := time.Now()
+		asked := a.now()
 		claim, err := a.claim(ctx)
 		if err != nil || claim.Run == nil {
 			<-gate
@@ -196,9 +204,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			if err != nil && ctx.Err() == nil {
 				a.log().Warn("dispatch: claim a command-bar run", apirefusal.LogFields(err)...)
 			} else {
-				pause -= time.Since(asked)
+				pause -= a.now().Sub(asked)
 			}
-			if pauseFor(ctx, pause) != nil {
+			if a.clock().Sleep(ctx, pause) != nil {
 				break
 			}
 			continue
@@ -240,7 +248,7 @@ func (a *Agent) renewals(ctx context.Context, stop context.CancelFunc) {
 		}
 		answer, err := a.Wire.Renew(ctx, agentwire.RenewRequest{Instance: a.Instance, Leases: leases, Health: a.health()})
 		if err != nil {
-			if ctx.Err() != nil || pauseFor(ctx, claimPause) != nil {
+			if ctx.Err() != nil || a.clock().Sleep(ctx, claimPause) != nil {
 				return
 			}
 			continue
@@ -255,7 +263,7 @@ func (a *Agent) renewals(ctx context.Context, stop context.CancelFunc) {
 			a.give(refused.Run, refusedError(refused))
 		}
 		if len(leases) == 0 && len(answer.Stopped) == 0 && len(answer.Lost) == 0 && len(answer.Refused) == 0 {
-			if pauseFor(ctx, retryPause) != nil {
+			if a.clock().Sleep(ctx, retryPause) != nil {
 				return
 			}
 		}
@@ -368,17 +376,6 @@ func read(name string) uint64 {
 		return 0
 	}
 	return sample[0].Value.Uint64()
-}
-
-func pauseFor(ctx context.Context, wait time.Duration) error {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 func refusalOf(err error) *agentwire.Error {

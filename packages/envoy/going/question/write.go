@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 const (
@@ -736,7 +736,7 @@ type sessionName struct {
 	written     *regexp.Regexp
 }
 
-var titleKey = regexp.MustCompile(text.IssueKeyShape)
+var titleKey = regexp.MustCompile(keyshape.IssueKeyShape)
 
 func (a *answer) linker() *linker {
 	l := &linker{refs: map[string]string{}, hrefs: map[string]bool{}}

@@ -2,6 +2,9 @@ package conversations
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
@@ -12,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/issues/{key}/comments", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI, TargetsPathIssue: true,
 		Sight: core.SightPathForAPI,
 		Description: "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor. " +
-			core.LimitedCommentMentionDescription +
+			issuekit.LimitedCommentMentionDescription +
 			"A reply names the comment it answers in reply_to and one block of it in reply_to_block; with ask_id in place of " +
 			"reply_to, reply_to_block names one part of that ask. mentions target (role:<name> or session:<id>; at " +
 			"most 10 parties that get the comment delivered, those the body names outside code included) deliver the " +
@@ -28,20 +31,20 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{},
-			Refusals: append(core.AnchorRefusalAnswers(), core.UploadPreconditionRefusalAnswers()...),
+			Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{},
+			Refusals: append(core.AnchorRefusalAnswers(), documentkit.UploadPreconditionRefusalAnswers()...),
 		},
 		Delegation: core.DelegationIssueCommentForAPI,
 		Scope:      core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Replay: core.ReplayRecovered(s, s.ReplayComment),
+		Replay: core.ReplayRecovered(s, conversationkit.Of(s).ReplayComment),
 		Going: goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}", Compare: []string{"body", "edited_at"},
 			Held: map[string]goingapi.Undo{"suggestion": {Method: http.MethodPut, Pattern: "/comments/{id}/state", Body: map[string]any{"state": "rejected"},
 				Compare: []string{"body", "edited_at", "suggestion"}}}},
 			Records: map[string]string{"reply_to": "GET /issues/{key}/comments", "ask_id": "GET /issues/{key}/asks"}, Row: "Comment on", Words: core.GoingCommentWords, Example: "add a comment that the fix is on staging"},
-		Refusals: core.CommentWriteRefusals(
-			core.IssueMissingRefusal, core.IssueClosedRefusal, core.RetiredDecisionsWrittenRefusal,
-			core.DocumentPreconditionRefusal, core.AnchorDocumentMissingRefusal,
-			core.UnderRefusal, core.AfterRefusal, core.RespondsToRefusal,
+		Refusals: conversationkit.CommentWriteRefusals(
+			documentkit.IssueMissingRefusal, core.IssueClosedRefusal, core.RetiredDecisionsWrittenRefusal,
+			documentkit.DocumentPreconditionRefusal, core.AnchorDocumentMissingRefusal,
+			conversationkit.UnderRefusal, conversationkit.AfterRefusal, conversationkit.RespondsToRefusal,
 		),
 	}
 })

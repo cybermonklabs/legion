@@ -307,6 +307,7 @@ func (r Reader) hideActor(event map[string]json.RawMessage, source string) (bool
 const approvalFollowers = "approval_followers"
 
 var sessionMembers = map[string][]string{
+	"issue.role_failed":          {"session"},
 	"project.controller_changed": {"session", "previous_session"},
 	"step.recorded":              {"session"},
 }

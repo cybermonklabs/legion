@@ -20,6 +20,9 @@ import (
 // subscribes. It is not ErrNoResponders, which a room request answers.
 var ErrNobodyListens = errors.New("no responder listens on the request's subject")
 
+// ErrRequestLimitPassed is the answer to a role service request that its caller's limit kept back.
+var ErrRequestLimitPassed = errors.New("the limit of the request had passed before it was sent")
+
 const (
 	roleSendEndpoint = native.RoleServicePrefix + "send.dispatch."
 	roleReadEndpoint = native.RoleServicePrefix + "read.dispatch."
@@ -178,7 +181,8 @@ const (
 )
 
 // ConnectRoleServiceRequester refuses every subject but the two endpoints and every reply prefix
-// that is no subject, the empty one included, then opens the connection in the background (Dial).
+// that is no subject, the empty one included, then opens the connection in the background (Dial). The
+// connection logs no refused publish: Request answers each one, and its caller says how often.
 // WithClock gives the clock of the reopenings.
 func ConnectRoleServiceRequester(name string, urls []string, environment func(string) (string, bool), inboxPrefix, subject string, options ...DialOption) (*RoleServiceRequester, error) {
 	if !roleServiceEndpoint(subject) {
@@ -187,7 +191,7 @@ func ConnectRoleServiceRequester(name string, urls []string, environment func(st
 	if !validSubject(inboxPrefix) {
 		return nil, fmt.Errorf("role service reply prefix %q refused: the role service answers under Dispatch's own reply prefix alone, so the connection needs that one", inboxPrefix)
 	}
-	options = append([]DialOption{WithConnectInBackground(), WithSilentCutDetection(), WithWriteDeadline(roleWriteDeadline), WithInboxPrefix(inboxPrefix)}, options...)
+	options = append([]DialOption{WithConnectInBackground(), WithSilentCutDetection(), WithWriteDeadline(roleWriteDeadline), WithInboxPrefix(inboxPrefix), WithPublishRefusalsUnlogged()}, options...)
 	dial := func() (*nats.Conn, error) { return Dial(name, urls, environment, options...) }
 	conn, err := dial()
 	if err != nil {
@@ -367,9 +371,10 @@ func (r *RoleServiceRequester) awaitNextConnection(ctx context.Context, watch co
 //
 // Its error matches exactly one of these. The role service has not taken the request under
 // ErrPublishDenied, ErrTooLarge, ErrNobodyListens, ErrReconnecting (ctx ended before the request could
-// go out) and ErrRoomsClosed (made after Close). It may have taken it under ctx's own error and
+// go out), ErrRequestLimitPassed (limitPassed held right before the publish) and ErrRoomsClosed (made
+// after Close). It may have taken it under ctx's own error and
 // ErrRequestLostWithConnection.
-func (r *RoleServiceRequester) Request(ctx context.Context, body []byte) (reply string, answer *nats.Msg, err error) {
+func (r *RoleServiceRequester) Request(ctx context.Context, body []byte, limitPassed func() bool) (reply string, answer *nats.Msg, err error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, storedMessageWait)
@@ -387,7 +392,7 @@ func (r *RoleServiceRequester) Request(ctx context.Context, body []byte) (reply 
 			return request.Reply, nil, err
 		}
 		var doubt atomic.Pointer[error]
-		answer, err := r.requestUntilClose(ctx, watch, request, &doubt)
+		answer, err := r.requestUntilClose(ctx, watch, request, limitPassed, &doubt)
 		if !sentNothingWhileDown(ctx, err) {
 			return request.Reply, answer, roleRequestError(ctx, request.Subject, err, doubt.Load())
 		}
@@ -406,7 +411,7 @@ func roleRequestError(ctx context.Context, subject string, err error, doubt *err
 	}
 	switch {
 	case err == nil, errors.Is(err, ErrPublishDenied), errors.Is(err, ErrTooLarge), errors.Is(err, ErrNobodyListens),
-		errors.Is(err, ErrRequestLostWithConnection):
+		errors.Is(err, ErrRequestLostWithConnection), errors.Is(err, ErrRequestLimitPassed):
 		return err
 	case ended != nil && errors.Is(err, ErrReconnecting):
 		return roleRequestUnsent(ctx)
@@ -438,17 +443,17 @@ func (r *RoleServiceRequester) awaitConfirmed(ctx context.Context) (connWatch, e
 	}
 }
 
-func (r *RoleServiceRequester) requestUntilClose(ctx context.Context, watch connWatch, request *nats.Msg, doubt *atomic.Pointer[error]) (*nats.Msg, error) {
+func (r *RoleServiceRequester) requestUntilClose(ctx context.Context, watch connWatch, request *nats.Msg, limitPassed func() bool, doubt *atomic.Pointer[error]) (*nats.Msg, error) {
 	asking, stopAsking := context.WithCancel(ctx)
 	defer stopAsking()
 	defer context.AfterFunc(r.running, stopAsking)()
 	answer, _, err := Bounded(asking, nil, func() (*nats.Msg, error) {
-		return r.requestOnItsReply(asking, watch, request, doubt)
+		return r.requestOnItsReply(asking, watch, request, limitPassed, doubt)
 	})
 	return answer, err
 }
 
-func (r *RoleServiceRequester) requestOnItsReply(ctx context.Context, watch connWatch, request *nats.Msg, doubt *atomic.Pointer[error]) (*nats.Msg, error) {
+func (r *RoleServiceRequester) requestOnItsReply(ctx context.Context, watch connWatch, request *nats.Msg, limitPassed func() bool, doubt *atomic.Pointer[error]) (*nats.Msg, error) {
 	var unowned *Client
 	if err := payloadTooLarge(int64(MessageBytes(request)), watch.conn.MaxPayload()); err != nil {
 		return nil, err
@@ -463,6 +468,9 @@ func (r *RoleServiceRequester) requestOnItsReply(ctx context.Context, watch conn
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
+	if limitPassed != nil && limitPassed() {
+		return nil, ErrRequestLimitPassed
+	}
 	send := r.sends.begin()
 	sent := unowned.publishConfirmedOn(ctx, requestCtx, watch, request)
 	denied, unconfirmed := errors.Is(sent, ErrPublishDenied), errors.Is(sent, ErrPublishUnconfirmed)

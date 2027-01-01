@@ -4,9 +4,7 @@ package core
 
 import (
 	"context"
-
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -26,13 +24,13 @@ func (*serverTestHooks) RunBeforeCommentCommit(context.Context, *docs.Ledger, pg
 	return nil
 }
 
-func (*serverTestHooks) beforeMessageCommit(context.Context, pgx.Tx, model.Message, []string) error {
+func (*serverTestHooks) BeforeMessageCommit(context.Context, pgx.Tx, model.Message, []string) error {
 	return nil
 }
 
-func (*serverTestHooks) afterDeliveryCommit(context.Context, DeliveryWrite) {}
+func (*serverTestHooks) AfterDeliveryCommitForAPI(context.Context, DeliveryWrite) {}
 
-func (*serverTestHooks) afterIssueLoad(context.Context, string) {}
+func (*serverTestHooks) AfterIssueLoadForAPI(context.Context, string) {}
 
 func (*serverTestHooks) RunAfterControllerAdmitted(context.Context) {}
 
@@ -48,6 +46,6 @@ func (*serverTestHooks) RunAfterRoomReadAnswer() {}
 
 func (*serverTestHooks) RunAfterHeartbeatCheck() {}
 
-func (s *Server) newIssueOverride() (NewIssueSettings, bool) {
-	return NewIssueSettings{}, false
+func (*Server) aroundNewIssueSettings(read func(context.Context) (NewIssueSettings, error)) func(context.Context) (NewIssueSettings, error) {
+	return read
 }

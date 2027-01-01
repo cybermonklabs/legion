@@ -180,10 +180,18 @@ class SetArtifacts:
         return None
 
 
+def issue_path(key, include=None):
+    """The read of one issue, without its artifacts member, which no step takes from an issue answer.
+    An item's issue read and the existence check then cost Dispatch the issue's row and its links;
+    the walk of the reference set's issues also reads their children."""
+    asked = f"include={include}&" if include else ""
+    return f"/api/v2/issues/{quote(key, safe='')}?{asked}exclude=artifacts"
+
+
 def require_issue(client, issue):
     """Refuse an issue that Dispatch does not hold."""
     try:
-        client.get(f"/api/v2/issues/{quote(issue, safe='')}")
+        client.get(issue_path(issue))
     except DispatchRefused as error:
         if error.status == 404 and not program_wrong(error):
             raise SetRefused(f"{issue}: no such issue") from error
@@ -197,7 +205,7 @@ def reference_tree(client, root=REFERENCE_SET_ISSUE):
         key = pending.pop()
         if key in seen:
             continue
-        answer = client.get(f"/api/v2/issues/{quote(key, safe='')}?include=children")
+        answer = client.get(issue_path(key, "children"))
         seen.add(key)
         pending.extend(child["key"] for child in answer["children"] or [])
     return seen
@@ -304,6 +312,8 @@ class ItemReads:
         kind, _, identifier = key.partition(":")
         if kind not in self._routes or not identifier:
             raise SetRefused(f"{key}: unknown item key")
+        if kind == "issue":
+            return issue_path(identifier)
         return f"/api/v2/{self._routes[kind]}/{quote(identifier, safe='')}"
 
     def _cache_path(self, *parts):

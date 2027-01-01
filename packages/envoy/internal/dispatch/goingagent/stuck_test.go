@@ -46,9 +46,9 @@ func TestTheAgentExitsOnceThreeStoppedRunsIgnoredTheirContext(t *testing.T) {
 				answer.Stopped = append(answer.Stopped, lease.Run)
 			}
 		}
-		return answer, pauseFor(ctx, 10*time.Millisecond)
+		return answer, clock.Sleep(ctx, 10*time.Millisecond)
 	}
-	agent := &Agent{Wire: wire, Now: clock.Now}
+	agent := &Agent{Wire: wire, Clock: clock}
 	done := make(chan error, 1)
 	go func() { done <- agent.Run(ctx) }()
 	select {
@@ -109,7 +109,7 @@ func TestARunWorksPastAnyTimeWithItsLeaseKept(t *testing.T) {
 			default:
 			}
 		}
-		return agentwire.RenewAnswer{}, pauseFor(ctx, 10*time.Millisecond)
+		return agentwire.RenewAnswer{}, clock.Sleep(ctx, 10*time.Millisecond)
 	}
 	wire.answer = func(ctx context.Context, _ agentwire.CallRequest) (agentwire.CallAnswer, error) {
 		if deadline, bounded := ctx.Deadline(); bounded {
@@ -138,7 +138,7 @@ func TestARunWorksPastAnyTimeWithItsLeaseKept(t *testing.T) {
 		}
 		return agentwire.CallAnswer{Status: 200}, ctx.Err()
 	}
-	agent := &Agent{Wire: wire, Now: clock.Now}
+	agent := &Agent{Wire: wire, Clock: clock}
 	done := make(chan error, 1)
 	go func() { done <- agent.Run(ctx) }()
 	select {
@@ -197,7 +197,7 @@ func startReclaimedRun(t *testing.T) *reclaimedRun {
 				return agentwire.ClaimAnswer{}, ctx.Err()
 			}
 		}
-		return agentwire.ClaimAnswer{}, pauseFor(ctx, 10*time.Millisecond)
+		return agentwire.ClaimAnswer{}, r.clock.Sleep(ctx, 10*time.Millisecond)
 	}
 	r.wire.answer = func(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 		if request.LeaseToken == "lease-a" {
@@ -225,9 +225,9 @@ func startReclaimedRun(t *testing.T) *reclaimedRun {
 			}
 		default:
 		}
-		return answer, pauseFor(ctx, 10*time.Millisecond)
+		return answer, r.clock.Sleep(ctx, 10*time.Millisecond)
 	}
-	r.agent = &Agent{Wire: r.wire, Now: r.clock.Now}
+	r.agent = &Agent{Wire: r.wire, Clock: r.clock}
 	go func() { r.done <- r.agent.Run(ctx) }()
 	return r
 }

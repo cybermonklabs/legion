@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -201,8 +201,8 @@ func TestACommandBarBlockEditOfADocumentThatChangedSinceItsPlanChangesNothingAnd
 	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
 		Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
 	f.RequireDocument(t, "after the bar sent the edit it planned on version 1", moved)
-	if got := f.ReadPlan(t, path).Rows[0]; got.State != "failed" || got.Reason != core.GoingDocumentMovedWordsForTest {
+	if got := f.ReadPlan(t, path).Rows[0]; got.State != "failed" || got.Reason != going.GoingDocumentMovedWordsForTest {
 		t.Fatalf("the edit planned before the document changed left its row %s saying %q (the call answered %d %s, %v), want failed saying %q",
-			got.State, got.Reason, answer.Status, answer.Body, err, core.GoingDocumentMovedWordsForTest)
+			got.State, got.Reason, answer.Status, answer.Body, err, going.GoingDocumentMovedWordsForTest)
 	}
 }

@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -21,9 +22,9 @@ import (
 
 // TestAParkIsPlannedAsAStopOnlyFromAStatusThatIsNotParked is the review of 6d5fd2c4: a status write
 // planned every move into a parked status as a stop, backlog to icebox among them, so it took the
-// dependency locks and locked the issue's open descendants for a stop stopCauseOf never makes: a
+// dependency locks and locked the issue's open descendants for a stop StopCauseOf never makes: a
 // move between two parked statuses is no stop. The plan reads the status the issue stands in before
-// any lock. For each pair of statuses it plans a stop exactly when stopCauseOf, reading the issue
+// any lock. For each pair of statuses it plans a stop exactly when StopCauseOf, reading the issue
 // under the locks, stops the issue on that move; a stop the plan misses is refused 409
 // PARENT_CONTENDED there (TestAParkPlannedFromAParkedStatusIsRefusedWhenItsIssueLeftTheParkedStatuses).
 // A status the plan could not read is planned as a stop wherever the write parks.
@@ -31,9 +32,9 @@ func TestAParkIsPlannedAsAStopOnlyFromAStatusThatIsNotParked(t *testing.T) {
 	t.Parallel()
 	for _, prior := range model.IssueStatuses {
 		for _, status := range model.IssueStatuses {
-			_, stops := core.StopCauseOfForTest(model.Issue{Status: prior}, model.Issue{Status: status}, false)
-			if got := core.ParkPlansStopForTest(prior, status); got != stops {
-				t.Errorf("a status write from %s to %s plans a stop, and so takes the dependency locks: %t; stopCauseOf stops it: %t",
+			_, stops := issuekit.StopCauseOfForTest(model.Issue{Status: prior}, model.Issue{Status: status}, false)
+			if got := issuekit.ParkPlansStopForTest(prior, status); got != stops {
+				t.Errorf("a status write from %s to %s plans a stop, and so takes the dependency locks: %t; StopCauseOf stops it: %t",
 					prior, status, got, stops)
 			}
 		}
@@ -51,7 +52,7 @@ func TestAParkIsPlannedAsAStopOnlyFromAStatusThatIsNotParked(t *testing.T) {
 		{"", "backlog", true},
 		{"", "todo", false},
 	} {
-		if got := core.ParkPlansStopForTest(row.prior, row.status); got != row.want {
+		if got := issuekit.ParkPlansStopForTest(row.prior, row.status); got != row.want {
 			t.Errorf("a status write from %q to %s plans a stop: %t, want %t", row.prior, row.status, got, row.want)
 		}
 	}

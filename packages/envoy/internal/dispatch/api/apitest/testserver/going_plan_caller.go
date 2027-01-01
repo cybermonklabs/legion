@@ -52,11 +52,11 @@ func (w CommandWitness) PlannerClaims(t *testing.T, rowTime time.Duration) (*goi
 
 // PlannerClaimsOn claims the approved run as PlannerClaims does, and also gives the listener the
 // agent reaches the server by.
-func (w CommandWitness) PlannerClaimsOn(t *testing.T, rowTime time.Duration) (*goingagent.Agent, *core.AgentListener, agentwire.ClaimedRun) {
+func (w CommandWitness) PlannerClaimsOn(t *testing.T, rowTime time.Duration) (*goingagent.Agent, *going.AgentListener, agentwire.ClaimedRun) {
 	t.Helper()
 	agent, listener := AgentOf(w.Server, t.Context())
 	agent.Instance, agent.RowTime = apitest.PlannerWitness, rowTime
-	claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: agent.Instance})
+	claim, refusal := going.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("the planner claims the approved run: %+v, %v", claim.Run, refusal)
 	}

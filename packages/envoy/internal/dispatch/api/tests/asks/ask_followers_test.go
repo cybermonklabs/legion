@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -40,7 +41,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 	if comment.Code != http.StatusCreated {
 		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
-	commentID := apitest.DecodeBody[core.CommentWriteResponseForTest](t, comment).ID
+	commentID := apitest.DecodeBody[conversationkit.CommentWriteResponseForTest](t, comment).ID
 	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Follower notes", "# Notes")
 	const sessionA, sessionB = "session-follower-a", "session-follower-b"
 	callerA, callerB := testserver.NewBrokerCaller(t), testserver.NewBrokerCaller(t)
@@ -139,7 +140,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 					t.Fatalf("the saved success = %+v, want the path's persisted follower", follower)
 				}
 			case http.StatusAccepted:
-				apitest.DecodeBody[core.UnsubscribeAnswer](t, success)
+				apitest.DecodeBody[conversationkit.UnsubscribeAnswer](t, success)
 			}
 			wrong := send(callerA, "follower-a", heldKey)
 			refused("another proved session with its owner's held key", wrong)

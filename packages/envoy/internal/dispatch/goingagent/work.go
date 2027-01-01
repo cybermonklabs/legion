@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 var (
@@ -169,7 +170,7 @@ func (w *Work) call(ctx context.Context, request agentwire.CallRequest) (agentwi
 func (w *Work) retried(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	for try := 1; ; try++ {
 		answer, refusal := w.call(ctx, request)
-		if refusal == nil || refusal.Code != apicode.AgentCallFailed.FrameName() || try == tries || pauseFor(ctx, retryPause) != nil {
+		if refusal == nil || refusal.Code != apicode.AgentCallFailed.FrameName() || try == tries || w.a.clock().Sleep(ctx, retryPause) != nil {
 			return answer, refusal
 		}
 	}
@@ -218,7 +219,7 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 func (w *Work) carryOut(ctx context.Context) (string, error) {
 	var ends time.Time
 	if w.run.LastClaim {
-		ends = time.Now().Add(w.a.lastClaimTime())
+		ends = w.a.now().Add(w.a.lastClaimTime())
 	}
 	first := w.step + 1
 	for i, row := range w.run.Rows {
@@ -244,7 +245,7 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 func (w *Work) write(ctx context.Context, request agentwire.CallRequest, ends time.Time, left int) *agentwire.Error {
 	started := w.a.now()
 	defer w.took(&w.tool, started)
-	if !ends.IsZero() && !time.Now().Before(ends) {
+	if !ends.IsZero() && !w.a.now().Before(ends) {
 		request.Last, request.Untried = true, true
 		keeping, stop := context.WithTimeout(ctx, storeTime)
 		defer stop()
@@ -253,21 +254,22 @@ func (w *Work) write(ctx context.Context, request agentwire.CallRequest, ends ti
 	}
 	tries, final := ctx, ctx
 	if !ends.IsZero() {
-		share := time.Until(ends) / time.Duration(left)
+		share := ends.Sub(w.a.now()) / time.Duration(left)
 		var stopTries, stopFinal context.CancelFunc
-		tries, stopTries = context.WithTimeout(ctx, share/2)
+		tries, stopTries = w.a.clock().WithTimeout(ctx, share/2)
 		defer stopTries()
-		final, stopFinal = context.WithTimeout(ctx, share)
+		final, stopFinal = w.a.clock().WithTimeout(ctx, share)
 		defer stopFinal()
 	}
-	for pause := retryPause; ; pause = min(2*pause, longestPause) {
+	backoff := retry.Backoff{Base: retryPause, Cap: longestPause}
+	for attempt := 1; ; attempt++ {
 		calling := tries
 		if request.Last {
 			calling = final
 		}
 		request.WithinMS = 0
 		if end, bounded := calling.Deadline(); bounded {
-			request.WithinMS = max(time.Until(end).Milliseconds(), 1)
+			request.WithinMS = max(end.Sub(w.a.now()).Milliseconds(), 1)
 		}
 		if request.Last && request.WithinMS > 0 {
 			var stop context.CancelFunc
@@ -283,7 +285,7 @@ func (w *Work) write(ctx context.Context, request agentwire.CallRequest, ends ti
 			request.Named = &named
 		}
 		switch {
-		case w.a.now().Sub(started) < w.a.rowTime() && pauseFor(tries, pause) == nil:
+		case w.a.now().Sub(started) < w.a.rowTime() && w.a.clock().Sleep(tries, backoff.Ceiling(attempt)) == nil:
 		case !w.run.LastClaim || errors.Is(ctx.Err(), context.Canceled):
 			return refusal
 		default:

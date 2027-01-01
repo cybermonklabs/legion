@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "going-conversations", Kind: core.KindCollectionForAPI,
 		Query:    goingConversationsQuery{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[goingConversation]{}},
-		List:     core.ListBoundsForAPI{Default: core.DefaultListLimitForAPI, Max: core.MaxListLimitForAPI},
+		List:     core.ListBoundsForAPI{Default: core.DefaultListLimit, Max: core.MaxListLimitForAPI},
 		Refusals: core.ListRefusals(),
 	}
 })

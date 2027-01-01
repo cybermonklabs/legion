@@ -629,9 +629,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		unset := resolveWith(t, nil)
 		var plain routes.AppContextOptions
 		appTestHooks(unset, &plain)
-		if unset.ClockOffset != 0 || plain.Clock != nil || testHookAgentNow(envGetter(nil)) != nil {
-			t.Errorf("%s unset: ClockOffset = %s, server clock %v, agent's now set %t; want the real time for both", clockOffsetSetting,
-				unset.ClockOffset, plain.Clock, testHookAgentNow(envGetter(nil)) != nil)
+		if unset.ClockOffset != 0 || plain.Clock != nil || testHookAgentClock(envGetter(nil)) != nil {
+			t.Errorf("%s unset: ClockOffset = %s, server clock %v, agent's clock %v; want the real time for both", clockOffsetSetting,
+				unset.ClockOffset, plain.Clock, testHookAgentClock(envGetter(nil)))
 		}
 		const offset = -1000 * time.Hour
 		server := map[string]string{clockOffsetSetting: offset.String()}
@@ -646,12 +646,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			name, value, _ := strings.Cut(setting, "=")
 			passed[name] = value
 		}
-		agentNow := testHookAgentNow(envGetter(passed))
-		if built.Clock == nil || agentNow == nil {
-			t.Fatalf("%s=%s: server clock %v, agent's now set %t (its server passed it %v); want both moved", clockOffsetSetting, offset,
-				built.Clock, agentNow != nil, slices.Sorted(maps.Keys(passed)))
+		agentClock := testHookAgentClock(envGetter(passed))
+		if built.Clock == nil || agentClock == nil {
+			t.Fatalf("%s=%s: server clock %v, agent's clock %v (its server passed it %v); want both moved", clockOffsetSetting, offset,
+				built.Clock, agentClock, slices.Sorted(maps.Keys(passed)))
 		}
-		for who, now := range map[string]func() time.Time{"the server's clock": built.Clock.Now, "the agent's now": agentNow} {
+		for who, now := range map[string]func() time.Time{"the server's clock": built.Clock.Now, "the agent's clock": agentClock.Now} {
 			if moved := time.Until(now()); moved > offset || moved < offset-time.Minute {
 				t.Errorf("%s=%s: %s reads %s from the real time, want %s", clockOffsetSetting, offset, who, moved, offset)
 			}

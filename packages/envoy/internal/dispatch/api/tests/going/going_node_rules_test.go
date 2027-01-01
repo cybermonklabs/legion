@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -17,11 +17,11 @@ func TestEveryNodeKindTheGraphAnswersHasARuleForWhatAnAnswerIsMadeFrom(t *testin
 	if len(kinds) == 0 {
 		t.Fatal("the graph answers no node kind, so this census read nothing")
 	}
-	holders := []string{core.GoingHeldByKeyForTest, core.GoingHeldBesideForTest, core.GoingHeldBySubjectForTest}
+	holders := []string{going.GoingHeldByKeyForTest, going.GoingHeldBesideForTest, going.GoingHeldBySubjectForTest}
 	for _, kind := range kinds {
-		rule, stated := core.GoingNodeRulesForTest[kind]
+		rule, stated := going.GoingNodeRulesForTest[kind]
 		said := 0
-		for _, way := range []string{core.GoingNodeRuleSourceForTest(&rule), core.GoingNodeRuleHolderForTest(&rule), core.GoingNodeRuleOpenForTest(&rule), core.GoingNodeRuleUnknownForTest(&rule)} {
+		for _, way := range []string{going.GoingNodeRuleSourceForTest(&rule), going.GoingNodeRuleHolderForTest(&rule), going.GoingNodeRuleOpenForTest(&rule), going.GoingNodeRuleUnknownForTest(&rule)} {
 			if way != "" {
 				said++
 			}
@@ -31,13 +31,13 @@ func TestEveryNodeKindTheGraphAnswersHasARuleForWhatAnAnswerIsMadeFrom(t *testin
 			t.Errorf("the graph answers nodes of kind %q and goingNodeRules states no rule for it: name the source it is, what holds it, why every reader reads it, or why it is unknown", kind)
 		case said != 1:
 			t.Errorf("the rule of %q states %d of a source, a holder, a reason every reader reads it and a reason it is unknown, want one", kind, said)
-		case core.GoingNodeRuleHolderForTest(&rule) != "" && !slices.Contains(holders, core.GoingNodeRuleHolderForTest(&rule)):
-			t.Errorf("the rule of %q is held by %q, which is none of %q", kind, core.GoingNodeRuleHolderForTest(&rule), holders)
-		case core.GoingNodeRuleOpenForTest(&rule) != "" && !refs.ReadByEveryReader(kind):
+		case going.GoingNodeRuleHolderForTest(&rule) != "" && !slices.Contains(holders, going.GoingNodeRuleHolderForTest(&rule)):
+			t.Errorf("the rule of %q is held by %q, which is none of %q", kind, going.GoingNodeRuleHolderForTest(&rule), holders)
+		case going.GoingNodeRuleOpenForTest(&rule) != "" && !refs.ReadByEveryReader(kind):
 			t.Errorf("the rule of %q says every reader reads it, and the graph's access rule for it admits only some readers", kind)
 		}
 	}
-	for kind := range core.GoingNodeRulesForTest {
+	for kind := range going.GoingNodeRulesForTest {
 		if !slices.Contains(kinds, kind) {
 			t.Errorf("goingNodeRules states a rule for %q, a kind the graph answers no node of", kind)
 		}

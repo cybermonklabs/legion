@@ -44,7 +44,7 @@ func carriedOut(t *testing.T, refusals []*agentwire.Error, rows int, lastClaim b
 		run.Rows = append(run.Rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: 7, Row: row},
 			Tool: "dispatch_issue", Arguments: json.RawMessage(`{"issue":"DEMO-1","status":"done"}`)})
 	}
-	(&Agent{Wire: wire, Now: clock.Now}).Work(t.Context(), run)
+	(&Agent{Wire: wire, Clock: clock}).Work(t.Context(), run)
 	var writes []rowWrite
 	var ends []agentwire.EndRequest
 	for _, e := range wire.seen() {

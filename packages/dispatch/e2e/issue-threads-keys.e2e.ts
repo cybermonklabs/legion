@@ -716,6 +716,10 @@ const SINGLE: readonly Step[] = [
   },
   {
     act: press("Escape"),
+    differs: {
+      threads: { inView: true },
+      why: "Escape from Next item goes back as the back arrow does, and the tab then shows the row it focuses whole in the list, where the Inbox leaves that row out of view",
+    },
     inbox: at("none", "row root 14", { copied: COPIED, inView: false }),
     name: "Escape from Next item onto the open thread's row",
   },

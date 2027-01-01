@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
@@ -38,7 +37,7 @@ func TestAnEarlierTurnSaysWhetherTheBarAnsweredItAsAQuestion(t *testing.T) {
 	end(change, "Which issue do you mean?")
 	start("follow up", apiMoveGoing.GoingRunInputForTest{Words: "FERRY-1, and assign it to me", Line: "do", Continues: change.ID})
 	_, listener := testserver.AgentOf(w.Server, t.Context())
-	claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: "earlier-questions"})
+	claim, refusal := apiMoveGoing.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: "earlier-questions"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the follow-up: %+v, %v", claim, refusal)
 	}

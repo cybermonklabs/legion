@@ -135,7 +135,7 @@ func reachAgentSession(ctx context.Context, db store.Queryer, items []*batchEven
 	for _, item := range items {
 		_, _ = eventDestinations(item, want)
 	}
-	found, err := loadLookups(ctx, db, want)
+	found, err := loadLookups(ctx, db, nil, want)
 	if err != nil {
 		return false, fmt.Errorf("read the recipients of %d events: %w", len(items), err)
 	}

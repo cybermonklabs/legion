@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -425,6 +426,8 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if err != nil || after < 0 {
 		after = 0
 	}
+	httpanswer.Declare(w, httpanswer.EventStream)
+	httpanswer.BeginFrame(w)
 	r = core.ObserveAndClearAuthTime(r)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -455,7 +458,7 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 			tell := lost && !told
 			if tell {
 				if !s.sendFrame(w, r, "event: %s\ndata: {\"blocks\":true}\n\nevent: %s\ndata: {\"text\":%q}\n\n",
-					question.FrameReplace, core.GoingReplyFrame, core.GoingWordsHidden) {
+					question.FrameReplace, GoingReplyFrame, GoingWordsHidden) {
 					return false
 				}
 				told = true
@@ -513,7 +516,7 @@ func (s *Server) readableGoingFrames(r *http.Request, admitted model.Actor, run 
 }
 
 func (s *Server) goingFramesFor(ctx context.Context, caller model.Actor, run goingrun.Run, frames []goingrun.Frame, hiding bool) ([]goingrun.Frame, bool, error) {
-	texts := make([]core.GoingSaid, len(frames))
+	texts := make([]GoingSaid, len(frames))
 	for at := range frames {
 		if frames[at].Name == goingEndFrame {
 			var err error
@@ -541,7 +544,7 @@ func (s *Server) goingFramesFor(ctx context.Context, caller model.Actor, run goi
 			}
 		}
 		for at := range frames {
-			if texts[at], err = core.GoingFrameWords(frames[at].Data); err != nil {
+			if texts[at], err = GoingFrameWords(frames[at].Data); err != nil {
 				return nil, false, err
 			}
 		}
@@ -578,7 +581,7 @@ func goingKnownEnd(frame goingrun.Frame) (goingrun.Frame, error) {
 	if json.Unmarshal(held["reason"], &reason) != nil || reason == "" || goingReasonDispatchWrote(reason) {
 		return frame, nil
 	}
-	held["reason"], _ = json.Marshal(core.GoingEndUnknown)
+	held["reason"], _ = json.Marshal(GoingEndUnknown)
 	data, err := json.Marshal(held)
 	if err != nil {
 		return frame, err

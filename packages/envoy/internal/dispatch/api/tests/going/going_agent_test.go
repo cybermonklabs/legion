@@ -873,7 +873,7 @@ func TestAgentSocketEndsClaimWithRevokedGrantAndFreesSlot(t *testing.T) {
 	}
 }
 
-func assertAgentClaimEnded(t *testing.T, listener *core.AgentListener, run, instance, state string) {
+func assertAgentClaimEnded(t *testing.T, listener *going.AgentListener, run, instance, state string) {
 	t.Helper()
 	ctx := t.Context()
 	var persisted string
@@ -889,7 +889,7 @@ func assertAgentClaimEnded(t *testing.T, listener *core.AgentListener, run, inst
 		t.Fatalf("refused claim persisted state=%q finished=%t released=%t end_frames=%d; want %q, finished, released, and one end frame",
 			persisted, finished, released, frames, state)
 	}
-	if got, err := core.AgentListenerClaimOneForTest(listener, ctx, instance); err != nil || got != nil {
+	if got, err := going.AgentListenerClaimOneForTest(listener, ctx, instance); err != nil || got != nil {
 		t.Fatalf("terminal run was reclaimable: %+v %v", got, err)
 	}
 }
@@ -927,7 +927,7 @@ func TestTheBarHoldsNoReadOfTheGitHubAccountItIsAlwaysRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	caller := core.GoingBarCaller(actor, true, "")
+	caller := going.GoingBarCaller(actor, true, "")
 	if answer := api.ServerServeAgentReadForTest(served, t.Context(), caller, "/api/v2/me"); answer.Status != http.StatusOK {
 		t.Fatalf("control: the bar reads /api/v2/me as %d %s, want 200", answer.Status, answer.Body)
 	}
@@ -949,7 +949,7 @@ func TestTheBarHoldsNoReadOfTheGitHubAccountItIsAlwaysRefused(t *testing.T) {
 func TestAgentRefusalCodesAreReadBackByTheirFrameNames(t *testing.T) {
 	t.Parallel()
 	for _, code := range []apicode.Code{apicode.AgentStaleLease, apicode.AgentGrantEnded, apicode.AgentCallRefused} {
-		if got, ok := core.AgentFrameCodesForTest[apirefusal.AgentError(code, "a refusal", "").Code]; !ok || got != code {
+		if got, ok := going.AgentFrameCodesForTest[apirefusal.AgentError(code, "a refusal", "").Code]; !ok || got != code {
 			t.Errorf("the refusal of %s reads back as %s (%t)", code, got, ok)
 		}
 	}
@@ -963,11 +963,11 @@ func TestAgentRefusalCodesAreReadBackByTheirFrameNames(t *testing.T) {
 func TestAClaimLeftOpenEndsWithItsAgentAndWithItsServer(t *testing.T) {
 	for _, row := range []struct {
 		name string
-		end  func(listener *core.AgentListener, leave context.CancelFunc)
+		end  func(listener *going.AgentListener, leave context.CancelFunc)
 	}{
-		{"the agent goes", func(_ *core.AgentListener, leave context.CancelFunc) { leave() }},
-		{"the server stops", func(listener *core.AgentListener, _ context.CancelFunc) {
-			listener.Close(clock.Real(), time.Now().Add(core.GoingClaimWaitForTest))
+		{"the agent goes", func(_ *going.AgentListener, leave context.CancelFunc) { leave() }},
+		{"the server stops", func(listener *going.AgentListener, _ context.CancelFunc) {
+			listener.Close(clock.Real(), time.Now().Add(going.GoingClaimWaitForTest))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -995,8 +995,8 @@ func TestAClaimLeftOpenEndsWithItsAgentAndWithItsServer(t *testing.T) {
 				calls, _ := agentCallGoroutines()
 				return fmt.Sprintf("%d goroutines serve an agent call, %d before", calls, before), calls == before
 			})
-			if waited := time.Since(asked); waited >= core.GoingClaimWaitForTest {
-				t.Fatalf("UNKNOWN: the claim ended %s after it was asked, when its own wait of %s could have ended it", waited, core.GoingClaimWaitForTest)
+			if waited := time.Since(asked); waited >= going.GoingClaimWaitForTest {
+				t.Fatalf("UNKNOWN: the claim ended %s after it was asked, when its own wait of %s could have ended it", waited, going.GoingClaimWaitForTest)
 			}
 			<-answered
 		})
@@ -1014,9 +1014,9 @@ func agentCallGoroutines() (calls, claims int) {
 		stacks = make([]byte, 2*len(stacks))
 	}
 	for goroutine := range strings.SplitSeq(string(stacks), "\n\n") {
-		if strings.Contains(goroutine, "core.(*AgentListener).serve") {
+		if strings.Contains(goroutine, "going.(*AgentListener).serve") {
 			calls++
-			if strings.Contains(goroutine, "core.(*AgentListener).claim(") {
+			if strings.Contains(goroutine, "going.(*AgentListener).claim(") {
 				claims++
 			}
 		}

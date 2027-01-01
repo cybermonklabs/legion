@@ -25,19 +25,27 @@ import (
 const v2IndexLink = `</api/v2>; rel="successor-version"`
 
 type apiV1Request struct {
-	what, method, path string
-	status             int
-	link               string
+	what, method, path, login string
+	status                    int
+	link                      string
 }
 
 var apiV1Requests = []apiV1Request{
-	{"a route", http.MethodGet, "/api/v1/schema/blocks", http.StatusOK, `</api/v2/block-schema>; rel="successor-version"`},
-	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", http.StatusGone, v2IndexLink},
+	{"a route", http.MethodGet, "/api/v1/events/log", "alice", http.StatusOK, `</api/v2/events>; rel="successor-version"`},
+	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", "", http.StatusGone, v2IndexLink},
 }
 
 func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecorder {
+	return serveAs(handler, "", method, path)
+}
+
+func serveAs(handler http.Handler, login, method, path string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(method, "http://dispatch.test"+path, nil))
+	request := httptest.NewRequest(method, "http://dispatch.test"+path, nil)
+	if login != "" {
+		request.Header.Set("X-Dispatch-User", login)
+	}
+	handler.ServeHTTP(response, request)
 	return response
 }
 
@@ -61,7 +69,7 @@ func TestAV1AnswerCarriesItsDeprecationAndSuccessor(t *testing.T) {
 		options.TestHooks = everyRouteHooks()
 	})
 	for _, request := range apiV1Requests {
-		response := serveAt(handler, request.method, request.path)
+		response := serveAs(handler, request.login, request.method, request.path)
 		if response.Code != request.status || response.Header().Get("Deprecation") != deprecation ||
 			!slices.Equal(response.Header().Values("Link"), []string{request.link}) {
 			t.Errorf("%s: %s %s answered %d with Deprecation %q and Link %q; want %d with %q and %q",
@@ -80,8 +88,8 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 	for _, request := range []struct{ what, method, path string }{
 		{"a path no route ever had", http.MethodGet, "/api/v1/no-such-route"},
 		{"a write to such a path", http.MethodPost, "/api/v1/no-such-route"},
-		{"a method gone from a path that has another", http.MethodDelete, "/api/v1/schema/blocks"},
-		{"a path below a route", http.MethodGet, "/api/v1/schema/blocks/x"},
+		{"a method gone from a path that has another", http.MethodDelete, "/api/v1/events/log"},
+		{"a path below a route", http.MethodGet, "/api/v1/events/log/x"},
 		{"a method no build awaits on an awaited path", http.MethodPatch, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
 		{"the old write of the delivery settings", http.MethodPut, "/api/v1/settings/delivery"},
 		{"the old write of the new-issue settings", http.MethodPut, "/api/v1/settings/new-issue"},
@@ -285,7 +293,7 @@ func TestAnAPIV1AddressNoRouteServesWritesAnAccessLogLine(t *testing.T) {
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.TestHooks = everyRouteHooks() })
 	for _, request := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/no-such-route"},
-		{http.MethodDelete, "/api/v1/schema/blocks"},
+		{http.MethodDelete, "/api/v1/events/log"},
 	} {
 		call := fmt.Sprintf("%s %s", request.method, request.path)
 		logged := captureAccessLog(t)

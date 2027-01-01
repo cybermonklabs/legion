@@ -14,6 +14,7 @@ import (
 type ScriptedDecisions struct {
 	Yes     []string
 	Picks   map[string]string
+	Faults  chan struct{}
 	Held    chan struct{}
 	Left    chan struct{}
 	Release chan struct{}

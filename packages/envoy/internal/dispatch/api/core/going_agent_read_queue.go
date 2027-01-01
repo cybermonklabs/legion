@@ -4,6 +4,9 @@ import (
 	"context"
 	"slices"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const agentReadPlaces = 2
@@ -14,7 +17,7 @@ type AgentReadQueue struct {
 	waiting []chan struct{}
 }
 
-func (q *AgentReadQueue) take(ctx context.Context) (func(), bool) {
+func (q *AgentReadQueue) Take(ctx context.Context) (func(), bool) {
 	q.mu.Lock()
 	if q.serving < agentReadPlaces {
 		q.serving++
@@ -50,4 +53,12 @@ func (q *AgentReadQueue) give() {
 	}
 	close(q.waiting[0])
 	q.waiting = slices.Delete(q.waiting, 0, 1)
+}
+
+func noteRunReader(ctx context.Context, person model.Actor) {
+	if person.Credential != nil && person.Credential.TokenID != "" {
+		accesslog.NoteToken(ctx, accesslog.KindToken, person.ID, person.Credential.TokenID)
+		return
+	}
+	accesslog.Note(ctx, accesslog.KindUser, person.ID)
 }

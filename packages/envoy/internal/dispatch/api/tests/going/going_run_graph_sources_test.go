@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -97,11 +98,11 @@ func TestALinkedPersonWithholdsAnAnswerOnlyFromAReaderTheGraphWouldNotShowThePer
 	bob := model.Actor{Kind: "user", ID: apitest.CommandWitnessBob, Credential: core.PersonCredentialForTest, Proven: true}
 	shown := func(name, person string, want bool) {
 		t.Helper()
-		hidden, err := w.Server.HiddenSources(t.Context(), bob, core.GoingSourcesForTest{*core.NewGoingSourceForTest(core.GoingSourceFieldsForTest{Kind: core.SourcePersonForTest, Id: person}): true})
+		hidden, err := going.Of(w.Server.Server).HiddenSources(t.Context(), bob, going.GoingSourcesForTest{*going.NewGoingSourceForTest(going.GoingSourceFieldsForTest{Kind: going.SourcePersonForTest, Id: person}): true})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if seen := !hidden[*core.NewGoingSourceForTest(core.GoingSourceFieldsForTest{Kind: core.SourcePersonForTest, Id: person})]; seen != want || len(hidden) > 1 {
+		if seen := !hidden[*going.NewGoingSourceForTest(going.GoingSourceFieldsForTest{Kind: going.SourcePersonForTest, Id: person})]; seen != want || len(hidden) > 1 {
 			t.Errorf("%s: %s is shown %v (hidden %v), want shown %v", name, person, seen, hidden, want)
 		}
 	}

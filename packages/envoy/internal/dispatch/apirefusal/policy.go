@@ -103,9 +103,8 @@ func checkDeclared(r *http.Request, code apicode.Code) {
 	if declared.Has(code) {
 		return
 	}
-	if policy.Hooks.beforeUndeclaredLog(r, policy.Route, scope, code) {
-		return
-	}
-	slog.Error("dispatch: refusal code not declared by its route",
-		"route", policy.Route, "scope", scope.String(), "code", code.String())
+	policy.Hooks.aroundUndeclaredLog(r, policy.Route, scope, code, func() {
+		slog.Error("dispatch: refusal code not declared by its route",
+			"route", policy.Route, "scope", scope.String(), "code", code.String())
+	})()
 }

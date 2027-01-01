@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -200,6 +201,7 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 // Red control: rc8-lock-trusts-the-outside-reads compares the open head alone under the lock; the
 // carry_recorded and base_moved rows then write the stale receipt.
 func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		change func(t *testing.T, r *approvalCommitRig, moved string)
@@ -215,6 +217,7 @@ func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			r := newApprovalCommitRig(t)
 			moved := r.h.Origin.Commit(t, r.worktree, r.reported, "An ordinary commit", map[string]string{"own.txt": "own\n"})
 			r.readHead(t, moved, "main")
@@ -272,8 +275,10 @@ func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
 // (same_head_correction fails: the return route answers 200); rc12-cancel-withdraws-the-pass
 // stops a pass from standing when its launch is retired (same_head_cancellation fails).
 func TestASameHeadCorrectionOrCancellationReachesTheGateAndKeepsTheDelivery(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"same_head_correction", "same_head_cancellation"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
 			r := newApprovalCommitRig(t)
 			f, head := r.f, r.reported
 			r.requireGate(t, "before the "+change, head, true)
@@ -919,7 +924,7 @@ func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, che
 
 	r.owner = f.Worker(t, "session-approval-architect")
 	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: r.owner.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: r.owner.Token}}}), http.StatusOK)
 	r.join = f.Take(t, "join", f.Team)
 	r.receipt = r.Run(t, r.join, f.Worker(t, "session-approval-joiner"), r.reported, true, "").ID
 	r.review = f.Take(t, "review", f.Team)

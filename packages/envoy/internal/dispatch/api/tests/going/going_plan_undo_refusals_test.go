@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,7 +34,7 @@ func TestEveryRefusalOfARouteAnUndoCallsIsFinalOrPassesLater(t *testing.T) {
 	}
 	class := func(status int, header http.Header) string {
 		switch {
-		case !core.GoingRefusalPasses(status, header):
+		case !going.GoingRefusalPasses(status, header):
 			return "final"
 		case header.Get("Retry-After") != "" || httpoutage.Is(status):
 			return "passes with time"

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -47,7 +46,7 @@ func TestCommandBarTellsTheRunsReaderWhatBecameOfEachApprovedChange(t *testing.T
 	if told := w.RowsAndEnd(t, path); !slices.Equal(told, want) {
 		t.Fatalf("the run's events are\n%+v\nwant\n%+v", told, want)
 	}
-	reasons := []string{"", "the issue is closed", core.GoingRowRefusedWordsForTest, "Change 2 was not made, and this one needs it."}
+	reasons := []string{"", "the issue is closed", apiMoveGoing.GoingRowRefusedWordsForTest, "Change 2 was not made, and this one needs it."}
 	for _, row := range run.Plan.Rows {
 		if told := want[row.Number]; told.State != row.State || reasons[row.Number] != row.Reason {
 			t.Fatalf("change %d reads %s %q, want %s %q", row.Number+1, row.State, row.Reason, told.State, reasons[row.Number])
@@ -86,7 +85,7 @@ func TestTheReplyInTheReadOfARunNamesNoKeyThatItsReaderMayNotSee(t *testing.T) {
 		madeFrom     map[string]string
 	}{
 		{name: "a run that does not say what it read"},
-		{name: "a run that says what it read", hidden: core.GoingWordsHiddenForTest, madeFrom: map[string]string{
+		{name: "a run that says what it read", hidden: apiMoveGoing.GoingWordsHiddenForTest, madeFrom: map[string]string{
 			"an issue": `{"made_from":{"project":["VAULT"]}}`, "a project": `{"made_from":{"project":["FERRY","VAULT"]}}`,
 			"the issue it was asked of": `{"made_from":{}}`}},
 	} {

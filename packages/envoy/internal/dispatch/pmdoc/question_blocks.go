@@ -358,8 +358,8 @@ func (scan *blockScan) openBlock(parent *scanBlock, line *scanLine, width, at in
 			return scan.leaf(parent, line), false
 		}
 	case '`', '~':
-		run := runOf(written, char)
-		if run < 3 || char == '`' && strings.IndexByte(written[run:], '`') >= 0 {
+		_, run, ok := text.OpensFence(written)
+		if !ok {
 			break
 		}
 		line.takeAll()
@@ -615,7 +615,7 @@ func (scan *blockScan) continueBlock(block *scanBlock, line *scanLine) scanConti
 		return scanChildren
 	case scanFence:
 		width, at := line.indent()
-		if run := runOf(line.text[at:], block.char); width < 4 && run >= block.run && blankText(line.text[at+run:]) {
+		if width < 4 && text.ClosesFence(line.text[at:], block.char, block.run) {
 			line.takeAll()
 			return scanClose
 		}
