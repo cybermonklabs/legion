@@ -9,6 +9,10 @@
 -- earlier release left in that Sandbox: a Sandbox is named for its issue, so only a release in the same cluster and
 -- namespace can have deleted the one the earlier release left.
 --
+-- Builds of this change applied the statement as 20261231015014, a stamp no release holds. On a database one of them
+-- migrated the column is already there, so the statement adds it only where it is missing, and the boot leaves that
+-- stamp's row as it is.
+--
 -- An older daemon neither reads nor writes the column. The way back drops it; run it with every daemon of the
 -- database stopped.
 --
@@ -16,4 +20,4 @@
 -- alter table project_releases drop column if exists cluster;
 -- delete from schema_version where version = 20270101180224;
 -- commit;
-alter table project_releases add column cluster text;
+alter table project_releases add column if not exists cluster text;

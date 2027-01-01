@@ -507,7 +507,7 @@
     },
     {
       "name": "project_release_cluster",
-      "sha256": "7e45d6a1f61eb83dee1fbf302fd08ffc13089907314b208948afc0582e0d3a5c",
+      "sha256": "9000f0e4d9e0873f0c97b1af311a4281a618c31814a219e7936de19f447ac8dd",
       "effect": "adds"
     }
   ],
