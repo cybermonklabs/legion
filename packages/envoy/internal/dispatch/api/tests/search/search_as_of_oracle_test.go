@@ -229,6 +229,15 @@ func checkNearestArchiveCases(t *testing.T, all storetest.Filled) {
 					filled = few
 				}
 				database := storetest.OpenFilled(t, filled)
+				if c.few && c.every == 0 {
+					tag, err := database.Pool.Exec(t.Context(), `
+						update public.projects set name = name || ' (archive fault)'
+						where key = (select min(key) from public.projects)`)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("plant the archive fault: changed %d project rows: %v", tag.RowsAffected(), err)
+					}
+					t.Log("planted one changed project name in the restored restricted archive")
+				}
 				if err := searchcorpus.FromArchive(t.Context(), database); err != nil {
 					t.Fatal(err)
 				}
