@@ -101,7 +101,10 @@ itest_service(
 clickhouse_state(
     name = "state_migrated",
     memory = "858993459",
-    visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
+    visibility = [
+        "//packages/envoy/infra/eventstore:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
+    ],
 )
 
 clickhouse_state(

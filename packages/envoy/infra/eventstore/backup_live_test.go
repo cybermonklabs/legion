@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -41,6 +42,7 @@ const backupTestKeeperSettings = "<coordination_settings><force_sync>false</forc
 func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	binary := os.Getenv("EVENTSTORE_CLICKHOUSE")
 	wgetBinary := "wget"
+	fixture := os.Getenv("EVENTSTORE_STATE")
 	if runfile := os.Getenv("EVENTSTORE_CLICKHOUSE_RUNFILE"); runfile != "" {
 		root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 		require.NotEmpty(t, root, "runfiles root for the declared ClickHouse and GNU wget")
@@ -49,20 +51,30 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		require.NotEmpty(t, wget, "runfile for the GNU wget the backup script calls")
 		wgetBinary = filepath.Join(root, filepath.FromSlash(wget))
 		t.Setenv("PATH", filepath.Dir(wgetBinary)+":"+os.Getenv("PATH"))
+		state := os.Getenv("EVENTSTORE_STATE_RUNFILE")
+		require.NotEmpty(t, state, "runfile for //bazel/clickhouse:state_migrated, the store both stores start from")
+		fixture = filepath.Join(root, filepath.FromSlash(state))
 	}
 	require.NotEmpty(t, binary, "EVENTSTORE_CLICKHOUSE names the clickhouse %s static binary", clickhouseRelease)
+	require.NotEmpty(t, fixture, "EVENTSTORE_STATE names the directory //bazel/clickhouse:state_migrated built")
 	version, err := exec.Command(binary, "--version").CombinedOutput()
 	require.NoError(t, err, "%s", version)
 	require.Contains(t, string(version), "version "+clickhouseRelease+" ", "the binary is the release the store runs")
 	wget, err := exec.Command(wgetBinary, "--version").CombinedOutput()
 	require.NoError(t, err, "the backup script calls GNU wget, as the server's image ships it")
 	require.Contains(t, string(wget), "GNU Wget")
+	fixture, err = filepath.EvalSymlinks(fixture)
+	require.NoError(t, err)
+	migrations, err := telemetry.EmbeddedSchema()
+	require.NoError(t, err)
+	require.NotEmpty(t, migrations)
 
 	bucket := newBucket(t)
 	endpoint := bucket.URL + "/" + backupBucket + "/" + backupPrefix
 	signing := "<access_key_id>test</access_key_id>\n            <secret_access_key>test</secret_access_key>"
 	passwords := eventstore.Passwords{Schema: "schema0", BusWriter: "connect0", Reader: "read0", DispatchReader: "dispatch0"}
 	const backupPassword = "backup0"
+	fixtureBackups := "<backups><allowed_path>" + fixture + "/</allowed_path></backups>"
 
 	source := startServer(t, binary, serverFiles{
 		name: "source", replica: "source-0", config: eventstore.ConfigXML(),
@@ -72,7 +84,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 			"        <log_storage_path>{data}/coordination/log</log_storage_path>\n" +
 			"        <snapshot_storage_path>{data}/coordination/snapshots</snapshot_storage_path>\n" +
 			"        " + backupTestKeeperSettings + "\n" +
-			"    </keeper_server>",
+			"    </keeper_server>\n    " + fixtureBackups,
 	})
 	source.exec(t, "default", "", createDatabase)
 	members := []string{claimHost(t), claimHost(t), claimHost(t)}
@@ -84,30 +96,36 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	wait := exec.CommandContext(waitCtx, eventstore.KeeperWaitCommand(members)[0], eventstore.KeeperWaitCommand(members)[1:]...)
 	out, err := wait.CombinedOutput()
 	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
-	startReplica := func(i int) *server {
+	startReplica := func(i int, override string) *server {
 		name := fmt.Sprintf("replica-%d", i)
 		r := startServer(t, binary, serverFiles{
 			name: name, replica: name, offset: i,
 			config: eventstore.EnsembleConfigXML(members), backup: eventstore.BackupEndpointXML(endpoint, signing),
-			passwords: passwords, backupUsers: eventstore.BackupUsersXML(backupPassword, endpoint),
+			passwords: passwords, backupUsers: eventstore.BackupUsersXML(backupPassword, endpoint), override: override,
 		})
 		r.exec(t, "default", "", createDatabase)
 		return r
 	}
-	writer := startReplica(1)
+	writer := startReplica(1, fixtureBackups)
 	// The source and destination use independent servers and Keeper logs.
-	var applied []int
 	if !t.Run("Migrate", func(t *testing.T) {
 		t.Run("Source", func(t *testing.T) {
 			t.Parallel()
-			require.NotEmpty(t, migrateBackupStore(t, source, passwords.Schema))
+			restoreFixture(t, source, fixture)
+			require.Empty(t, migrateBackupStore(t, source, passwords.Schema), "the source holds every migration of this build")
 		})
 		t.Run("Destination", func(t *testing.T) {
 			t.Parallel()
-			applied = migrateBackupStore(t, writer, passwords.Schema)
+			restoreFixture(t, writer, fixture)
+			require.Empty(t, migrateBackupStore(t, writer, passwords.Schema), "the destination holds every migration of this build")
 		})
 	}) {
 		t.FailNow()
+	}
+	sourceTables, writerTables := tableUUIDs(t, source), tableUUIDs(t, writer)
+	require.Equal(t, slices.Sorted(maps.Keys(sourceTables)), slices.Sorted(maps.Keys(writerTables)), "the source and the destination hold the same tables")
+	for name, id := range sourceTables {
+		require.NotEqual(t, id, writerTables[name], "the destination's table %s has an identity of its own, as the source's has", name)
 	}
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
 	insertRows(t, source, passwords.BusWriter)
@@ -121,8 +139,12 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	require.NoError(t, os.WriteFile(script, []byte(eventstore.BackupScript()), 0o644))
 	client := filepath.Join(t.TempDir(), "client.xml")
 	require.NoError(t, os.WriteFile(client, []byte(eventstore.BackupClientXML(backupPassword)), 0o600))
+	backingUp := time.Now()
 	var names []string
 	for range 3 {
+		if len(names) != 0 {
+			afterTheSecondOf(t, names[len(names)-1])
+		}
 		before := bucket.names()
 		out, err := runBackup(t, script, source, client, endpoint, bucket.URL)
 		require.NoError(t, err, "the backup script: %s", out)
@@ -130,26 +152,31 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		require.Len(t, made, 1, "each run writes one object")
 		require.Regexp(t, "^"+regexp.QuoteMeta(backupPrefix)+eventstore.BackupObjectPattern+"$", made[0])
 		names = append(names, made[0])
-		testwait.Pause(1100 * time.Millisecond)
 	}
 	require.Equal(t, names[1:], bucket.names(), "the prefix keeps the newest two backups and deletes the oldest")
 	require.Equal(t, 1, bucket.deletes(), "the job deleted one object")
 
+	last := names[len(names)-1]
 	for _, page := range []string{`{not valid JSON}`, `{"items": [{"name": "events/2026`, `{"items": [{"name": 7}]}`, ``} {
+		afterTheSecondOf(t, last)
 		bucket.setLaterPage(page)
+		before := bucket.names()
 		out, err := runBackup(t, script, source, client, endpoint, bucket.URL)
 		require.Error(t, err, "a later page %q fails the run: %s", page, out)
 		require.NotContains(t, out, "DELETE", "the run deletes nothing")
 		require.Equal(t, 1, bucket.deletes(), "no object was deleted after a later page %q", page)
-		testwait.Pause(1100 * time.Millisecond)
+		made := slices.DeleteFunc(bucket.names(), func(n string) bool { return slices.Contains(before, n) })
+		require.Len(t, made, 1, "the run wrote its backup before it read the listing: %s", out)
+		last = made[0]
 	}
 	bucket.clearLaterPage()
+	t.Logf("the seven runs of the backup script took %s", time.Since(backingUp))
 	source.stop(t)
 
 	started := time.Now()
 
 	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
-	restorer := startReplica(0)
+	restorer := startReplica(0, "")
 	restorer.exec(t, "default", "", "SYSTEM SYNC DATABASE REPLICA events")
 	t.Logf("loading the schema on the second replica took %s", time.Since(started))
 	const later = 5
@@ -160,6 +187,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	started = time.Now()
 	restorer.exec(t, "default", "", eventstore.RestoreStatement(newest), "s3_allow_server_credentials_in_user_queries", "1")
 	t.Logf("restoring the backup took %s", time.Since(started))
+	checking := time.Now()
 	held := maps.Clone(want)
 	held["events.bus"] += later
 	delete(held, "events.legion_schema_versions")
@@ -174,9 +202,10 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		roles := strings.Fields(r.query(t, "default", "", "SELECT name FROM system.roles ORDER BY name"))
 		require.Equal(t, []string{telemetry.RoleBusWriter, telemetry.RoleDispatchReader, telemetry.RoleReader}, roles, r.name)
 		r.exec(t, "default", "", "SYSTEM RELOAD USERS")
-		require.Equal(t, fmt.Sprint(len(applied)),
+		require.Equal(t, fmt.Sprint(len(migrations)),
 			r.query(t, eventstore.ReaderUser, passwords.Reader, "SELECT count() FROM events.legion_schema_versions FINAL"), r.name)
 	}
+	t.Logf("checking both replicas took %s", time.Since(checking))
 }
 
 const createDatabase = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')"
@@ -191,6 +220,58 @@ func migrateBackupStore(t *testing.T, s *server, password string) []int {
 	require.NoError(t, err)
 	t.Logf("migrating %s took %s", s.name, time.Since(started))
 	return applied
+}
+
+func restoreFixture(t *testing.T, s *server, fixture string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(fixture, "startup.json"))
+	require.NoError(t, err)
+	var boot telemetrytest.FixtureStartup
+	require.NoError(t, json.Unmarshal(data, &boot))
+	require.Empty(t, boot.Rows, "//bazel/clickhouse:state_migrated holds no rows of a fill")
+	started := time.Now()
+	for _, statement := range boot.Roles {
+		s.exec(t, "default", "", statement)
+	}
+	for _, grant := range boot.Grants {
+		if !strings.Contains(grant+" ", " TO "+eventstore.SchemaUser+" ") {
+			s.exec(t, "default", "", grant)
+		}
+	}
+	granted := time.Now()
+	s.exec(t, "default", "", "RESTORE DATABASE events FROM File('"+filepath.Join(fixture, "backup")+"') SETTINGS allow_different_database_def = true")
+	restored := time.Now()
+	s.exec(t, "default", "", boot.Versions)
+	if boot.TimelineChanges != "" {
+		s.exec(t, "default", "", boot.TimelineChanges)
+	}
+	s.exec(t, "default", "", "SYSTEM START VIEWS")
+	for _, view := range boot.Refresh {
+		s.exec(t, "default", "", "SYSTEM REFRESH VIEW "+view)
+	}
+	for _, view := range boot.Refresh {
+		s.exec(t, "default", "", "SYSTEM WAIT VIEW "+view)
+	}
+	t.Logf("restoring //bazel/clickhouse:state_migrated on %s took %s: roles and grants %s, RESTORE %s, versions and views %s",
+		s.name, time.Since(started), granted.Sub(started), restored.Sub(granted), time.Since(restored))
+}
+
+func afterTheSecondOf(t *testing.T, name string) {
+	t.Helper()
+	began, err := time.Parse("20060102T150405Z", strings.TrimSuffix(strings.TrimPrefix(name, backupPrefix), ".tar"))
+	require.NoError(t, err, "the object %s is named by the UTC second its run began in", name)
+	testwait.Pause(time.Until(began.Add(time.Second)))
+}
+
+func tableUUIDs(t *testing.T, s *server) map[string]string {
+	t.Helper()
+	ids := map[string]string{}
+	for _, line := range strings.Split(s.query(t, "default", "", "SELECT name, toString(uuid) FROM system.tables WHERE database = 'events' FORMAT TSV"), "\n") {
+		name, id, ok := strings.Cut(line, "\t")
+		require.True(t, ok, "a table and its identity: %q", line)
+		ids[name] = id
+	}
+	return ids
 }
 
 func insertRows(t *testing.T, s *server, password string) {
