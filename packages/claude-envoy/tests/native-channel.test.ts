@@ -78,6 +78,63 @@ test("the first read of the list on the native path ends a topic that left the l
   await runtime.close()
 })
 
+async function followingRuntime() {
+  const machine = await new Machine().create()
+  const runtime = createClaudeRecordRuntime({
+    binding: PEOPLE,
+    records: createClaudeHostRecords({
+      binding: PEOPLE,
+      configDir: machine.configDir,
+      transcriptPath: machine.transcript(SESSION),
+    }),
+  })
+  const change = { operation: "change", added: { topics: [TOPIC] }, removed: {} } as const
+  await runtime.append([runtime.record("follow-change", change)])
+  return runtime
+}
+
+const askedOf = ({ library }: StandInEnvoy) =>
+  library.changes.map(({ kind, topic }) => `${kind} ${topic}`)
+
+test("an unsubscribe that waits for its own save is sent although the saved list still has its topic", async () => {
+  const runtime = await followingRuntime()
+  const envoy = new StandInEnvoy()
+  const channel = channelFor(envoy, { knownTopics: () => [TOPIC] })
+  channel.changed([TOPIC], "unfollow")
+  channel.inList([])
+  channel.open(runtime)
+  await until("the native path to open", () => channel.stands())
+  await channel.register(() => [])
+  expect(askedOf(envoy)).toEqual([`unfollow ${TOPIC}`])
+  await channel.close()
+  await runtime.close()
+})
+
+test("a follow that waits is sent although the first list of Envoy came without its topic", async () => {
+  const runtime = await followingRuntime()
+  const envoy = new StandInEnvoy()
+  const followed = new Set([TOPIC])
+  const channel = channelFor(envoy, {
+    knownTopics: () => [TOPIC],
+    ended: (topics) => {
+      for (const topic of topics) followed.delete(topic)
+    },
+  })
+  channel.changed([TOPIC], "follow")
+  channel.inList([TOPIC]).saved()
+  channel.open(runtime)
+  await until("the native path to open", () => channel.stands())
+  const at = { logId: "log-a", listSeq: 1n, write: "a" }
+  await envoy.library.save({ list: { topics: [OTHER_TOPIC], leavesOut: [], at } })
+  await channel.register(() => [...followed])
+  expect({ followed: [...followed], asked: askedOf(envoy) }).toEqual({
+    followed: [TOPIC],
+    asked: [`follow ${TOPIC}`],
+  })
+  await channel.close()
+  await runtime.close()
+})
+
 test("a follow that waits is not sent on a path that the session left during the read before it, and is sent on the next one", async () => {
   const machine = await new Machine().create()
   const records = createClaudeHostRecords({
