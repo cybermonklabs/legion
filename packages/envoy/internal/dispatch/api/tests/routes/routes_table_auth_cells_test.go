@@ -218,7 +218,14 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		target := apitest.RouteProbePath(policyPath.Replace(route.Pattern))
 		expectAnswer(t, route, caller, sendProbe(t, route, caller, target, body), status, code)
 	}
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
+	// A case is served by its row alone, whose handler reads the store of the server that made the row.
+	// The made-up read of an issue does so.
+	bare := &api.ServerForTest{Server: &core.Server{}}
+	table := api.ServerRoutesForTest(bare)
+	for _, row := range testserver.MadeUpRows(bare) {
+		table = append(table, requestkit.MountRowForTest(row)...)
+	}
+	for _, route := range core.RoutesAndEntries(table) {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			rule := route.Caller
 			if rule.Kind == core.CallerNoneForTest {
