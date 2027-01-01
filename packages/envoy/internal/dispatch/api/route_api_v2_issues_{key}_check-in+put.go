@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -35,10 +36,21 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"thread with no first comment, or of a thread whose first comment is deleted, where no answer can be posted. " +
 			"A delete of the first comment of the check-in's thread removes the check-in. 404 ISSUE_NOT_FOUND for an issue that does not exist or that the caller may " +
 			"not read.",
+		Going: goingapi.Declared{
+			Row: "Set the agent check-in on", Example: "have the release session check in here every 4 hours",
+			Records: map[string]string{"session_id": "GET /agents", "thread_id": "GET /issues/{key}/comments"},
+			Words: map[string]string{
+				"interval_hours": "hours between check-ins", "prompt": "prompt", "session_id": "agent session",
+				"state": "state", "thread_id": "comment thread",
+			},
+		},
 		Handler:  (&server{Server: s}).putCheckIn,
 		Resource: "check-in", Kind: core.KindSingletonForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: checkInInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkInView{}, Also: []core.RouteAnswer{{Status: http.StatusOK, Body: checkInView{}}}},
+		Going: goingapi.Declared{Row: "Set the check-in of", Words: map[string]string{
+			"interval_hours": "hours between reminders", "prompt": "prompt", "session_id": "agent session", "state": "state", "thread_id": "comment thread",
+		}, Example: "have the release session check in on this thread every 4 hours"},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, HidesRow: missingCheckInIssue,
 		NoCommand: "program-only:check-ins",
 		Refusals: []apicode.Refusal{

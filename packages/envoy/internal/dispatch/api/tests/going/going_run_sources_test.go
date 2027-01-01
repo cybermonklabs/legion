@@ -101,22 +101,35 @@ func (w goingWorld) waysToTellOfTheHiddenProject() []toldWay {
 		{"the rows of a plan", hiddenTitle, func(t *testing.T, run *agentwire.ClaimedRun) (string, error) {
 			return w.propose(t, run, apitest.E4Rename(t, w.hiddenIssue, planWords))
 		}},
-		{"the refusal of a plan", "", func(t *testing.T, run *agentwire.ClaimedRun) (string, error) {
-			closed := w.rig.Issue(t, apitest.PrivateTestProject, "A closed issue of the private project", nil)
-			apitest.RequireTaken(t, "close "+closed, w.rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+closed, map[string]string{"status": "done"}), http.StatusOK)
-			proposed, err := w.propose(t, run, e4Claim(t, closed))
+		{"the refusal of a plan", going.PlanTargetRefusal().Reason, func(t *testing.T, run *agentwire.ClaimedRun) (string, error) {
+			const nowhere = "NONE-404"
+			proposed, err := w.propose(t, run, apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+w.hiddenIssue, map[string]any{"parent": nowhere}))
 			if err == nil {
-				t.Fatalf("a claim of the closed issue %s is proposed: %s", closed, proposed)
+				t.Fatalf("a move of %s under %s, which no issue is, is proposed: %s", w.hiddenIssue, nowhere, proposed)
 			}
 			return refusalOfPlan(proposed, err)
 		}},
-		{"the refusal of a plan that quotes a document", "The chart hangs in the north room.", func(t *testing.T, run *agentwire.ClaimedRun) (string, error) {
+		{"the refusal of an approved row that quotes a document", "The chart hangs in the north room.", func(t *testing.T, run *agentwire.ClaimedRun) (string, error) {
 			document := testserver.CreateIssueDocument(t, w.rig.Handler, w.hiddenIssue, "chart.md", "The chart hangs in the north room.\n")
-			return refusalOfPlan(w.propose(t, run, apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+w.hiddenIssue+"/comments", map[string]any{
+			if proposed, err := w.propose(t, run, apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+w.hiddenIssue+"/comments", map[string]any{
 				"body":       "Say where the chart is.",
 				"anchor":     map[string]string{"artifact": document.ID, "quote": "The chart is lost."},
 				"suggestion": map[string]string{"replace_with": "The chart is found."},
-			})))
+			})); err != nil {
+				return proposed, err
+			}
+			read := w.member.send(t, w.rig.Handler, http.MethodGet, runPath(run.ID)+"/plan", nil)
+			apitest.RequireTaken(t, "the member reads the plan of the suggestion", read, http.StatusOK)
+			plan := apitest.DecodeBody[goingplan.Plan](t, read)
+			apitest.RequireTaken(t, "the member approves the suggestion", w.member.send(t, w.rig.Handler, http.MethodPut, runPath(run.ID)+"/plan-review", map[string]any{
+				"decision": "approve", "plan": plan.Number, "version": plan.Version, "rows": []apitest.CommandTick{{Row: 0, Tick: true}},
+			}), http.StatusOK)
+			*run = *w.claim(t, run.ID)
+			if len(run.Rows) != 1 {
+				t.Fatalf("the approval gives the run the rows %+v, want the one suggestion", run.Rows)
+			}
+			row := run.Rows[0]
+			return w.call(t, run, agentwire.CallRequest{Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
 		}},
 		{"the rows of a block", w.hiddenIssue, func(t *testing.T, run *agentwire.ClaimedRun) (string, error) {
 			issues := w.member.send(t, w.rig.Handler, http.MethodGet, "/api/v2/projects/"+apitest.PrivateTestProject+"/issues", nil)
