@@ -224,7 +224,19 @@ async function byTouch(
     viewport: { height: 900, width },
   });
   try {
-    await read(await context.newPage());
+    const page = await context.newPage();
+    const name = test.info().title;
+    const checkMinimum = name.startsWith("by touch, the fold toggle of each group heading") ||
+      name.startsWith('by touch, "+N", "Show fewer" and "Start next"');
+    if (checkMinimum) {
+      page.on("console", (message) => {
+        const report = message.text();
+        if (report.startsWith("press minimum oracle ")) {
+          console.log("press minimum validation", JSON.stringify({ name, width, report }));
+        }
+      });
+    }
+    await read(page);
   } finally {
     await context.close();
   }

@@ -177,9 +177,17 @@ export function readPresses(
           if (clear !== (fits(checked) === 1)) {
             throw new Error("the centered press rectangle disagrees with the exact scan");
           }
-          if (clear) return checked;
+          if (clear) {
+            const exact = largest(across, down, hitsControl);
+            if (fits(checked) !== fits(exact)) {
+              throw new Error("the centered press rectangle disagrees with the full exact scan");
+            }
+            console.info("press minimum oracle centered", location.pathname + location.search);
+            return checked;
+          }
         }
       }
+      if (room.acceptMinimum) console.info("press minimum oracle fallback", location.pathname + location.search);
       return largest(across, down, hitsControl);
     };
     const nameOf = (element: Element) =>
