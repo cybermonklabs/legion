@@ -100,7 +100,32 @@ const clusterNotAvailable jetstream.ErrorCode = 10008
 
 var ErrSessionConsumerNotFound = errors.New("bus: no session consumer")
 
+// ErrSessionConsumerUnsettled is an ErrSessionConsumerNotFound that does not say that the session has no
+// consumer: another process changed the session's record while the consumer that it named was read, or
+// the record could not be read again to tell.
+var ErrSessionConsumerUnsettled = fmt.Errorf("%w, by a record that is not settled", ErrSessionConsumerNotFound)
+
 var ErrNoSessionConsumerName = errors.New("bus: a session id no consumer can be named after")
+
+// UnconfirmedCreateError is the error of a restart that has a new consumer for its session and cannot
+// use its start: it adopted the consumer and could not give it the restart's filter, or OnItsStream
+// refused the start. The consumer exists whatever the cause, so the caller keeps what Start says of it,
+// and pulls nothing on Start: the next restart reads the consumer and the stream again.
+type UnconfirmedCreateError struct {
+	Start SessionConsumerStart
+	cause error
+}
+
+func (e *UnconfirmedCreateError) Error() string {
+	return fmt.Sprintf("bus: created session consumer %s, and its start is unconfirmed: %v", e.Start.Name, e.cause)
+}
+
+func (e *UnconfirmedCreateError) Unwrap() error { return e.cause }
+
+// ErrStreamUnconfirmed is an UnconfirmedCreateError's cause where the start names no stream, as that of
+// a consumer whose create was never answered does, or where the consumer starts past the end of the
+// stream that it stands on, which is not the one the start names.
+var ErrStreamUnconfirmed = errors.New("bus: a created session consumer's stream is not the one its start names")
 
 var ErrNoStreamID = fmt.Errorf("bus: %s carries no %s metadata", Stream, StreamIDMetadataKey)
 
@@ -293,6 +318,7 @@ type SessionConsumerStart struct {
 	Name           string
 	CreatedAt      time.Time
 	Created        bool
+	MadeAgain      bool
 	Adopted        bool
 	Updated        bool
 	StartSeq       uint64
@@ -309,7 +335,23 @@ type SessionConsumerStart struct {
 	PriorCreated   time.Time
 	PriorSent      uint64
 	HandedOut      uint64
+	LostDelivered  uint64
 	Position       SessionPosition
+	Steps          []SessionConsumerStep
+
+	readFloor uint64
+}
+
+// GapFloor is the floor that Gap was judged from. Where a restart keeps a consumer that was made again
+// meanwhile, it is the floor of the consumer before that one, whose messages the session was owed: the
+// one that the restart read first or, after a gain, the one on the list. AckFloor is the new consumer's
+// own. Everywhere else the two are the same, also once OnItsStream has moved such a start to another
+// stream, where the first consumer's floor names other messages.
+func (start SessionConsumerStart) GapFloor() uint64 {
+	if start.MadeAgain {
+		return start.readFloor
+	}
+	return start.AckFloor
 }
 
 func (start SessionConsumerStart) withPrior(info *jetstream.ConsumerInfo) SessionConsumerStart {
@@ -355,7 +397,10 @@ func (h handedOut) through(end uint64) uint64 {
 }
 
 func (s *SessionConsumers) Ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
-	return s.ensure(ctx, sessionID, subjects, startSeq, false)
+	ctx, taken := withConsumerSteps(ctx)
+	start, err := s.ensure(ctx, sessionID, subjects, startSeq, false)
+	start.Steps = taken.steps
+	return start, err
 }
 
 func (s *SessionConsumers) EnsureAfterStop(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
@@ -373,6 +418,7 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	for attempt := 0; ; attempt++ {
 		info, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
+			s.stepMissing(ctx, name)
 			created, err := s.create(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, wasStopped))
 			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
 				continue
@@ -385,6 +431,7 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
+		stepFound(ctx, info)
 		return s.updateFound(ctx, sessionID, name, info, filters)
 	}
 }
@@ -403,12 +450,19 @@ func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopp
 func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
 	landed := s.isPendingPastEnd(name) && s.forgetFormerEnd(sessionID, info.Created)
 	s.setPendingStart(name, 0)
-	s.takeBackRestartRecord(ctx, sessionID, name, 0)
-	changed, err := s.update(ctx, sessionID, name, info, filters)
-	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed, Clamped: landed}.withPrior(info), err
+	s.takeBackRestartRecord(ctx, sessionID, name)
+	updated, err := s.update(ctx, sessionID, name, info, filters)
+	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: updated.info != nil, Clamped: landed}.withPrior(info), err
 }
 
 func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
+	ctx, taken := withConsumerSteps(ctx)
+	start, create, err := s.prepare(ctx, sessionID, subjects, startSeq, kept, wasStopped)
+	start.Steps = taken.steps
+	return start, create, err
+}
+
+func (s *SessionConsumers) prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
 	if s.fresh != nil {
 		start, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
 		return start, nil, err
@@ -419,12 +473,14 @@ func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjec
 	}
 	info, err := s.info(ctx, name)
 	if errors.Is(err, ErrSessionConsumerNotFound) {
+		s.stepMissing(ctx, name)
 		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, kept, wasStopped))
 		return SessionConsumerStart{}, create, err
 	}
 	if err != nil {
 		return SessionConsumerStart{}, nil, err
 	}
+	stepFound(ctx, info)
 	start, err := s.updateFound(ctx, sessionID, name, info, filters)
 	return start, nil, err
 }
@@ -461,14 +517,34 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // short AckWait can stay on the consumer in three ways: the listener crashes between the two
 // updates, the second update fails or gets no answer in its time, or nats-server makes an
 // unanswered first update after it answered the second.
+//
+// With fixed names another process can make the consumer again under
+// the same name. The answer to the filter's update and to the one that sets AckWait back holds the
+// consumer's creation time, so where that differs from the one first read, the restart goes on with
+// the consumer that the answer describes: the floor it read is another consumer's. Where the server
+// answers the first of the two updates of AckWait that the consumer is gone, the restart makes its own
+// from the floor it read and deletes what another process made meanwhile. A single server that started
+// again answers the first update of a consumer with a copy from its own start (nats-server's
+// consumer.initialInfo): another creation time, and the settings from before the update. So an answer
+// that lacks a setting that the update sent, or its mark in Description, names no other consumer, and
+// the answer to the update that shortens AckWait tells only whether a pull request waits and whether the
+// consumer is gone. A replacement starts after the floor first read, whatever floor an answer shows: an
+// older filter from a third process can have let a waiting pull request pass a message before one that
+// it confirmed.
+//
+// With fixed names, a restart that finds the consumer gone saves the start after its floor before
+// it does anything that can fail: the next restart finds no consumer to read a floor from, and
+// without a saved start it creates none. Where the stream it reads for its record has another
+// identity than the one at its first read, that start is a sequence of the old stream, so the
+// consumer starts at the new stream's first message instead.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
+	return s.steppedRestart(ctx, sessionID, subjects, dropNothing)
 }
 
 // RestartAtFloorDroppingRequests is RestartAtFloor for a relay whose own pull ended: it also creates
 // the consumer again where only a pull request waits on it.
 func (s *SessionConsumers) RestartAtFloorDroppingRequests(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, dropRequests)
+	return s.steppedRestart(ctx, sessionID, subjects, dropRequests)
 }
 
 // RestartAtFloorDroppingUnfollowed is RestartAtFloorDroppingRequests for a relay that found an
@@ -476,7 +552,7 @@ func (s *SessionConsumers) RestartAtFloorDroppingRequests(ctx context.Context, s
 // message awaits an acknowledgement. The server does not filter the messages it puts back, so a
 // kept consumer would deliver that one again at each restart, all the others with it.
 func (s *SessionConsumers) RestartAtFloorDroppingUnfollowed(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, dropUnfollowed)
+	return s.steppedRestart(ctx, sessionID, subjects, dropUnfollowed)
 }
 
 type restartDrops uint8
@@ -486,6 +562,13 @@ const (
 	dropRequests
 	dropUnfollowed
 )
+
+func (s *SessionConsumers) steppedRestart(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
+	ctx, taken := withConsumerSteps(ctx)
+	start, err := s.restartAtFloor(ctx, sessionID, subjects, drops)
+	start.Steps = taken.steps
+	return start, err
+}
 
 type recreateCause string
 
@@ -507,14 +590,14 @@ func (s *SessionConsumers) recreateBeforeKeep(info *jetstream.ConsumerInfo, filt
 	return ""
 }
 
-func (s *SessionConsumers) logRecreate(sessionID string, info *jetstream.ConsumerInfo, cause recreateCause) {
+func (s *SessionConsumers) logRecreate(sessionID string, info *jetstream.ConsumerInfo, floor uint64, cause recreateCause) {
 	s.logger.Info("a relay restart makes the session's consumer again",
 		slog.String("session_id", sessionID),
 		slog.String("consumer", info.Name),
 		slog.String("cause", string(cause)),
 		slog.Int("unconfirmed", info.NumAckPending),
 		slog.Int("waiting", info.NumWaiting),
-		slog.Uint64("ack_floor", ackFloor(info)),
+		slog.Uint64("ack_floor", floor),
 		slog.Uint64("delivered", info.Delivered.Stream))
 }
 
@@ -565,7 +648,16 @@ func (s *SessionConsumers) settleFilter(name string, found jetstream.ConsumerCon
 	return false
 }
 
-func (s *SessionConsumers) sendUpdate(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+type updateAnswer struct {
+	info *jetstream.ConsumerInfo
+	live bool
+}
+
+func answerTo(sent jetstream.ConsumerConfig, info *jetstream.ConsumerInfo) updateAnswer {
+	return updateAnswer{info: info, live: info != nil && info.Config.Description == sent.Description && sameSettings(info.Config, sent)}
+}
+
+func (s *SessionConsumers) sendUpdate(ctx context.Context, name string, config jetstream.ConsumerConfig) (updateAnswer, error) {
 	before := s.filterUnanswered(name)
 	sent := unansweredFilter{filters: config.FilterSubjects, mark: before.mark}
 	if before.filters != nil && !slices.Equal(before.filters, sent.filters) {
@@ -582,7 +674,7 @@ func (s *SessionConsumers) sendUpdate(ctx context.Context, name string, config j
 	case updateNotMade(err):
 		s.setFilterUnanswered(name, before)
 	}
-	return info, err
+	return answerTo(config, info), err
 }
 
 func updateNotMade(err error) bool {
@@ -593,22 +685,23 @@ func updateNotMade(err error) bool {
 	return errors.As(err, &refused) && !errors.Is(err, ErrConsumerWriteUnconfirmed)
 }
 
-func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
+func keepFailed(startSeq uint64, err error) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
 	if errors.Is(err, jetstream.ErrConsumerDoesNotExist) || errors.Is(err, ErrSessionConsumerNotFound) {
-		return SessionConsumerStart{}, recreateConsumerGone, nil, nil
+		return SessionConsumerStart{StartSeq: startSeq}, recreateConsumerGone, nil, nil
 	}
 	return SessionConsumerStart{}, "", nil, err
 }
 
-func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (updateAnswer, error) {
 	short, hooks := config, s.requeueHooksNow()
 	if !hooks.faulted() {
 		short.AckWait = requeueAckWait
 	}
-	info, err := s.sendUpdate(ctx, name, short)
-	if err == nil && info.NumWaiting == 0 {
-		var held bool
-		if held, err = hooks.held(ctx); !held {
+	shortened, err := s.sendUpdate(ctx, name, short)
+	waits := err == nil && shortened.info.NumWaiting == 0
+	if waits || errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
+		held, holdErr := hooks.held(ctx)
+		if err = cmp.Or(holdErr, err); waits && !held {
 			err = clock.Real().Sleep(ctx, requeueWait)
 		}
 	}
@@ -617,7 +710,7 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	if ctx.Err() != nil {
 		current, readErr := s.info(restore, name)
 		if readErr != nil {
-			return nil, errors.Join(namedOn(ctx, s.client.Connection(), err), readErr)
+			return updateAnswer{}, errors.Join(namedOn(ctx, s.client.Connection(), err), readErr)
 		}
 		ackWait := config.AckWait
 		config = current.Config
@@ -625,9 +718,9 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	}
 	restored, restoreErr := s.sendUpdate(restore, name, config)
 	if err := errors.Join(namedOn(ctx, s.client.Connection(), err), restoreErr); err != nil {
-		return nil, err
+		return updateAnswer{}, err
 	}
-	restored.NumWaiting = max(info.NumWaiting, restored.NumWaiting)
+	restored.info.NumWaiting = max(shortened.info.NumWaiting, restored.info.NumWaiting)
 	return restored, nil
 }
 
@@ -655,25 +748,32 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	if s.fresh != nil {
 		return s.freshRestartAtFloor(ctx, sessionID, subjects, drops)
 	}
-	start, err := s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
+	lost := deliveredPositions{}
+	start, err := s.restartFixedAtFloor(ctx, sessionID, subjects, drops, lost)
 	if errors.Is(err, errResumeRecordMoved) {
-		return s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
+		return s.restartFixedAtFloor(ctx, sessionID, subjects, drops, lost)
 	}
 	return start, err
 }
 
-func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
+type deliveredPositions map[string]uint64
+
+func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops, lost deliveredPositions) (SessionConsumerStart, error) {
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
+	stepFound(ctx, info)
 	var judged *judgedEnd
 	var cause recreateCause
+	var startSeq uint64
+	var created time.Time
 	pastEnd, landed := s.isPendingPastEnd(name), false
 	if err == nil {
-		if s.forgetFormerEnd(sessionID, info.Created) {
+		startSeq, created = ackFloor(info)+1, info.Created
+		if s.forgetFormerEnd(sessionID, created) {
 			pastEnd, landed = false, pastEnd
 		}
 		cause = s.recreateBeforeKeep(info, filters, drops)
@@ -682,30 +782,44 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		}
 		if cause == "" {
 			var start SessionConsumerStart
-			if start, cause, judged, err = s.keepAtFloor(ctx, sessionID, name, info, filters, stream); err != nil || cause == "" {
+			read := *info
+			start, cause, judged, err = s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
+			if !info.Created.Equal(read.Created) {
+				if state, stateErr := stream.wait(ctx); stateErr == nil {
+					lost[state.id] = max(lost[state.id], read.Delivered.Stream)
+				}
+			}
+			if err != nil || cause == "" {
 				start.Clamped = landed
+				start.LostDelivered = lost[start.StreamID]
+				start.HandedOut = max(start.HandedOut, start.LostDelivered)
 				return start, err
 			}
+			startSeq = start.StartSeq
 		}
-		s.logRecreate(sessionID, info, cause)
+		s.logRecreate(sessionID, info, startSeq-1, cause)
 	}
-	var startSeq uint64
-	redeliver := false
 	var prior *jetstream.ConsumerInfo
 	switch {
 	case err == nil:
-		startSeq = ackFloor(info) + 1
-		redeliver = info.NumAckPending > 0
 		prior = info
 		dropped := s.droppedFilterSubjects(info.Config, filters)
 		var startOf string
 		if cause == recreateConsumerGone {
+			s.stepRecreates(ctx, prior, cause)
 			s.setPendingStart(name, startSeq)
 			if read, err := stream.wait(ctx); err == nil {
 				startOf = read.id
 			}
 		}
-		if pastEnd, err = s.recordRestartFloor(ctx, sessionID, name, info, judged, pastEnd, startOf); err != nil {
+		handed := handedOutOfConsumer(info)
+		if len(lost) > 0 {
+			if state, err := stream.wait(ctx); err == nil {
+				handed.last = max(handed.last, lost[state.id])
+			}
+		}
+		s.setHandedOut(name, handed)
+		if pastEnd, err = s.recordRestartFloor(ctx, sessionID, name, replacedConsumer{floor: startSeq - 1, created: created, handed: handed}, judged, pastEnd, startOf); err != nil {
 			if cause == recreateConsumerGone && pastEnd {
 				s.setPendingPastEnd(name)
 			}
@@ -715,8 +829,11 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		if pastEnd {
 			s.setPendingPastEnd(name)
 		}
-		s.setHandedOut(name, handedOutOfConsumer(info))
-		if _, err := s.delete(ctx, name); err != nil {
+		_, err := s.delete(ctx, name)
+		if cause != recreateConsumerGone && (err == nil || errors.Is(err, errDeleteUnanswered) && !neverServed(err)) {
+			s.stepRecreates(ctx, prior, cause)
+		}
+		if err != nil {
 			if errors.Is(err, errDeleteUnanswered) {
 				s.reportUnansweredDelete(ctx, sessionID, name, dropped)
 			}
@@ -728,21 +845,50 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		if !ok {
 			return SessionConsumerStart{}, err
 		}
+		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing, Open: true})
 		startSeq = pending
 	default:
 		return SessionConsumerStart{}, err
 	}
-	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged, pastEnd: pastEnd})
+	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged, pastEnd: pastEnd, lost: lost})
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
 	s.setPendingStart(name, 0)
 	start.Clamped = start.Clamped || landed
-	start.Redeliver = redeliver
-	if prior != nil {
-		start = start.withPrior(prior)
+	return start.replacing(prior), nil
+}
+
+// OnTheConsumerNow reads the consumer of a start that KeepListed gave from a list, for a caller that
+// knows of a call on the session's consumer since that list. Where the consumer was made again
+// meanwhile, the start takes the facts of the new one, as a restart's does that finds another process's.
+// known is false where the read fails or finds no consumer, and the start is then the list's.
+func (s *SessionConsumers) OnTheConsumerNow(ctx context.Context, start SessionConsumerStart) (now SessionConsumerStart, known bool) {
+	info, err := s.client.consumerInfo(ctx, start.Name)
+	if err != nil {
+		return start, false
 	}
-	return start, nil
+	if info.Created.Equal(start.CreatedAt) {
+		return start, true
+	}
+	start.CreatedAt, start.MadeAgain, start.Redeliver = info.Created, true, info.NumAckPending > 0
+	start.readFloor, start.LostDelivered = start.AckFloor, start.PriorDelivered
+	start.HandedOut = max(start.HandedOut, handedOutBefore(info), start.LostDelivered)
+	start.AckFloor = ackFloor(info)
+	start.StartSeq = start.AckFloor + 1
+	return start.withPrior(info), true
+}
+
+func unconfirmedCreate(start SessionConsumerStart, prior *jetstream.ConsumerInfo, cause error) error {
+	return &UnconfirmedCreateError{Start: start.replacing(prior), cause: cause}
+}
+
+func (start SessionConsumerStart) replacing(prior *jetstream.ConsumerInfo) SessionConsumerStart {
+	if prior == nil {
+		return start
+	}
+	start.Redeliver = prior.NumAckPending > 0
+	return start.withPrior(prior)
 }
 
 func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, stream *streamRead) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
@@ -759,31 +905,50 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	state = judged.state
 	if judged.lost {
 		if judged.reached(startSeq) {
-			return SessionConsumerStart{}, recreatePastStreamEnd, nil, nil
+			return SessionConsumerStart{StartSeq: startSeq}, recreatePastStreamEnd, nil, nil
 		}
-		return SessionConsumerStart{}, recreatePastStreamEnd, &judgedEnd{seq: startSeq, read: state}, nil
+		return SessionConsumerStart{StartSeq: startSeq}, recreatePastStreamEnd, &judgedEnd{seq: startSeq, read: state}, nil
 	}
-	if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
-		return keepFailed(err)
+	read := *info
+	updated, err := s.update(ctx, sessionID, name, info, filters)
+	if err != nil {
+		return keepFailed(startSeq, err)
 	}
-	redeliver, position := info.NumAckPending > 0, sessionPositionOf(state.id, info)
-	if redeliver {
+	again := madeAgain(ctx, info, updated)
+	position, requeues := sessionPositionOf(state.id, info), 0
+	if read.NumAckPending > 0 {
 		config, _ := s.updated(info.Config, filters)
-		requeued, err := s.requeueUnacked(ctx, name, config)
+		restored, err := s.requeueUnacked(ctx, name, config)
 		if err != nil {
-			return keepFailed(err)
+			return keepFailed(startSeq, err)
 		}
-		position = sessionPositionOf(state.id, requeued)
+		again = madeAgain(ctx, info, restored) || again
+		requeued := restored.info
+		position, requeues = sessionPositionOf(state.id, requeued), requeued.NumAckPending
 		info.Delivered, info.NumAckPending, info.NumWaiting = requeued.Delivered, requeued.NumAckPending, requeued.NumWaiting
 		if info.NumWaiting > 0 {
-			return SessionConsumerStart{}, recreateWaitingRequest, nil, nil
+			read.Delivered, read.NumAckPending = requeued.Delivered, requeued.NumAckPending
+			return SessionConsumerStart{StartSeq: ackFloor(&read) + 1}, recreateWaitingRequest, nil, nil
 		}
 	}
+	redeliver, readFloor := read.NumAckPending > 0, startSeq-1
+	if again {
+		startSeq, redeliver = ackFloor(info)+1, info.NumAckPending > 0
+	}
 	s.setPendingStart(name, 0)
-	s.takeBackRestartRecord(ctx, sessionID, name, 0)
-	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending, Unsettled: unsettled, HandedOut: handedOutBefore(info)}.withPrior(info)
+	s.takeBackRestartRecord(ctx, sessionID, name)
+	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, MadeAgain: again, StartSeq: startSeq, Gap: readFloor+1 < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: requeues, Unsettled: unsettled, HandedOut: handedOutBefore(info), readFloor: readFloor}.withPrior(info)
 	start.Position = position
 	return start, "", nil, nil
+}
+
+func madeAgain(ctx context.Context, info *jetstream.ConsumerInfo, answer updateAnswer) bool {
+	if !answer.live || answer.info.Created.Equal(info.Created) {
+		return false
+	}
+	stepFound(ctx, answer.info)
+	*info = *answer.info
+	return true
 }
 
 type judgedEnd struct {
@@ -801,6 +966,7 @@ type SessionConsumerDelete struct {
 	CreatedAt time.Time
 	Deleted   bool
 	Owed      uint64
+	Steps     []SessionConsumerStep
 }
 
 // Delete removes sessionID's consumer, so it holds a slot of the stream's consumer cap
@@ -874,6 +1040,13 @@ func (s *SessionConsumers) DeleteAnswered(ctx context.Context, sessionID string,
 }
 
 func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (SessionConsumerDelete, error) {
+	ctx, taken := withConsumerSteps(ctx)
+	deleted, err := s.deleteSteps(ctx, sessionID, listed)
+	deleted.Steps = taken.steps
+	return deleted, err
+}
+
+func (s *SessionConsumers) deleteSteps(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (SessionConsumerDelete, error) {
 	if s.fresh != nil {
 		return s.freshDelete(ctx, sessionID, listed)
 	}
@@ -893,6 +1066,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 		}
 		info = read
 	}
+	stepFound(ctx, info)
 	pastEnd := !s.forgetFormerEnd(sessionID, info.Created) && s.isPendingPastEnd(name)
 	floor, err := s.recordDeregisteredFloor(ctx, sessionID, ackFloor(info), handedOutOfConsumer(info), info.Created, pastEnd)
 	if err != nil {
@@ -903,10 +1077,17 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 	deleted, err := s.delete(ctx, name)
 	answer := SessionConsumerDelete{Floor: floor, CreatedAt: info.Created, Deleted: deleted}
 	if deleted {
-		answer.Owed = info.NumPending + uint64(info.NumAckPending)
+		answer.Owed = owedBy(info)
 		s.forgetEnd(endOf{sessionID: sessionID})
 	}
 	return answer, err
+}
+
+func owedBy(deleted *jetstream.ConsumerInfo) uint64 {
+	if deleted == nil {
+		return 0
+	}
+	return deleted.NumPending + uint64(deleted.NumAckPending)
 }
 
 func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, name string) (uint64, error) {
@@ -1013,6 +1194,16 @@ func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstre
 		return nil, err
 	}
 	return s.standing(ctx, name)
+}
+
+// InfoByName reads the consumer called name and changes nothing: neither the session's record nor this
+// listener's mark of an unanswered filter update. Under fresh names, Info can change both.
+func (s *SessionConsumers) InfoByName(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	info, err := s.client.consumerInfo(ctx, name)
+	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+		return nil, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, name)
+	}
+	return info, err
 }
 
 func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
@@ -1168,12 +1359,13 @@ func (s *SessionConsumers) StreamIDAndLastSequence(ctx context.Context) (string,
 
 // StreamPresence is what a reader of which stored messages the stream still holds reads of it
 // (SessionConsumers.StreamPresence): its identity, the first sequence it still holds, and how many
-// messages between that and its last sequence it no longer holds (num_deleted). Under limits
-// retention the stream discards new messages when full and its age limit removes the oldest first,
-// so only a DeleteMsg of a message inside it makes NumDeleted above 0. Under interest retention
-// (ENVOY_NOTIFICATIONS_RETENTION=interest) a CI copy also leaves from inside the stream, once every
-// consumer that covers it has acknowledged it or with the last deleted consumer that wanted it.
-// The server counts every hole inside the stream in NumDeleted, whatever made it.
+// messages between that and its last sequence it no longer holds (num_deleted). Under limits retention the stream
+// discards new messages when full and its age limit removes the oldest first, so only a DeleteMsg
+// of a message inside the stream, or a purge of a subject, makes NumDeleted above 0. Under interest
+// retention (ENVOY_NOTIFICATIONS_RETENTION=interest) the retention durable covers
+// streamCarriedSubjects, so an acknowledgement removes no message of those, but one on an envoy
+// lane that a deployment captures (streamFilterLanes) leaves with the acknowledgement of the last
+// consumer that wants it.
 type StreamPresence struct {
 	StreamID   string
 	FirstSeq   uint64
@@ -1181,8 +1373,9 @@ type StreamPresence struct {
 }
 
 // StreamPresence reads the stream's identity, first sequence and number of messages deleted from
-// inside it from one stream read, the one every caller of streamState shares, for cmd/listener's
-// presence observer. A stream with no identity still returns the rest with ErrNoStreamID.
+// inside it from one stream read, the one every caller of streamState shares, for
+// cmd/listener's presence observer. A stream with no identity still returns the rest with
+// ErrNoStreamID.
 func (s *SessionConsumers) StreamPresence(ctx context.Context) (StreamPresence, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
@@ -1318,20 +1511,22 @@ func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filte
 	config.FilterSubjects = filters
 }
 
-func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (bool, error) {
+func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (updateAnswer, error) {
 	next, changed := s.updated(info.Config, filters)
 	unanswered := s.settleFilter(name, info.Config)
 	if !changed && !unanswered {
-		return false, nil
+		return updateAnswer{}, nil
 	}
-	send := s.aroundUpdateForTest(name, func() (*jetstream.ConsumerInfo, error) {
-		return s.sendUpdate(ctx, name, next)
+	var updated updateAnswer
+	send := s.aroundUpdateForTest(name, func() (info *jetstream.ConsumerInfo, err error) {
+		updated, err = s.sendUpdate(ctx, name, next)
+		return updated.info, err
 	})
 	if _, err := send(); err != nil {
-		return false, err
+		return updateAnswer{}, err
 	}
 	s.reportNarrowed(sessionID, s.droppedFilterSubjects(info.Config, filters))
-	return true, nil
+	return updated, nil
 }
 
 // SetNarrowed reports which filter subjects lost coverage when a consumer changes. The old
@@ -1453,13 +1648,16 @@ func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []s
 	}
 	next := current
 	s.applySettings(&next, filters)
-	same := next.AckWait == current.AckWait &&
-		next.MaxAckPending == current.MaxAckPending &&
-		next.MaxDeliver == current.MaxDeliver &&
-		next.InactiveThreshold == current.InactiveThreshold &&
-		next.FilterSubject == current.FilterSubject &&
-		slices.Equal(next.FilterSubjects, current.FilterSubjects)
-	return next, !same
+	return next, !sameSettings(next, current)
+}
+
+func sameSettings(a, b jetstream.ConsumerConfig) bool {
+	return a.AckWait == b.AckWait &&
+		a.MaxAckPending == b.MaxAckPending &&
+		a.MaxDeliver == b.MaxDeliver &&
+		a.InactiveThreshold == b.InactiveThreshold &&
+		a.FilterSubject == b.FilterSubject &&
+		slices.Equal(a.FilterSubjects, b.FilterSubjects)
 }
 
 type consumerStart struct {
@@ -1468,6 +1666,7 @@ type consumerStart struct {
 	afterStop bool
 	judged    *judgedEnd
 	pastEnd   bool
+	lost      deliveredPositions
 }
 
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream
@@ -1509,9 +1708,11 @@ type consumerStart struct {
 // a sequence before the start, or where the end that it names has not moved for two minutes. A
 // restart's start that its keep check already judged that way (start.judged) is set to the first
 // sequence of the read that judged it, with no wait of its own. The read that settled the start is the one the answer's Gap, StreamID
-// and LastSeq come from. A start that is not past the stream's real end is never clamped. A clamped
-// create reports the moved start as StartSeq, the sequence before it as AckFloor, and Clamped
-// true, for which a registration is answered gap: true (cmd/listener consumerFor).
+// and LastSeq come from. A start that is not past the stream's real end is clamped in one case
+// only: a restart whose consumer is gone read another stream for its record than at its first read,
+// so its start names a sequence of the old stream (recordRestartFloor). A clamped create reports the
+// moved start as StartSeq, the sequence before it as AckFloor, and Clamped true, for which a
+// registration is answered gap: true (cmd/listener consumerFor).
 //
 // The clamp's target is the stream's first sequence, as Kafka's earliest reset policy starts a
 // consumer whose offset is out of range, because a client reports only sequences the server
@@ -1556,6 +1757,7 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 type SessionConsumerCreate struct {
 	Start SessionConsumerStart
 
+	sent         *SentCreate
 	s            *SessionConsumers
 	sessionID    string
 	config       jetstream.ConsumerConfig
@@ -1585,8 +1787,8 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		}
 	}
 	handed := s.handedOutOf(name)
-	if record.HandedOut > handed.last {
-		handed.last = record.HandedOut
+	if last := max(record.HandedOut, start.lost[state.id]); last > handed.last {
+		handed.last = last
 		s.setHandedOut(name, handed)
 	}
 	asked, lowered := startSeq, false
@@ -1624,19 +1826,21 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		OptStartSeq:   startSeq,
 	}
 	s.applySettings(&config, filters)
-	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq}
+	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq, LostDelivered: start.lost[bound.id]}
 	if through := handed.through(bound.lastSeq); !clamped && through >= startSeq {
 		answer.HandedOut = through
 		config.Metadata = map[string]string{handedOutMetadataKey: strconv.FormatUint(through, 10)}
 	}
-	planned := &SessionConsumerCreate{Start: answer, s: s, sessionID: sessionID, config: config}
+	planned := &SessionConsumerCreate{Start: answer, sent: &SentCreate{Plan: answer}, s: s, sessionID: sessionID, config: config}
 	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, record.Floor, state.id
 	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
 	return planned, nil
 }
 
 func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart, error) {
+	ctx, taken := withConsumerSteps(ctx)
 	start, err := c.send(ctx)
+	start.Steps = taken.steps
 	if err == nil {
 		c.s.setPendingStart(c.Start.Name, 0)
 	}
@@ -1651,12 +1855,15 @@ func (s *SessionConsumers) sendCreate(ctx context.Context, name string, config j
 
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
 	s, name := c.s, c.Start.Name
+	takeStep(ctx, c.SentStep())
+	c.sent.Sends()
 	info, err := s.sendCreate(ctx, name, c.config)
+	c.sent.Answers(info, err)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
 	s.forgetEnd(endOf{sessionID: c.sessionID})
-	lastSeq := s.takeBackRestartRecord(ctx, c.sessionID, name, c.Start.LastSeq)
+	s.takeBackRestartRecord(ctx, c.sessionID, name)
 	if c.lowered {
 		s.logger.Info("session consumer created at its resume record's floor, below the start the caller asked",
 			slog.String("session_id", c.sessionID),
@@ -1674,7 +1881,6 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	}
 	start := c.Start
 	start.CreatedAt = info.Created
-	start.LastSeq = lastSeq
 	return start, nil
 }
 

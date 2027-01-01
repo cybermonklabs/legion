@@ -55,7 +55,7 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
-import { ProjectAccessPanel } from "./ProjectAccessPanel";
+import { LateAccessPanel } from "./LateAccessPanel";
 import { type FinishedIssuePage, ProjectFinishedIssues } from "./ProjectFinishedIssues";
 
 const IssuesTable = lazy(() =>
@@ -231,7 +231,7 @@ function ProjectPageContent({
     />
   );
   if (standaloneAccess) {
-    return <ProjectAccessPanel key={route.project} project={route.project} standalone />;
+    return <LateAccessPanel key={route.project} project={route.project} standalone />;
   }
   if (
     projects.isPending ||
@@ -413,7 +413,7 @@ function ProjectPageContent({
         role="tabpanel"
       >
         {activeTab === "access" ? (
-          <ProjectAccessPanel key={route.project} project={route.project} />
+          <LateAccessPanel key={route.project} project={route.project} />
         ) : null}
       </div>
       <div
