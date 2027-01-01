@@ -537,8 +537,8 @@ func singleNodeWatchStop(t *testing.T, r *deliveryRig, watched, children []singl
 			break
 		}
 		select {
-		case <-t.Context().Done():
-			t.Fatal(t.Context().Err())
+		case <-r.ctx().Done():
+			t.Fatal(context.Cause(r.ctx()))
 		case <-time.After(min(3*time.Second, time.Until(until))):
 		}
 	}
