@@ -28,8 +28,10 @@ import (
 // the oldest event at or below ID of the destination arm's kind (a person's, of the five types
 // that carry a person's words) whose publication the outbox had not settled when the read took
 // the position, zero where none was: the outbox records each destination it reached as it reaches
-// it (outbox.recordBatch), and stops changing an event's destinations only once it sets
-// published_at, so such an event can reach the session after the read, below ID.
+// it (outbox.recordBatch), and, but for one late write, stops changing an event's destinations once
+// it sets published_at, so such an event can reach the session after the read, below ID. The late
+// write is of a process that could not record a session's copy in time: it names the session once
+// the event is published (outbox's late_copies.go), and no position shows it.
 type Position struct {
 	ID        int64
 	CreatedAt time.Time
@@ -358,7 +360,7 @@ var (
 func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
-	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var err error
 		if err = checkCursor(ctx, tx, after, upTo, since); err != nil {
 			return err

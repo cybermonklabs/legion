@@ -90,7 +90,16 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 	if _, err := admin.UpdateStream(&info.Config); err != nil {
 		t.Fatalf("give the stream interest retention: %v", err)
 	}
+	const bucket = "api_error_lines"
+	counted, err := EnsureKeyValue(ctx, conn, admin, &nats.KeyValueConfig{Bucket: bucket, History: 3, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
 	const absent = 4242
+	kv, err := EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: "api_error_line", Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
 	expiryStream := func() error {
 		_, err := client.ExpiryStream(ctx)
 		return err
@@ -117,6 +126,23 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 			want:    eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "requestStoredMessage", Code: 10037},
 		},
 		{
+			name:    "a revision of a bucket",
+			read:    func() error { _, err := kv.GetRevisionFromLeader(ctx, "absent", absent); return err },
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "KeyValue.GetRevisionFromLeader", Code: 10037},
+		},
+		{
+			name:    "the newest message of a key",
+			read:    func() error { _, err := kv.NewestFromLeader(ctx, "absent"); return err },
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "KeyValue.NewestFromLeader", Code: 10037},
+		},
+		{
+			name: "the last revision under some keys",
+			read: func() error { _, err := kv.LastRevisionFromLeader(ctx, "absent.*"); return err },
+			want: eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "KeyValue.LastRevisionFromLeader", Code: 10037},
+		},
+		{
 			name: "the epoch of a stream that does not exist",
 			read: func() error { _, _, err := StreamEpochFromLeader(ctx, conn, "ENVOY_ABSENT"); return err },
 			want: eventlinetest.APIError{Family: "STREAM.INFO", Caller: "StreamEpochFromLeader", Code: 10059},
@@ -125,6 +151,23 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 			name: "the retention durable, which does not exist",
 			read: expiryStream,
 			want: eventlinetest.APIError{Family: "CONSUMER.INFO", Caller: "Client.keptToMaxAge", Code: 10014},
+		},
+		{
+			name:    "the newest value of a key that has none",
+			read:    func() error { _, err := counted.valueFromLeader(ctx, "absent", 0); return err },
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "KeyValue.askLeader", Code: 10037},
+		},
+		{
+			name: "the count of a key's values, with the bucket deleted", prepare: func() error { return admin.DeleteStream("KV_" + bucket) },
+			read: func() error {
+				var asks LeaderAsks
+				asks.unanswered.Store(true)
+				_, _, err := counted.valuesListed(asks.Share(ctx), "absent")
+				return err
+			},
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.INFO", Caller: "KeyValue.subjectsPageAt", Code: 10059},
 		},
 		{
 			name: "the stream's settings, with the stream deleted", prepare: func() error { return admin.DeleteStream(Stream) },

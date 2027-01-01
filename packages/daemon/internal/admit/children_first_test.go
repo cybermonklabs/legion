@@ -27,8 +27,13 @@ const (
 
 func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent string, waits ...string) {
 	t.Helper()
+	seedMirrorChildAt(t, pool, key, status, parent, 1, waits...)
+}
+
+func seedMirrorChildAt(t *testing.T, pool *pgxpool.Pool, key, status, parent string, seq int64, waits ...string) {
+	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		reading := record.DispatchReading{Key: key, Project: testProject, Seq: 1,
+		reading := record.DispatchReading{Key: key, Project: testProject, Seq: seq,
 			Status: record.Carry(status), Parent: record.Carry(parent), Blockers: record.Carry(waits)}
 		if err := record.NewStore().PutDispatchIssue(context.Background(), tx, reading); err != nil {
 			t.Fatalf("seed the mirror of %s: %v", key, err)

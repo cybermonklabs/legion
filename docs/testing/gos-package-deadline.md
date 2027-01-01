@@ -3,8 +3,17 @@
 `go test` panics a package that runs longer than ten minutes (`panic: test timed out after 10m0s`), which reads as a failure of the change under test.
 The deadline is each package's own, and the time that its test binary waits for slots of [the test connection budget](the-test-connection-budget.md) counts against it.
 
-The tests of `packages/envoy/internal/dispatch/api` are in 18 packages, one for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`:
-`access`, `asks`, `checks`, `conversations`, `delivery`, `dependencies`, `documents`, `github`, `going`, `graph`, `inbox`, `issues`, `legion`, `plain`, `rest`, `roundtrips`, `routes` and `search`.
+The tests of `packages/envoy/internal/dispatch/api` are in one package for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`:
+`access`, `asks`, `checks`, `conversations`, `delivery`, `dependencies`, `documents`, `github`, `going`, `graph`, `inbox`, `issuelists`, `issues`, `issuestate`, `legion`, `plain`, `projects`, `rest`, `roundtrips`, `routes` and `search`.
+Four of them hold the tests of issues and projects, and a new test goes to the one of its topic:
+
+|Package|What it tests|
+|---|---|
+|`issues`|an issue's fields, tree, links and steps|
+|`issuelists`|the lists of issues and their query plans|
+|`issuestate`|status changes, closes, claims and role holders|
+|`projects`|projects, priorities and ranks|
+
 A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.
 Every command that runs one of these packages whole, by name or in a pattern, passes `-timeout 20m`:
 
@@ -22,7 +31,7 @@ A Legion issue pod does not run any of these packages whole: the shared issue pr
 CI runs each of these packages under `-race` as a test binary of its own (`.github/workflows/ci.yaml`); the parts that `packages/envoy/internal/dispatch/api/tests/parts.bzl` marks `plain` run a plain build of it.
 The target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` runs the package's first shard, and where the package has more than one, `<subject>_test_shard_2` onwards run the others.
 Each of these shards has a 300-second deadline, or 60 seconds in `dependencies`, set in the package's `BUILD.bazel`, and the targets that run a group of a package's tests have the deadlines that `packages/envoy/internal/dispatch/api/tests/parts.bzl` gives them;
-the source-guard tests (`source_guards_test`, in `issues`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issues`), run by name as targets of their own.
+the source-guard tests (`source_guards_test`, in `issuelists`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issuelists`), run by name as targets of their own.
 `docs` runs under `-race` as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one test of these packages by name (`-run`) needs no deadline of its own.
 On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):
@@ -33,7 +42,7 @@ To run a named Dispatch API test on the build service, send one Bazel label to t
 ```sh
 "$LEGION_REMOTE_TEST" --ref "$sha" --owner "$owner" --project "$project" \
   --bazel //packages/envoy/internal/dispatch/api/tests/issues:issues_test \
-  --test-arg '-test.run=^TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader$'
+  --test-arg '-test.run=^(TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader)$'
 ```
 
 Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.

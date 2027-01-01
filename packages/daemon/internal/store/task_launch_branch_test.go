@@ -18,7 +18,15 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 	migrateThrough(t, st, taskLaunchBranchVersion-1)
 	seedTaskCustodyIssue(t, st)
 	worker := tmuxClaim("legion-LEGION-209-implementer")
-	if _, err := st.PutClaim(ctx, worker); err != nil {
+	// The claim is written with the columns of this schema: PutClaim also writes the columns that later migrations add.
+	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, 0, 0, 0)`,
+		worker.Token, worker.Project, worker.Tree, worker.Issue, worker.Role, worker.Generation, worker.Session, worker.SessionFile, worker.State); err != nil {
+		t.Fatal(err)
+	}
+	// ReserveTaskLaunch reads the launch back with the column that migration 20261231224926 adds.
+	if _, err := st.Pool().Exec(ctx, `alter table task_agent_launches add column settled boolean not null default false`); err != nil {
 		t.Fatal(err)
 	}
 	start := func(task string, session bool) SavedTaskLaunch {

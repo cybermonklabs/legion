@@ -4,6 +4,8 @@ package going_test
 
 import (
 	"encoding/json"
+	"errors"
+	"maps"
 	"net/http"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -80,5 +83,40 @@ func TestARunOnAPersonalTokenReadsWhatTheTokenReads(t *testing.T) {
 				t.Errorf("%s reads %s: %d in its run and %d by itself, want %d", of.name, project, answer.Status, direct.Code, want)
 			}
 		}
+	}
+}
+
+func TestAPlanThatClearsAPriorityIsJudgedWithTheParentThatStays(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	hidden := testserver.CreateTestIssue(t, w.Alice, "VAULT", "At once, in a private project")
+	seen := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "At once, in a public project")
+	apitest.SeedExec(t, w.Db, "give both issues the priority zero", `update issues set priority = 0`)
+	apitest.SeedExec(t, w.Db, "make VAULT private", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessAlice)
+	token := apitest.MintPersonalToken(t, w.Bob, "", "a token without p0", []string{model.ScopePerson}).Token
+	for _, row := range []struct {
+		title   string
+		parent  *string
+		fields  map[string]any
+		refused bool
+	}{
+		{"below a hidden parent, the priority alone", &hidden, map[string]any{"priority": nil}, true},
+		{"below a hidden parent, the parent too", &hidden, map[string]any{"priority": nil, "parent": nil}, true},
+		{"below a seen parent, the priority alone", &seen, map[string]any{"priority": nil}, true},
+		{"below a seen parent, the parent too", &seen, map[string]any{"priority": nil, "parent": nil}, false},
+		{"with no parent, the priority alone", nil, map[string]any{"priority": nil}, false},
+		{"with no parent, the parent too", nil, map[string]any{"priority": nil, "parent": nil}, false},
+	} {
+		issue := apitest.CreatedIssue(t, row.title, apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": apitest.CommandWitnessProject, "title": row.title, "parent": row.parent, "priority": 2, "force": true}, "")).Key
+		arguments := map[string]any{"issue": issue}
+		maps.Copy(arguments, row.fields)
+		run, _, err := proposeChange(t, w, token, agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, arguments)})
+		var refusal *agentwire.Error
+		if errors.As(err, &refusal) != row.refused || row.refused && refusal.Code != apicode.AgentCallRefused.FrameName() || !row.refused && err != nil {
+			t.Errorf("%s: the plan answers %v, want it refused: %t", row.title, err, row.refused)
+		}
+		apitest.RequireTaken(t, "stop the run", apitest.DispatchRequest(t, w.Bob, http.MethodPut, apitest.CommandBarRuns+"/"+run+"/state",
+			map[string]string{"state": "stopped"}, ""), http.StatusOK)
 	}
 }

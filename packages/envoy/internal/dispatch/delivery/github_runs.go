@@ -24,9 +24,8 @@ import (
 // ErrRunNotFound is a 404 from GitHub reading a specific run (FetchWorkflowRun) or listing its
 // jobs, one attempt's jobs or its artifacts: the run or its repository no longer exists, or no
 // longer reaches this token. The reconcile takes it as permanent, unlike every other failure of
-// those reads (a transient 5xx, a rate limit) -- storeListedCheckRun marks the run's jobs
-// unfetchable rather than retrying forever, the same treatment github_prs.go's
-// ErrPullRequestNotFound gives a permanently-gone pull request. fateOf keeps the work of an event here too.
+// those reads (a transient 5xx, a rate limit): storeListedCheckRun marks the run's pending jobs
+// unfetchable rather than retrying this refusal indefinitely. fateOf keeps the work of an event here too.
 var ErrRunNotFound = errors.New("workflow run not found or gone")
 
 // ErrRunRefused is GitHub's 403 that is no rate limit to a read of a run, a listing of its jobs,
@@ -57,40 +56,25 @@ var (
 // Conclusion carries GitHub's raw conclusion verbatim. A run stores it only where delivery_runs'
 // check constraint accepts it (mapRunConclusionPtr), so a conclusion GitHub adds is stored as none
 // rather than refused.
-//
-// Path, Status, Repository and ReferencedWorkflows are what a CI-results reader holds a run to:
-// GitHub's path (the workflow file the run is of, .github/workflows/<file>), its status (queued,
-// in_progress, completed, ...), repository.full_name, and every reusable workflow the run called,
-// in GitHub's order.
 type FetchedRun struct {
-	RunID               int64
-	RunAttempt          *int
-	HeadSHA             string
-	HeadCommitAt        time.Time
-	StartedAt           time.Time
-	RunStartedAt        *time.Time
-	CreatedAt           time.Time
-	CompletedAt         *time.Time
-	Conclusion          *string
-	PRNumber            *int
-	URL                 string
-	HeadBranch          *string
-	Event               *string
-	Path                string
-	Status              string
-	Repository          string
-	ReferencedWorkflows []ReferencedWorkflow
-	DisplayTitle        string
-	Actor               string
-}
-
-// ReferencedWorkflow is one reusable workflow a run called, as GitHub's referenced_workflows names
-// it: Path is `<owner>/<repo>/<file path>@<ref or sha>` as the call wrote it, Ref the ref GitHub
-// resolved the call at (refs/heads/main; empty where it names none) and SHA the commit it ran.
-type ReferencedWorkflow struct {
-	Path string `json:"path"`
-	Ref  string `json:"ref"`
-	SHA  string `json:"sha"`
+	RunID        int64
+	RunAttempt   *int
+	HeadSHA      string
+	HeadCommitAt time.Time
+	StartedAt    time.Time
+	RunStartedAt *time.Time
+	CreatedAt    time.Time
+	CompletedAt  *time.Time
+	Conclusion   *string
+	PRNumber     *int
+	URL          string
+	HeadBranch   *string
+	Event        *string
+	Path         string
+	Status       string
+	Repository   string
+	DisplayTitle string
+	Actor        string
 }
 
 // FetchedJob is one job of a FetchedRun, with its steps: the apply step's result is what tells a
@@ -132,22 +116,21 @@ type workflowRunsPayload struct {
 }
 
 type workflowRunItem struct {
-	ID                  int64                `json:"id"`
-	RunAttempt          *int                 `json:"run_attempt"`
-	HeadSHA             string               `json:"head_sha"`
-	HTMLURL             string               `json:"html_url"`
-	Status              string               `json:"status"`
-	DisplayTitle        string               `json:"display_title"`
-	Conclusion          *string              `json:"conclusion"`
-	RunStartedAt        *time.Time           `json:"run_started_at"`
-	CreatedAt           time.Time            `json:"created_at"`
-	UpdatedAt           time.Time            `json:"updated_at"`
-	HeadBranch          string               `json:"head_branch"`
-	Event               string               `json:"event"`
-	Path                string               `json:"path"`
-	Repository          *repositoryItem      `json:"repository"`
-	ReferencedWorkflows []ReferencedWorkflow `json:"referenced_workflows"`
-	PullRequests        []struct {
+	ID           int64           `json:"id"`
+	RunAttempt   *int            `json:"run_attempt"`
+	HeadSHA      string          `json:"head_sha"`
+	HTMLURL      string          `json:"html_url"`
+	Status       string          `json:"status"`
+	DisplayTitle string          `json:"display_title"`
+	Conclusion   *string         `json:"conclusion"`
+	RunStartedAt *time.Time      `json:"run_started_at"`
+	CreatedAt    time.Time       `json:"created_at"`
+	UpdatedAt    time.Time       `json:"updated_at"`
+	HeadBranch   string          `json:"head_branch"`
+	Event        string          `json:"event"`
+	Path         string          `json:"path"`
+	Repository   *repositoryItem `json:"repository"`
+	PullRequests []struct {
 		Number int `json:"number"`
 	} `json:"pull_requests"`
 	HeadCommit *struct {
@@ -171,20 +154,19 @@ func (r *repositoryItem) fullName() string {
 
 func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 	run := FetchedRun{
-		RunID:               item.ID,
-		RunAttempt:          item.RunAttempt,
-		HeadSHA:             item.HeadSHA,
-		StartedAt:           item.CreatedAt,
-		CreatedAt:           item.CreatedAt,
-		Conclusion:          item.Conclusion,
-		URL:                 item.HTMLURL,
-		HeadBranch:          nonEmpty(item.HeadBranch),
-		Event:               nonEmpty(item.Event),
-		Path:                item.Path,
-		Status:              item.Status,
-		DisplayTitle:        item.DisplayTitle,
-		Repository:          item.Repository.fullName(),
-		ReferencedWorkflows: item.ReferencedWorkflows,
+		RunID:        item.ID,
+		RunAttempt:   item.RunAttempt,
+		HeadSHA:      item.HeadSHA,
+		StartedAt:    item.CreatedAt,
+		CreatedAt:    item.CreatedAt,
+		Conclusion:   item.Conclusion,
+		URL:          item.HTMLURL,
+		HeadBranch:   nonEmpty(item.HeadBranch),
+		Event:        nonEmpty(item.Event),
+		Path:         item.Path,
+		Status:       item.Status,
+		DisplayTitle: item.DisplayTitle,
+		Repository:   item.Repository.fullName(),
 	}
 	if item.Actor != nil {
 		run.Actor = item.Actor.Login
@@ -219,9 +201,8 @@ func nonEmpty(s string) *string {
 // ListWorkflowRuns walks every run of the workflow at workflowPath in owner/repo created in
 // [since, until], oldest window first, via GET
 // /repos/{owner}/{repo}/actions/workflows/{workflow_path}/runs?created=ISO..ISO (GitHub accepts
-// the workflow file's path, URL-encoded, in place of its numeric id). Paginated fully and halved
-// on overflow through the same walkWindowed (windowed.go) searchMergedPullRequests uses -- the
-// Actions API shares the same 1,000-result-per-query cap.
+// the workflow file's URL-encoded path in place of its numeric ID). It splits windows to stay
+// under the Actions API's 1,000-result cap.
 //
 // visit is called once per window with that window's own upper bound and its runs, so the caller
 // can record how far it has imported after each one rather than only at the end: maxRuns bounds
@@ -233,9 +214,6 @@ func nonEmpty(s string) *string {
 // a caller can pace the listing's requests and count them, and a page it refuses sends nothing;
 // an error it answers ends the walk with that error, wrapped, as a failed page does. nil asks
 // every page with no pause.
-//
-// Each listing page asks for its own installation token before its request and retries.
-// Each page waits between its tries on waits.
 func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns, perPage int, beforePage func() error, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
 	scope := fmt.Sprintf("%s workflow runs for %s/%s", workflowPath, owner, repo)
 	return walkWindowed(since, until, scope, maxRuns, workflowRunsWindows(ctx, client, pageRetry(waits), beforePage, owner, repo, workflowPath, "", maxRuns, perPage), visit)
@@ -538,18 +516,6 @@ func decodeArtifactsPage(body []byte) ([]FetchedArtifact, int, error) {
 	}
 	return artifacts, payload.TotalCount, nil
 }
-
-// SpecReportLimit is the bound a reader of a job's spec report gives ReadArtifactFile: the
-// artifact's zip and the report inside it are each held to 8 MiB. The client's own limits do not
-// fit a report. Its 1 MiB bounds one JSON page of an API answer and its 2 MiB the base64 of a
-// repository file at notes.MaxFileSize; a report is neither, but the whole `go test -json` stream
-// of the tests that a job's checks name, which specgraph.ReadGoTestJSON cuts to 64 KiB of output
-// per test once it has read it. 8 MiB is 128 times that cut, so it holds tens of tests whose
-// output reaches the cut, with the JSON of each line around it, and thousands of tests whose
-// output is a few lines. A report past it is refused (ErrArtifactTooLarge), never cut, since a cut
-// report would read as tests that did not run. A read holds at most twice the bound, the zip and
-// the file.
-const SpecReportLimit = 8 << 20
 
 // ReadArtifactFile reads name, the one file of artifact's zip, of a run of owner/repo. The zip is
 // GitHub's download of the artifact (githubapp.Client.ArtifactZip, which carries the installation

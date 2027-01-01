@@ -26,7 +26,10 @@ func (s *Server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 		return reader, githubapp.Credential{}, err
 	}
 	if c.State == store.GitHubConnected && accessExpired(c) && s.Deps.GitHubOAuth != nil {
-		if c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, s.Deps.GitHubOAuth); err != nil {
+		endWait := s.TimeGitHubSnippetWait(snippetWaitRefresh)
+		c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, s.Deps.GitHubOAuth)
+		endWait()
+		if err != nil {
 			slog.Warn("dispatch: a linked GitHub account's token was not refreshed",
 				append([]any{"github_user_id", c.GitHubUserID, "state", c.State}, apirefusal.LogFields(err)...)...)
 		}
@@ -99,6 +102,7 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 				}
 				claim, won, err := backing.Claim(ctx, repository, store.GitHubCacheKey(key))
 				if err != nil {
+					core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
 					return core.GitHubSnippetFile{}, err
 				}
 				if !won {
@@ -109,11 +113,11 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 				}
 				a, err = backing.Authority(ctx, repository, reader)
 				if err != nil {
-					_ = backing.Release(ctx, claim)
+					core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
 					return core.GitHubSnippetFile{}, err
 				}
 				if verdict, _ := githubauthority.Judge(a.State); verdict != want {
-					_ = backing.Release(ctx, claim)
+					core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
 					return core.GitHubSnippetFile{}, nil
 				}
 				credential := as
@@ -122,7 +126,7 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 					if tokenErr == nil {
 						credential = githubapp.InstallationCredential(token)
 					} else if !reader.Linked {
-						_ = backing.Release(ctx, claim)
+						core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
 						return core.GitHubSnippetFile{}, tokenErr
 					}
 				}
@@ -137,7 +141,7 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 				}
 				published, err := backing.Publish(ctx, claim, publication)
 				if err != nil {
-					_ = backing.Release(ctx, claim)
+					core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
 					return core.GitHubSnippetFile{}, err
 				}
 				if !published {

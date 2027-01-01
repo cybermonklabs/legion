@@ -525,7 +525,7 @@ def _report_outcome(args, query_set, later, baseline, version_one, grading_set, 
 
 
 def _outcome(args):
-    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT, pace=args.read_pace)
     query_set, artifacts = _scoring_set(args, client)
     later = {mode: _read_run(path, "saved run" if args.blind_gate else label, mode=mode,
                             query_set=query_set, blind_gate=args.blind_gate)
@@ -666,7 +666,7 @@ def _gate_options(args):
         if getattr(error, "safe_diagnostics", ()):
             args.blind_gate = True
             try:
-                client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+                client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT, pace=args.read_pace)
                 version = SetArtifacts(args.set_issue, client=client).frozen_version()
             except (DispatchRefused, OSError, RuntimeError, KeyError, ValueError):
                 pass
@@ -785,7 +785,7 @@ def _gate(args):
     if not args.dry_run and args.record_issue:
         raise ScoreRefused("--record-issue is only for a dry run")
     references, (whole_paths, step_paths) = _gate_options(args)
-    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT, pace=args.read_pace)
     query_set, artifacts = _scoring_set(args, client)
     blind_gate = args.blind_gate
     left_out, leave_out_numbers = resolve_leave_out(query_set, artifacts, args.leave_out_set_version, references)
@@ -805,10 +805,11 @@ def _gate(args):
     grading_artifacts = None if promptless else artifacts
     judging = _judging_for(args, scoring_set, artifacts, promptless=promptless)
     require_issue(client, args.issue)
-    if args.dry_run:
+    separate_record = args.dry_run and args.record_issue != args.issue
+    if separate_record:
         require_issue(client, args.record_issue)
     change_artifacts = SetArtifacts(args.issue, client=client)
-    target = SetArtifacts(args.record_issue, client=client) if args.dry_run else change_artifacts
+    target = SetArtifacts(args.record_issue, client=client) if separate_record else change_artifacts
     first, count = gate_history(change_artifacts)
     first = first or named
     aimed = named if args.dry_run else first
@@ -918,6 +919,12 @@ def _gate(args):
     return 0 if verdict == "pass" else 1
 
 
+def _read_pace_argument(parser):
+    parser.add_argument("--read-pace", type=float, default=0.0, metavar="SECONDS",
+                        help="read Dispatch one request at a time, each starting at least SECONDS after the one "
+                             "before, the reads of the items the judge grades included")
+
+
 def _outcome_arguments(parser, *, allow_local_set=False):
     parser.set_defaults(set_file=None)
     parser.add_argument("--set-issue", "--issue", default=REFERENCE_SET_ISSUE)
@@ -963,9 +970,9 @@ def main(argv=None):
     run.add_argument("--label", required=True)
     run.add_argument("--out", required=True, type=Path)
     run.add_argument("--commit",
-                     help="the commit that the server's /healthz names; with it the run reads /healthz before "
-                          "and after, then the search coverage and its searches' records, and refuses the run "
-                          "as a gate run requires")
+                     help="the commit that the server's /healthz names; with it the run reads the search coverage "
+                          "and /healthz before its first search, and /healthz, its searches' records and the "
+                          "coverage after its last, and refuses the run as a gate run requires")
     run.add_argument("--settings")
     run.add_argument("--paired-header", metavar="NAME=VALUE",
                      help="ask each query twice in a row, without and with this request header, the side asked "
@@ -1000,6 +1007,7 @@ def main(argv=None):
     _outcome_arguments(outcome, allow_local_set=True)
     outcome.add_argument("--later-full", type=Path, required=True)
     outcome.add_argument("--later-keywords", type=Path, required=True)
+    _read_pace_argument(outcome)
 
     production = commands.add_parser("production", private_errors=True,
                                      help="run both production search modes and report the outcome")
@@ -1039,6 +1047,7 @@ def main(argv=None):
                       help="also exclude scored wordings in this cases file. "
                            f"{DEFAULT_LEAVE_OUT_CASES} is required for gates on version 3 or later")
     add_judge_arguments(gate)
+    _read_pace_argument(gate)
 
     check = commands.add_parser("gate-check", private_errors=True, help="read the kept classes and count without scoring")
     check.add_argument("--issue", required=True)
@@ -1060,6 +1069,9 @@ def main(argv=None):
                 except ScoreRefused as error:
                     raise with_diagnostics(error, Diagnostic(option, "expected a known judge model"),
                                            blind=True) from None
+        if hasattr(args, "read_pace") and not (math.isfinite(args.read_pace) and args.read_pace >= 0):
+            raise with_diagnostics(ScoreRefused("--read-pace must be finite nonnegative seconds"),
+                                   Diagnostic("--read-pace", "expected finite nonnegative seconds"), blind=True)
         if args.command in ("score", "outcome"):
             if args.set_file and not args.sample:
                 raise ScoreRefused("--set-file needs --sample, the second-judge sample file")

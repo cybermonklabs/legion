@@ -1,0 +1,15 @@
+# nats-kept-copies-role-move-writer: the tool that moves role groups may write a kept role message on a lane with a time of its own, not only its cursor.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+# must fail: TestLoginLevelRecordNewest
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -95,7 +95,7 @@
+ 		listenerWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
+ 		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),
+ 		listenerWritten(bus.KeptTopicPrefix+"for.>", writerRoleMove),
+-		listenerWritten(bus.KeptRoleForSubjects(">")),
++		listenerWritten(bus.KeptRoleForSubjects(">"), writerRoleMove),
+ 		listenerWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),
+ 		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", writerRoleMove),
+ 		family(bus.UnseenSessionSubject, "Dispatch", "static:dispatch", "static:dispatch-stg"),
