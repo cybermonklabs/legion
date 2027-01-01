@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -634,12 +635,13 @@ func main() {
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
-		var cut *connectionCut
+		startCut := func() {}
 		if cfg.NATS.ServerNames != nil {
 			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(endsPoolSize - connectionsOfALook)
-			cut, err = newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
+			cut, err := newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
 			fatal(err)
-			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(cfg.NATS.ServerNames, ","))
+			startCut = sync.OnceFunc(func() { cut.run(ctx) })
+			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(slices.Concat(cfg.NATS.ServerNames, cfg.NATS.NativeServerNames), ","))
 		} else {
 			slog.Info("NATS connection cut", "state", "off",
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
@@ -649,7 +651,7 @@ func main() {
 		fatal(err)
 		callout.today.Store(service)
 		if cfg.NATS.NativeURLs != nil {
-			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps))
+			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps), startCut)
 		}
 		go func() {
 			level, err := service.Answering(ctx)
@@ -661,9 +663,7 @@ func main() {
 			}
 			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
 				"login_level", level)
-			if cut != nil {
-				cut.run(ctx)
-			}
+			startCut()
 		}()
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
