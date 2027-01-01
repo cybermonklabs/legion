@@ -75,7 +75,7 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 	)
 	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
 	client := New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t)))
-	direct := NewDirect(client, server.DispatchSessions(t))
+	direct := NewDirect(client, server.DispatchSessions(t), nil)
 
 	stands := map[string]*listenerservertest.Session{}
 	for id, topics := range map[string][]string{

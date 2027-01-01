@@ -349,7 +349,7 @@ func TestAnotherAgentCannotTakeOrReleaseAnUnresponsiveHoldersIssue(t *testing.T)
 	t.Run("over Envoy's public interfaces, which know the holder by no registration", func(t *testing.T) {
 		t.Parallel()
 		handler, stalled, served := serveStalledSession(t, time.Now())
-		testserver.ServeThroughDirect(t, served, stalled.unregistered())
+		testserver.ServeThroughDirect(t, served, stalled.unregistered(), nil)
 		requireAnUnresponsiveHolderKeepsItsIssue(t, handler, stalled)
 	})
 }
