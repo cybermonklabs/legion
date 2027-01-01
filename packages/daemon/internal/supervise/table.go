@@ -220,12 +220,14 @@ type RequestRegister struct {
 }
 
 // RequestReady says that the registered session takes work. With Launcher it follows the daemon's own
-// registration, and it does nothing unless that session is registered and its ready is not complete yet.
+// registration, and it does nothing unless that session is registered and its ready is not complete yet. InTurn
+// says that the agent is in a turn whose start came before, when the claim could not take it: it starts now.
 type RequestReady struct {
 	Claim      claim.Token
 	Generation uint64
 	Session    string
 	Launcher   bool
+	InTurn     bool
 	Publish    func(context.Context, Claim) error
 	Accepted   func(context.Context, Claim)
 }
@@ -2110,7 +2112,7 @@ func (m *Machine) finishRegistration(ctx context.Context, plugin int, activate f
 	return nil
 }
 
-func ready(m *Machine, ctx context.Context, _ Event) error {
+func ready(m *Machine, ctx context.Context, ev Event) error {
 	m.keptPlace = wakepace.KeptPlace{}
 	m.claim.WakePlace = nil
 	m.claim.State = StateReady
@@ -2134,21 +2136,26 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
 	m.disarm(TimerRegistration)
-	return finishReady(m, ctx)
+	return finishReady(m, ctx, ev)
 }
 
-func finishReady(m *Machine, ctx context.Context) error {
+func finishReady(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
 	}
 	if err := m.queueRelaunch(ctx); err != nil {
 		return err
 	}
+	if ev.(RequestReady).InTurn && m.claim.State == StateReady {
+		if err := turnStarted(m, ctx, StreamTurnStart{Claim: m.claim.Token}); err != nil {
+			return err
+		}
+	}
 	return m.sendPending(ctx)
 }
 
-func reready(m *Machine, ctx context.Context, _ Event) error {
-	return finishReady(m, ctx)
+func reready(m *Machine, ctx context.Context, ev Event) error {
+	return finishReady(m, ctx, ev)
 }
 
 func (m *Machine) resumeRefusal(ctx context.Context, request string, start StartWork) error {

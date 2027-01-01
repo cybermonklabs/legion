@@ -85,6 +85,8 @@ type openedRig struct {
 	readied []claim.Token
 	// task is true while the claim is the one of a task, as each worker's claim is.
 	task atomic.Bool
+	// unpublished is true while the store does not take who holds the issue's roles, which a ready stores first.
+	unpublished atomic.Bool
 	// opened and published count what follows a registration and a ready of the daemon itself.
 	opened, published int
 }
@@ -144,8 +146,14 @@ func (r *openedRig) boot(c supervise.Claim) {
 	r.runs.serve(taskway.NewAgents(), taskway.NewRegistry(), r.sup.post, recordsRuns{}, r.clock.Now, quietLogger())
 	r.runs.opens(agentOpening{
 		registered: func(context.Context, supervise.Claim) { r.opened++ },
-		publish:    func(context.Context, supervise.Claim) error { r.published++; return nil },
-		ready:      func(_ context.Context, c supervise.Claim) { r.readied = append(r.readied, c.Token) },
+		publish: func(context.Context, supervise.Claim) error {
+			if r.unpublished.Load() {
+				return errStoreAway
+			}
+			r.published++
+			return nil
+		},
+		ready: func(_ context.Context, c supervise.Claim) { r.readied = append(r.readied, c.Token) },
 	})
 }
 
@@ -358,17 +366,27 @@ func TestALaterLaunchIsRegisteredAgainAndAnEarlierOneNoMore(t *testing.T) {
 	}
 }
 
+// The launcher tells the start of a turn once. A claim that is not ready then takes it together with its ready.
 func TestARefusedRegistrationIsShownAndTriedAgainWithTheNextState(t *testing.T) {
 	t.Parallel()
-	r := newOpenedRig(t, claim.RoleImplementer)
-	r.tells(openedPod, 1, "", "")
-	r.names.taken.Store(true)
-	c := r.tells(openedPod, 1, conversation, "")
-	if c.State != supervise.StateShimConnected || c.Session != "" || !strings.Contains(c.LastStartFailure, conversation) {
-		t.Fatalf("the claim is %s with the session %q and says %q, want it unregistered with the reason", c.State, c.Session, c.LastStartFailure)
+	for turn, state := range map[string]supervise.ClaimState{"": supervise.StateReady, "turn-1": supervise.StateWorking} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			r := newOpenedRig(t, claim.RoleImplementer)
+			r.tells(openedPod, 1, "", "")
+			r.names.taken.Store(true)
+			c := r.tells(openedPod, 1, conversation, turn)
+			if c.State != supervise.StateShimConnected || c.Session != "" || !strings.Contains(c.LastStartFailure, conversation) {
+				t.Fatalf("the claim is %s with the session %q and says %q, want it unregistered with the reason", c.State, c.Session, c.LastStartFailure)
+			}
+			r.names.taken.Store(false)
+			r.want(r.tells(openedPod, 1, conversation, turn), state, conversation)
+			r.want(r.tells(openedPod, 1, conversation, turn), state, conversation)
+			r.tells(openedPod, 1, conversation, "turn-2")
+			r.want(r.tells(openedPod, 1, conversation, ""), supervise.StateIdle, conversation)
+			r.followed(1)
+		})
 	}
-	r.names.taken.Store(false)
-	r.want(r.tells(openedPod, 1, conversation, ""), supervise.StateReady, conversation)
 }
 
 // The launcher's word alone makes the agent ready. So it also decides whether the end of the process is a start that
@@ -443,25 +461,30 @@ func TestARegisteredSessionThatIsToldAgainIsLeftAsItIs(t *testing.T) {
 // registration or a ready is done yet.
 func TestAnOpeningThatTheStoreDidNotAnswerIsFinishedWithTheNextState(t *testing.T) {
 	t.Parallel()
-	r := newOpenedRig(t, claim.RoleImplementer)
-	r.tells(openedPod, 1, "", "")
-	r.names.refuse(errStoreAway)
-	r.tells(openedPod, 1, conversation, "")
-	r.heard(0, 0)
-	r.names.refuse(nil)
-	for _, turn := range []string{"", "turn-1", ""} {
-		r.tells(openedPod, 1, conversation, turn)
-	}
-	c := r.taken()
-	r.want(c, supervise.StateIdle, conversation)
-	r.heard(1, 1)
-	if row, _, err := r.names.ReadClaim(t.Context(), r.token); err != nil || row.Session != conversation || row.LastStartFailure != "" {
-		t.Errorf("the store has the session %q and the start failure %q, %v; want the conversation and none", row.Session, row.LastStartFailure, err)
-	}
-	r.observed(runtime.Alive)
-	r.brokerTakes(conversation)
-	if got := r.registrations(conversation); got != 1 {
-		t.Errorf("the broker got the conversation %d times, want once", got)
+	for name, unpublished := range map[string]bool{"the claim is not written": false, "neither the claim nor the roles are written": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newOpenedRig(t, claim.RoleImplementer)
+			r.tells(openedPod, 1, "", "")
+			r.names.refuse(errStoreAway)
+			r.unpublished.Store(unpublished)
+			r.tells(openedPod, 1, conversation, "turn-1")
+			r.heard(0, 0)
+			r.names.refuse(nil)
+			r.unpublished.Store(false)
+			r.want(r.tells(openedPod, 1, conversation, "turn-1"), supervise.StateWorking, conversation)
+			c := r.tells(openedPod, 1, conversation, "")
+			r.want(c, supervise.StateIdle, conversation)
+			r.heard(1, 1)
+			if row, _, err := r.names.ReadClaim(t.Context(), r.token); err != nil || row.Session != conversation || row.LastStartFailure != "" {
+				t.Errorf("the store has the session %q and the start failure %q, %v; want the conversation and none", row.Session, row.LastStartFailure, err)
+			}
+			r.observed(runtime.Alive)
+			r.brokerTakes(conversation)
+			if got := r.registrations(conversation); got != 1 {
+				t.Errorf("the broker got the conversation %d times, want once", got)
+			}
+		})
 	}
 }
 

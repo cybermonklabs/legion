@@ -39,7 +39,8 @@ func (s AgentState) login() *supervise.AgentSecretsIdentity {
 //
 // The registration of the open conversation and its ready come with every state, between the hello and
 // the turns. The claim's machine takes each once, so a registration that failed is tried again with the
-// launcher's next state, and a daemon that restarted keeps nothing for it.
+// launcher's next state, and a daemon that restarted keeps nothing for it. A ready says that a turn runs
+// whose start an earlier state told, since a claim that was not ready then did not take that start.
 //
 // The daemon numbers no end here: the ends the launcher counts are the ones it sends itself, and an
 // end without a number is the one of the claim's own run.
@@ -74,6 +75,7 @@ func (a *Agents) Took(token claim.Token, state AgentState) []supervise.Event {
 		return nil
 	}
 	newRun := !taken || held.Generation != state.Generation
+	starts := state.Turn != "" && (newRun || held.Turn != state.Turn)
 	var events []supervise.Event
 	if newRun || held.Connection != state.Connection || held.Thumbprint != state.Thumbprint || held.PodToken != state.PodToken {
 		events = append(events, supervise.StreamHello{Claim: token, Generation: state.Generation, AgentSecrets: state.login()})
@@ -82,20 +84,16 @@ func (a *Agents) Took(token claim.Token, state AgentState) []supervise.Event {
 		events = append(events, supervise.RequestRegister{Claim: token, Generation: state.Generation, Session: state.Session, Launcher: true})
 	}
 	if state.Session != "" && state.Conversation != "" {
-		events = append(events, supervise.RequestReady{Claim: token, Generation: state.Generation, Session: state.Session, Launcher: true})
+		events = append(events, supervise.RequestReady{Claim: token, Generation: state.Generation, Session: state.Session, Launcher: true,
+			InTurn: state.Turn != "" && !starts})
 	}
 	// A run that ends takes its turn with it, and the death of its process ends the claim's turn. An
 	// end here would say that the agent of the new run finished a turn it never ran.
-	if !newRun && held.Turn != state.Turn {
-		if held.Turn != "" {
-			events = append(events, supervise.StreamTurnEnd{Claim: token, Generation: state.Generation})
-			a.owe(token, state.Generation, held.Turn)
-		}
-		if state.Turn != "" {
-			events = append(events, supervise.StreamTurnStart{Claim: token})
-		}
+	if !newRun && held.Turn != "" && held.Turn != state.Turn {
+		events = append(events, supervise.StreamTurnEnd{Claim: token, Generation: state.Generation})
+		a.owe(token, state.Generation, held.Turn)
 	}
-	if newRun && state.Turn != "" {
+	if starts {
 		events = append(events, supervise.StreamTurnStart{Claim: token})
 	}
 	if ends, held := a.ends[token]; newRun && held && ends.generation != state.Generation {
