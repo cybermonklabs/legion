@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -11,6 +12,7 @@ import {
 } from "react";
 
 import { isKeyInFlight, isRefusal } from "../../../api/client";
+import { approvalModeQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
@@ -22,7 +24,7 @@ import {
   openRunAsked,
   subscribeOpenAsk,
 } from "../open-ask";
-import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
+import { type ApprovalMode, modeNow, type RunControlsModel, type RunLevel } from "../RunControls";
 import { type EndAction, reasonCode, signInEnded } from "../run-states";
 import { valueName } from "./call-values";
 import { closeOpenMarks } from "./open-marks";
@@ -204,6 +206,7 @@ interface Ticket {
   readonly continues: string | undefined;
   readonly key: string;
   readonly line: LineOf;
+  readonly mode: ApprovalMode | undefined;
   readonly said: readonly string[];
   stopLost?: boolean;
   readonly typed: string;
@@ -924,9 +927,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setLevelOf(run.id);
     setLevel(run.level);
   }
+  const savedMode = useQuery(approvalModeQuery(input.login));
+  // A run in the conversation, or a start on its way, shows the mode it went with until the person
+  // chooses one.
+  const mode = modeNow(chosenMode ?? run?.mode ?? shown?.ticket.mode, savedMode);
   const controls: RunControlsModel = {
     level,
-    mode: chosenMode ?? run?.mode ?? "ask",
+    mode,
     setLevel,
     setMode: setChosenMode,
   };
@@ -1138,6 +1145,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       held: false,
       key,
       line,
+      mode: mode.sent,
       moved: false,
       said: said ?? [words],
       typed,
@@ -1172,7 +1180,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             key,
             level: levelAsked ?? level,
             line,
-            mode: chosenMode,
+            mode: ticket.mode,
             words,
           },
           input.login
@@ -1442,6 +1450,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         held: false,
         key: newSendKey(),
         line: "do",
+        mode: undefined,
         moved: false,
         said: [],
         typed: kept.typed,

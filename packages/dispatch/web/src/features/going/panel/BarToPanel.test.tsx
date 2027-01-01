@@ -68,6 +68,7 @@ test("Enter on Ask closes the bar and runs the question in the panel", async () 
         },
         level: "standard",
         line: "ask",
+        mode: "ask",
         words: QUESTION,
       },
     ]);

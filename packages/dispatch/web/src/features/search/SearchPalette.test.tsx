@@ -101,6 +101,7 @@ afterEach(realClock);
 
 let getIssueSummary: Mock<typeof api.getIssueSummary>;
 let getNewIssueSettings: Mock<typeof api.getNewIssueSettings>;
+let getApprovalMode: Mock<typeof api.getApprovalMode>;
 
 beforeEach(() => {
   getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation((key) =>
@@ -116,11 +117,13 @@ beforeEach(() => {
     label: "",
     session: "",
   });
+  getApprovalMode = spyOn(api, "getApprovalMode").mockResolvedValue({ mode: "ask" });
 });
 
 afterEach(() => {
   getIssueSummary.mockRestore();
   getNewIssueSettings.mockRestore();
+  getApprovalMode.mockRestore();
 });
 
 function CurrentRoute(): ReactNode {
