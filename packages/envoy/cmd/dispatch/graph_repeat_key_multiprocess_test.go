@@ -27,7 +27,7 @@ const (
 	smallRepeatKey        = "graph_tuples_repeat_key"
 	smallRepeatKeyVersion = 20261231003000
 
-	statementsOfTheReleaseBefore = "testdata/graph_tuples_sent_by_67_0_0/"
+	statementsOfTheReleaseBefore = "testdata/graph_tuples_sent_by_67_0_0_and_91_0_0/"
 
 	repeatKeySessions   = 8
 	repeatKeyFirstEvent = int64(9700000)
