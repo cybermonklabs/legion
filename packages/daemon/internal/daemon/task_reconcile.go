@@ -1158,8 +1158,11 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 // rule reopened the closed root of the child's tree in the same write (INFRA-3570 R41): the bus can
 // deliver the child's todo before the root's move. It is true when the root's record is re-admittable,
 // parentless, handed over and not stopped, Dispatch shows the root at an active status past that record,
-// and the root's history after the record holds the rule's reopen (intake.ReadTaskAncestorReopen), the
-// move that re-admits the root. Only such a todo reads Dispatch (intake.DispatchIssue.ClosedRootReopened).
+// still with the legion label and no parent (the only roots the listing re-admits on the rule's reopen,
+// takesAncestorReopen), and the root's history after the record holds the rule's reopen
+// (intake.ReadTaskAncestorReopen), the move that re-admits the root. Only such a todo reads Dispatch
+// (intake.DispatchIssue.ClosedRootReopened). When it is false the todo waits for no root, and admission
+// takes it as any child's todo under a tree that is not live (admit.Admission.orphan).
 func (q *taskIssueQueue) closedRootReopened(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
 	if fact.Status != "todo" || !fact.HandedOver {
 		return false, nil
@@ -1176,7 +1179,7 @@ func (q *taskIssueQueue) closedRootReopened(ctx context.Context, fact intake.Dis
 	if err != nil {
 		return false, fmt.Errorf("read %s from Dispatch, the closed root of %s's todo: %w", root.Key, fact.Key, err)
 	}
-	if !dispatch.ActiveStatus(shown.Status) || !root.Behind(shown.LastSeq) {
+	if !dispatch.ActiveStatus(shown.Status) || !shown.HandedOver || shown.Parent != nil && *shown.Parent != "" || !root.Behind(shown.LastSeq) {
 		return false, nil
 	}
 	reopen, err := intake.ReadTaskAncestorReopen(ctx, q.work.dispatch.EventsPage, root.Key, root.LastDispatchSeq, shown.LastSeq)

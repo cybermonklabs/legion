@@ -211,7 +211,8 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 			})
 			if !tc.missed {
 				commit()
-				publish := func(ofMiddle bool) {
+				publish := func(ofMiddle bool) uint64 {
+					var last uint64
 					for _, move := range moves {
 						if tc.middleFirst && (move.key == middle) != ofMiddle {
 							continue
@@ -224,18 +225,17 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 							t.Fatal(err)
 						}
 						subject := dispatchSubject(move.key, header.Type)
-						r.publishEnvelope(subject, dispatchEnvelope(subject, header.ID, move.event))
+						last = r.publishEnvelope(subject, dispatchEnvelope(subject, header.ID, move.event))
 					}
+					return last
 				}
-				publish(true)
+				middleThrough := publish(true)
 				if tc.middleFirst {
-					// Premise: the daemon took the middle issue's move while the root stood closed in its record, and
-					// said that the middle issue waits for the root (the daemon's own log line is the only mark a wait
-					// leaves). Only then does the bus deliver the leaf's and the root's events.
-					testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Second), testwait.Poll,
-						"the daemon to take the middle issue's move before the leaf's and the root's", func() bool {
-							return strings.Contains(r.logs.String(), "parent-status rule reopened waits for the re-admission of its tree's root")
-						})
+					// The daemon takes every event of the middle issue, the rule's move of it included, while the root stands
+					// closed in its record; only then does the bus deliver the leaf's and the root's events. The Dispatch
+					// consumer acknowledges an event once the daemon has applied it (TestTaskIssueQueueAcknowledgesCoalescedHintsAfterApplication),
+					// so its acknowledgement floor past the middle issue's last event marks that the daemon took them.
+					r.handled(middleThrough)
 					publish(false)
 				}
 			}
@@ -264,10 +264,10 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 				}
 			}
 			architect := r.registerArchitect(root)
-			// With the gate open, the leaf takes its slot, writes its plan and starts, and the middle issue starts, within
-			// the first passes after the root's re-admission; the shut gate must hold both through this window.
+			// With the gate open, the leaf and the middle issue each take a slot, the leaf writes its plan, and both start,
+			// within the first passes after the root's re-admission; the shut gate must hold both through this window.
 			startedEarly := func() bool {
-				return taskAdmissionSlot(t.Context(), t, r, leaf) || r.board.wrote(leaf, "in_progress") || leafPlans.Load() != 0 ||
+				return taskAdmissionSlot(t.Context(), t, r, leaf) || taskAdmissionSlot(t.Context(), t, r, middle) || r.board.wrote(leaf, "in_progress") || leafPlans.Load() != 0 ||
 					slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
 						return call.Method == "Spawn" && (call.Spec.Issue == leaf || call.Spec.Issue == middle)
 					})
@@ -282,6 +282,10 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 			testwait.WithinPolling(t, testwait.Bounded(t, 45*time.Second, time.Second), testwait.Poll,
 				"the reopened leaf to receive its slot after the design gate opens", func() bool {
 					return taskAdmissionSlot(t.Context(), t, r, leaf)
+				})
+			testwait.WithinPolling(t, testwait.Bounded(t, 45*time.Second, time.Second), testwait.Poll,
+				"the reopened middle issue to receive its slot after the design gate opens", func() bool {
+					return taskAdmissionSlot(t.Context(), t, r, middle)
 				})
 			// R41: the reopened middle issue needs admission, as an admitted child does: once the gate opens its start
 			// runs its architect, with no status write (checked above), and no implementer for its completed task.

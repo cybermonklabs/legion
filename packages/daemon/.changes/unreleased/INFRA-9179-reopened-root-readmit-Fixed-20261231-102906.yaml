@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  When a person reopens a child and Dispatch reopens its closed root in the same write, the daemon admits the root again at its active status and readmits the child into the tree, also when the child's move reaches the daemon before the root's. Each closed issue between them that Dispatch reopens in that write re-enters the tree at its active status once the root is admitted again. The completed tasks of the root and of each such issue stay complete, and the child waits for the design gate before taking a slot.
+  When a person reopens a child and Dispatch reopens its closed root in the same write, the daemon admits the root again at its active status and readmits the child into the tree, also when the child's move reaches the daemon before the root's. This covers the roots the daemon admits again on a person's todo: Dispatch still shows the root with the legion label and no parent. For any other root the child's todo waits for no root, and the child runs as a tree of its own as before. Each closed issue between them that Dispatch reopens in that write re-enters the tree at its active status once the root is admitted again. The completed tasks of the root and of each such issue stay complete, and the child waits for the design gate before taking a slot.
 time: 2026-12-31T10:29:06Z
 custom:
     Issue: INFRA-9179
