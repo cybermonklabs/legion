@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
@@ -67,6 +68,25 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 				t.Errorf("the reason %q is no end code", reason)
 			}
 		})
+	}
+}
+
+func TestALogLineNamesARefusalByItsCodeAndNoneOfItsWords(t *testing.T) {
+	t.Parallel()
+	refusal := &agentwire.Error{Code: apicode.AgentCallRefused.FrameName(),
+		Message: `Dispatch cannot say what the answer of "/api/v2/search-results?q=quasar+rainfall+tuesday" is made from, so a run may not read it`}
+	for name, err := range map[string]error{
+		"a refusal":                      refusal,
+		"a refusal inside another error": fmt.Errorf("plan the change: %w", refusal),
+	} {
+		logged := apirefusal.LogFields(err)
+		at := slices.Index(logged, any("refusal_code"))
+		if at < 0 || logged[at+1] != refusal.Code {
+			t.Errorf("%s: the log says %v, want the refusal's code %s", name, logged, refusal.Code)
+		}
+		if said := fmt.Sprint(logged...); strings.Contains(said, "quasar") || strings.Contains(said, "Dispatch cannot say") {
+			t.Errorf("%s: the log says %s, which holds the words of the refusal", name, said)
+		}
 	}
 }
 

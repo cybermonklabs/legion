@@ -424,3 +424,26 @@ func TestTheNewestCommentsOfALongThreadAreAmongTheItemsTheAnswerChecksFirst(t *t
 		t.Errorf("the oldest comment of FERRY-20 is checked, at %d, before its newer ones", oldest)
 	}
 }
+
+func TestTheReadsThatAQuestionAboutOneIssueMakesInAnyCaseGoSideBySideAndOnce(t *testing.T) {
+	const words = "why can't the ferry of FERRY-7 leave"
+	run := ferryRun("[It waits](1).")
+	ask(t, run, words)
+	var ahead []string
+	for _, batch := range run.eachReads {
+		if slices.Contains(batch, "/api/v2/issues/FERRY-7/comments?limit=100") {
+			ahead = batch
+		}
+	}
+	_, children := childrenOf("FERRY-7")
+	_, blocks := blocksOf("FERRY-7")
+	read := readPaths(run)
+	for _, path := range []string{"/api/v2/issues/FERRY-7/comments?limit=100", children, "/api/v2/issues/FERRY-7/artifacts", blocks} {
+		if !slices.Contains(ahead, path) {
+			t.Errorf("%s is not read beside the comments of FERRY-7: %v", path, ahead)
+		}
+		if times := len(slices.DeleteFunc(slices.Clone(read), func(made string) bool { return made != path })); times != 1 {
+			t.Errorf("%s is read %d times, want once", path, times)
+		}
+	}
+}

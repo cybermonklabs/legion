@@ -382,6 +382,72 @@ test("Shift+Enter in a new conversation's box makes a new line and sends nothing
   }
 });
 
+test("a conversation opened from History lands on its end, where its newest state and its next step are", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const reach = 1800;
+  const scrolled = new WeakMap<Element, number>();
+  Object.defineProperty(HTMLDivElement.prototype, "scrollTop", {
+    configurable: true,
+    get(this: HTMLDivElement) {
+      return scrolled.get(this) ?? 0;
+    },
+    set(this: HTMLDivElement, value: number) {
+      scrolled.set(this, Math.max(0, Math.min(value, reach)));
+    },
+  });
+  Object.defineProperty(HTMLDivElement.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => reach + 600,
+  });
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
+    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
+    if (this.hasAttribute("data-plan-turn")) return rect(120 - (view?.scrollTop ?? 0), 40);
+    return rect(0, 0);
+  });
+  try {
+    await flush();
+    const rows = [0, 1, 2, 3, 4, 5, 6, 7].map((at) => planRow(at));
+    shell.runs.set(
+      "run-1",
+      changeRun({
+        id: "run-1",
+        line: "do",
+        plan: changePlan(rows, { state: "approved" }),
+        state: "stopped",
+        stop_reason: "SESSION_ENDED: the person this run acts for signed out",
+        words: "move the eight ferry issues to the winter board",
+      })
+    );
+    act(() =>
+      keepAtSide({
+        draft: "",
+        earlier: [],
+        id: "run-1",
+        login: ASKER,
+        place: { context: CONTEXT, scope: undefined },
+        typed: "move the eight ferry issues to the winter board",
+      })
+    );
+    await flush();
+    await act(async () => {
+      resizes.grow();
+    });
+    const view = within(panel()).getByTestId("plan-run");
+    expect(view.querySelector("[data-plan-end]")).not.toBeNull();
+    expect(view.scrollTop).toBe(reach);
+  } finally {
+    place.mockRestore();
+    resizes.restore();
+    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
+    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollHeight");
+    shell.restore();
+  }
+});
+
 test("a conversation continued from History shows its earlier turns, and a follow-up continues its newest", async () => {
   const shell = openShell();
   try {

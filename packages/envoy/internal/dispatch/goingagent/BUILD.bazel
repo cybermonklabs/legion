@@ -30,6 +30,7 @@ go_test(
     name = "goingagent_test",
     size = "small",
     srcs = [
+        "claim_test.go",
         "ending_test.go",
         "grant_test.go",
         "levels_test.go",
@@ -52,6 +53,7 @@ go_test(
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/question",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/changeplan",
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/modelpace",

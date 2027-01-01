@@ -338,9 +338,6 @@ func (a *answer) wantsItems(wish float64) bool {
 	return wish > sure
 }
 
-// labelOf puts the label that the decision model picked right where the words say otherwise. It
-// picks none for zebra-labelled issues where the issues it is shown carry no such label, and at
-// times a missing one for a question that asks which labels there are.
 // projectNamed is the project the request names whose name is the label, or nil.
 func (a *answer) projectNamed(label string) *projectRead {
 	for at, project := range a.projects {
@@ -351,6 +348,9 @@ func (a *answer) projectNamed(label string) *projectRead {
 	return nil
 }
 
+// labelOf puts the label that the decision model picked right where the words say otherwise. It
+// picks none for zebra-labelled issues where the issues it is shown carry no such label, and at
+// times a missing one for a question that asks which labels there are.
 func (a *answer) labelOf(picked string) string {
 	words := a.request.Words
 	named := slices.ContainsFunc(labelNamed.FindAllStringSubmatch(words, -1), func(found []string) bool {
@@ -800,7 +800,11 @@ func (l listing) countsEachStatus() bool {
 func (a *answer) drawEachStatus(ctx context.Context, l listing) error {
 	var refs []going.StepRef
 	counted := 0
+	named := l.query.Get("status")
 	for _, status := range statuses {
+		if named != "" && named != status {
+			continue
+		}
 		values := url.Values{}
 		for key, held := range l.query {
 			values[key] = slices.Clone(held)
