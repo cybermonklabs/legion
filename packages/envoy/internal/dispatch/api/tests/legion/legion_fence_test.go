@@ -987,7 +987,7 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the registration: %v", err)
 	}
-	defer func() { _ = registration.Rollback(ctx) }()
+	defer func() { _ = registration.Rollback(context.Background()) }()
 	first := uuid.NewString()
 	if _, err := registration.Exec(ctx, earlierBuildAdmit, first); err != nil {
 		t.Fatalf("the registration with no fence protocol and no fence: %v, want it admitted", err)
