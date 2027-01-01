@@ -12,6 +12,7 @@ use crate::place::Places;
 use crate::profile::{self, Class, Span};
 use crate::reason::News;
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
+use crate::store::Record;
 use crate::world::{Stamp, Stamps};
 use crate::{Error, On, Result};
 use serde::Serialize;
@@ -20,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -254,6 +256,9 @@ pub struct WithoutRun {
     pub restored: Vec<String>,
     /// How long that took, with the look at those that were in their place.
     pub took: Duration,
+    /// The record of the result that it has now, where one holds ([`crate::engine::Engine::used`]). Its outputs are the files of
+    /// that result: a file that the plug-in keeps beside them, and that they do not name, is of another result.
+    pub record: Option<Rc<Record>>,
 }
 
 /// A name that the store made itself of a file ([`Plugin::named`]): one more name of an object of the store in the project,
