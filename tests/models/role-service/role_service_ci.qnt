@@ -5,7 +5,7 @@
 /// of deep and of the replay.
 module role_service_ci {
   import role_service(BUDGETS = Set(
-    { messages: Set("from a daemon"), sends: 2, holders: 2, losses: 1 },
+    { messages: Set("from a session", "from a daemon"), sends: 2, holders: 2, losses: 1 },
     { messages: Set("from a session"), sends: 1, holders: 3, losses: 1 },
   )) as M from "./role_service"
   action init = M::init
