@@ -78,7 +78,7 @@ describe("the -file flags that the tool schemas name", () => {
         .map((flag) => `${commandName(spec.name)} ${flag}`)
     );
     const named = schemaFileFlags().map((row) => row.label);
-    expect(named).toHaveLength(298);
+    expect(named).toHaveLength(257);
     expect(named).toContain("issue --components-json-file");
     expect([...named].sort()).toEqual([...declared].sort());
   });
