@@ -543,10 +543,10 @@ func breakTaskCustodyRead(t *testing.T, ctx context.Context, st *store.Store, to
 	}
 }
 
-// TestAFailedClaimInTaskCustodyReachesOnlyTheRetroOfItsOwnIssueOpenAtItsFailure holds which failures of a claim in task
-// custody still reach the workflow: only a failure of the agent of a retro of the claim's own issue that opened at or
-// before the failure, or of such an agent with no failure time, which failed before the claims kept one.
-func TestAFailedClaimInTaskCustodyReachesOnlyTheRetroOfItsOwnIssueOpenAtItsFailure(t *testing.T) {
+// TestAFailedClaimInTaskCustodyReachesOnlyTheRetroOfItsOwnIssue holds which failures of a claim in task custody still
+// reach the workflow: only a failure of the agent of an open retro of the claim's own issue. The workflow weighs when
+// the retro opened against the failure (endRetrosOfGoneAgent), so a retro that opened after the failure reaches it too.
+func TestAFailedClaimInTaskCustodyReachesOnlyTheRetroOfItsOwnIssue(t *testing.T) {
 	t.Parallel()
 	failedAt := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
 	agent := claim.Token("legion-legion-legion-209-implementer")
@@ -563,7 +563,7 @@ func TestAFailedClaimInTaskCustodyReachesOnlyTheRetroOfItsOwnIssueOpenAtItsFailu
 		}, want: true},
 		{name: "the retro opened after its failure", edit: func(c *supervise.Claim, open map[store.RetroAgent]time.Time) {
 			open[store.RetroAgent{Issue: custodyTestIssue, Agent: agent}] = failedAt.Add(time.Second)
-		}},
+		}, want: true},
 		{name: "the retro is of another issue", edit: func(c *supervise.Claim, _ map[store.RetroAgent]time.Time) { c.Issue = "LEGION-210" }},
 		{name: "the claim has no failure time", edit: func(c *supervise.Claim, _ map[store.RetroAgent]time.Time) { c.FailedAt = time.Time{} }, want: true},
 		{name: "the claim is an architect's", edit: func(c *supervise.Claim, _ map[store.RetroAgent]time.Time) { c.Role = claim.RoleArchitect }, want: true},
