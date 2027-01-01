@@ -59,7 +59,7 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 			return model.Actor{}, err
 		}
 	}
-	if err := tokenEnded(token.Revoked, token.Expired || s.Deps.IdentityCache.Reached(token.ExpiresBy), token.ExpiresAt); err != nil {
+	if err := tokenEnded(token.Revoked && token.Owner == "", token.Expired || s.Deps.IdentityCache.Reached(token.ExpiresBy), token.ExpiresAt); err != nil {
 		return model.Actor{}, err
 	}
 	// The token's own row says what it may do, and it names the credential that acted: the
