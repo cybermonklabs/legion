@@ -207,7 +207,7 @@ export const issueFieldWrites = ({
               "The CLI writes nothing if the issue is already closed on the first read or the dry run refuses the close. " +
               "If the dry run returns PARENT_STATUS_CONFLICT and the call changes no other field, the CLI still attempts the close. " +
               "A refused close stores no reason, and the refusal names the other changes that are already written. " +
-              "If the answer of the close is lost, read the issue. If it is not done, no reason is stored: send the close again. " +
+              "If the answer of the close is lost, read the issue. If it is not done, that close stored no reason: send it again. If it is done, its comments hold the reason: do not post it once more. " +
               BODY_BLOCK_RULE
           )
           .optional(),

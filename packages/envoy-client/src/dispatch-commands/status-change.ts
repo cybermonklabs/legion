@@ -99,7 +99,7 @@ export async function checkStatusChange(
       return;
     }
     const told =
-      "the status change's dry run did not pass, so the close was not sent and no reason is stored";
+      "the status change's dry run did not pass, so the close was not sent and this call stored no reason";
     if (error instanceof DispatchServiceError) throw refusalWithCode(error, told);
     throw withAccount(error, told);
   }
@@ -183,7 +183,7 @@ export async function closeWithReason(
   if (closed === undefined) {
     throw issueAlreadyClosed(
       afterWrittenChanges(
-        `${before.key} was closed before this close reached Dispatch, so this close changed nothing and no reason is stored`,
+        `${before.key} was closed before this close reached Dispatch, so this close changed nothing and this call stored no reason: read the issue's comments for the reason of the earlier close`,
         written
       )
     );

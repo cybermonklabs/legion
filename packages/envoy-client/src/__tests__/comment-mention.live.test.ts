@@ -418,7 +418,7 @@ describe.skipIf(!dispatchStackEnabled)(
       console.log(`refused close: exit ${run.code}\n${run.stdout}${run.stderr}`);
       expect(run.code).toBe(1);
       expect(run.stdout).toContain('already written (title "Renamed before the close")');
-      expect(run.stdout).toContain("the close did not take effect and no reason is stored");
+      expect(run.stdout).toContain("the close did not take effect and this call stored no reason");
       expect(await asPerson<object>("GET", `/api/v1/issues/${issue.key}`)).toMatchObject({
         status: "in_progress",
         title: "Renamed before the close",

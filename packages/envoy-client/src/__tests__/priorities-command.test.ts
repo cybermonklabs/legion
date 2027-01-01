@@ -358,7 +358,7 @@ describe("the priorities an issue advances", () => {
 
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(
-      `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; nothing of this call is written: the close was not sent and no reason is stored`
+      `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; nothing of this call is written: the close was not sent and this call stored no reason`
     );
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v1/issues/DSP-1",

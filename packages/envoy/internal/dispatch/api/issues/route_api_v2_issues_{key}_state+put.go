@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Set an issue's state, recording an optional reason in the same write as the state " +
 			"and any option moves, a bearer naming its session in actor. state: backlog puts it on the " +
 			"backlog; state: done closes it, withdrawing open asks and releasing its claim; every state " +
-			"the Legion lifecycle holds is taken. reason is posted as an ordinary issue message in the " +
+			"the Legion lifecycle holds is taken. reason is posted as an ordinary comment on the issue in the " +
 			"same transaction; omitted or null posts none. " +
 			core.RouteDescriptionNumbers.Sprintf("A reason longer than the %d-unit event body limit, measured in UTF-16 units, is 400 CAP_EXCEEDED. ",
 				contracts.DispatchEventBodyMax) +

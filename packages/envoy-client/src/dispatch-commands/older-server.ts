@@ -29,7 +29,7 @@ export function refuseUnsavedDueDate(
 }
 
 export const NO_STATE_WRITE =
-  "this Dispatch has no PUT /api/v2/issues/{key}/state, the write that stores a reason with its close, so the close did not take effect and no reason is stored. If no release is in progress, upgrade the server";
+  "this Dispatch has no PUT /api/v2/issues/{key}/state, the write that stores a reason with its close, so the close did not take effect and this call stored no reason. If no release is in progress, upgrade the server";
 
 export function refuseServerWithoutAdvances(issue: IssueDetails): void {
   if (issue.advances_revision !== undefined) return;

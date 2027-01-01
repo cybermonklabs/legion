@@ -409,7 +409,7 @@ describe("dispatch issue-update closes with a reason", () => {
     }
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(`${refusal}: ${message}`);
-    expect(stdout).toContain("the close was not sent and no reason is stored");
+    expect(stdout).toContain("the close was not sent and this call stored no reason");
   });
 
   test("a close whose link change the dry run refuses for its basis writes nothing", async () => {
@@ -436,7 +436,7 @@ describe("dispatch issue-update closes with a reason", () => {
     });
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(`ISSUE_CLOSE_BASIS_CHANGED: ${message}`);
-    expect(stdout).toContain("the close was not sent and no reason is stored");
+    expect(stdout).toContain("the close was not sent and this call stored no reason");
   });
 
   test.each(["passes", "answers PARENT_STATUS_CONFLICT"] as const)(
@@ -499,7 +499,7 @@ describe("dispatch issue-update closes with a reason", () => {
     [503, "ISSUE_CHECKS_UNREADABLE", "Dispatch could not read the release check."],
     [503, "ISSUE_CHECKS_CHANGED", "The inputs to the release check keep changing."],
   ] as const)(
-    "a close refused with %i %s after the other changes names them and says that no reason is stored",
+    "a close refused with %i %s after the other changes names them and says that this call stored no reason",
     async (status, refusal, message) => {
       patchAnswer = fieldsAnswer;
       closeAnswer = { status, body: { code: refusal, error: message, changed: [] } };
@@ -524,7 +524,7 @@ describe("dispatch issue-update closes with a reason", () => {
       expect(closes[0]?.key).toBeTruthy();
       expect(code, stdout).toBe(1);
       expect(stdout).toBe(
-        `${refusal}: ${message} ${capitalized(fieldsWritten)}; the close did not take effect and no reason is stored\nRecipients: session:ses-9 (routed).\n`
+        `${refusal}: ${message} ${capitalized(fieldsWritten)}; the close did not take effect and this call stored no reason\nRecipients: session:ses-9 (routed).\n`
       );
     }
   );
@@ -544,7 +544,7 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(new Set(requestOrder().slice(3))).toEqual(new Set([closeWrite]));
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(
-      `; ${fieldsWritten}; the close and its reason are one write, so ACME-4 has both or neither. Read the issue: if it is not done, no reason is stored and the close can be sent again`
+      `; ${fieldsWritten}; the close and its reason are one write, so ACME-4 has both or neither. Read the issue: if it is not done, this call stored no reason and the close can be sent again`
     );
     expect(stdout).toContain("Recipients: unknown; known recipients: session:ses-9 (routed).");
     expect(stdout).not.toContain("did not take effect");
@@ -558,7 +558,7 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(requestOrder()).toEqual([`GET ${issuePath}`, closePreview, fieldsPatch]);
     expect(code, stdout).toBe(1);
     expect(stdout).toBe(
-      "INVALID_TITLE: The title is taken. Nothing of this call is written: the close was not sent and no reason is stored\n"
+      "INVALID_TITLE: The title is taken. Nothing of this call is written: the close was not sent and this call stored no reason\n"
     );
   });
 
@@ -566,11 +566,11 @@ describe("dispatch issue-update closes with a reason", () => {
     for (const [answer, told] of [
       [
         { status: 500, body: { code: "INTERNAL", error: "internal server error" } },
-        "this call's other changes may or may not be written, the close was not sent and no reason is stored",
+        "this call's other changes may or may not be written, the close was not sent and this call stored no reason",
       ],
       [
         { status: 409, body: { code: "KEY_COMMITTED", error: "the answer was lost" } },
-        "that write holds this call's other changes: the close was not sent and no reason is stored",
+        "that write holds this call's other changes: the close was not sent and this call stored no reason",
       ],
     ] as const) {
       requests.length = 0;
@@ -594,7 +594,7 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(requestOrder()).toEqual([`GET ${issuePath}`, closePreview]);
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(
-      "The status change's dry run did not pass, so the close was not sent and no reason is stored"
+      "The status change's dry run did not pass, so the close was not sent and this call stored no reason"
     );
   });
 
@@ -626,7 +626,7 @@ describe("dispatch issue-update closes with a reason", () => {
     });
     expect(code, stdout).toBe(1);
     expect(stdout).toBe(
-      `ISSUE_CHECKS_NOT_PASSING: ${message} The close did not take effect and no reason is stored\n`
+      `ISSUE_CHECKS_NOT_PASSING: ${message} The close did not take effect and this call stored no reason\n`
     );
   });
 });
@@ -733,7 +733,7 @@ describe("dispatch issue-update with an option of the status change", () => {
       { status: "done", include_children: true, dry_run: true, actor: expect.anything() },
     ]);
     expect(stdout).toBe(
-      `BROWSER_SIGN_IN_REQUIRED: ${refusal.error} The status change's dry run did not pass, so the close was not sent and no reason is stored\n`
+      `BROWSER_SIGN_IN_REQUIRED: ${refusal.error} The status change's dry run did not pass, so the close was not sent and this call stored no reason\n`
     );
   });
 
@@ -969,7 +969,7 @@ describe("dispatch issue-update with an option of the status change", () => {
 
     expect(error).toBeInstanceOf(DispatchServiceError);
     expect(messageFor(error)).toBe(
-      `NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE} The status change's dry run did not pass, so the close was not sent and no reason is stored`
+      `NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE} The status change's dry run did not pass, so the close was not sent and this call stored no reason`
     );
     expect(made()).toEqual([
       "GET /api/v1/issues/ACME-4",
@@ -981,7 +981,7 @@ describe("dispatch issue-update with an option of the status change", () => {
   test("a close on a Dispatch without the state write leaves the issue open, stores no reason and names the write", async () => {
     closeAnswer = "no route";
     const told =
-      "This Dispatch has no PUT /api/v2/issues/{key}/state, the write that stores a reason with its close, so the close did not take effect and no reason is stored. If no release is in progress, upgrade the server";
+      "This Dispatch has no PUT /api/v2/issues/{key}/state, the write that stores a reason with its close, so the close did not take effect and this call stored no reason. If no release is in progress, upgrade the server";
 
     const plain = await closeError({});
 
@@ -1071,7 +1071,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     expect(patch.code).toBe(1);
     const patchLines = patch.stdout.split("\n");
     expect(patchLines[0]).toBe(
-      `PARENT_STATUS_CONFLICT: ${errorOf(conflict)} The close did not take effect and no reason is stored`
+      `PARENT_STATUS_CONFLICT: ${errorOf(conflict)} The close did not take effect and this call stored no reason`
     );
     expect(patchLines.slice(1)).toEqual(["ACME-5 [todo] Child in work", childFlags, ""]);
 
@@ -1135,7 +1135,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     expect(close.code).toBe(1);
     const lines = close.stdout.split("\n");
     expect(lines[0]).toBe(
-      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The close did not take effect and no reason is stored`
+      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The close did not take effect and this call stored no reason`
     );
     expect(lines.slice(1)).toEqual([
       "ACME-10 [triage] Filed between two steps",
@@ -1191,7 +1191,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     expect(reparent.code).toBe(1);
     const lines = reparent.stdout.split("\n");
     expect(lines[0]).toBe(
-      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The status change's dry run did not pass, so the close was not sent and no reason is stored`
+      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The status change's dry run did not pass, so the close was not sent and this call stored no reason`
     );
     expect(made()).toEqual(["GET /api/v1/issues/ACME-4", "PATCH /api/v2/issues/ACME-4"]);
     expect(lines.slice(1)).toEqual([

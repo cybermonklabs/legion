@@ -245,10 +245,13 @@ export function closeAccount(
     error.fromDispatch &&
     isIssueCloseRefusal(error.status, error.code);
   if (refused || !writeMayHaveLanded(error)) {
-    return afterWrittenChanges("the close did not take effect and no reason is stored", written);
+    return afterWrittenChanges(
+      "the close did not take effect and this call stored no reason",
+      written
+    );
   }
   return afterWrittenChanges(
-    `the close and its reason are one write, so ${issueKey} has both or neither. Read the issue: if it is not done, no reason is stored and the close can be sent again`,
+    `the close and its reason are one write, so ${issueKey} has both or neither. Read the issue: if it is not done, this call stored no reason and the close can be sent again`,
     written,
     true
   );

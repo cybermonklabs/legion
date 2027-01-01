@@ -411,7 +411,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       : { advances, ...defined("advances_revision", advancesRevision) };
   if (status === "done" && foldedInto === undefined && typeof before.closed_at === "string") {
     throw issueAlreadyClosed(
-      `${issueKey} closed at ${before.closed_at}, so the close was not sent and no reason is stored`
+      `${issueKey} closed at ${before.closed_at}, so the close was not sent and this call stored no reason: read the issue's comments for the reason of the earlier close`
     );
   }
   const own = ownRepoLabel(before);
@@ -482,7 +482,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       if (closingReason === undefined) throw error;
       throw withAccount(
         error,
-        "that write holds this call's other changes: the close was not sent and no reason is stored"
+        "that write holds this call's other changes: the close was not sent and this call stored no reason"
       );
     }
     if (
@@ -504,8 +504,8 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       closingReason === undefined
         ? ""
         : writeMayHaveLanded(error)
-          ? "this call's other changes may or may not be written, the close was not sent and no reason is stored"
-          : "nothing of this call is written: the close was not sent and no reason is stored";
+          ? "this call's other changes may or may not be written, the close was not sent and this call stored no reason"
+          : "nothing of this call is written: the close was not sent and this call stored no reason";
     if (error instanceof DispatchServiceError) {
       throw refusalWithCode(error, taken, advancesRevisionAnswer(issueKey, error), unsent);
     }

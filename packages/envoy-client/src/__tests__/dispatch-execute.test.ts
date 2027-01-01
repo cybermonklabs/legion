@@ -7744,19 +7744,19 @@ describe("executeDispatchTool", () => {
       status: 409,
     });
     expect((refused as Error).message).toBe(
-      "ISSUE_CLOSED: issue is closed; ACME-175 closed at 2026-10-20T12:00:00Z, so the close was not sent and no reason is stored"
+      "ISSUE_CLOSED: issue is closed; ACME-175 closed at 2026-10-20T12:00:00Z, so the close was not sent and this call stored no reason: read the issue's comments for the reason of the earlier close"
     );
     expect(server.requestOrder()).toEqual([closeRead]);
   });
 
-  test("a close that changed nothing, as the issue closed after the first read, says that no reason is stored", async () => {
+  test("a close that changed nothing, as the issue closed after the first read, says that this call stored no reason", async () => {
     const server = closingServer({ close: () => closedAnswer([]) });
 
     const refused = await closeCall(server.fetchImpl).catch((error: unknown) => error);
 
     expect(refused).toMatchObject({ code: "ISSUE_CLOSED", status: 409 });
     expect((refused as Error).message).toBe(
-      "ISSUE_CLOSED: issue is closed; ACME-175 was closed before this close reached Dispatch, so this close changed nothing and no reason is stored"
+      "ISSUE_CLOSED: issue is closed; ACME-175 was closed before this close reached Dispatch, so this close changed nothing and this call stored no reason: read the issue's comments for the reason of the earlier close"
     );
     expect(server.requestOrder()).toEqual([closeRead, closePreview, closeWrite]);
   });
@@ -7803,7 +7803,7 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says that a refused close stored no reason", async () => {
-    const refused = "; the close did not take effect and no reason is stored";
+    const refused = "; the close did not take effect and this call stored no reason";
     for (const [close, expected, attempts] of [
       [
         () => errorAnswer(409, "ISSUE_CLAIMED", "claimed by session other"),
@@ -7843,7 +7843,7 @@ describe("executeDispatchTool", () => {
 
   const eitherBoth =
     "he close and its reason are one write, so ACME-175 has both or neither. Read the issue: " +
-    "if it is not done, no reason is stored and the close can be sent again";
+    "if it is not done, this call stored no reason and the close can be sent again";
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says that the close and its reason may have landed together when the write times out, 5xxes or 408s", async () => {
