@@ -44,6 +44,27 @@ type TaskWaitEnd struct {
 	EndReason WaitEndReason `json:"end_reason,omitempty" enum:"deadline,matched,interrupted,agent_ended" description:"How the wait ended: its time was over, what it waited for came, a turn of the agent ended it early, or the agent ended while it waited for a background job of its own. Absent: not known."`
 }
 
+// WaitInput declares a wait, or ends it.
+type WaitInput struct {
+	State         string         `json:"state,omitempty" enum:"declared,ended" description:"declared, as with no state, or ended."`
+	AskID         string         `json:"ask_id,omitempty" format:"uuid"`
+	AskRevision   int            `json:"ask_revision,omitempty" minimum:"1"`
+	Deadline      *time.Time     `json:"deadline,omitempty"`
+	AnswerEvent   int64          `json:"answer_event_id,omitempty" minimum:"1" description:"For ended: the event of the answer."`
+	DeadlineEvent int64          `json:"deadline_event_id,omitempty" minimum:"1" description:"For ended: the event of the declaration whose deadline has passed."`
+	Disposition   string         `json:"disposition,omitempty" enum:"received,superseded" description:"For ended: what became of the answer."`
+	TaskWait      *TaskWaitInput `json:"task_wait,omitempty"`
+}
+
+// TaskWaitInput is the wait of a task's launch. A declaration says what it waits on and when to wake.
+type TaskWaitInput struct {
+	TaskWaitProof
+	WaitingOn string        `json:"waiting_on,omitempty"`
+	WakeAt    *time.Time    `json:"wake_at,omitempty"`
+	OwnJob    *bool         `json:"own_job,omitempty" description:"For declared: whether the agent waits for a background job of its own in its pod. Absent: not known."`
+	EndReason WaitEndReason `json:"end_reason,omitempty" enum:"deadline,matched,interrupted,agent_ended" description:"For ended: how the wait ended, as the acknowledgement of the wait names it. Absent: not known."`
+}
+
 type TaskWait struct {
 	ID         string        `json:"id"`
 	Task       string        `json:"task_key"`

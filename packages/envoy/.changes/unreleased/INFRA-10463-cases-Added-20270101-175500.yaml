@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Eight calls under `/api/internal` in which one address takes the place of several routes that only Dispatch's own
+  programs call. The act stands in the body or the query: `POST /issues/{key}/tasks/{task}/release` (`closed`, `open`),
+  `POST /issues/{key}/runs/{run}/launches/{number}/end` (how the right to report ends, or `stopped`),
+  `POST /issues/{key}/runs/{run}/reports/{receipt}/settle` (`applied`, `returned`), `PUT /issues/{key}/waits/{id}`
+  (`declared`, `ended`), `PUT /issues/{key}/runs/{run}/launches/{number}` (the binding, or its model),
+  `PUT /session-moves/{session_id}` (`reserved`, `assigned`, `consumed`), `PUT /issues/{key}/plan`, and
+  `GET /projects/{key}/work` with `include=held_tasks` and `include=admission_block`. The old addresses still answer.
+time: 2027-01-01T17:55:00Z
+custom:
+  Issue: INFRA-10463

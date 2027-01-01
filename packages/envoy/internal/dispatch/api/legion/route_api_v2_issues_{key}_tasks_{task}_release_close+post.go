@@ -11,7 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(closeTaskRow)
+
+func closeTaskRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/release/close", Caller: routing.Caller{Kind: routing.CallerTaskRelease}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, OutsideTeam: routing.OutsideTeamWithAttempt, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
@@ -27,4 +29,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			core.ProjectNotCoveredRefusal},
 	}
-})
+}

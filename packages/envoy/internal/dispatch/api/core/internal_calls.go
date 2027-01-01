@@ -27,10 +27,13 @@ const (
 	PrivacyStore         Program = "a store that holds a copy"
 	AgentPlugin          Program = "the plugin of an agent's session"
 	CtxMemory            Program = "ctx-memory"
+	TheoremSession       Program = "theorem-session"
+	SessionWatch         Program = "the session watch"
 	SessionDatabaseGuard Program = "the guard of the session databases"
 	SecretsBroker        Program = "the secrets broker"
 	SearchMeasure        Program = "scripts/search-measure"
 	CoverageProbe        Program = "the probe of the search index"
+	RankReaders          Program = "legion rank-readers"
 )
 
 // InternalAddress is the address of a row under InternalPrefix. An empty Method or Pattern is the

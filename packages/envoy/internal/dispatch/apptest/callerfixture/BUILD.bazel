@@ -38,6 +38,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheroauth",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",

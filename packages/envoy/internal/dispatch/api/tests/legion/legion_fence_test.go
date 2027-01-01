@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -1426,6 +1427,27 @@ type fenceRouteWrite struct {
 	file     []byte
 	reads    bool
 	admitted func(t *testing.T, response *httptest.ResponseRecorder)
+	internal fenceCase
+}
+
+// fenceCase is the internal write that takes the place of a row's route: its method and pattern, and
+// the members that its body holds beside the ones of the row's own.
+type fenceCase struct {
+	route string
+	more  func(request *http.Request) map[string]any
+}
+
+const (
+	launchEnd = "POST /issues/{key}/runs/{run}/launches/{number}/end"
+	settle    = "POST /issues/{key}/runs/{run}/reports/{receipt}/settle"
+)
+
+var planCase = fenceCase{"PUT /issues/{key}/plan", func(request *http.Request) map[string]any {
+	return map[string]any{"id": request.URL.Path[strings.LastIndex(request.URL.Path, "/")+1:]}
+}}
+
+func caseAt(route string, more map[string]any) fenceCase {
+	return fenceCase{route, func(*http.Request) map[string]any { return more }}
 }
 
 // TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each write that the table here lists, a
@@ -1446,8 +1468,8 @@ type fenceRouteWrite struct {
 // stores nothing, its read-only transaction counted nowhere. Each write that the daemon's
 // documentedCalls lists in place (daemonClientWrites) has a row, and so has each address of a write
 // under /api/internal that is for the daemon, other than the call that raises the fence. The row of a
-// route with a second address is sent there first, where it is refused too and stores nothing
-// (withSecondAddresses). Each other write moves the request
+// route with a second address, or with a case there that takes its place, is sent there first, where
+// it is refused too and stores nothing (withInternalAddresses). Each other write moves the request
 // counter's passed by one, and the transaction counter's stale_epoch by one for each of its
 // transactions that wrote, refused at its step. The rows of a group share a server and a database
 // and run in order, so a row can rest on what the one before it stored: a row with an admitted check
@@ -1501,7 +1523,7 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			t.Parallel()
 			rig, memory, rows := group.rows(t)
 			served, patterns := api.ServerRoutesForTest(rig.Served), http.NewServeMux()
-			rows = withSecondAddresses(served, rows)
+			rows = withInternalAddresses(served, rows)
 			for _, route := range served {
 				patterns.Handle(route.Method+" "+route.Pattern, http.NotFoundHandler())
 			}
@@ -1517,7 +1539,7 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	}
 }
 
-func withSecondAddresses(served []core.ApiRouteForTest, rows []fenceRouteWrite) []fenceRouteWrite {
+func withInternalAddresses(served []core.ApiRouteForTest, rows []fenceRouteWrite) []fenceRouteWrite {
 	var all []fenceRouteWrite
 	for _, write := range rows {
 		for _, route := range served {
@@ -1525,7 +1547,12 @@ func withSecondAddresses(served []core.ApiRouteForTest, rows []fenceRouteWrite) 
 			if !route.AtSecondAddress() || method+" "+pattern != write.route {
 				continue
 			}
-			all = append(all, atSecondAddress(route, pattern, write))
+			all = append(all, atInternalAddress(route.Method, route.Pattern, pattern, write))
+			write.before = nil
+		}
+		if method, pattern, named := strings.Cut(write.internal.route, " "); named {
+			_, public, _ := strings.Cut(write.route, " ")
+			all = append(all, atInternalAddress(method, core.InternalPrefix+pattern, public, write))
 			write.before = nil
 		}
 		all = append(all, write)
@@ -1533,9 +1560,9 @@ func withSecondAddresses(served []core.ApiRouteForTest, rows []fenceRouteWrite) 
 	return all
 }
 
-func atSecondAddress(route core.ApiRouteForTest, public string, write fenceRouteWrite) fenceRouteWrite {
+func atInternalAddress(method, pattern, public string, write fenceRouteWrite) fenceRouteWrite {
 	moved := write
-	moved.route, moved.admitted = route.Method+" "+route.Pattern, nil
+	moved.route, moved.admitted = method+" "+pattern, nil
 	if moved.key != "" {
 		moved.key += "-at-the-internal-address"
 	}
@@ -1546,7 +1573,7 @@ func atSecondAddress(route core.ApiRouteForTest, public string, write fenceRoute
 		for at, segment := range strings.Split(public, "/") {
 			values[segment] = sent[at]
 		}
-		target := strings.Split(route.Pattern, "/")
+		target := strings.Split(pattern, "/")
 		for at, segment := range target {
 			if strings.HasPrefix(segment, "{") {
 				target[at] = values[segment]
@@ -1556,8 +1583,23 @@ func atSecondAddress(route core.ApiRouteForTest, public string, write fenceRoute
 		if err != nil {
 			t.Fatalf("the address of %s: %v", moved.route, err)
 		}
-		address.RawQuery = request.URL.RawQuery
-		request.Method, request.URL, request.RequestURI = route.Method, address, address.RequestURI()
+		if request.Method != http.MethodDelete {
+			address.RawQuery = request.URL.RawQuery
+		}
+		if write.internal.more != nil {
+			body := map[string]any{}
+			if sent, err := io.ReadAll(request.Body); err != nil || len(sent) > 0 && json.Unmarshal(sent, &body) != nil {
+				t.Fatalf("the body of %s is no object: %s (%v)", write.route, sent, err)
+			}
+			stated, err := json.Marshal(apitest.WithFields(body, write.internal.more(request)))
+			if err != nil {
+				t.Fatalf("write the body of %s: %v", moved.route, err)
+			}
+			request.Body, request.ContentLength = io.NopCloser(bytes.NewReader(stated)), int64(len(stated))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Del("X-Dispatch-Task-Binding")
+		}
+		request.Method, request.URL, request.RequestURI = method, address, address.RequestURI()
 		return request
 	}
 	return moved

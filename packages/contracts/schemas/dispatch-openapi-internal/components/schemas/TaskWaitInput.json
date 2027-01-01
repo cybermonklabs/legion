@@ -8,12 +8,22 @@
       "format": "uuid",
       "type": "string"
     },
+    "end_reason": {
+      "description": "For ended: how the wait ended, as the acknowledgement of the wait names it. Absent: not known.",
+      "enum": [
+        "deadline",
+        "matched",
+        "interrupted",
+        "agent_ended"
+      ],
+      "type": "string"
+    },
     "launch": {
       "minimum": 1,
       "type": "integer"
     },
     "own_job": {
-      "description": "Whether the agent waits for a background job of its own in its pod. Absent: not known.",
+      "description": "For declared: whether the agent waits for a background job of its own in its pod. Absent: not known.",
       "type": "boolean"
     },
     "session": {
@@ -40,9 +50,7 @@
     "launch",
     "session",
     "team_run",
-    "binding_id",
-    "waiting_on",
-    "wake_at"
+    "binding_id"
   ],
   "type": "object"
 }

@@ -51,6 +51,16 @@ type TaskOpenInput struct {
 	VerifiedTeamStop bool        `json:"verified_team_stop,omitempty"`
 }
 
+// TaskReleaseInput gives a task back: closed ends the take that holds it, and open lets a fresh one start.
+type TaskReleaseInput struct {
+	State            string      `json:"state" required:"true" enum:"closed,open"`
+	TeamRun          string      `json:"team_run,omitempty"`
+	Attempt          string      `json:"attempt,omitempty" description:"For closed: the attempt that holds the task."`
+	ReleaseID        string      `json:"release_id,omitempty" description:"The id of this release. open needs it, and closed takes the one that the caller repeats the close with."`
+	Ended            []LaunchEnd `json:"ended,omitzero" nullable:"false" description:"For open: every launch whose end the caller confirms."`
+	VerifiedTeamStop bool        `json:"verified_team_stop,omitempty" description:"For open: a signed-in person verified that the executing daemon and the processes of the task have stopped."`
+}
+
 // TaskRelease names the close, and while closed, the launches the caller must stop.
 type TaskRelease struct {
 	Task              string      `json:"task"`
@@ -384,4 +394,14 @@ type TaskCIFailure struct {
 	Serial     int64   `json:"serial"`
 	LogURL     *string `json:"log_url"`
 	JobName    *string `json:"job_name"`
+}
+
+// OutsideTaskGrant is one task of another project's issue that a team of the project holds.
+type OutsideTaskGrant struct {
+	Issue     string `json:"issue"`
+	Revision  int64  `json:"revision"`
+	Task      string `json:"task"`
+	Attempt   string `json:"attempt"`
+	TeamRun   string `json:"team_run"`
+	TeamIssue string `json:"team_issue"`
 }

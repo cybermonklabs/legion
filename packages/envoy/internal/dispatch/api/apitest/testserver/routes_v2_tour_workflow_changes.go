@@ -19,10 +19,10 @@ func workflowChangesTourSteps() []TourStep {
 			issue := tour.Issue(t)
 			apitest.SeedExec(t, tour.Database, "a plan of the toured issue",
 				`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-				values ('plan', 'tour-plan', 'plan', 'project', 'live', jsonb_build_object('issue', $1::text), '2026-12-07T10:00:00Z', '{}', 0)`, issue.Key)
+				values ('plan', $2, 'plan', 'project', 'live', jsonb_build_object('issue', $1::text), '2026-12-07T10:00:00Z', '{}', 0)`, issue.Key, "tour-plan-of-"+issue.Key)
 			apitest.SeedExec(t, tour.Database, "a write of that plan",
 				`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				values ('plan', 'tour-plan', 'issue', 'value', $1, '2026-12-07T10:00:00Z', '{}', 0)`, issue.Key)
+				values ('plan', $2, 'issue', 'value', $1, '2026-12-07T10:00:00Z', '{}', 0)`, issue.Key, "tour-plan-of-"+issue.Key)
 			return TourRequest{Query: url.Values{"day": {"2026-12-07"}}, As: TourPerson("alice")}
 		},
 	}}

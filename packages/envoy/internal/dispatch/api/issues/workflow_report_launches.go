@@ -134,28 +134,40 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 }
 
 func (s *Server) deleteRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, true, s.retireReportLaunch)
+	query := core.V2Query[runLaunchRetirementQuery](r)
+	s.retireReportLaunch(w, r, launchRetirement{
+		cancel: query.Cancel, downgrade: query.Downgrade, obsoleteReceipt: query.ObsoleteReceipt,
+		result: query.Result, binding: r.Header.Get("X-Dispatch-Task-Binding"),
+	})
 }
 
-func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
+type launchRetirement struct {
+	cancel, downgrade                bool
+	obsoleteReceipt, result, binding string
+}
+
+func (s *Server) retireReportLaunch(w http.ResponseWriter, r *http.Request, end launchRetirement) {
+	s.mutateRunReport(w, r, true, func(write *runReportWrite) (any, error) { return s.retireLaunch(write, end) })
+}
+
+func (s *Server) retireLaunch(write *runReportWrite, end launchRetirement) (any, error) {
 	number, err := runReportLaunchNumber(write.request)
 	if err != nil {
 		return nil, err
 	}
-	query := core.V2Query[runLaunchRetirementQuery](write.request)
-	if query.Result != "" && (query.Cancel || query.Downgrade) {
+	if end.result != "" && (end.cancel || end.downgrade) {
 		return nil, core.Errorf(apicode.RunReportInput, "a checkout mismatch requires ordinary retirement")
 	}
-	if query.Downgrade && query.Cancel {
+	if end.downgrade && end.cancel {
 		return nil, core.Errorf(apicode.RunReportInput, "downgrade retirement cannot force cancellation")
 	}
-	if query.ObsoleteReceipt != "" && !query.Downgrade {
+	if end.obsoleteReceipt != "" && !end.downgrade {
 		return nil, core.Errorf(apicode.RunReportInput, "obsolete_receipt requires downgrade retirement")
 	}
 	ctx := write.request.Context()
 	launch, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.Issue, write.Run, number)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if !query.Downgrade || query.ObsoleteReceipt != "" {
+		if !end.downgrade || end.obsoleteReceipt != "" {
 			return nil, legionkit.ErrReportMissing
 		}
 		if err := workflowstore.SealRunLaunch(ctx, write.tx, write.Issue, write.Run, number); err != nil {
@@ -166,26 +178,25 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if query.Result != "" {
-		binding := write.request.Header.Get("X-Dispatch-Task-Binding")
-		if launch.Placement == nil || subtle.ConstantTimeCompare([]byte(binding), []byte(launch.BindingID)) != 1 {
+	if end.result != "" {
+		if launch.Placement == nil || subtle.ConstantTimeCompare([]byte(end.binding), []byte(launch.BindingID)) != 1 {
 			return nil, core.ErrReportStale
 		}
-		if launch.Retired && query.Result != launch.EndResult {
+		if launch.Retired && end.result != launch.EndResult {
 			return nil, core.ErrReportStale
 		}
 	}
-	if launch.Retired && !query.Downgrade {
+	if launch.Retired && !end.downgrade {
 		return report.Retirement{Result: launch.EndResult}, nil
 	}
-	if query.ObsoleteReceipt != "" {
-		if err := write.returnObsoleteReport(launch, query.ObsoleteReceipt); err != nil {
+	if end.obsoleteReceipt != "" {
+		if err := write.returnObsoleteReport(launch, end.obsoleteReceipt); err != nil {
 			return nil, err
 		}
 	}
-	if !query.Cancel {
+	if !end.cancel {
 		receipt, err := workflowstore.StandingRunReport(ctx, write.tx, write.Issue, write.Run)
-		if err == nil && receipt.Launch == uint64(number) && (!query.Downgrade || receipt.Status == report.Accepted) {
+		if err == nil && receipt.Launch == uint64(number) && (!end.downgrade || receipt.Status == report.Accepted) {
 			if !launch.Retired {
 				return report.Retirement{Receipt: &receipt}, nil
 			}
@@ -198,7 +209,7 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 	}
-	if query.Result != "" {
+	if end.result != "" {
 		if launch.Session != "" {
 			return nil, core.ErrReportStale
 		}
@@ -217,7 +228,7 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 		}
 	}
 	if !launch.Retired {
-		if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, number, query.Result); err != nil {
+		if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, number, end.result); err != nil {
 			return nil, err
 		}
 		if launch.Placement != nil {
@@ -228,7 +239,7 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 			write.events = append(write.events, events...)
 		}
 	}
-	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
+	return report.Retirement{Result: end.result, Retired: end.downgrade}, nil
 }
 
 // settleEndedMergerCI settles the held CI of the issue when the launch of run ends: the retirement

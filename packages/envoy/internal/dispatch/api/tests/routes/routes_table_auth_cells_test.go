@@ -296,7 +296,11 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				}
 				expectAdmitted(t, route, daemon)
 			case core.CallerTaskExecutionDaemonForTest:
-				const body = `{"binding_id":"00000000-0000-0000-0000-000000000003","team_run":"00000000-0000-0000-0000-000000000004","execution_model":"probe"}`
+				observed := `"execution_model":"probe"`
+				if strings.HasSuffix(route.Pattern, "/stop") {
+					observed = `"ended_at":"2026-12-31T00:00:00Z"`
+				}
+				body := `{"binding_id":"00000000-0000-0000-0000-000000000003","team_run":"00000000-0000-0000-0000-000000000004",` + observed + `}`
 				expectPolicyAnswer(t, route, anonymous, body, http.StatusUnauthorized, apicode.NoIdentity)
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer, provenWorker} {
 					expectPolicyAnswer(t, route, caller, body, http.StatusForbidden, apicode.RunReportForbidden)

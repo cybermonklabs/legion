@@ -119,23 +119,23 @@ func fenceReportRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWr
 			request: func(t *testing.T) *http.Request { return rig.reportsForwarded(t, launched, 2, reportKey) }},
 		{route: "PUT /api/v2/issues/{key}/runs/{run}/reports", also: "of a task's attempt", key: taskReportKey, before: launch(true), admitted: accepted,
 			request: func(t *testing.T) *http.Request { return rig.reportsForwarded(t, launched, 2, taskReportKey) }},
-		{route: "PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", before: accept, admitted: state(report.Applied),
+		{route: "PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", internal: caseAt(settle, map[string]any{"state": "applied"}), before: accept, admitted: state(report.Applied),
 			request: func(t *testing.T) *http.Request {
 				return rig.daemonWrite(t, http.MethodPut, launched.path("/report-applications/"+receipt), 2, struct{}{})
 			}},
-		{route: "PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", before: accept, admitted: state(report.Returned),
+		{route: "PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", internal: caseAt(settle, map[string]any{"state": "returned"}), before: accept, admitted: state(report.Returned),
 			request: func(t *testing.T) *http.Request {
 				return rig.daemonWrite(t, http.MethodPut, launched.path("/report-returns/"+receipt), 2, map[string]any{"reason": "The commit is not on the branch."})
 			}},
-		{route: "DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", also: "an accepted report retained by ordinary retirement", reads: true,
+		{route: "DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", also: "an accepted report retained by ordinary retirement", internal: caseAt(launchEnd, map[string]any{"state": "retired"}), reads: true,
 			before: accept, admitted: state(report.Accepted), request: func(t *testing.T) *http.Request {
 				return rig.daemonWrite(t, http.MethodDelete, launched.path("/launches/1"), 2, nil)
 			}},
-		{route: "DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", also: "an accepted report retained by downgrade", reads: true,
+		{route: "DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", also: "an accepted report retained by downgrade", internal: caseAt(launchEnd, map[string]any{"state": "sealed"}), reads: true,
 			before: accept, admitted: state(report.Accepted), request: func(t *testing.T) *http.Request {
 				return rig.daemonWrite(t, http.MethodDelete, launched.path("/launches/1?downgrade=true"), 2, nil)
 			}},
-		{route: "DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", also: "a cancel that retains an accepted report",
+		{route: "DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", also: "a cancel that retains an accepted report", internal: caseAt(launchEnd, map[string]any{"state": "cancelled"}),
 			before: accept, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 				state(report.Accepted)(t, response)
 				if rows := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = 1 and retired`, launched.issue, launched.run); rows != 1 {
@@ -144,7 +144,7 @@ func fenceReportRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWr
 			}, request: func(t *testing.T) *http.Request {
 				return rig.daemonWrite(t, http.MethodDelete, launched.path("/launches/1?cancel=true"), 2, nil)
 			}},
-		{route: "DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", also: "a downgrade that returns a stranded report",
+		{route: "DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", also: "a downgrade that returns a stranded report", internal: caseAt(launchEnd, map[string]any{"state": "sealed"}),
 			before: func(t *testing.T) { accept(t); cancel(t) }, admitted: state(report.Returned), request: func(t *testing.T) *http.Request {
 				return rig.daemonWrite(t, http.MethodDelete, launched.path("/launches/1?downgrade=true"), 2, nil)
 			}},

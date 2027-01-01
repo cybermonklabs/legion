@@ -11,11 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(declareWaitRow)
+
+func declareWaitRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}", Caller: routing.Caller{Kind: routing.CallerWorkflowWaitSession}, Versions: routing.OnlyV2,
-		Internal: core.InternalAddress{Programs: []core.Program{core.LegionTool, core.LegionWorker, core.Launcher, core.LegionDaemon}, Pattern: "/issues/{key}/waits/{id}"},
-		Sight:    routing.SightPath,
+		Sight: routing.SightPath,
 		Description: "Declare a wait on the named revision of an ask of this issue. The issue's current architect, " +
 			"using its proven session, names the exact ask and revision. The first matching action or the optional deadline ends the wait. " +
 			"A person can answer before registration. A retry must match the original declaration, including its deadline. A daemon can declare a wait for an exact current task launch. " +
@@ -35,4 +36,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.WorkflowWaitChanged, Code: apicode.IssueChanged},
 		},
 	}
-})
+}

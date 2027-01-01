@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "binding_id": {
+      "description": "The binding of the launch. checkout_mismatch and stopped need it.",
+      "type": "string"
+    },
+    "ended_at": {
+      "description": "For stopped: when the processes ended.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "scope_end": {
+      "$ref": "#/components/schemas/TaskScopeEnd",
+      "description": "For stopped: the proof that nothing of the launch runs."
+    },
+    "state": {
+      "enum": [
+        "retired",
+        "cancelled",
+        "checkout_mismatch",
+        "sealed",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "team_run": {
+      "description": "For stopped: the team run of the task.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

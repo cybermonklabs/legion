@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -114,16 +115,24 @@ type fenceWrite struct {
 	body map[string]any
 }
 
-func fenceWritesOf(route core.ApiRouteForTest, fixture apitest.ProjectFixture) []fenceWrite {
+func fenceWritesOf(t *testing.T, route core.ApiRouteForTest, fixture apitest.ProjectFixture) []fenceWrite {
+	t.Helper()
 	path := fenceWalkPath(route, fixture)
 	if !route.HasCases() {
 		return []fenceWrite{{row: route, path: path, body: map[string]any{}}}
 	}
+	declared, err := core.V2QuerySchemaFor(reflect.TypeOf(route.Query))
+	if err != nil {
+		t.Fatalf("read the query of %s %s: %v", route.Method, route.Pattern, err)
+	}
 	var writes []fenceWrite
 	for _, entry := range route.Entries {
-		write := fenceWrite{row: entry.Route, path: path, body: map[string]any{}}
+		write, query := fenceWrite{row: entry.Route, path: path, body: map[string]any{}}, url.Values{}
 		if entry.DryRun {
-			write.path += "?dry_run=true"
+			query.Set("dry_run", "true")
+		}
+		if slices.Contains(route.By.Finds, entry.Path["repo"]) {
+			query.Set("repository", "owner/repo")
 		}
 		if named := route.By.Value; named != "" {
 			write.body[named] = entry.Name
@@ -131,8 +140,19 @@ func fenceWritesOf(route core.ApiRouteForTest, fixture apitest.ProjectFixture) [
 		values := strings.Split(fenceWalkPath(entry.Route, fixture), "/")
 		for index, segment := range strings.Split(entry.Route.Pattern, "/") {
 			if wildcard := strings.Trim(segment, "{.}"); strings.HasPrefix(segment, "{") && !core.PatternNames(route.Pattern, wildcard) {
-				write.body[entry.Path[wildcard]] = values[index]
+				field := entry.Path[wildcard]
+				_, parameter := declared.Field(field)
+				switch {
+				case slices.Contains(route.By.Finds, field):
+				case parameter:
+					query.Set(field, values[index])
+				default:
+					write.body[field] = values[index]
+				}
 			}
+		}
+		if len(query) > 0 {
+			write.path += "?" + query.Encode()
 		}
 		writes = append(writes, write)
 	}
@@ -192,7 +212,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusNoContent)
 		})))
-		for _, write := range fenceWritesOf(served, fixture) {
+		for _, write := range fenceWritesOf(t, served, fixture) {
 			writes++
 			route := write.row
 			ran, name = 0, route.Method+" "+route.Pattern
@@ -202,7 +222,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 			if raise {
 				write.body["epoch"] = 3
 			}
-			request := caller.Presenting(t, route.Method, write.path, daemonToken, write.body)
+			request := caller.Presenting(t, served.Method, write.path, daemonToken, write.body)
 			request.Header.Set(contracts.LegionEpochHeader, fenceTestProject+"/1")
 			if !raise {
 				key := "fence-walk-" + strconv.Itoa(writes)

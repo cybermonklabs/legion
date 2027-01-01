@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -215,7 +216,14 @@ func callerTaskWrite(_ *testing.T, w *CallerWorld, mount CallerMount) func(*test
 		const task = "write-probe"
 		rig.SetPlan(t, map[string]any{"id": task, "role": "implementer"})
 		team := uuid.NewString()
-		send := CallerSend{Method: mount.Method, Target: "/api/v2/issues/" + issue.Key}
+		version, _, _ := strings.Cut(mount.Pattern, "/issues/")
+		send := CallerSend{Method: mount.Method, Target: version + "/issues/" + issue.Key}
+		launch := func(act string, body map[string]any) {
+			attempt := rig.Take(t, task, team)
+			body["team_run"], body["binding_id"] = team, rig.Confirm(t, attempt, team, testserver.TourCaller{Token: w.Session})
+			send.Target += "/runs/" + attempt + "/launches/1/" + act
+			send.Body = body
+		}
 		switch mount.Name() {
 		case "POST /api/v2/issues/{key}/tasks/{task}/take":
 			send.Target += "/tasks/" + task + "/take"
@@ -236,10 +244,17 @@ func callerTaskWrite(_ *testing.T, w *CallerWorld, mount CallerMount) func(*test
 			send.Target += "/tasks/" + task + "/release/open"
 			send.Body = map[string]any{"team_run": team, "release_id": release, "ended": []any{}}
 		case "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution":
+			launch("execution", map[string]any{"execution_model": "observed-model"})
+		case "PUT /api/internal/issues/{key}/runs/{run}/launches/{number} (execution_model)":
+			launch("model", map[string]any{"execution_model": "observed-model"})
+		case "POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end (stopped)":
+			launch("stop", map[string]any{"ended_at": apitest.StepEnd,
+				"scope_end": map[string]any{"kind": report.TaskScopeStopped, "session": w.Session, "generation": 1, "at": apitest.StepEnd}})
+		case "POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end (retirement)":
 			attempt := rig.Take(t, task, team)
-			binding := rig.Confirm(t, attempt, team, testserver.TourCaller{Token: w.Session})
-			send.Target += "/runs/" + attempt + "/launches/1/execution"
-			send.Body = map[string]any{"team_run": team, "binding_id": binding, "execution_model": "observed-model"}
+			rig.Confirm(t, attempt, team, testserver.TourCaller{Token: w.Session})
+			send.Target += "/runs/" + attempt + "/launches/1/retirement"
+			send.Body = map[string]any{"state": "retired"}
 		default:
 			t.Fatalf("no task write fixture for %s", mount.Name())
 		}

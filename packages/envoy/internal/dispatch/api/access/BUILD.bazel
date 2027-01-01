@@ -58,6 +58,7 @@ go_library(
         "projects.go",
         "read_classes.go",
         "request_keys.go",
+        "route_api_internal_session-moves_{session_id}+put.go",
         "route_api_v1_agents+get.go",
         "route_api_v1_agents_known+get.go",
         "route_api_v1_agents_{session_id}_stream_~test_publish+post.go",

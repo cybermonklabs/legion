@@ -24,6 +24,7 @@ var _ = apitest.AppendRows(&CallerDaemonMounts, "callerDaemonMounts", apitest.It
 })
 
 var _ = apitest.AppendRows(&CallerIssuePlanMounts, "callerIssuePlanMounts", apitest.Itself, []string{
+	"PUT /api/internal/issues/{key}/plan (plan)",
 	"PUT /api/v2/issues/{key}/plans/{id}",
 })
 
@@ -60,14 +61,17 @@ var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
 })
 
 var _ = callerRequestRows.Add("callerRequestRows", map[string]CallerRequest{
-	"POST /api/v2/issues/{key}/tasks/{task}/take":                     callerTaskWrite,
-	"POST /api/v2/issues/{key}/tasks/{task}/release/close":            callerTaskWrite,
-	"POST /api/v2/issues/{key}/tasks/{task}/release/open":             callerTaskWrite,
-	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution": callerTaskWrite,
-	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                    callerWorkflowWait,
-	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":    callerWorkflowWait,
-	"PUT /api/v2/issues/{key}/workflow/import":                        callerWorkflowImport,
-	"PUT /api/v2/issues/{key}/workflow/import/continuation":           callerWorkflowImport,
+	"POST /api/v2/issues/{key}/tasks/{task}/take":                                   callerTaskWrite,
+	"POST /api/v2/issues/{key}/tasks/{task}/release/close":                          callerTaskWrite,
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open":                           callerTaskWrite,
+	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution":               callerTaskWrite,
+	"POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end (retirement)": callerTaskWrite,
+	"POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end (stopped)":    callerTaskWrite,
+	"PUT /api/internal/issues/{key}/runs/{run}/launches/{number} (execution_model)": callerTaskWrite,
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                                  callerWorkflowWait,
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":                  callerWorkflowWait,
+	"PUT /api/v2/issues/{key}/workflow/import":                                      callerWorkflowImport,
+	"PUT /api/v2/issues/{key}/workflow/import/continuation":                         callerWorkflowImport,
 })
 
 var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(CallerRequest) CallerRequest{
