@@ -145,7 +145,12 @@ for (const [name, pass_stands, results, sentence] of cases) {
 }
 
 test("a default_branch check with no merge, and a response with no comparison, name no merge and no branch", () => {
-  const notPlaced: CheckPassStands = { answer: "unknown", reason: "deploy_not_merged", results: [], deploy };
+  const notPlaced: CheckPassStands = {
+    answer: "unknown",
+    reason: "deploy_not_merged",
+    results: [],
+    deploy,
+  };
   const noResult: CheckPassStands = { answer: "no", reason: "no_result", results: [] };
   const bases: readonly (CheckBasis[] | undefined)[] = [
     [{ kind: "branch", branch: "main", repo, commit }],
