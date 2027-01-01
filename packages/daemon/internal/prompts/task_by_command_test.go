@@ -117,7 +117,7 @@ func TestTheTextOfAPlansRoleByCommandNamesNoLegionOperation(t *testing.T) {
 			}
 			text.Write(body)
 		}
-		for _, want := range []string{title + "\n", "Check only the error messages.\n", "`dispatch start-task`"} {
+		for _, want := range []string{title + "\n", "Check only the error messages.\n", "`dispatch task start`"} {
 			if !strings.Contains(text.String(), want) {
 				t.Errorf("the text of a role of the type %s lacks %q", typ, want)
 			}
