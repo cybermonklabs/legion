@@ -169,7 +169,7 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 	waits, err := n.waits(ctx, open)
 	sendErrors = errors.Join(sendErrors, err)
 	for _, row := range ready {
-		if waits || err != nil {
+		if waits && false || err != nil {
 			n.askLater(token, row.TaskLaunch)
 		} else {
 			sendErrors = errors.Join(sendErrors, n.sendOne(ctx, token, row))
