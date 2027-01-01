@@ -2243,6 +2243,35 @@ func TestARecordWhosePathTheCandidateHoldsAsADirectoryFailsOnlyAReleaseOfMain(t 
 	}
 }
 
+// TestARecordAppliesToAReleaseAfterItsAuditOnlyWhereItSaysWhy runs check on a candidate whose new
+// migration has the recorded bytes, against a previous commit that the record does not name.
+func TestARecordAppliesToAReleaseAfterItsAuditOnlyWhereItSaysWhy(t *testing.T) {
+	gitRepository(t, claimsReader, nil, nil, map[string]string{recordedProbe: probeSQL})
+	for _, tc := range []struct {
+		name, previous, later string
+		accepted              bool
+	}{
+		{"a later release, with the reason", "HEAD~1", "the later audit", true},
+		{"a later release, with no reason", "HEAD~1", "", false},
+		{"a release before the audit, with the reason", "HEAD~3", "the later audit", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := probeRecord(probeSQL, commitAt(t, "HEAD~2"))
+			record.later = tc.later
+			useRecords(t, record)
+			var out strings.Builder
+			err := check(&out, tc.previous, "HEAD", false)
+			if !tc.accepted {
+				assertProbeRefused(t, out.String(), err)
+				return
+			}
+			if err != nil || !strings.Contains(out.String(), "against previous commit "+commitAt(t, tc.previous)+", a release after its audit: "+tc.later) {
+				t.Errorf("check = %v, want the record to accept the migration and print why; output %q", err, out.String())
+			}
+		})
+	}
+}
+
 // TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses runs check twice on one
 // candidate whose new migration has the recorded bytes. Neither previous commit has the migration,
 // as 41.28.0, 41.29.0 and 41.30.0 do not have the taskway migration. Against the commit the record

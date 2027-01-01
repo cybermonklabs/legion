@@ -226,7 +226,7 @@ func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDoc
 			roles.Verification = &doc.ArtifactID
 		case role == "plan" || doc.Slug == "plan-md":
 			roles.Plan = &doc.ArtifactID
-		case role == "decisions" || doc.Slug == "decisions-md":
+		case doc.Slug == refs.RetiredDecisionsSlug:
 		default:
 			list = append(list, doc)
 		}
@@ -244,7 +244,7 @@ func eligibleBlock(alias, actor string) string {
 }
 
 const typedBlock = `('requirement','check','plan_task','decision','ask','criteria','criterion','reading','result','callout','constraint','risk','finding','lens')`
-const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
+const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan') or a.slug in ('verification-md','plan-md','` + refs.RetiredDecisionsSlug + `'))`
 
 func visibleIssue(alias, actor, viewer string) string {
 	return refs.VisibleKind("issue", alias+".key", actor) + ` and ` + access.ProjectClause(alias+".project_key", viewer)

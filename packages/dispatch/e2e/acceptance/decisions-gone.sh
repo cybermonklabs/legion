@@ -53,6 +53,7 @@ sweep_grep() {
 readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions'
 readonly catalog_migration=packages/envoy/internal/dispatch/store/migrations/20261117093337_decisions_documents.up.sql
 readonly clearing_migration=packages/envoy/internal/dispatch/store/migrations/20270101052003_artifacts_decisions_role_cleared.up.sql
+readonly validating_migration=packages/envoy/internal/dispatch/store/migrations/20270101052005_artifacts_role_check_validated.up.sql
 readonly applied_migration=packages/envoy/internal/dispatch/store/migrations/20261101162254_decision_records.up.sql
 readonly retired_citation='dispatch://[A-Z][A-Z0-9]*-[0-9]+/artifact/([a-z0-9]+-)*decisions-md'
 
@@ -82,9 +83,11 @@ grep -Eqi 'create table decision_keeps' "$root/$applied_migration" ||
 kept_class() {
   case "$1" in
     "$catalog_migration") printf 'catalog-only-migration' ;;
-    "$clearing_migration") printf 'migration-that-clears-the-role' ;;
+    "$clearing_migration" | "$validating_migration") printf 'migration-that-clears-the-role' ;;
+    packages/envoy/internal/dispatch/store/migrations/*_baseline.up.sql) printf 'baseline-of-the-applied-migrations' ;;
     */CHANGELOG.md | CHANGELOG.md | */.changes/*) printf 'changelog' ;;
-    *_test.go | *.test.ts | *.test.tsx | */testdata/* | packages/dispatch/e2e/acceptance/* | packages/dispatch/e2e/fixtures/*) printf 'test-material' ;;
+    *_test.go | *.test.ts | *.test.tsx | */testdata/* | packages/dispatch/e2e/acceptance/* | packages/dispatch/e2e/fixtures/* | \
+      packages/envoy/internal/dispatch/api/apitest/* | scripts/e2e/*) printf 'test-material' ;;
   esac
 }
 

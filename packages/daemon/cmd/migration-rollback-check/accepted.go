@@ -26,11 +26,15 @@ import (
 // CHECK on an identity or generated column, or a column whose type can be a domain, reason states
 // what the reviewer checked of this: the check of each later release assumes it, and reads no
 // migration that its previous release has.
+//
+// The record applies against the commits in previous alone, unless later says why the audit holds for
+// each later release that lacks the migration. It then applies against a descendant of one of them too.
 type acceptedMigration struct {
 	version    int
 	path       string
 	fileSHA256 string
 	previous   []string
+	later      string
 	findings   []string
 	reason     string
 }
@@ -58,10 +62,9 @@ var acceptedMigrations = []acceptedMigration{{
 	version:    20270101051500,
 	path:       daemon + "/internal/store/migrations/20270101051500_decisions_step_gone.up.sql",
 	fileSHA256: "94648aa2f99fd94d478c0bf9fbe6f1d7e2d24fb3393a45557c5a4a2c390c31c8",
-	previous: []string{
-		"4f379cece97a052efffb896fd667cc54f8d84016", "a2ce8e9a73cfafd1d0c033bc0190cd841fd06939", "c9cbaba8667c190af0f686ff1338d479b91ae654",
-		"712f0b70d2f5163b016e99a09138731380f24da5", "9ecc572bde9258c9fee60d950b83428654b2832a",
-	},
+	previous:   []string{"4f379cece97a052efffb896fd667cc54f8d84016"},
+	later: "the reads that pass over a row of the step leave the daemon in the change that adds this migration, so each release without it has them, " +
+		"and no release since the contract entry 20261202213731 writes such a row.",
 	findings: []string{"DO sha256:c6dda234214e2aa10e307733373a0e0dd5419d43f5e38107f363032d6e972c01"},
 	reason: "the DO block writes rows alone, and only those of the design-gate step decisions. " +
 		"It deletes them from design_gates and readmitted_approvals, takes the step out of payload in outbox rows of the kind design_gates_publish, " +
@@ -69,8 +72,7 @@ var acceptedMigrations = []acceptedMigration{{
 		"It runs no DDL and no dynamic SQL, calls built-in functions alone, and sets no setting, search path, default or constraint. " +
 		"The triggers of these tables that it fires are legion_tree_fence, which checks nothing outside a fenced transaction, " +
 		"issues_hold_reason_follows_hold, which clears hold_reason where the issue is not held, and the marks of the selected claim states. " +
-		"Each release from 49.0.0 (4f379cec) to 49.1.3 (9ecc572b) writes no row of the step and passes over one that it reads, " +
-		"and none names the two columns of issues outside its migrations.",
+		"49.0.0 (4f379cec) writes no row of the step, passes over one that it reads, and names the two columns of issues in its migrations alone.",
 }}
 
 type recordMatch struct {
@@ -99,7 +101,11 @@ func recordFor(out io.Writer, path string, sql []byte, previous string) *recordM
 			fmt.Fprintf(out, "record %d does not accept %s: its SHA-256 at the candidate is %s, the record's is %s\n", record.version, path, got, record.fileSHA256)
 			return nil
 		}
-		if !slices.Contains(record.previous, previous) {
+		switch {
+		case slices.Contains(record.previous, previous):
+		case record.coversLater(previous):
+			fmt.Fprintf(out, "record %d holds for %s against previous commit %s, a release after its audit: %s\n", record.version, path, previous, record.later)
+		default:
 			fmt.Fprintf(out, "record %d does not accept %s against previous commit %s: its audit read only %s\n", record.version, path, previous, strings.Join(record.previous, " and "))
 			return nil
 		}
@@ -110,6 +116,13 @@ func recordFor(out io.Writer, path string, sql []byte, previous string) *recordM
 		return &recordMatch{acceptedMigration: record, open: open}
 	}
 	return nil
+}
+
+func (r *acceptedMigration) coversLater(previous string) bool {
+	return r.later != "" && slices.ContainsFunc(r.previous, func(audited string) bool {
+		_, err := git("merge-base", "--is-ancestor", audited, previous)
+		return err == nil
+	})
 }
 
 func (m migration) refuse(out io.Writer, finding string, err error) error {
