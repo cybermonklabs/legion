@@ -95,3 +95,49 @@ func requireIssuesKeyed(t *testing.T, database *Store, table, column string, wan
 		}
 	}
 }
+
+const (
+	makeStep = `insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, attributes, source_event)
+		values ('step', $1, 'step', 'project', 'live', now(), '{"kind":"user","id":"carol"}',
+			jsonb_build_object('task', $2::text, 'generation', 1, 'started_at', '2026-12-29T01:00:00Z'), 0)`
+	placeStep = `insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('step', $1, 'part_of', 'issue', $2, now(), '{"kind":"user","id":"carol"}', 0)`
+	takeStepAway = `update workflow_tuples set asserted = false where from_kind = 'step' and from_id = $1 and kind = 'part_of' and asserted`
+)
+
+func storeStep(t *testing.T, database *Store, id, task, issue string) {
+	t.Helper()
+	contentExec(t, database, makeStep, id, task)
+	contentExec(t, database, placeStep, id, issue)
+}
+
+func workflowStepKeyCase() rowSecurityKeyCase {
+	return rowSecurityKeyCase{
+		Name:   "workflow-steps",
+		Tables: []string{"workflow_step_order"},
+		Seed: func(t *testing.T, database *Store) {
+			seedContentProjects(t, database)
+			storeStep(t, database, "keycase-a", "a", "KEYCASE-1")
+			storeStep(t, database, "keycase-b", "b", "KEYCASE-2")
+		},
+		Move: func(t *testing.T, database *Store) {
+			contentExec(t, database, takeStepAway, "keycase-a")
+			contentExec(t, database, placeStep, "keycase-a", "KEYCASE-2")
+		},
+		WriteOld: func(t *testing.T, database *Store) {
+			contentExec(t, database, `update workflow_nodes set attributes = attributes || '{"started_at":"2026-12-29T00:00:00Z"}' where kind = 'step'`)
+			storeStep(t, database, "keycase-a-again", "a", "KEYCASE-1")
+			storeStep(t, database, "keycase-b-again", "b", "KEYCASE-2")
+		},
+		Verify: func(t *testing.T, database *Store, phase string) {
+			issues := [2]string{"KEYCASE-1", "KEYCASE-2"}
+			switch phase {
+			case "moved":
+				issues = [2]string{"", "KEYCASE-2,KEYCASE-2"}
+			case "old-write":
+				issues = [2]string{"KEYCASE-1,KEYCASE-1", "KEYCASE-2,KEYCASE-2"}
+			}
+			requireIssuesKeyed(t, database, "workflow_step_order", "issue", issues)
+		},
+	}
+}
