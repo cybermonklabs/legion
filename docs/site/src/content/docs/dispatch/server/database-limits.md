@@ -179,7 +179,6 @@ A few locks keep a shorter bound of their own.
 For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
 The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`, or through the registry of its advisory locks, `advisorystore`.
-The move of the delivery changes (`delivery.DrainPending`) queues its lock wait itself: it sends the lift of the default, the lock, the restore of the bound that was in force and the move together.
 Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.
 
 ## Migration bounds and the lock watch
