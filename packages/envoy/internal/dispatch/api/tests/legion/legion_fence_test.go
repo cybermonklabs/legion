@@ -320,7 +320,7 @@ func (rig *fenceRig) tester(t *testing.T, project string) string {
 	t.Helper()
 	var session string
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select coalesce((select session from issue_role_holders where issue_key = $1 and role = 'tester'), '')
+		select coalesce((select session from issue_role_session_holders where issue_key = $1 and role = 'tester'), '')
 	`, rig.issues[project]).Scan(&session); err != nil {
 		t.Fatalf("read the tester of %s: %v", rig.issues[project], err)
 	}
@@ -630,7 +630,7 @@ func TestAnEarlyCallerRefusalComesBeforeTheFence(t *testing.T) {
 			t.Errorf("at epoch %d under fence 2: %d %s, want 403 %s", epoch, response.Code, response.Body.String(), apicode.RoleHolderForbidden.Name())
 		}
 	}
-	if stored := apitest.CountRows(t, rig.Database, `select count(*) from issue_role_holders where issue_key = $1`, issue); stored != 0 {
+	if stored := apitest.CountRows(t, rig.Database, `select count(*) from issue_role_session_holders where issue_key = $1`, issue); stored != 0 {
 		t.Errorf("the refused writes stored %d role holders of %s, want none", stored, issue)
 	}
 	if after := rig.checkCounts(t); !maps.Equal(before, after) {
@@ -2541,6 +2541,7 @@ func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 		t.Helper()
 		return rig.daemonWrite(t, http.MethodPost, issuePath+"/artifacts", epoch, map[string]any{
 			"name": "notes.md", "content": content, "actor": apitest.DaemonSessionOf(fenceTestProject),
+			"precondition": apitest.UploadBase(t, rig.Handler, notes),
 		})
 	}
 
@@ -2556,10 +2557,11 @@ func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 	peer.Barrier(t)
 	browserText := apitest.RenderDocument(t, peer.Doc)
 
+	deposed := upload(t, 2, "Uploaded by a deposed daemon.\n")
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	checks := rig.checkCounts(t)
 	reached, release := rig.check.arm(t)
-	refused := rig.sent(upload(t, 2, "Uploaded by a deposed daemon.\n"))
+	refused := rig.sent(deposed)
 	testwait.Receive(t, "the upload to pass the first check", reached)
 	requireFenceAnswer(t, "the raise to 3 while the upload is held", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 	release()

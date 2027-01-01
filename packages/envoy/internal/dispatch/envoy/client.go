@@ -245,7 +245,7 @@ const (
 // SessionIncludingStopped's answer alone, stopped. It is built from the listener's own answers,
 // listenerwire.SessionInfo for a registry read or the list (sessionOf) and listenerwire.RoleHolder
 // for a role lookup (Role), and keeps what Dispatch uses of them. Its JSON names are Dispatch's:
-// its route roster stores the rows (api/issue_route_status.go) and GET /api/v1/agents answers them.
+// its route roster stores the rows (api/core/issue_route_status.go) and GET /api/v1/agents answers them.
 // HolderEpoch is the epoch of the role's claim in an answer of Role, 0 where that answer told none, and no part
 // of the JSON.
 type Session struct {

@@ -134,7 +134,7 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 			}
 			proxy := testnats.StartProxy(t, server.URL())
 			inbox, window := outboxReplies(row.machine, row.window)
-			path, err := dialOutbox([]string{proxy.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), inbox, nil)
+			path, err := dialOutbox([]string{proxy.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), inbox, nil, envoybustest.WithLogger(envoybustest.Logger(t)))
 			if err != nil {
 				t.Fatalf("dial the outbox's reply path: %v", err)
 			}
