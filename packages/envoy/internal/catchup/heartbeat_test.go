@@ -101,11 +101,14 @@ func TestTheMailOfAHeartbeatStandsInItsPresence(t *testing.T) {
 	require.EqualValues(t, 1, b.metric(t, `envoy_catchup_heartbeat_mail_total{outcome="known"}`))
 }
 
+// A replica asks for the list of private projects by itself once it has signed in, so the test listens only after that
+// question has its answer. It listens to requests alone, since the NATS server also publishes below $JS for each of them.
 func TestAHeartbeatWithoutMailIsAnsweredByItsOneWrite(t *testing.T) {
 	t.Parallel()
 	b := startBench(t, benchWith{})
+	b.service.PrivateList(t.Context())
 	sent := make(chan *natsgo.Msg, 64)
-	for _, subjects := range []string{"$KV.>", "$JS.>"} {
+	for _, subjects := range []string{"$KV.>", "$JS.API.>"} {
 		_, err := b.conn.ChanSubscribe(subjects, sent)
 		require.NoError(t, err)
 	}
