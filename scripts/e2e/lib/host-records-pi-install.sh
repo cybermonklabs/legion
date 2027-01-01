@@ -40,6 +40,7 @@ if [ -n "$base_tree" ]; then
   pack "$base_tree" "$work/base"
   base_plugin=$work/base/plugin/dist/envoy.js
 fi
+case "${HOST_RECORDS_BASE_OMP:-}" in '' | own) ;; *) fail "HOST_RECORDS_BASE_OMP is neither empty nor own" ;; esac
 if [ "${HOST_RECORDS_BASE_OMP:-}" = own ]; then
   [ -n "$base_tree" ] || fail 'HOST_RECORDS_BASE_OMP=own needs a base tree'
   base_pin=$(<"$base_tree/.omp-pin")

@@ -551,7 +551,7 @@ export async function killedAtTheTake(
       assert.equal((await session.rows(words)).length, later, "After a restart a copy showed again");
     }
   assert.deepEqual(
-    seen.filter(({ rowsLater }) => rowsLater === 0 || rowsLater > 2),
+    seen.filter(({ rowsLater, isFirstGone }) => rowsLater === 0 || rowsLater > (isFirstGone ? 1 : 2)),
     [],
     "A message that nobody had seen is hidden after the upgrade, or shows too often"
   );
