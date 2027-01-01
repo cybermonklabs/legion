@@ -21,7 +21,7 @@ This package has no `AGENTS.md`.
 
 - Role mail and session mail (`src/native/`): the session's side of the role service and of its own mailbox, by which a session holds a role, follows topics, reads its mail and confirms what its host has handled.
   `openSessionMail` (`@legion/envoy-client/session-mail`) opens all of it over one connection, and "Role mail" and "Session mail" below say how it is divided.
-  No plugin opens it yet: the plugins and session mail's host side use its types, its clock and its sign-in.
+  A plugin opens it once a sign-in names the native path, and session mail's host side also uses its types, its clock and its sign-in.
 
 - Session mail's host side (`openSessionMailHost` in `src/host/session-mail-host.ts`): what the native library calls, over a session's durable host records.
   "Session mail host" below has the rules that a plugin keeps.
@@ -40,12 +40,14 @@ This package has no `AGENTS.md`.
   A card that the host gives has one from before the harness queues it, and it ends with the message, or with a second record once the harness has given the card back unseen (`takenBack`).
   Two cards get theirs later: one that the harness takes over where it already waits, and one of Codex, which saves it only where the card could not be taken back.
   A harness that saves one for each card says which of these messages it knows not to have shown, and those come again without the mark (`knowsHandOver`).
+  A harness can save a card that waits long for the agent (`owe` of `show`): the host saves the card's text as `owed` and answers the library, and the card stays with the harness until its line stands.
   Dispatch gives no take for a side question, so the host asks for none and saves a `hand-over` before the question runs: one with that record and no answer is a card at the next start, and does not run again.
   The relay of the same program can still carry out a side question or a command when the path moves, and the program can still hold a person's message that the relay typed.
   The harness names that work with `stillHandling`, and a native copy waits for it and takes its outcome, so nothing is asked, run or answered twice.
   Where the relay gives the work up, the copy is put off, and when it comes again the record decides.
   A person's message that waits in the program from the path before is taken over before Dispatch is asked (`takeOver`), since its line can be written while Dispatch answers.
-  As the path goes back to the relay, the native host gives back what the harness has not begun (`handBack`), and stays open beside the relay only until what it began has ended.
+  It can then still wait for an earlier message here, and a Stop or a move back in that time asks the program for it as well.
+  As the path goes back to the relay, the native host lets a Stop that is under way end, gives back what the harness has not begun (`handBack`), and stays open beside the relay only until what it began has ended.
   The relay's copy of such a message waits for that end (`untilEnded` of the session's transport) and then reads the record, and no other message waits.
   The next native path and the end of the session close that host first, and then the record decides as after a restart.
   A harness takes up an attempt that this session accepted before only where the host says so: the records hold no end, no Stop and no line of it, and no other copy of it is open.
@@ -133,7 +135,7 @@ This package has no `AGENTS.md`.
 
 - Transport selection (`src/host/transport-path.ts`): a session gives each connection path-filtered broker token functions.
   A token reaches a connection only when its answer selects that path, with authority on native.
-  One decision picks the path and its servers together (`choiceOf`), and a factory dials the `servers` of its input, so path and address cannot differ.
+  One decision picks the path and its servers together (`choose`), and a factory dials the `servers` of its input, so path and address cannot differ.
   Neither list stands in for the other, since a NATS client may use any server of its list.
   Without a server for the native path the token request names only the relay, and an answer that names native all the same starts no transport and is told as an unavailable path.
   A selectable path change closes the old transport before a new factory starts, and the newest answer after that close decides which one; ordinary drops stay inside nats.js or the native library.
@@ -145,11 +147,23 @@ This package has no `AGENTS.md`.
   It adds none to a notice that the path is unknown or unavailable while that notice stands.
   Delivery modes are read from a function for current presence, never used to restart a running native library.
   A pending mode update retains the last known list, since removing a capability from presence makes the library refuse queued mail in that mode.
-  No plugin has the native path yet, so none names it in a token request.
+  While a session has no path, a tool that needs one names the reason of the last failed trade (`noPathYet`).
+
+- A signed-in session of a released plugin (Oh My Pi, Claude Code or Codex) without a server for the native path runs no controller: it starts its relay itself (`relayAlone` in `src/host/transport-path.ts`).
+  A list that the session leaves out counts as no server (`nativeListLeftOut` in `src/envoy-settings.ts`).
+  It names only the relay in its token request, and its listener, NATS and Dispatch clients share that one trade.
+  Where the answer names native all the same, it starts no relay, tells its agent that once with the reason, and asks again after 30 seconds.
+  A connection that stands goes on, and nothing is told while its token lives.
+  An answer with the problem `try_again` is a token that the hub refuses, so the session trades once more without a word on paths, once for each such answer, and its relay takes that token.
+  It does not where its own record says that it was on native (`wasNative`), or after the hub has refused that second token while it was alive: then it waits for an answer that names its path.
+  A session without a broker sign-in, one whose token comes from a file, and a Codex session that Legion starts name no path.
+
+- The released plugins pass the native library to their sessions as `releasedNative` (`src/host/native-build.ts`).
+  Its modules load at the first step on the native path, so a session on the relay loads none of them but the clock.
 
 - Session transport (`openSessionTransport` in `src/host/session-transport.ts`): the one owner of a session's way to Envoy where the plugin has the native path.
   It joins the path controller, the session mail host and the library, and the plugin supplies its harness, its records, its sign-in and the start of its relay.
-  A plugin without the native path opens none and starts its relay itself, so its token request names no path.
+  A session without a server for the native path opens none and starts its relay itself.
   The mail host stays open until the library has stopped, since the library's last receipts need the host's answers.
   Where another session takes this one's place, that session's record names this one before this one ends: a stop in between then loses no mail.
   An end that Envoy did not take is not sent again, since the new session names the old one at each start until Envoy has answered for it.
@@ -361,6 +375,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Only the first process on a session's records writes the batch; a second one ends in its memory only what the records no longer follow.
   Each save of the follows and each such batch go through one queue (`createFollowWriter`), and a list that was made before the batch is saved without the topics that the batch took out.
   So no list that waited brings a topic back, and a follow made after the batch stays.
+  On the native path `createNativeRemovals` (`src/host/native-removals.ts`) gives that owner the session's native records, and the batch also holds the unfollow for Envoy.
+  Dispatch hears there that the request is carried out once no unfollow of its topics waits for Envoy's answer.
+  The session reads Dispatch's open requests at each opening of the native path, after a gap in its mail, and at a reconnect after three days.
   The second process also takes those topics, and no others, out of the follows that it compares its next list with, so its next save ends no follow of the first one.
   The writer answers with the list that it saved where it is another one, and the delivery ledger keeps that one as saved, so a follow made again is not taken for a saved one.
   The host ends its follows and asks the listener only once the batch is saved, and the notice stays unanswered until then, so no restart undoes what the listener or Dispatch was told.
@@ -423,7 +440,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The older build then keeps the record's bytes and knows nothing of it: it can show that message again.
   The kinds `native-session`, `notice-shown` and `operator-replay` always say `required: false`, and the projection refuses them otherwise: an older build then keeps their bytes and goes on.
   A `notice-shown` whose notice no readable record holds counts as shown and changes nothing else, since a later build can have saved that notice in a record of which this build keeps only the bytes.
-  On the native path a session takes its mail straight from Envoy, without the listener's relay; no session is on it yet.
+  On the native path a session takes its mail straight from Envoy, without the listener's relay.
   What the native path saves in one step is one record, since a file adapter cuts a torn tail at the last newline: a crash can keep the first records of a batch and lose the later ones.
   So a step that changes what the session follows is inside its `follow-change` record.
   The projection refuses a record that names another session, whatever its kind.
@@ -1780,6 +1797,11 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   A harness that saves no `hand-over` of its own awaits `begin` right before it queues the card, and queues nothing where `begin` rejects.
   It rejects with `NeverShownError` where it never can be, and the host then refuses the message for good.
 
+- A message that another session handled starts no turn, so its card can wait for hours while it holds one of the session's 16 places at the library.
+  Four such cards wait at a time.
+  The host saves each further one as a line that the agent is owed, and answers it at once (`keepAsLine`).
+  So later mail finds room, and a start shows the line again without a turn.
+
 - `handOn` is for a plugin whose subagents have their mail through the session.
   It gives `undefined` for mail that is the session's alone.
   Else `taken` resolves with the reason that the record keeps once the subagent has the message, and rejects where Envoy is to give it again.
@@ -1814,6 +1836,14 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - `takes` names the delivery modes of the session's presence.
   Envoy gives a message that may be a repeat also in a mode that is not among them, since an earlier program can have handled it.
   The host refuses such a message unless its record has it.
+
+- `turnAdmission.enter` is called once for each message and each news of Envoy, and what it gives holds that one until it resolves.
+  The host gives no word for a held message, asks Dispatch nothing about it and shows nothing of it, so Envoy and Dispatch keep it as one that no session has taken.
+  A Stop, the loss of its role and the loss of its project reach it all the same.
+  The minute for Dispatch's word on a person's message starts when the message goes on.
+  `unsettled` counts each message and each news that the host has without a word, and leaves out those that are held.
+  The library says `mail-silent` once a message has waited two minutes for the host's word.
+  The host keeps that back while a message that was held, or any message during a close, has no word yet, and tells it only where the silence still stands after the last of them.
 
 - Receipts that have no answer are a line in the log alone, since new messages come all the while.
 

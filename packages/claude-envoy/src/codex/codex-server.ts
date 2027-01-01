@@ -9,6 +9,7 @@ import {
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
+import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
 import {
   commandAt,
   commandLine,
@@ -30,15 +31,14 @@ import {
   registeredCodexSession,
 } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
-import {
-  type PathServers,
-  pathServers,
-  SHUTDOWN_SETTLE_MS,
-} from "@legion/envoy-client/envoy-settings"
+import { type PathServers, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { messageFor } from "@legion/envoy-client/errors"
 import { followRefusal } from "@legion/envoy-client/host/follow-answers"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import { type NativeBuild, nativeWayServers } from "@legion/envoy-client/host/native-build"
+import { wasNative } from "@legion/envoy-client/host/records-native"
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
+import { relayAlone } from "@legion/envoy-client/host/transport-path"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
 import {
   type SessionConfigFile,
@@ -111,7 +111,7 @@ import {
   returnCodexHookTake,
 } from "../legion/codex-phase-news"
 import { codexRoleAttachment, readCodexThreadMarker } from "../legion/codex-role-binding"
-import type { NativeBuild, NativeSessionOptions } from "../native-channel"
+import type { NativeSessionOptions } from "../native-channel"
 import { nativeDial } from "../native-dial"
 import { NO_CONNECTION } from "../native-stream"
 import { SessionIdentity } from "../session-identity"
@@ -278,12 +278,16 @@ export function codexDispatchClient(
 function codexSessionDispatch(
   configFile: SessionConfigFile,
   cwd: string,
-  session?: string | (() => string),
+  session: string | (() => string),
+  namesPath: boolean,
 ): (ms: number) => Promise<DispatchClient | undefined> {
   return async (ms) => {
-    const active = activeDispatchSettings(
-      (await sessionDispatchSettings(configFile, process.env, { cwd, session })).dispatch,
-    )
+    const { dispatch } = await sessionDispatchSettings(configFile, process.env, {
+      cwd,
+      session,
+      namesPath,
+    })
+    const active = activeDispatchSettings(dispatch)
     return active === null ? undefined : codexDispatchClient(active, ms)
   }
 }
@@ -782,11 +786,7 @@ function observe<T>(fact: Promise<T>, stopped: () => boolean): Observed<T> {
   return observed
 }
 
-export interface CodexNativeBuild extends NativeBuild {
-  readonly takesBackQueued?: boolean
-}
-
-export async function runCodexEnvoyServer(native?: CodexNativeBuild): Promise<void> {
+export async function runCodexEnvoyServer(native?: NativeBuild): Promise<void> {
   try {
     await serveCodex(native)
   } finally {
@@ -794,7 +794,7 @@ export async function runCodexEnvoyServer(native?: CodexNativeBuild): Promise<vo
   }
 }
 
-async function serveCodex(native: CodexNativeBuild | undefined): Promise<void> {
+async function serveCodex(native: NativeBuild | undefined): Promise<void> {
   const codexPid = process.ppid
   const stopping = new AbortController()
   onStop(() => stopping.abort())
@@ -1071,7 +1071,7 @@ export async function runCodexEnvoyStandby(
   codexPid: number,
   appServerStart: string,
   fromHook: boolean,
-  native?: CodexNativeBuild,
+  native?: NativeBuild,
 ): Promise<void> {
   try {
     await standBy(codexPid, appServerStart, fromHook, native)
@@ -1084,7 +1084,7 @@ async function standBy(
   codexPid: number,
   appServerStart: string,
   fromHook: boolean,
-  native: CodexNativeBuild | undefined,
+  native: NativeBuild | undefined,
 ): Promise<void> {
   if (!Number.isSafeInteger(codexPid) || codexPid <= 1) return
 
@@ -1208,7 +1208,7 @@ interface CodexRuntimeOptions {
   readonly configFile: ReturnType<typeof sessionConfigFile>
   readonly podSession?: string | undefined
   readonly podRefusal?: string | undefined
-  readonly native?: CodexNativeBuild | undefined
+  readonly native?: NativeBuild | undefined
   readonly warn: (text: string) => void
   readonly recordRefused: (reason: string) => void
 }
@@ -1607,10 +1607,29 @@ function startCodexThreadRuntime(
       process.env["LEGION_CODEX_PANE_RECEIPT"] === undefined
         ? 100_000
         : 30_000
+    const namesPath = marker === undefined
     const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {
       cwd: bound.cwd,
       session: () => id.id,
       codexPaneWait: AbortSignal.any([stopping.signal, AbortSignal.timeout(receiptWaitMs)]),
+      relayAlone: namesPath
+        ? relayAlone({
+            tell(text) {
+              notReady = text
+              const item = { content: envoyNoticeText({ notice: text }), status: true } as const
+              const thread = podSession === undefined ? id.id : undefined
+              codexDelivery.deliver(item, undefined, thread).catch((error: unknown) => {
+                warn(`the session was not told — ${messageFor(error)}`)
+              })
+            },
+            async wasNative() {
+              const own = await left.of(id.id)
+              const read = await own?.records.read(own.binding)
+              return read?.kind === "found" && wasNative(read.value)
+            },
+            waits: true,
+          })
+        : undefined,
     })
     if (notice !== null) warn(notice)
     const title = await sessionTitle(
@@ -2161,7 +2180,7 @@ function startCodexThreadRuntime(
     const left = codexLeftRecords({ codexHome: () => record.codex_home, stateDirectory })
     leftRecords = left
     const nativeOptions = (
-      path: CodexNativeBuild,
+      path: NativeBuild,
       servers: PathServers,
       name: string,
     ): NativeSessionOptions => {
@@ -2193,7 +2212,6 @@ function startCodexThreadRuntime(
           nativeSessions.delete(served)
           return await dial.dialRelay(served, given)
         },
-        takesBackQueued: path.takesBackQueued ?? false,
         deliveryModes: () => ({ kind: "known", takes: CODEX_CAPABILITIES }),
         harness: codexMailHarness({
           delivery: codexDelivery,
@@ -2238,7 +2256,7 @@ function startCodexThreadRuntime(
         build.installedBundle,
         CODEX_PACKAGE_NAME,
       )
-      const servers = pathServers(inbound)
+      const servers = nativeWayServers(inbound)
       const native =
         nativeBuild !== undefined && marker === undefined && servers !== undefined
           ? nativeOptions(nativeBuild, servers, natsName)
@@ -2258,6 +2276,7 @@ function startCodexThreadRuntime(
           : { connection: NO_CONNECTION, stop: () => undefined, liveView: true }
       connection = dialled.connection
       stopNatsKeeper = dialled.stop
+      notReady = "it registers this session with Envoy"
       await requireActive()
       const admission = dialled.followSession === undefined ? undefined : sessionAdmission(id.id)
       const admitting = admittingMoves(admission, id)
@@ -2310,6 +2329,7 @@ function startCodexThreadRuntime(
         configFile,
         bound.cwd,
         podSession ?? (() => id.id),
+        namesPath,
       )
       const notifier = codexCardNotifier((item, key, session) =>
         deliver(
@@ -2323,6 +2343,7 @@ function startCodexThreadRuntime(
         client,
         clientInstanceID,
         configFile,
+        ...(namesPath ? { namesPath } : {}),
         connection,
         dispatch: sessionDispatch,
         ...(legacy === undefined || podSession !== undefined
