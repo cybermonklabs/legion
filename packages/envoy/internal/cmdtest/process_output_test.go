@@ -63,7 +63,7 @@ func TestAWaitForAnExitThatDoesNotComePrintsTheEndOfTheOutputAndTheStacks(t *tes
 		p.Terminate(t)
 		p.WaitExit(dueNow{t}, "SIGTERM")
 	default:
-		stdout, stderr, err := testwait.RunChild(t, os.Args[0], time.Minute, run, "TEST_TOTAL_SHARDS=", refusesToExitEnv+"=wait")
+		stdout, stderr, err := testwait.RunChild(t, os.Args[0], time.Minute, run, refusesToExitEnv+"=wait")
 		if err == nil {
 			t.Fatalf("the wait for an exit that does not come passed:\n%s", stdout)
 		}
