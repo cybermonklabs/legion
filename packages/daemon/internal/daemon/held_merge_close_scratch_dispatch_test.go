@@ -46,8 +46,8 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 		t.Fatalf("read %s: %v", child, err)
 	}
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: shown.LastSeq,
-		Type: "issue.updated", Status: "done", Title: child, Parent: root, Rank: "V", ActorSession: "session-architect", HandedOver: true,
-		StatusChanged: true}, engine); err != nil {
+		Type: "issue.updated", Status: "done", Title: child, Parent: root, Rank: "V", ActorSession: "session-architect", SessionProven: true,
+		HandedOver: true, StatusChanged: true}, engine); err != nil {
 		t.Fatalf("apply the architect's done: %v", err)
 	}
 	if got := recordOf(t, pool, records, child); got.Phase != phase.Verifying {
