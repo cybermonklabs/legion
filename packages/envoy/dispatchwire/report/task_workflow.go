@@ -366,7 +366,16 @@ func InputRevisionCovers(inputs []AttemptInput, repository, head string, lookup 
 	}
 	for _, input := range inputs {
 		source, reported := lookup(input.Attempt)
-		if !reported || source.Head != head || (len(basis.required) != 0 && !inputRevisionInRepository(source, basis.repository)) {
+		if !reported || source.Head != head {
+			continue
+		}
+		if len(basis.required) == 0 {
+			if input.Attests || inputRevisionInRepository(source, repository) {
+				return true
+			}
+			continue
+		}
+		if !inputRevisionInRepository(source, basis.repository) {
 			continue
 		}
 		contained := containedInputRevisions(input.Attempt, basis.repository, lookup)
