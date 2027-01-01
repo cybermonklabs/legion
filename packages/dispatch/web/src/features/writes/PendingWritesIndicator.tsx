@@ -104,7 +104,7 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
         {text}
       </span>
       <span className={`block ${pressClearanceAbove}`}>
-        <Button onClick={() => copy(text)}>
+        <Button onClick={() => copy(text)} wrap>
           {status === "copied"
             ? "Copied"
             : status === "idle"

@@ -11,7 +11,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { Button, IconButton } from "@legion/design/ui";
+import { IconButton } from "@legion/design/ui";
 import {
   type ComponentProps,
   lazy,
@@ -94,12 +94,12 @@ function PaneControls({
           {...refusedFor(unavailable)}
         />
       ) : (
-        <Button
-          aria-label={`Move to ${PANE_LABELS[other].toLowerCase()}`}
+        <IconButton
+          icon={other === "right" ? "chevron-right" : "chevron-left"}
+          label={`Move to ${PANE_LABELS[other].toLowerCase()}`}
           onClick={() => workspace.openAt(sessionId, other, true)}
-        >
-          {other === "right" ? "→" : "←"}
-        </Button>
+          variant="secondary"
+        />
       )}
       <IconButton
         icon="close"

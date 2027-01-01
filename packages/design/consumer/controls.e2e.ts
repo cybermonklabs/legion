@@ -151,8 +151,6 @@ const FOCUSABLE = [
   "More",
   "Approve",
   "Decline",
-  "Approve v3",
-  "Request changes",
   "Title",
   "Key",
   "Summary",

@@ -291,6 +291,7 @@ function UnassignedRow({
             setReasonOpen((open) => !open);
           }}
           pending={write.pending}
+          wrap
         >
           Not architectural…
         </Button>

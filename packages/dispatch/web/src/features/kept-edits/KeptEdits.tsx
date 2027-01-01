@@ -250,6 +250,7 @@ function KeptEditEntry({
               });
             }}
             pending={applyHeld}
+            wrap
           >
             Apply to this document
           </Button>

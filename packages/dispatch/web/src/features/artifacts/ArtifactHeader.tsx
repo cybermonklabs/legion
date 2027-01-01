@@ -175,7 +175,7 @@ export function ArtifactHeader({
           )}
         </div>
         {showVersionPicker || toolbar !== undefined ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             {showVersionPicker ? (
               <div
                 className={`flex min-h-11 min-w-0 items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
@@ -228,7 +228,7 @@ export function ArtifactHeader({
               </div>
             ) : null}
             {toolbar === undefined ? null : (
-              <div className={`flex flex-wrap items-center gap-3 ${pressClearance}`}>
+              <div className={`flex flex-wrap items-center gap-2 ${pressClearance}`}>
                 {!correctionIsOffered(artifact) ? null : (
                   <CorrectTitle
                     artifact={artifact}
@@ -249,11 +249,11 @@ export function ArtifactHeader({
                   />
                 )}
                 {version === undefined ? null : nameVersion}
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2">
                   {version === undefined ? (
                     nameVersion
                   ) : (
-                    <Button onClick={() => onShowDiffChange?.(!showDiff)}>
+                    <Button onClick={() => onShowDiffChange?.(!showDiff)} wrap>
                       {showDiff ? "Show version" : "Diff vs current"}
                     </Button>
                   )}
