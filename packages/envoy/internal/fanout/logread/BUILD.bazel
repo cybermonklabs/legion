@@ -43,6 +43,7 @@ go_test(
         "unanswered_live_test.go",
     ],
     embed = [":logread"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fanout/route",
