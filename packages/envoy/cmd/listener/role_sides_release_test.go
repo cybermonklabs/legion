@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (r *sidesRig) release(t *testing.T, token, session, process string, named ...string) *httptest.ResponseRecorder {
@@ -171,4 +172,108 @@ func TestADispatchReleasesNoRoleThatTheListenerDoesNotServe(t *testing.T) {
 	if !strings.Contains(registryBody(t, rig.met), `cause="dispatch_through_listener"`) {
 		t.Error("the release by Dispatch is not counted under its cause")
 	}
+}
+
+func TestADispatchClaimsNoRoleThatTheListenerDoesNotServe(t *testing.T) {
+	t.Parallel()
+	for _, then := range []roles.Group{onService(), movingFrom(roles.GroupService)} {
+		t.Run(string(then.Side), func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+			rig.register(t, sidesOther, "epoch-1", "INFRA")
+			rig.takes(t, token, sidesHolder, sidesRole)
+			if then.Side == roles.GroupMoving {
+				rig.serve(t, onListener(sidesSmall), then)
+			}
+			before, calls := rig.heldNow(t), rig.watchCalls(t)
+			for what, claim := range map[string][2]string{
+				"a hard claim":              {"/v1/roles/set", `false`},
+				"a soft claim":              {"/v1/roles/set", `true`},
+				"a claim with a condition":  {"/v1/roles/set-if-holder", `false`},
+				"a soft one with condition": {"/v1/roles/set-if-holder", `true`},
+			} {
+				answer := rig.callDispatch(t, http.MethodPost, claim[0], `{"session_id":"`+sidesOther+`","role":"`+sidesRole+`","soft":`+claim[1]+`}`)
+				requireTryAgain(t, answer, what+" by Dispatch", listenerwire.CodeRoleClaimNotWritten, "", "Dispatch asks the listener for it")
+			}
+			rig.heardNothing(t, "a claim by Dispatch", calls)
+			if after := rig.heldNow(t); after != before {
+				t.Errorf("the claims by Dispatch moved the stores from %+v to %+v, want nothing written", before, after)
+			}
+			if counted := rig.triedAgain(); !slices.Equal(counted, []string{`envoy_listener_role_try_again_total{cause="dispatch_through_listener"} 4`}) {
+				t.Errorf("the metrics count %v, want the four claims under Dispatch's own cause", counted)
+			}
+		})
+	}
+}
+
+func TestAReleaseThatTheServiceDoesNotSettleMayHaveBeenCarriedOut(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	rig.takes(t, token, sidesHolder, sidesRole)
+	held := rig.lease(t, sidesRole)
+	requireStatus(t, rig.release(t, token, sidesHolder, "epoch-1", sidesRole), http.StatusOK, "the release that the service carries out")
+	rig.stopService(t)
+	t.Cleanup(rig.answersInPlaceOfTheService(t, held, native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: 1000}))
+	unsettled, err := native.EncodeRoleEndAnswer(native.RoleEndAnswer{Result: native.RoleEndResultUnavailable, RetryAfterMs: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.admin.Subscribe(native.RoleServicePrefix+native.RoleCallVerbRelease+".listener.>", func(call *natsgo.Msg) { _ = call.Respond(unsettled) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	requireLostClaim(t, rig.release(t, token, sidesHolder, "epoch-1", sidesRole), "a release that the service does not settle")
+}
+
+func TestTheRemovalOfASessionsInterestsDropsTheKeptListOfItsRoles(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	rig.takes(t, token, sidesHolder, sidesSmall)
+	rig.takes(t, token, sidesHolder, sidesRole)
+	if named := rig.listedRoles(t, token, sidesHolder); !slices.Equal(named, []string{sidesRole, sidesSmall}) {
+		t.Fatalf("UNKNOWN: before the removal the list names %v, want both roles", named)
+	}
+	requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/interests/"+sidesHolder, ""), http.StatusNoContent, "the removal")
+	if named := rig.listedRoles(t, token, sidesHolder); len(named) != 0 {
+		t.Errorf("right after the removal the list names %v, want no role", named)
+	}
+}
+
+func TestTheRemovalOfASessionsInterestsTakesARoleThatItsCallerMayNotKnowOfToo(t *testing.T) {
+	t.Parallel()
+	rig := newSidesRig(t, onListener(sidesSmall, sidesSecret), onService())
+	owner := rig.registerAs(t, sidesHolder, "outside@example.com", "", "INFRA", "PRIV")
+	for _, role := range []string{sidesSmall, sidesSecret, sidesRole} {
+		rig.takes(t, owner, sidesHolder, role)
+	}
+	rig.makePrivate(t, "PRIV")
+	requireStatus(t, rig.callShared(t, http.MethodDelete, "/v1/interests/"+sidesHolder, ""), http.StatusNoContent, "a removal by a caller who may not know of one role")
+	for _, role := range []string{sidesSmall, sidesSecret} {
+		if claim := rig.claimAtListener(t, role); claim.HolderSessionID != "" {
+			t.Errorf("after the removal %s is still held: %+v", role, claim)
+		}
+	}
+	if lease := rig.lease(t, sidesRole); lease.Holder != nil {
+		t.Errorf("after the removal the service's role is still held by %+v", lease.Holder)
+	}
+}
+
+func TestTheRemovalOfASessionsInterestsNamesNoRoleThatItsCallerMayNotKnowOf(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	owner := rig.registerAs(t, sidesHolder, "outside@example.com", "", "INFRA", "PRIV")
+	rig.takes(t, owner, sidesHolder, sidesSecret)
+	rig.makePrivate(t, "PRIV")
+	rig.serve(t, onListener(sidesSmall), movingFrom(roles.GroupService))
+	outsider := rig.callShared(t, http.MethodDelete, "/v1/interests/"+sidesHolder, "")
+	requireTryAgain(t, outsider, "a removal by a caller who may not know of the role", listenerwire.CodeBusUnanswered, "one of the session's roles cannot be released now", "")
+	if strings.Contains(outsider.Body.String(), "PRIV") {
+		t.Errorf("the removal names the private role: %s", outsider.Body)
+	}
+	requireTryAgain(t, rig.call(t, http.MethodDelete, owner, "/v1/interests/"+sidesHolder, ""), "a removal by a caller who may know of the role", listenerwire.CodeBusUnanswered, "", sidesSecret)
 }

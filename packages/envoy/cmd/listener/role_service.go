@@ -199,7 +199,11 @@ func (s *roleService) tooLarge(caller roleCaller, send native.RoleSendRequest, p
 
 func (s *roleService) send(ctx context.Context, caller roleCaller, send native.RoleSendRequest) (native.RoleSendAnswer, error) {
 	send.Authority = s.authority(&caller)
-	return askRoleService(ctx, s, native.RoleSendVerb, &caller, send, native.EncodeRoleSendRequest, native.DecodeRoleSendAnswer)
+	answer, err := askRoleService(ctx, s, native.RoleSendVerb, &caller, send, native.EncodeRoleSendRequest, native.DecodeRoleSendAnswer)
+	if err != nil && native.RoleSendRequestBytes(send) > native.RoleServiceRequestMaxBytes {
+		err = errRoleCallTooLarge
+	}
+	return answer, err
 }
 
 func publicScope(onBehalfOf string) native.CanonicalScope {
@@ -233,30 +237,35 @@ func callerForRoleService(r *http.Request, sessionID, process string) (roleCalle
 	return caller, nil
 }
 
-func callerForLookup(r *http.Request) (*roleCaller, error) {
-	token, proved := brokerCaller(r)
-	if !proved || token.Session == "" && provedDaemonProject(r) == "" {
+func (d *listenerDeps) callerFor(r *http.Request, role string, side roleSide, sessionID, process string) (roleCaller, error) {
+	switch {
+	case fromDispatch(r, d.dispatchPrincipal):
+		return roleCaller{}, d.sides.away(role, roleDispatchLate)
+	case !side.service():
+		return roleCaller{}, d.sides.away(role, side.away)
+	}
+	return callerForRoleService(r, sessionID, process)
+}
+
+func (d *listenerDeps) callerForLookup(r *http.Request, role string, side roleSide) (*roleCaller, error) {
+	token, _ := brokerCaller(r)
+	caller, err := d.callerFor(r, role, side, token.Session, "")
+	if _, away := awayOf(err); !away && token.Session == "" {
 		return nil, nil
 	}
-	caller, err := callerForRoleService(r, token.Session, "")
 	return &caller, err
 }
 
 func (d *listenerDeps) lookUpRole(ctx context.Context, r *http.Request, role string) (roles.Resolution, error) {
-	switch side := d.sides.of(role); {
-	case !side.listener() && fromDispatch(r, d.dispatchPrincipal):
-		return roles.Resolution{}, d.sides.away(role, roleDispatchLate)
-	case side.listener():
+	side := d.sides.of(role)
+	if side.listener() {
 		return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, roleHolderSessions{d.sessions, d.clk()}, role)
-	case !side.service():
-		return roles.Resolution{}, d.sides.away(role, side.away)
-	default:
-		caller, err := callerForLookup(r)
-		if err != nil {
-			return roles.Resolution{}, err
-		}
-		return d.resolveAtService(ctx, caller, role, side)
 	}
+	caller, err := d.callerForLookup(r, role, side)
+	if err != nil {
+		return roles.Resolution{}, err
+	}
+	return d.resolveAtService(ctx, caller, role, side)
 }
 
 func (d *listenerDeps) leaseAtService(ctx context.Context, caller *roleCaller, role string) (native.RoleLeaseRead, error) {

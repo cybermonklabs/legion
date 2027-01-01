@@ -197,7 +197,7 @@ func (r *sidesRig) followSides(t *testing.T) {
 	r.deps.delivery.roleLaneElsewhere = r.met.NewCounter("test_role_lane_elsewhere_total", "for the test")
 	r.deps.presence = &presenceWriter{client: r.harness.client, clock: r.deps.clk(), logger: r.harness.config.logger, writes: newPresenceWrites(r.met)}
 	r.deps.registry.GuardRoles(sides.serves, sides.namesHolder)
-	r.deps.delivery.forwardRole = startServedRoleForward(r.harness.client, clock.Real(), sides.serves)
+	r.deps.delivery.forwardRole = startRoleForward(r.harness.client, clock.Real(), sides.serves)
 	r.rebuildRoutes()
 }
 

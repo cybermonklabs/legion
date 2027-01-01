@@ -31,16 +31,17 @@ func TestAListenerThatStartsWithoutTheRecordsServesNoRoleWhileTheHubHasAnotherSt
 	rig := newLateSidesRig(t, straight, func(admin *natsgo.Conn) {
 		rolestoretest.Serve(t, admin, onListener(sidesSmall), onListener())
 	})
-	startsAnew := func() *roleSides {
+	startsAnew := func() (*roleSides, string) {
 		t.Helper()
-		sides, err := newRoleSides(rig.harness.client, "test-machine", nil, metrics.New(), rig.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
+		met := metrics.New()
+		sides, err := newRoleSides(rig.harness.client, "test-machine", nil, met, rig.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, key := range roleKeys {
 			_ = sides.look(testwait.Context(t), key)
 		}
-		return sides
+		return sides, registryBody(t, met)
 	}
 	others := []string{}
 	for _, stream := range natsgrant.RoleServiceStores() {
@@ -57,7 +58,14 @@ func TestAListenerThatStartsWithoutTheRecordsServesNoRoleWhileTheHubHasAnotherSt
 		t.Fatal("UNKNOWN: the service has no store but the two of the records")
 	}
 	for i, stream := range others {
-		sides := startsAnew()
+		sides, told := startsAnew()
+		for _, group := range roleKeys {
+			for _, bucket := range groupStores {
+				if sample := fmt.Sprintf("envoy_listener_role_group_store{group=%q,store=%q,said=\"missing\"} 1\n", group, bucket); !strings.Contains(told, sample) {
+					t.Errorf("the metrics of a listener that starts anew lack %s", sample)
+				}
+			}
+		}
 		for _, role := range []string{sidesSmall, sidesRole} {
 			if side := sides.of(role); side.side != roles.GroupMoving || side.away != roleStoresLost {
 				t.Errorf("beside %v a listener that starts anew has the role %s on %q (%q), want it on no side (%q)", others[i:], role, side.side, side.away, roleStoresLost)
@@ -68,7 +76,8 @@ func TestAListenerThatStartsWithoutTheRecordsServesNoRoleWhileTheHubHasAnotherSt
 		}
 		rolestoretest.Delete(t, rig.admin, stream)
 	}
-	if side := startsAnew().of(sidesRole); !side.listener() {
+	sides, _ := startsAnew()
+	if side := sides.of(sidesRole); !side.listener() {
 		t.Errorf("on a hub with no store of the service a role is on %q (%q), want the listener", side.side, side.away)
 	}
 }
@@ -311,19 +320,28 @@ func TestEachCauseOfTryAgainIsCountedUnderItsOwnName(t *testing.T) {
 			rolestoretest.Serve(t, admin, onListener(sidesSmall), rest)
 		}
 	}
+	smallAlone := func(t *testing.T, admin *natsgo.Conn) {
+		t.Helper()
+		for _, bucket := range groupStores {
+			rolestoretest.PutGroup(t, admin, bucket, bus.RoleGroupSmall, numbered(onListener(sidesSmall), 1))
+		}
+	}
+	bothLost := func(t *testing.T, admin *natsgo.Conn) {
+		t.Helper()
+		for _, bucket := range groupStores {
+			rolestoretest.Delete(t, admin, "KV_"+bucket)
+		}
+	}
 	tenSecondsLater := func(rig *sidesRig) { rig.ages(bus.RoleGroupRest, roleKeyServes) }
 	for _, row := range []struct {
 		cause  roleAway
+		when   string
 		before func(t *testing.T, admin *natsgo.Conn)
 		then   func(t *testing.T, admin *natsgo.Conn)
 		later  func(rig *sidesRig)
 	}{
 		{cause: roleMoves, before: serve(movingFrom(roles.GroupService))},
-		{cause: roleKeyMissing, before: func(t *testing.T, admin *natsgo.Conn) {
-			for _, bucket := range groupStores {
-				rolestoretest.PutGroup(t, admin, bucket, bus.RoleGroupSmall, numbered(onListener(sidesSmall), 1))
-			}
-		}},
+		{cause: roleKeyMissing, before: smallAlone},
 		{cause: roleKeyOlder, before: func(t *testing.T, admin *natsgo.Conn) {
 			serve(onListener())(t, admin)
 			putRest(t, admin, numbered(onService(), 10))
@@ -345,15 +363,15 @@ func TestEachCauseOfTryAgainIsCountedUnderItsOwnName(t *testing.T) {
 				}
 			}
 		}, later: tenSecondsLater},
-		{cause: roleStoresLost, before: func(t *testing.T, admin *natsgo.Conn) {
+		{cause: roleStoresLost, when: "before the start", before: func(t *testing.T, admin *natsgo.Conn) {
 			serve(onListener())(t, admin)
-			for _, bucket := range groupStores {
-				rolestoretest.Delete(t, admin, "KV_"+bucket)
-			}
+			bothLost(t, admin)
 		}},
+		{cause: roleStoresLost, when: "while the listener runs", before: serve(onService()), then: bothLost, later: tenSecondsLater},
+		{cause: roleStoresLost, when: "where the other group's record alone was read", before: smallAlone, then: bothLost, later: tenSecondsLater},
 		{cause: roleServiceMutes, before: serve(onService())},
 	} {
-		t.Run(string(row.cause), func(t *testing.T) {
+		t.Run(string(row.cause)+" "+row.when, func(t *testing.T) {
 			t.Parallel()
 			rig := newLateSidesRig(t, straight, func(admin *natsgo.Conn) { row.before(t, admin) })
 			token := rig.register(t, sidesHolder, "epoch-1", "INFRA")

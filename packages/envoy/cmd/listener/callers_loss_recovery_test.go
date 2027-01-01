@@ -357,7 +357,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		subject := contracts.AgentSubject(contracts.NoProject, "ses_role_fwd_start")
 		item := contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "role-fwd-start"}
 		msgID := bus.KeyedMsgID(item, subject)
-		forward := startRoleForward(client, clock.Real())
+		forward := startRoleForward(client, clock.Real(), servesEachRole)
 
 		heldFlush := hold.HoldFlush(subject)
 		hold.Hold(subject)
@@ -411,7 +411,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		subject := contracts.AgentSubject(contracts.NoProject, "ses_role_fwd_wait")
 		item := contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "role-fwd-wait"}
 		msgID := bus.KeyedMsgID(item, subject)
-		forward := startRoleForward(client, clock.Real())
+		forward := startRoleForward(client, clock.Real(), servesEachRole)
 
 		listenerLostWhileCut(t, hold, client, "startRoleForward's PendingForward.Wait", subject, true, func() error {
 			wait, err := forward(context.Background(), subject, item, msgID, 10*time.Second, bus.Keep{})

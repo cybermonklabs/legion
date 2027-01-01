@@ -321,7 +321,7 @@ func TestASendersReceiptRequestOnARolesSubjectOwesNoReceipt(t *testing.T) {
 			}
 			rig.relays.cfg.publishDeadLetter = writer.PublishOwnNotice
 			cfg := rig.harness.config
-			cfg.keepPublish, cfg.forwardRole = writer.PublishStoredAckKeptFor, startRoleForward(writer, clock.Real())
+			cfg.keepPublish, cfg.forwardRole = writer.PublishStoredAckKeptFor, startRoleForward(writer, clock.Real(), servesEachRole)
 			cfg = wireTestRoleForwarder(t, cfg)
 			const holder, role = "ses_receipt_role_subject", "receipt-role-subject"
 			session := startSessionStandIn(t, rig.url, holder, nil)

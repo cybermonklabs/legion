@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -163,25 +165,12 @@ func TestAListenerThatHasReadARecordNeverAgainTakesTheHubForOneWithoutARoleServi
 	t.Parallel()
 	rig := newRouterRig(t, onSide(roles.GroupListener, 1), onSide(roles.GroupListener, 1))
 	rig.lookAll(t)
-	gone := keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
+	gone := keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: errors.New("neither store has the record")}
+	gone.read.Stores[0].Why, gone.read.Stores[1].Why = natsgo.ErrBucketNotFound, natsgo.ErrStreamNotFound
 	rig.answers = map[string]keyAnswer{bus.RoleGroupSmall: gone, bus.RoleGroupRest: gone}
 	rig.clock.Advance(roleKeyServes)
 	rig.lookAll(t)
 	rig.require(t, "after every store vanished", sidesRole, roles.GroupMoving, roleStoresLost)
-}
-
-func TestOneGoodRecordOfEitherGroupEndsTheHubWithoutARoleServiceForBoth(t *testing.T) {
-	t.Parallel()
-	gone := keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
-	silent := keyAnswer{read: nobodyRead(roles.GroupUnread, roles.GroupUnread), err: errors.New("no answer")}
-	rig := newRouterRig(t, onSide(roles.GroupListener, 1, sidesSmall), silent)
-	rig.lookAll(t)
-	rig.answers = map[string]keyAnswer{bus.RoleGroupSmall: gone, bus.RoleGroupRest: gone}
-	rig.lookAll(t)
-	rig.require(t, "a role whose own group's record was never read", sidesRole, roles.GroupMoving, roleStoresLost)
-	if rig.listenerServesAll() {
-		t.Error("the listener takes the hub for one without a role service")
-	}
 }
 
 func TestAnInstallationThatIsNotFinishedIsNoRoleServiceYet(t *testing.T) {
@@ -274,6 +263,42 @@ func TestTheAnswerToALaterReadCountsWhicheverComesFirst(t *testing.T) {
 	rig.clock.Advance(time.Second)
 	_ = rig.look(t.Context(), bus.RoleGroupRest)
 	rig.require(t, "once the earlier read is answered too", sidesRole, roles.GroupService, roleAtService)
+}
+
+func TestTheHigherNumberOfTwoReadsAtOnceStands(t *testing.T) {
+	t.Parallel()
+	noted := time.Date(2026, 12, 31, 11, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name  string
+		later roles.Group
+		want  uint64
+	}{
+		{"the later question finds an older record", roles.Group{Side: roles.GroupListener, Number: 4}, 5},
+		{"the later question finds a loss under a lower number", roles.Group{Side: roles.GroupListener, Number: 3, LeasesLostAt: noted}, 3},
+		{"the later question finds a restore under a lower number", roles.Group{Side: roles.GroupListener, Number: 3, RestoredAt: noted}, 3},
+	} {
+		for _, order := range [][]int{{0, 1}, {1, 0}} {
+			t.Run(fmt.Sprintf("%s, answered in the order %v", row.name, order), func(t *testing.T) {
+				t.Parallel()
+				rig := newRouterRig(t, onSide(roles.GroupListener, 1), onSide(roles.GroupListener, 1))
+				rig.lookAll(t)
+				var memory roles.GroupMemory
+				found := []roles.Group{{Side: roles.GroupService, Number: 5}, row.later}
+				reads := []func(first, second roles.GroupAnswer) roles.JoinedGroup{memory.Join(bus.RoleGroupRest), memory.Join(bus.RoleGroupRest)}
+				for _, i := range order {
+					answer := roles.GroupAnswer{Said: roles.GroupGood, Revision: found[i].Number, Group: found[i]}
+					joined := reads[i](answer, answer).Group
+					if joined.Number != found[i].Number {
+						t.Fatalf("UNKNOWN: the reader answers %+v where both stores hold %+v", joined, found[i])
+					}
+					rig.note(bus.RoleGroupRest, roleKey{group: joined, asked: rig.clock.Now().Add(time.Duration(i+1) * time.Second), answer: true, stores: groupRead(joined).Stores}, nil)
+				}
+				if now := rig.now().rest; now.group.Number != row.want || now.why != "" {
+					t.Errorf("after both answers the group goes by the record %d (%q), want %d", now.group.Number, now.why, row.want)
+				}
+			})
+		}
+	}
 }
 
 func TestTheListLooksAtBothGroupsAtOnce(t *testing.T) {

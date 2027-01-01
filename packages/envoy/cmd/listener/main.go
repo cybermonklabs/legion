@@ -1296,7 +1296,7 @@ func main() {
 		private:               private,
 		besideDispatch:        cfg.NoSessionConsumerGrant,
 		repositoryRenames:     renames,
-		forwardRole:           startServedRoleForward(client, clock.Real(), sides.serves),
+		forwardRole:           startRoleForward(client, clock.Real(), sides.serves),
 		registry:              registry,
 		sessions:              sessions,
 		known:                 known,

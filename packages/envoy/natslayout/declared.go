@@ -270,14 +270,8 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, subject := range []string{info, jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
-		listener, err := anyRoleListener()
-		if err != nil {
-			return Layout{}, err
-		}
-		for _, entry := range listener.Publish {
-			if stream := calledStream(entry); stream != "" {
-				b.service(holder(stream), ClientsAccount, entry, Response{})
-			}
+		for _, read := range natsgrant.RoleListenerReads() {
+			b.service(holder(calledStream(read)), ClientsAccount, read, Response{})
 		}
 		for _, st := range table {
 			if st.clients != noCalls {
@@ -509,17 +503,6 @@ func clientsStreamCalls(st store) []call {
 		calls = append(calls, call{jsAPI + "STREAM.MSG.DELETE." + stream, Response{}})
 	}
 	return calls
-}
-
-// anyRoleListener is natsgrant.RoleListener for a machine that stands for each listener: only the calls to the
-// role service, which stay in the listeners' account, name the machine, and a read of a store names none.
-func anyRoleListener() (natsgrant.Permissions, error) {
-	const machine = "any"
-	scope, err := natsgrant.RoleListenerScope(machine, true, nil)
-	if err != nil {
-		return natsgrant.Permissions{}, err
-	}
-	return natsgrant.RoleListener(machine, scope)
 }
 
 func calledStream(entry string) string {

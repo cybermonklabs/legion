@@ -25,7 +25,7 @@ const roleSendsTooLargeMetric = "envoy_listener_role_sends_too_large_for_service
 const roleSendMeasuredFrom = native.RoleServiceRequestMaxBytes / 8
 
 func newRoleSendsTooLarge(met *metrics.Registry) *metrics.Counter {
-	return met.NewCounter(roleSendsTooLargeMetric, "Role sends that the role service's request cannot hold, by the kind of their caller and by who serves the role: the listener still delivers one of its own, and refuses one of the service")
+	return met.NewCounter(roleSendsTooLargeMetric, "Role sends that are too large for the role service, by the kind of their caller and by who serves the role: the listener still delivers one to a role of its own, and one to a role of the service is refused")
 }
 
 func (s *roleSend) passedRequest(r *http.Request) (roleCaller, native.RoleSendRequest, error) {
@@ -69,7 +69,8 @@ func textDigest(item contracts.Envelope) string {
 }
 
 func (s *roleSend) countTooLarge(r *http.Request) {
-	if s.d.sides == nil || s.d.sides.service == nil || s.vouched != nil || len(s.item.Payload)+len(s.item.PayloadSummary) < roleSendMeasuredFrom {
+	texts := len(s.item.Payload) + len(s.item.PayloadSummary) + len(s.item.InReplyTo) + len(s.item.Supersedes)
+	if s.d.sides == nil || s.d.sides.service == nil || s.vouched != nil || texts < roleSendMeasuredFrom {
 		return
 	}
 	caller, request, err := s.passedRequest(r)
@@ -112,13 +113,11 @@ func (s *roleSend) pass(r *http.Request, request listenerwire.PublishRequest, si
 		s.notPassed(err)
 		return
 	}
-	if s.d.sides.service.tooLarge(caller, send, s.d.privateProjects.public) {
-		s.noteTooLarge(caller, roles.GroupService)
-		s.notPassed(errRoleCallTooLarge)
-		return
-	}
 	s.attempts++
 	answer, err := s.d.sides.service.send(s.ctx, caller, send)
+	if errors.Is(err, errRoleCallTooLarge) || answer.Reason == native.RoleSendRefusalTooLarge {
+		s.noteTooLarge(caller, roles.GroupService)
+	}
 	if err != nil {
 		if errors.Is(err, errRoleServiceSilent) {
 			s.record.charge.stored()
