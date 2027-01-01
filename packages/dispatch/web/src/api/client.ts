@@ -45,8 +45,13 @@ import {
   WEB_CAPABILITY_SEND_AT_COMMIT,
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
-import { everyRow, type ListPage } from "@legion/contracts/whole-list";
+import type {
+  CommentBodyInput,
+  CommentBodyV2,
+  IssueRuns,
+  MeInbox,
+} from "@legion/contracts/dispatch-api-v2";
+import { everyRow, type ListPage, WholeListUnread } from "@legion/contracts/whole-list";
 
 import {
   type BrowserRequestTiming,
@@ -98,6 +103,7 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
+  IssueSteps,
   IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
@@ -105,6 +111,7 @@ import type {
   ProjectDefaultAssignee,
   RecordResponse,
   StatusChangeEntry,
+  StepRecord,
   TargetCandidate,
   UserIssueState,
 } from "./types";
@@ -1129,6 +1136,30 @@ function everyListRow<Row>(
 ): Promise<Row[]> {
   const same = sameRead();
   return everyRow((page) => same(() => readPage(page)), keyOf, LIST_KEPT_CHANGING);
+}
+
+function stepsOfRuns(answer: IssueRuns): IssueSteps {
+  if (answer.next !== null) {
+    throw new WholeListUnread("Dispatch answered only a part of the runs.");
+  }
+  const planned = new Map(answer.tasks.map((task) => [task.task, task]));
+  const runsOfTask = new Map<string, StepRecord[]>(answer.tasks.map(({ task }) => [task, []]));
+  for (const run of answer.runs) {
+    const runs = runsOfTask.get(run.task);
+    if (runs === undefined) runsOfTask.set(run.task, [run]);
+    else runs.push(run);
+  }
+  return {
+    conversation_sessions: answer.conversation_sessions,
+    issue: answer.issue,
+    tasks: [...runsOfTask].map(([task, steps]) => ({
+      document: null,
+      needs: null,
+      ...planned.get(task),
+      steps,
+      task,
+    })),
+  };
 }
 
 export class DispatchApiClient {
@@ -2168,8 +2199,10 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs", { key });
   }
 
-  listSteps(key: string) {
-    return this.read("/api/v1/issues/{key}/steps", { key });
+  async listSteps(key: string): Promise<IssueSteps> {
+    return stepsOfRuns(
+      await this.read("/api/v2/issues/{key}/runs", { key }, { include: ["conversation_sessions"] })
+    );
   }
 
   getHandoff(id: string) {

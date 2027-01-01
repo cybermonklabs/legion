@@ -135,6 +135,7 @@ func init() {
 		`\bfrom\s+legion_observations\s+where\s+project\b`)
 	read("/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
+	read("/issues/{key}/runs", "/issues/$issue/runs", `\bfrom\s+public\.workflow_task_attempts\s+a\s+join\s+public\.workflow_run_launches\b`)
 	read("/projects/{key}/near-copy-checks", "/projects/$project/near-copy-checks", `\bfrom\s+near_copy_checks\b`)
 	read("/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)

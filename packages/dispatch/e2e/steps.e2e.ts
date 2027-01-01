@@ -206,7 +206,7 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
 
   let historyUnavailable = true;
-  await page.route(`**/api/v1/issues/${issue.key}/steps`, (route) =>
+  await page.route(`**/api/v2/issues/${issue.key}/runs?*`, (route) =>
     historyUnavailable
       ? route.fulfill({
           status: 503,
@@ -444,9 +444,9 @@ test("a visible run loses its conversation link when the private grant is revoke
     const feed: string[] = [];
     const staleAnswer = Promise.withResolvers<unknown>();
     const releaseStale = Promise.withResolvers<void>();
-    const stepsPath = `/api/v1/issues/${issue.key}/steps`;
+    const runsPath = `/api/v2/issues/${issue.key}/runs`;
     await page.route(
-      `**${stepsPath}`,
+      `**${runsPath}?*`,
       async (route) => {
         const response = await route.fetch();
         staleAnswer.resolve(await response.json());
@@ -474,13 +474,13 @@ test("a visible run loses its conversation link when the private grant is revoke
     expect(await staleAnswer.promise).toMatchObject({ conversation_sessions: [session] });
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 250);
     const stale = page.waitForResponse(async (response) => {
-      if (new URL(response.url()).pathname !== stepsPath || !response.ok()) return false;
+      if (new URL(response.url()).pathname !== runsPath || !response.ok()) return false;
       const result = await response.json();
       return (result.conversation_sessions ?? []).includes(session);
     });
     const refreshed = page.waitForResponse(
       async (response) => {
-        if (new URL(response.url()).pathname !== stepsPath) return false;
+        if (new URL(response.url()).pathname !== runsPath) return false;
         if (!response.ok()) return false;
         const result = await response.json();
         return !(result.conversation_sessions ?? []).includes(session);
@@ -1014,7 +1014,7 @@ async function delayedCurrentSteps(page: Page, action: "back" | "scroll" | "stay
   });
   const steps = Promise.withResolvers<void>();
   let reads = 0;
-  await page.route(`**/api/v1/issues/${issue.key}/steps`, async (route) => {
+  await page.route(`**/api/v2/issues/${issue.key}/runs?*`, async (route) => {
     reads += 1;
     await steps.promise;
     await route.continue();
