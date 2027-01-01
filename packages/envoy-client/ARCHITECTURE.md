@@ -280,7 +280,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   On the relay path of Claude Code and Codex the saved line of a leave carries the time at which that leave was asked for, and not the time of its writing (`save` in `createFollowWriter`).
   The line of a person's removal carries the time of the request in Dispatch, or that of its writing where this is earlier or the request has none (`removalClaim`).
   A topic that the other process left stays where this process was itself asked for it at that time or later (`ownAskAt`).
-  It then counts as followed from the earliest of that leave, this process's newest ask and its read, so no message since the leave is lost, and one from before the ask can show too.
+  It then counts as followed from the first such ask, as a topic does that is followed twice.
+  With the time of the leave, a removal by Dispatch from between the leave and that ask would end the topic at the next start.
+  Only the newest 16 asks are kept (`ASKS_KEPT`), so after more of them a late message from before those is passed over.
   Oh My Pi reads only its own copy of the transcript and does not see that end, so it saves each repeat (`followAlways`): a topic that is still held stays as it is, and one that was left comes back with the time of its first follow.
   It saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
 

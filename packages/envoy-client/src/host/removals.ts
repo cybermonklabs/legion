@@ -107,7 +107,7 @@ export interface TopicTurns {
   forgetFollowTimes(): void;
   isFollowedAgain(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
-  ownAskAt(topic: string): number | undefined;
+  ownAskAt(topic: string, leftAt: number): number | undefined;
   expectLateCall(sessionID: string, topics: readonly string[]): void;
   awaited(): readonly string[];
   isAwaited(topic: string): boolean;
@@ -183,11 +183,14 @@ export function removalClaim(
 
 const OVERTAKEN = -1;
 
+const ASKS_KEPT = 16;
+
 interface TopicWish {
   readonly followed: number;
   readonly asked?: number;
   readonly removed: number;
   readonly followedAt?: number;
+  readonly asks?: readonly number[];
   readonly isTakenOver?: true;
 }
 
@@ -298,13 +301,15 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     follow(topics, at = now(), asked = 0) {
       turn += 1;
       for (const topic of topics) {
-        const { asked: askedBefore = 0, followed, removed, followedAt = at } = wishFor(topic);
+        const wish = wishFor(topic);
+        const { asked: askedBefore = 0, followed, removed, followedAt = at, asks = [] } = wish;
         const latest = followed > asked ? now() : at;
         open.wishes.set(interestOf(topic), {
           followed: turn,
           asked: Math.max(askedBefore, asked),
           removed,
           followedAt: Math.max(Math.min(followedAt, latest), at),
+          asks: [...asks.filter((ask) => ask <= latest), at].slice(-ASKS_KEPT),
         });
       }
     },
@@ -390,7 +395,8 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     newest: () => turn,
     forgetFollowTimes() {
       const { wishes } = open;
-      for (const [interest, { followedAt: _, ...wish }] of wishes) wishes.set(interest, wish);
+      for (const [interest, { followedAt: _, asks: __, ...wish }] of wishes)
+        wishes.set(interest, wish);
     },
     isFollowedAgain: (topic, asked) => wishFor(topic).followed > asked,
     isFollowedAfter(topic, askedAt) {
@@ -399,9 +405,9 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         ? askedAt <= followedAt + FOLLOW_CLOCK_ALLOWANCE_MS
         : askedAt < followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
-    ownAskAt(topic) {
-      const { followedAt, isTakenOver } = wishFor(topic);
-      return isTakenOver === true ? undefined : followedAt;
+    ownAskAt(topic, leftAt) {
+      const { followedAt, asks, isTakenOver } = wishFor(topic);
+      return isTakenOver === true ? undefined : (asks?.find((at) => at >= leftAt) ?? followedAt);
     },
     expectLateCall(sessionID, topics) {
       const { lateCallsUntil } = turnsOf(sessionID);
