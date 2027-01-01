@@ -1466,6 +1466,10 @@ func acquireAdminUntil(end time.Time, bounded bool, timing *cloneTiming) (*pgxpo
 		timing.start = began
 	}
 	ctx, cancel := context.Background(), func() {}
+	var prior *pgxpool.Stat
+	if timing != nil {
+		prior = shared.admin.Stat()
+	}
 	var timeout time.Duration
 	if bounded {
 		timeout = testdb.TimeoutUntil(end)
@@ -1478,6 +1482,12 @@ func acquireAdminUntil(end time.Time, bounded bool, timing *cloneTiming) (*pgxpo
 		timing.wait += acquired.Sub(began)
 	}
 	if err != nil {
+		if prior != nil {
+			after := shared.admin.Stat()
+			fmt.Fprintf(os.Stderr, "answer-load-admin bounded=%t initial_slack_ns=%d wait_ns=%d start_in_use=%d start_connecting=%d start_idle=%d end_in_use=%d end_connecting=%d end_idle=%d max=%d\n",
+				bounded, end.Sub(began).Nanoseconds(), acquired.Sub(began).Nanoseconds(), prior.AcquiredConns(), prior.ConstructingConns(), prior.IdleConns(),
+				after.AcquiredConns(), after.ConstructingConns(), after.IdleConns(), after.MaxConns())
+		}
 		if timing != nil && !timing.end.IsZero() {
 			// A create ran, but a later wait failed: for the create after again resolved the
 			// template (createTestDatabase).

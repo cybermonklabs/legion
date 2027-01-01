@@ -47,10 +47,31 @@ func (f *AnswersFixture) ChangesAfter(t *testing.T, session, cursor string) disp
 // in the database that can write events, and not at all while it cannot read such a start.
 func (f *AnswersFixture) CatchUpAnswers(t *testing.T) {
 	t.Helper()
+	began := time.Now()
+	var polls, read, written, hidden int64
+	var passWork, checkWork time.Duration
+	limit, bounded := testwait.GiveUpAt(t)
+	passedWait := false
+	defer func() {
+		t.Logf("answer-load-catch-up passed=%t bounded=%t initial_slack_ns=%d",
+			passedWait, bounded, limit.Sub(began).Nanoseconds())
+		t.Logf("answer-fixture-catch-up polls=%d read=%d written=%d hidden=%d pass_ns=%d check_ns=%d total_ns=%d",
+			polls, read, written, hidden, passWork.Nanoseconds(), checkWork.Nanoseconds(), time.Since(began).Nanoseconds())
+	}()
 	testwait.Until(t, "the answers catch-up pass to pass every published person's event", func() (struct{}, bool) {
-		if _, err := f.Database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+		polls++
+		started := time.Now()
+		pass, err := f.Database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL)
+		passWork += time.Since(started)
+		if err != nil {
 			t.Fatalf("run the answers catch-up pass: %v", err)
 		}
+		read += pass.Read
+		written += pass.Written
+		if pass.Hidden {
+			hidden++
+		}
+		started = time.Now()
 		var passed bool
 		if err := f.Database.Pool.QueryRow(t.Context(), `
 			select not exists (
@@ -64,6 +85,8 @@ func (f *AnswersFixture) CatchUpAnswers(t *testing.T) {
 		`).Scan(&passed); err != nil {
 			t.Fatalf("read whether the catch-up cursor passed every published person's event: %v", err)
 		}
+		checkWork += time.Since(started)
 		return struct{}{}, passed
 	})
+	passedWait = true
 }
