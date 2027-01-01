@@ -437,7 +437,7 @@ func TestReadinessFenceRefusesRulesReadWithinTheSettleOfARulesetWake(t *testing.
 	if required := readinessRequired(t, r); len(required) != 0 {
 		t.Fatalf("a read within the settle margin of the wake stored the rules the endpoint still answered: %v", required)
 	}
-	if next, _ := r.refreshGitHubReadiness(ctx); next.IsZero() {
+	if _, _ = r.refreshGitHubReadiness(ctx); readinessAskedAt(t, r).IsZero() {
 		t.Fatal("within the settle margin of the wake the repair set no time to read the owed facts again")
 	}
 	if required := readinessRequired(t, r); len(required) != 0 {
@@ -852,7 +852,8 @@ func TestReadinessRepairReadsAgainAfterAFailedRulesReadOfAWake(t *testing.T) {
 	fake.rulesRefused = true
 	fake.mu.Unlock()
 	before := r.clock.Now()
-	next, _ := r.refreshGitHubReadiness(ctx)
+	_, _ = r.refreshGitHubReadiness(ctx)
+	next := readinessAskedAt(t, r)
 	if next.IsZero() || next.After(r.clock.Now().Add(windowReadinessRetryAfter)) || next.Before(before) {
 		t.Fatalf("after a failed rules read the repair asked to run again at %v; want within %s after %s", next, windowReadinessRetryAfter, before)
 	}
@@ -863,7 +864,7 @@ func TestReadinessRepairReadsAgainAfterAFailedRulesReadOfAWake(t *testing.T) {
 	fake.rulesRefused = false
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
 	fake.mu.Unlock()
-	clk.Set(next)
+	readinessPassTime(t, r, clk, next.Sub(clk.Now()))
 	_, _ = r.refreshGitHubReadiness(ctx)
 	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-new"}) {
 		t.Fatalf("after the rules answered, the repair stored the rules %v; want [ci-new], read again", required)

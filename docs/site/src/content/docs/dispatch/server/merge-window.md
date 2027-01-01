@@ -260,7 +260,9 @@ When neither case applies, the next regular recovery is hourly.
 At start, Dispatch lists every readiness repository once, and tries again after a failed listing with waits that double from one second up to five minutes, until every repository holds coverage.
 The first listing that names every open pull request records the repository's coverage also where GitHub's answer left a pull request out.
 For such a pull request, that listing removes the positive evidence from an observation older than the listing (its review, conflict result and check sets), so the pull request stays unread until a read answers it.
-A read after an invalidation that still leaves the pull request uncovered asks for another read later each time: one minute after the first such read, doubling up to an hour, and never sooner than the waits above.
+A read after an invalidation that still leaves the pull request uncovered asks for another read later each time: one minute after the first such read, doubling up to an hour.
+The repair reads such a pull request at that time: the five-minute reads of incomplete evidence and after an event do not apply to it.
+A read the repair owes after an invalidation or a ruleset wake, or at a retry time, that GitHub leaves unanswered is tried again after one minute; a by-number answer that Dispatch confirms through REST keeps the five-minute wait above.
 A ruleset wake makes the facts of the repository's pull requests due, and the repair reads none of them until 10 seconds after the wake, since GitHub's rules endpoint can answer the old rules for a while.
 
 ### The `merge-window` check run

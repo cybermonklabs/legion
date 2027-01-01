@@ -980,12 +980,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if o != nil && o.BaseRef != "" && o.Base != "" {
-		if _, err := tx.Exec(ctx, `select from workflow_task_readiness_base_tips where repo = $1 and base_ref = $2 for update`,
-			repo.full, o.BaseRef); err != nil {
-			return false, err
-		}
-	}
 	recent, err := recentReadinessChecks(ctx, tx, repo.full, o)
 	if err != nil {
 		return false, err
@@ -1003,6 +997,12 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			return false, tx.Commit(ctx)
 		}
 		return false, err
+	}
+	if o != nil && o.BaseRef != "" && o.Base != "" {
+		if _, err := tx.Exec(ctx, `select from workflow_task_readiness_base_tips where repo = $1 and base_ref = $2 for update`,
+			repo.full, o.BaseRef); err != nil {
+			return false, err
+		}
 	}
 	if _, err := tx.Exec(ctx, windowFactsInsert, repo.full, p.Number, p.Head); err != nil {
 		return false, err
@@ -1124,8 +1124,12 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		switch {
 		case newerHeld:
 		case fence.Retry && !interrupted:
+			var stored time.Time
+			if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&stored); err != nil {
+				return false, err
+			}
 			fence.Retries++
-			fence.RetryAt = started.Add(wait.Ceiling(fence.Retries)).Truncate(time.Microsecond)
+			fence.RetryAt = stored.Add(wait.Ceiling(fence.Retries)).Truncate(time.Microsecond)
 		case fence.Retry:
 			fence.RetryAt = time.Time{}
 		default:
@@ -1134,14 +1138,14 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		if repairing && !covered && !interrupted && !newerHeld && p.State == "OPEN" &&
 			(fence.HeadRepairAt == nil || started.After(*fence.HeadRepairAt)) {
 			fence.HeadRepairAt, fence.HeadRepairHead, fence.HeadRepairBaseRef = &started, p.Head, p.BaseRef
-			fence.HeadRepairBaseSHA = nil
+			fence.HeadRepairBaseSHA, fence.HeadRepairSent = nil, false
 			if repair.baseRef == p.BaseRef {
 				fence.HeadRepairBaseSHA = &repair.baseSHA
 			}
 		}
 		if (covered || interrupted) && fence.HeadRepairAt != nil && !fence.HeadRepairAt.After(started) {
 			fence.HeadRepairAt, fence.HeadRepairHead, fence.HeadRepairBaseRef = nil, "", ""
-			fence.HeadRepairBaseSHA = nil
+			fence.HeadRepairBaseSHA, fence.HeadRepairSent = nil, false
 		}
 	}
 	if p.State == "OPEN" && o != nil && o.BaseRef != "" && o.Base != "" {

@@ -1124,7 +1124,7 @@ func TestReadinessLateIncompleteReadKeepsTheNewerPendingMerge(t *testing.T) {
 	if covered, err := r.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: parsed, trunk: "main"}, pull, older.ReadAt, &older, nil); err != nil || !covered {
 		t.Errorf("an older unread review left the newer read incomplete: covered=%t, %v", covered, err)
 	}
-	if err := r.reserveReadinessHeadRepair(ctx, repo, windowReadinessRepair{number: 7, head: held.Head, baseRef: held.BaseRef}, older.ReadAt); err != nil {
+	if err := r.reserveReadinessHeadRepair(ctx, repo, windowReadinessRepair{number: 7, head: held.Head, baseRef: held.BaseRef}, older.ReadAt, false); err != nil {
 		t.Fatal(err)
 	}
 	var repairAt *time.Time

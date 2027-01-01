@@ -18,6 +18,58 @@ func readinessReadsOfSeven(fake *windowTestGitHub) int {
 	return fake.initialReads[7]
 }
 
+func readinessAskedAt(t *testing.T, r *WindowReconcile) time.Time {
+	t.Helper()
+	next, err := r.nextPendingGitHubReadiness(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return next
+}
+
+func readinessPassTime(t *testing.T, r *WindowReconcile, clk *clocktest.Fake, d time.Duration) {
+	t.Helper()
+	clk.Advance(d)
+	if !readinessShiftTimes(t, r, d) {
+		t.FailNow()
+	}
+}
+
+func readinessShiftTimes(t *testing.T, r *WindowReconcile, d time.Duration) bool {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `
+		with heads as (
+			update pull_request_heads set checked_at = checked_at - $1::interval, event_at = event_at - $1::interval
+			where lower(repo) = 'acme/widgets'
+		), fences as (
+			update merge_window_readiness_policy_fences set recorded_at = recorded_at - $1::interval
+			where repo = 'acme/widgets'
+		), repositories as (
+			update merge_window_repositories set
+				github_readiness_complete_at = github_readiness_complete_at - $1::interval,
+				github_readiness_empty_at = github_readiness_empty_at - $1::interval,
+				read_at = read_at - $1::interval, base_moved_at = base_moved_at - $1::interval
+			where repo = 'acme/widgets'
+		), tips as (
+			update workflow_task_readiness_base_tips set observed_at = observed_at - $1::interval
+			where repo = 'acme/widgets'
+		)
+		update pull_request_window_facts set
+			github_readiness = case when github_readiness ? 'read_at' then jsonb_set(github_readiness, '{read_at}',
+				to_jsonb((github_readiness->>'read_at')::timestamptz - $1::interval)) else github_readiness end,
+			github_readiness_fence = github_readiness_fence
+				|| case when github_readiness_fence ? 'retry_at' then jsonb_build_object('retry_at',
+					(github_readiness_fence->>'retry_at')::timestamptz - $1::interval) else '{}'::jsonb end
+				|| case when github_readiness_fence ? 'head_repair_at' then jsonb_build_object('head_repair_at',
+					(github_readiness_fence->>'head_repair_at')::timestamptz - $1::interval) else '{}'::jsonb end,
+			github_readiness_invalidated_at = github_readiness_invalidated_at - $1::interval
+		where repo = 'acme/widgets'`, d); err != nil {
+		t.Error(err)
+		return false
+	}
+	return true
+}
+
 // A read after a ruleset wake can keep the rules and still leave a pull request uncovered, as where
 // GitHub's check rollup answers another commit than the head. The facts then stay owed: the
 // readiness repair reads the pull request again on its own, with no wake to come, at the time it
@@ -44,7 +96,8 @@ func TestReadinessRepairReadsAgainAfterAWakesReadAnsweredAnotherCommitsChecks(t 
 	fake.mu.Lock()
 	pull["statusCheckRollup"] = readinessCheckRollup("head-6", "ci-ok", "COMPLETED", "SUCCESS", 1)
 	fake.mu.Unlock()
-	next, _ := r.refreshGitHubReadiness(ctx)
+	_, _ = r.refreshGitHubReadiness(ctx)
+	next := readinessAskedAt(t, r)
 	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-ok"}) {
 		t.Fatalf("setup: the read whose check rollup answered another commit stored the rules %v, want [ci-ok]", required)
 	}
@@ -56,7 +109,7 @@ func TestReadinessRepairReadsAgainAfterAWakesReadAnsweredAnotherCommitsChecks(t 
 	fake.mu.Unlock()
 	reads := readinessReadsOfSeven(fake)
 	if next.After(clk.Now()) {
-		clk.Set(next)
+		readinessPassTime(t, r, clk, next.Sub(clk.Now()))
 	}
 	_, _ = r.refreshGitHubReadiness(ctx)
 	if again := readinessReadsOfSeven(fake); again == reads {
@@ -93,22 +146,23 @@ func TestReadinessRepairWaitsLongerAfterEachUncoveredReadInARow(t *testing.T) {
 	var waits []time.Duration
 	due := clk.Now()
 	for run := range want {
-		clk.Set(due)
+		readinessPassTime(t, r, clk, due.Sub(clk.Now()))
 		reads := readinessReadsOfSeven(fake)
-		next, _ := r.refreshGitHubReadiness(ctx)
+		_, _ = r.refreshGitHubReadiness(ctx)
+		next := readinessAskedAt(t, r)
 		if readinessReadsOfSeven(fake) == reads {
 			t.Fatalf("run %d of the repair, at %v, did not read #7, whose facts stay owed", run+1, due)
 		}
 		if !next.After(due) {
 			t.Fatalf("run %d of the repair left #7 uncovered and asked to run again at %v, not after %v", run+1, next, due)
 		}
-		waits = append(waits, next.Sub(due))
+		waits = append(waits, next.Sub(due).Round(time.Second))
 		due = next
 	}
 	if !slices.Equal(waits, want) {
 		t.Fatalf("after each uncovered read in a row the repair asked to run again after %v; want %v", waits, want)
 	}
-	clk.Set(due.Add(-time.Second))
+	readinessPassTime(t, r, clk, due.Add(-time.Second).Sub(clk.Now()))
 	reads := readinessReadsOfSeven(fake)
 	_, _ = r.refreshGitHubReadiness(ctx)
 	if readinessReadsOfSeven(fake) != reads {
@@ -142,7 +196,11 @@ func TestReadinessRepairAsksForARetryTimeThatFallsDuringItsRun(t *testing.T) {
 		values ('acme/widgets', 8, 'head-8') on conflict do nothing`); err != nil {
 		t.Fatalf("setup: a facts row of #8: %v", err)
 	}
-	now := clk.Now()
+	now, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := clk.Now()
 	asked := now.Add(10 * time.Second)
 	tag, err := r.pool.Exec(ctx, `update pull_request_window_facts f set github_readiness = s.github_readiness,
 			github_readiness_invalidated_at = null,
@@ -156,14 +214,18 @@ func TestReadinessRepairAsksForARetryTimeThatFallsDuringItsRun(t *testing.T) {
 		t.Fatalf("setup: owe #7 a retry now and #8 one at %v: %v (%d open rows)", asked, err, tag.RowsAffected())
 	}
 	fake.mu.Lock()
-	fake.readinessRuleTime = func(string) { clk.Set(clk.Now().Add(30 * time.Second)) }
+	fake.readinessRuleTime = func(string) {
+		clk.Set(clk.Now().Add(30 * time.Second))
+		readinessShiftTimes(t, r, 30*time.Second)
+	}
 	fake.mu.Unlock()
 	reads := readinessReadsOfSeven(fake)
-	next, _ := r.refreshGitHubReadiness(ctx)
+	_, _ = r.refreshGitHubReadiness(ctx)
+	next := readinessAskedAt(t, r)
 	if readinessReadsOfSeven(fake) == reads {
 		t.Fatalf("setup: the repair at %v did not read #7, due then", now)
 	}
-	if next.IsZero() || next.After(asked) {
+	if next.IsZero() || next.Sub(clk.Now()) > max(asked.Sub(now)-clk.Now().Sub(start), windowWakeGap) {
 		t.Fatalf("the repair that started at %v and read the rules until %v asked to run again at %v, not by #8's asked time %v", now, clk.Now(), next, asked)
 	}
 }
@@ -189,7 +251,8 @@ func TestReadinessRepairAsksAgainAfterAnOwedReadThatStoredNothing(t *testing.T) 
 	fake.mu.Unlock()
 	reads := readinessReadsOfSeven(fake)
 	before := clk.Now()
-	next, err := r.refreshGitHubReadiness(ctx)
+	_, err := r.refreshGitHubReadiness(ctx)
+	next := readinessAskedAt(t, r)
 	if readinessReadsOfSeven(fake) == reads {
 		t.Fatalf("setup: the repair at %v did not ask GitHub for #7, owed by the wake", before)
 	}
@@ -200,14 +263,14 @@ func TestReadinessRepairAsksAgainAfterAnOwedReadThatStoredNothing(t *testing.T) 
 
 func readinessConflictAsked(t *testing.T, r *WindowReconcile, clk *clocktest.Fake) time.Duration {
 	t.Helper()
-	next, err := r.refreshGitHubReadiness(t.Context())
-	if err != nil {
+	if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	next := readinessAskedAt(t, r)
 	if next.IsZero() {
 		return 0
 	}
-	return next.Sub(clk.Now())
+	return next.Sub(clk.Now()).Round(time.Second)
 }
 
 // GitHub computes a conflict result only once it is asked, and answers UNKNOWN until then. A sweep
@@ -240,7 +303,7 @@ func TestReadinessRepairAsksAgainForAConflictResultGitHubHadNotComputed(t *testi
 			fake.mu.Lock()
 			maps.Copy(pull, readinessTestPull(answer, "base"))
 			fake.mu.Unlock()
-			clk.Advance(wait)
+			readinessPassTime(t, r, clk, wait)
 			if again := readinessConflictAsked(t, r, clk); again != 0 {
 				t.Errorf("after GitHub's answer the repair asks again in %v, want never", again)
 			}
@@ -248,7 +311,7 @@ func TestReadinessRepairAsksAgainForAConflictResultGitHubHadNotComputed(t *testi
 				t.Fatalf("the second question stored the conflict result %v, want %s", got, answer)
 			}
 			reads = readinessReadsOfSeven(fake)
-			clk.Advance(time.Hour)
+			readinessPassTime(t, r, clk, time.Hour)
 			if readinessConflictAsked(t, r, clk); readinessReadsOfSeven(fake) != reads {
 				t.Fatal("a later run of the repair read an answered pull request again")
 			}
@@ -271,7 +334,7 @@ func TestReadinessRepairAsksLaterEachTimeForAConflictResultThatNeverComes(t *tes
 	for range want {
 		wait := readinessConflictAsked(t, r, clk)
 		waits = append(waits, wait)
-		clk.Advance(wait)
+		readinessPassTime(t, r, clk, wait)
 	}
 	if !slices.Equal(waits, want) {
 		t.Fatalf("the repair asks again after %v; want %v", waits, want)
