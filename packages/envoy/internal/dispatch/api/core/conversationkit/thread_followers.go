@@ -2,9 +2,7 @@ package conversationkit
 
 import (
 	"context"
-
 	"fmt"
-
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -30,7 +28,7 @@ func (state threadFollowState) LeaveStands() bool {
 		(state.lastWritten == nil || !state.lastWritten.After(state.since))
 }
 
-const threadFollowStateQuery = `
+var threadFollowStateQuery = `
 	with recursive thread as (
 		select id, 0 as depth from comments where id = $1
 		union
@@ -47,7 +45,7 @@ const threadFollowStateQuery = `
 	)
 	select f.follows, f.since, (select at from written)
 	from (select 1) one
-	left join comment_thread_follows f on f.comment_id = $1 and f.session_id = $2
+	left join lateral (` + recipients.ThreadFollows("$1::uuid::text") + `) f on f.session_id = $2
 `
 
 func ReadThreadFollowState(ctx context.Context, q core.Queryer, root, sessionID string) (threadFollowState, error) {
