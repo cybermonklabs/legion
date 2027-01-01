@@ -364,6 +364,9 @@ func TestAVerifiedCloseWhoseSignInEndsAfterItsNoticeKeepsNoAnswer(t *testing.T) 
 			rig := testserver.NewCloseRig(t, "LATE")
 			rig.ApproveVerification(t, ":::check{#late when=\"after_merge\"}\nThe merged build passes the end-to-end run.\n:::\n")
 			rig.ProtectedMerge(t, 70)
+			apitest.WantStatus(t, "register the task whose change merged", rig.PutPlan(t, uuid.NewString(),
+				map[string]any{"tasks": []any{apitest.CloseTask("work", nil)}}), http.StatusOK)
+			rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), `{"repository":"`+apitest.CloseRepo+`","number":70}`)
 			rig.Record(t, "late", "fail", apitest.MergeCommit)
 			issue := "/api/v2/issues/" + rig.Issue
 			apitest.WantStatus(t, "register the issue's architect", rig.Serve(rig.Daemon.Broker.Presenting(t, http.MethodPut, issue+"/role-holder-session-set", rig.Daemon.Token,
