@@ -814,7 +814,8 @@ bun_script_test(
 # (web/scripts/lint-eslint.ts, eslint.config.js), held to eslint-suppressions.json. ESLint's
 # type-aware rules read the programs the typecheck targets compile, so the data holds every input
 # of those targets, with @legion/contracts' generated API modules (API_GENERATED). A typed lint of
-# web/src takes minutes, past Bazel's 300 s for a short test, so its timeout is long.
+# web/src takes minutes, past Bazel's 300 s for a short test, so its timeout is long. ESLint's
+# peak RSS over web/src was 5,012 MiB at a61f4f7f, in a 10 GiB container.
 bun_script_test(
     name = "lint",
     timeout = "long",
@@ -826,7 +827,7 @@ bun_script_test(
     script = "lint:code",
     tags = [
         "cpu:4",
-        "resources:memory:4600",
+        "resources:memory:5600",
     ],
     tools = ["node"],
 )
