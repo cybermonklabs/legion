@@ -65,7 +65,7 @@ var acceptedMigrations = []acceptedMigration{{
 	previous:   []string{"4f379cece97a052efffb896fd667cc54f8d84016"},
 	later: "the reads that pass over a row of the step leave the daemon in the change that adds this migration, so each release without it has them, " +
 		"and no release since the contract entry 20261202213731 writes such a row.",
-	findings: []string{"DO sha256:c6dda234214e2aa10e307733373a0e0dd5419d43f5e38107f363032d6e972c01"},
+	findings: []string{"DO sha256:2535bbdb7b95034b53037f7c1563a7276ff40fabefbae7b94b639c728cefb361"},
 	reason: "the DO block writes rows alone, and only those of the design-gate step decisions. " +
 		"It deletes them from design_gates and readmitted_approvals, takes the step out of payload in outbox rows of the kind design_gates_publish, " +
 		"and sets the nullable ready_pending_step and ready_pending_version of issues to null together. " +
