@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -20,13 +21,13 @@ import (
 func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 	t.Parallel()
 	repo := "o/" + strings.Repeat("r", 36)
-	own := core.RepoLabelPrefixForTest + repo
+	own := issuekit.RepoLabelPrefixForTest + repo
 	others := make([]string, 0, 20)
 	for index := 1; index <= 20; index++ {
 		others = append(others, fmt.Sprintf("label-%02d", index))
 	}
 	tooLong := strings.Repeat("x", 41)
-	longestRepoFilter := core.RepoLabelPrefixForTest + strings.Repeat("o", 39) + "/" + strings.Repeat("r", 101)
+	longestRepoFilter := issuekit.RepoLabelPrefixForTest + strings.Repeat("o", 39) + "/" + strings.Repeat("r", 101)
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {

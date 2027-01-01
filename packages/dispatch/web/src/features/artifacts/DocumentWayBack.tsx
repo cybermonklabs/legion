@@ -206,7 +206,6 @@ export function RemoveDocument({
       )}
       {confirming ? (
         <ConfirmDialog
-          body={REMOVAL_IS_PERMANENT}
           busyLabel={busy}
           confirmLabel="Delete"
           onCancel={() => setConfirming(false)}
@@ -215,7 +214,9 @@ export function RemoveDocument({
           }
           problem={problem}
           title={`Delete ${artifact.name}?`}
-        />
+        >
+          {REMOVAL_IS_PERMANENT}
+        </ConfirmDialog>
       ) : null}
     </div>
   );
