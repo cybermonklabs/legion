@@ -14,8 +14,8 @@ import (
 
 type attemptConflict struct {
 	fault  atomic.Pointer[ConflictFault]
-	fired  bool
-	writes int
+	fired  atomic.Bool
+	writes atomic.Int64
 }
 
 type transactionConflict struct{ ordinal int }
@@ -70,31 +70,20 @@ func (a *Attempt) ArmConflict(fault ConflictFault) error {
 }
 
 // ConflictFired is whether the armed fault struck.
-func (a *Attempt) ConflictFired() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.conflict.fired
-}
+func (a *Attempt) ConflictFired() bool { return a.conflict.fired.Load() }
 
 // WritingTransactions is how many of the attempt's transactions sent a write.
-func (a *Attempt) WritingTransactions() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.conflict.writes
-}
+func (a *Attempt) WritingTransactions() int { return int(a.conflict.writes.Load()) }
 
-func (a *Attempt) beginWrite() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.conflict.writes++
-	return a.conflict.writes
-}
-
-func (a *Attempt) strike(place ConflictPlace, transaction int, sql string) (sqlstate string) {
+func conflictsOf(a *Attempt) *attemptConflict {
 	if a == nil {
-		return ""
+		return &attemptConflict{}
 	}
-	fault := a.conflict.fault.Load()
+	return &a.conflict
+}
+
+func (c *attemptConflict) strike(place ConflictPlace, transaction int, sql string) (sqlstate string) {
+	fault := c.fault.Load()
 	if fault == nil || fault.Place != place {
 		return ""
 	}
@@ -105,76 +94,87 @@ func (a *Attempt) strike(place ConflictPlace, transaction int, sql string) (sqls
 	} else if fault.Transaction != transaction {
 		return ""
 	}
-	if !a.conflict.fault.CompareAndSwap(fault, nil) {
+	if !c.fault.CompareAndSwap(fault, nil) {
 		return ""
 	}
-	a.mu.Lock()
-	a.conflict.fired = true
-	a.mu.Unlock()
+	c.fired.Store(true)
 	return fault.SQLState
 }
 
-func (a *Attempt) faulted(sql string, args []any) (string, []any) {
-	if sqlstate := a.strike(BeforeStatement, 0, sql); sqlstate != "" {
+func (c *attemptConflict) faulted(sql string, args []any) (string, []any) {
+	if sqlstate := c.strike(BeforeStatement, 0, sql); sqlstate != "" {
 		return raiseConflict(sqlstate), nil
 	}
 	return sql, args
 }
 
-func (a *Attempt) faultedBatch(batch *pgx.Batch) *pgx.Batch {
-	if a == nil || a.conflict.fault.Load() == nil {
+func (c *attemptConflict) faultedBatch(batch *pgx.Batch) *pgx.Batch {
+	if c.fault.Load() == nil {
 		return batch
 	}
 	for i, item := range batch.QueuedQueries {
-		if sqlstate := a.strike(BeforeStatement, 0, item.SQL); sqlstate != "" {
+		if sqlstate := c.strike(BeforeStatement, 0, item.SQL); sqlstate != "" {
 			return conflictingBatch(batch, i, sqlstate)
 		}
 	}
 	return batch
 }
 
-func (s *transactionState) firstWrite() (sqlstate string) {
-	if s.attempt == nil || s.conflict.ordinal != 0 || !s.holdsWrite() {
+func faultedOpening(ctx context.Context, batch *pgx.Batch) *pgx.Batch {
+	return conflictsOf(AttemptFrom(ctx)).faultedBatch(batch)
+}
+
+func (c *transactionConflict) firstWrite(s *transactionState) (sqlstate string) {
+	if s.attempt == nil || c.ordinal != 0 || !s.holdsWrite() {
 		return ""
 	}
-	s.conflict.ordinal = s.attempt.beginWrite()
-	return s.attempt.strike(BeforeFirstWrite, s.conflict.ordinal, "")
+	c.ordinal = int(s.attempt.conflict.writes.Add(1))
+	return s.attempt.conflict.strike(BeforeFirstWrite, c.ordinal, "")
 }
 
-func (s *transactionState) faulted(sql string, args []any) (string, []any) {
-	if sqlstate := s.firstWrite(); sqlstate != "" {
+func (c *transactionConflict) faulted(s *transactionState, sql string, args []any) (string, []any) {
+	if sqlstate := c.firstWrite(s); sqlstate != "" {
 		return raiseConflict(sqlstate), nil
 	}
-	return s.attempt.faulted(sql, args)
+	return conflictsOf(s.attempt).faulted(sql, args)
 }
 
-func (s *transactionState) faultedBatch(batch *pgx.Batch, classes []Class) *pgx.Batch {
-	if sqlstate := s.firstWrite(); sqlstate != "" {
+func (c *transactionConflict) faultedBatch(s *transactionState, batch *pgx.Batch, classes []Class) *pgx.Batch {
+	if sqlstate := c.firstWrite(s); sqlstate != "" {
 		batch = conflictingBatch(batch, slices.IndexFunc(classes, writesRows), sqlstate)
 	}
-	return s.attempt.faultedBatch(batch)
+	return conflictsOf(s.attempt).faultedBatch(batch)
 }
 
-func (s *transactionState) faultCommit(ctx context.Context, wrote bool) error {
-	if !wrote {
-		return nil
+func (c *transactionConflict) faultedCommit(s *transactionState, commit func(context.Context, bool) error) func(context.Context, bool) error {
+	return func(ctx context.Context, wrote bool) error {
+		if wrote {
+			if sqlstate := conflictsOf(s.attempt).strike(CommitConflict, c.ordinal, ""); sqlstate != "" {
+				if err := refuseCommit(ctx, s.root.inner, sqlstate); err != nil {
+					_ = s.root.inner.Rollback(ctx)
+					return err
+				}
+			}
+		}
+		return commit(ctx, wrote)
 	}
-	sqlstate := s.attempt.strike(CommitConflict, s.conflict.ordinal, "")
-	if sqlstate == "" {
-		return nil
-	}
-	err := refuseCommit(ctx, s.root.inner, sqlstate)
-	if err != nil {
-		_ = s.root.inner.Rollback(ctx)
-	}
-	return err
 }
 
-func (t *classedTx) faultCopy(ctx context.Context) error {
-	if sqlstate := t.state.firstWrite(); sqlstate != "" {
-		return t.control(ctx, raiseConflict(sqlstate))
+func (c *transactionConflict) faultedCopy(s *transactionState, tx pgx.Tx) pgx.Tx {
+	if sqlstate := c.firstWrite(s); sqlstate != "" {
+		return conflictingCopy{Tx: tx, sqlstate: sqlstate}
 	}
-	return nil
+	return tx
+}
+
+type conflictingCopy struct {
+	pgx.Tx
+	sqlstate string
+}
+
+func (c conflictingCopy) CopyFrom(ctx context.Context, _ pgx.Identifier, _ []string, _ pgx.CopyFromSource) (int64, error) {
+	_, err := c.Exec(ctx, raiseConflict(c.sqlstate))
+	return 0, err
 }
 
 func conflictingBatch(batch *pgx.Batch, at int, sqlstate string) *pgx.Batch {

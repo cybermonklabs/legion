@@ -107,6 +107,7 @@ type Policy struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
+	FullMembersOnly         bool
 	Read                    Read
 	Scope                   WriteScope
 	ProjectOf               ProjectPath
