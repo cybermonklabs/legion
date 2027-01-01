@@ -57,6 +57,10 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"AuthorizeBeforeRun":     "a keyed hook bound to the server",
 		"AuthorizeRequestKey":    "a keyed hook bound to the server",
 		"AuthorizeStoredSuccess": "a keyed hook bound to the server",
+		"By":                     "which case of the row a request is, which the switch reads in front of the layers",
+		"Cases":                  "the entries of a row with cases, each of which the table mounts with the policy of its own row",
+		"DryRun":                 "the entries for a try, mounted as those of Cases are",
+		"Entries":                "the mounted entries of Cases and DryRun",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[core.ApiRouteForTest]()) {

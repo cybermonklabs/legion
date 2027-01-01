@@ -114,8 +114,10 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 		}, words: []string{"it states Cases and BodyLimit"}},
 		{name: "an entry with bounds of a list that the route has not", row: faultList, change: ofEntry("all", func(entry *core.RouteRow) { entry.List = testserver.MadeUpRow().List }),
 			words: []string{"the case all: its entry and the route differ in List"}},
-		{name: "an entry whose answers have no ETag", row: faultList, change: ofEntry("all", func(entry *core.RouteRow) { entry.Shape.NoETag = true }),
+		{name: "an entry whose answers have no ETag", row: faultList, change: ofEntry("all", func(entry *core.RouteRow) { entry.Shape.NoETag = "its answer changes with each read" }),
 			words: []string{"the case all: its entry and the route differ in Shape.NoETag"}},
+		{name: "a route without an ETag whose entries all have one", row: faultList, change: func(row *core.RouteRowForTest) { row.Shape.NoETag = "its answer changes with each read" },
+			words: []string{"it states Shape.NoETag, and no entry of it does"}},
 		{name: "an entry that takes no session", row: faultList, change: ofEntry("all", func(entry *core.RouteRow) { entry.NoSession = true }),
 			words: []string{"the case all: its entry and the route differ in NoSession"}},
 

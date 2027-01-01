@@ -135,7 +135,7 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 		return apitest.DecodeBody[model.Comment](t, answer).ID
 	}
 	first, second := commented(), commented()
-	document := apitest.UploadDocument(t, plain, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nSome words.\n").ID
+	document := apitest.UploadDocument(t, plain, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nSome words.\n").Artifact.ID
 	ask := apitest.CreateIssueAsk(t, plain, rig.issue, "May it ship?")
 	const edit = `{"ops":[{"op":"replace","block":"no-such-block","content":"Other words."}]}`
 	one := func(entry string) map[string]shapedCase { return map[string]shapedCase{"one": {entry: entry}} }
