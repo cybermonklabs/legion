@@ -240,18 +240,28 @@ func (w *world) step(s Step) {
 		w.stores.placeStays = time.Now().Add(s.For.d())
 	case "mail_says_more":
 		w.stores.saysMore = time.Now().Add(s.For.d())
+	case "mail_known_again":
+		w.stores.knownAgain = time.Now().Add(s.For.d())
 	case "mail_names_none":
 		w.stores.namesNone = time.Now().Add(s.For.d())
 	case "servers_differ":
 		w.stores.differ = time.Now().Add(s.For.d())
 	case "answers_late":
 		w.lateUntil, w.lateFor = time.Now().Add(s.For.d()), s.Within.d()
+	case "live_waits":
+		w.liveWaitsUntil, w.liveWaits = time.Now().Add(s.For.d()), s.Within.d()
+	case "page_stays":
+		w.stores.pageStays = time.Now().Add(s.For.d())
 	case "moved_in":
 		w.stores.movedIn = w.data.topics([]string{s.Topic})
 	case "mail_waits":
 		w.mailWaitsUntil = time.Now().Add(s.For.d())
+	case "heartbeat_waits":
+		w.beatWait = s.Within.d()
 	case "long_wait":
 		w.longWait = cmp.Or(s.Within.d(), 30*longestWait)
+	case "page_waits":
+		w.stores.pageWaits = s.Within.d()
 	case "note_gap":
 		w.stores.addGap(s.Name, uint64(time.Now().UnixMilli()), uint64(s.Count), false)
 	case "slow_saves":

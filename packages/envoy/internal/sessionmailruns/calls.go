@@ -13,7 +13,7 @@ import (
 
 type call struct {
 	name, verb, requestID, rights string
-	conn                          int
+	conn, nth                     int
 	at                            time.Time
 	heartbeat                     *native.HeartbeatRequest
 	list                          *native.SessionListRequest
@@ -57,11 +57,21 @@ type answer struct {
 	heartbeat *native.HeartbeatAnswer
 	list      *native.SessionListResult
 	page      *native.SessionMailPage
+	// endsShort says that the page ends below the number that its read named, and names no reason.
+	endsShort bool
 	places    *native.SessionPlaces
 	refused   *native.SessionRefuseResult
+	// stays is a page that cannot be read because its number has not risen.
+	stays *native.SessionMailPage
 }
 
-func (a answer) unreadable() bool { return a == answer{} }
+func (a answer) unreadable() bool { return a == answer{stays: a.stays} }
+
+// isBadRequest says that the service calls the request malformed.
+func (a answer) isBadRequest() bool {
+	return a.refusal != nil && a.refusal.Code == native.SessionCallRefusalBadRequest ||
+		a.heartbeat != nil && a.heartbeat.Refusal != nil && a.heartbeat.Refusal.Code != native.HeartbeatRefusalUnavailable
+}
 
 func readAnswer(c call, raw []byte) answer {
 	switch c.verb {
@@ -75,11 +85,16 @@ func readAnswer(c call, raw []byte) answer {
 		}
 	case native.SessionCallVerbMail:
 		a, err := native.DecodeSessionMailAnswer(raw)
+		endsShort := false
 		if err == nil && a.Result != nil {
-			a.Result.More = a.Result.More || endsBelowReach(*c.mail, *a.Result)
+			endsShort = endsBelowReach(*c.mail, *a.Result)
+			a.Result.More = a.Result.More || endsShort
 		}
 		if err == nil && c.readable(a.Result) && !c.contradicts(a.Refusal) {
-			return answer{refusal: a.Refusal, page: a.Result}
+			return answer{refusal: a.Refusal, page: a.Result, endsShort: endsShort}
+		}
+		if err == nil && a.Result != nil && c.isOfItsMailbox(a.Result) && c.stays(a.Result) {
+			return answer{stays: a.Result}
 		}
 	case native.SessionCallVerbReceipt:
 		if a, err := native.DecodeSessionReceiptAnswer(raw); err == nil && !c.contradicts(a.Refusal) {
@@ -106,15 +121,22 @@ func endsBelowReach(r native.SessionMailRequest, p native.SessionMailPage) bool 
 	return named && through.Seq < r.Reach && !p.More && p.RetryAfterMs == 0
 }
 
+func (c call) isOfItsMailbox(p *native.SessionMailPage) bool {
+	return c.mail.MailboxID == "" || p.MailboxID == c.mail.MailboxID
+}
+
+// stays says that a page announces more and names no number above the one that its read named (rule 11).
+func (c call) stays(p *native.SessionMailPage) bool {
+	through, named := p.Through[sessionID]
+	return p.More && named && through.Seq <= c.mail.After[sessionID] && c.mail.After[sessionID] > 0
+}
+
 func (c call) readable(p *native.SessionMailPage) bool {
 	if p == nil {
 		return true
 	}
-	if c.mail.MailboxID != "" && p.MailboxID != c.mail.MailboxID {
-		return false
-	}
-	through, named := p.Through[sessionID]
-	return (named || p.More && len(p.Through) > 0 || p.RetryAfterMs > 0) && !(p.More && named && through.Seq <= c.mail.After[sessionID] && c.mail.After[sessionID] > 0)
+	_, named := p.Through[sessionID]
+	return c.isOfItsMailbox(p) && (named || p.More && len(p.Through) > 0 || p.RetryAfterMs > 0) && !c.stays(p)
 }
 
 func (w *world) serve(c call) []byte {
@@ -123,6 +145,9 @@ func (w *world) serve(c call) []byte {
 		a := native.HeartbeatAnswer{RequestID: c.requestID, Presence: native.HeartbeatPresenceStands}
 		if c.heartbeat.End != "" {
 			a.Presence = native.HeartbeatPresenceEnded
+		} else if wait := w.beatWait; wait > 0 {
+			w.beatWait = 0
+			return w.unavailable(c, wait)
 		} else if c.heartbeat.Mail != nil {
 			a.Mail = w.stores.heartbeat()
 			if time.Now().Before(w.unknownUntil) {
@@ -164,6 +189,7 @@ func (w *world) serve(c call) []byte {
 }
 
 func (w *world) pageLimit() int {
+	w.stores.looksAt = w.run.Script.PageLooksAt
 	if w.run.Script.PageLimit > 0 {
 		return w.run.Script.PageLimit
 	}

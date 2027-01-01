@@ -208,6 +208,10 @@ func (s *stores) page(rights string, r native.SessionMailRequest, limit int) (*n
 	if s.list == nil {
 		return nil, &refusal{Code: native.SessionCallRefusalNoList}
 	}
+	again := time.Now().Before(s.knownAgain) && len(s.log.kept) > 0
+	if again {
+		s.copyInto(s.log.kept[0].message, s.log.kept[0].seq)
+	}
 	through, named := s.record.place, false
 	if after, ok := r.After[s.session]; ok {
 		through, named = s.place(after), true
@@ -215,11 +219,11 @@ func (s *stores) page(rights string, r native.SessionMailRequest, limit int) (*n
 	if through.Seq < s.first.Seq {
 		through = s.first
 	}
-	p := &native.SessionMailPage{MailboxID: s.box.id, LogID: s.log.id}
+	p := &native.SessionMailPage{MailboxID: s.box.id, LogID: s.log.id, More: again}
 	if !named && len(r.After) == 0 {
 		p.HostHandled = s.record.handled
 	}
-	newest, ended := s.newestSeen(), uint64(0)
+	newest, ended, looked := s.newestSeen(), uint64(0), 0
 	for i := range s.box.copies {
 		c := &s.box.copies[i]
 		if c.seq <= through.Seq {
@@ -232,10 +236,11 @@ func (s *stores) page(rights string, r native.SessionMailRequest, limit int) (*n
 			p.RetryAfterMs = ms(wait)
 			break
 		}
-		if len(p.Copies) == limit {
+		if len(p.Copies) == limit || s.looksAt > 0 && looked == s.looksAt {
 			p.More = true
 			break
 		}
+		looked++
 		through.Seq = c.seq
 		if !c.gap {
 			through.LogID, through.LogSeq = c.logID, c.logSeq
@@ -267,9 +272,25 @@ func (s *stores) page(rights string, r native.SessionMailRequest, limit int) (*n
 	if r.Reach > through.Seq && !p.More && p.RetryAfterMs == 0 {
 		p.RetryAfterMs = 1000
 	}
+	if s.pageWaits > 0 {
+		p.RetryAfterMs, s.pageWaits = ms(s.pageWaits), 0
+	}
 	p.Through = map[string]native.SessionPlace{s.session: through}
 	p.Gaps = slices.Clone(s.record.gaps)
+	if named && time.Now().Before(s.pageStays) {
+		s.stays(p, rights, r.After[s.session])
+	}
 	return p, nil
+}
+
+// stays makes of a page one that says more and names the number of its read again, with the copies up to that number.
+func (s *stores) stays(p *native.SessionMailPage, rights string, after uint64) {
+	p.Through[s.session], p.More, p.Copies = s.place(after), true, nil
+	for i := range s.box.copies {
+		if c := &s.box.copies[i]; c.seq <= after && !c.gap && s.stands(c) && s.sees(rights, c.message.project) {
+			p.Copies = append(p.Copies, s.written(c))
+		}
+	}
 }
 
 func (s *stores) receipt(rights string, r native.SessionReceiptRequest) (*native.SessionPlaces, *refusal) {

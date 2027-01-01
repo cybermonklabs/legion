@@ -77,6 +77,10 @@ const (
 	anotherSession = "01a2a80a-e8ad-7241-9081-1218b905fe02"
 	otherSession   = "01a2a80a-e8ad-7241-9081-1218b905fdad"
 	mostCalls      = 2500
+	mostIdle       = 64
+	idlePerMinute  = 24
+	idleSpan       = 10 * time.Minute
+	idleHolds      = 10 * time.Second
 	mostLines      = 40_000
 )
 
@@ -119,10 +123,11 @@ type world struct {
 	savesSlowUntil                                                                                        time.Time
 	savesTake                                                                                             time.Duration
 	slowFor, lateFor                                                                                      time.Duration
-	lateUntil                                                                                             time.Time
+	lateUntil, liveWaitsUntil                                                                             time.Time
+	liveWaits                                                                                             time.Duration
 	unknownWait                                                                                           time.Duration
 	awayUntil, unknownUntil, changesFindNone, noListUntil, mailWaitsUntil, listWaitsUntil, listEndedUntil time.Time
-	longWait                                                                                              time.Duration
+	longWait, beatWait                                                                                    time.Duration
 
 	running
 	judge
@@ -311,7 +316,7 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 		}
 		return
 	}
-	c.at, c.conn, c.rights = time.Now(), conn, w.rightsOf(context)
+	c.at, c.conn, c.nth, c.rights = time.Now(), conn, w.calls, w.rightsOf(context)
 	w.say("%s", c)
 	if before := w.requests[c.requestID]; before != "" {
 		w.fail("first answer", "%s has the request id of %s", c, before)
@@ -344,7 +349,7 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 		w.later(after, func() {
 			w.mu.Lock()
 			if !stands() {
-				comes := o == w.out && (verb == native.SessionCallVerbMail || verb == native.SessionCallVerbList && w.rights != c.rights)
+				comes := o == w.out && (verb == native.SessionCallVerbMail || verb == callHeartbeat || verb == native.SessionCallVerbList && w.rights != c.rights)
 				if comes {
 					w.say("     %s, on the connection before: %s", c.name, w.answerText(c, raw))
 				}
@@ -475,7 +480,11 @@ func (w *world) sendLive(c *stored, old bool) {
 			client.Live(conn, headers, body)
 		})
 	}
-	switch at := w.data.World.LiveAfter.d(); f.due {
+	at := w.data.World.LiveAfter.d()
+	if time.Now().Before(w.liveWaitsUntil) {
+		at += w.liveWaits
+	}
+	switch f.due {
 	case "live_lost":
 	case "live_late":
 		send(at + w.data.World.LiveLate.d())
