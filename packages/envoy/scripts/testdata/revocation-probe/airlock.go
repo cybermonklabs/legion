@@ -68,7 +68,7 @@ const (
 	githubAppID     = "123456"
 	// carriedBound is how long after a grant's revocation its open call may still run:
 	// the bound on the WebSocket's end and the eviction's 407.
-	carriedBound = 15 * time.Second
+	carriedBound = 10 * time.Second
 	// removedHeader is the count of value cache entries a 407 reports it removed.
 	removedHeader = "Cipher-Proxy-Values-Removed"
 	// socketAValue and socketBValue are the stand-in values grants A and B hold for the socket
@@ -668,9 +668,9 @@ func (w *airlockWorld) moveAppValue() error {
 // revokeAfterRead away, and a watch slower than the bound allows could then still end the socket
 // in time. readDelay is how long the delayed-read row holds the read after the revocation, and
 // lockLead how long before that read's earliest moment a row takes the lock it holds it with.
-// readBudget is the 2 s of the 15 s bound left for the read after the revocation, its hold check,
-// any values it reads and the cut, from that read's start: the failed-read row's next read must
-// have ended the socket within it.
+// readBudget is the 4 s of the 10 s bound that the read after the revocation, its hold check and the
+// close may take from that read's start: the failed-read row's next read must have ended the socket
+// within it.
 const (
 	upgradeWindowBound = 100 * time.Millisecond
 	upgradeTries       = 10
@@ -678,7 +678,7 @@ const (
 	revokeTolerance    = 200 * time.Millisecond
 	readDelay          = 1500 * time.Millisecond
 	lockLead           = time.Second
-	readBudget         = 2 * time.Second
+	readBudget         = 4 * time.Second
 )
 
 // phaseExpected is how each socket row's expected words state the revocation's phase.
@@ -1053,7 +1053,7 @@ func (w *airlockWorld) socketRows(ctx context.Context) (proxied, [2]keptConnecti
 	detail := w.phase(sockA, revoked)
 	detail["ended_after_seconds"], detail["ended_before_revocation"] = seconds(end.at.Sub(revoked.sent)), end.at.Before(revoked.sent)
 	w.rep.check("airlock.ws.revoked-closes", endedOnTime(revoked, end),
-		fmt.Sprintf("the revoked grant's open WebSocket, read from its last message on, is still open when the revocation is %s, and ends, with no close frame of any code, at most 15 s after that send", phaseExpected),
+		fmt.Sprintf("the revoked grant's open WebSocket, read from its last message on, is still open when the revocation is %s, and ends, with no close frame of any code, at most 10 s after that send", phaseExpected),
 		fmt.Sprintf("%s; grant A's socket %s: %s", w.phaseWords(sockA, revoked), endWords(end, revoked.sent), end), detail)
 	pause(ctx, time.Until(revoked.sent.Add(carriedBound+time.Second)))
 	errB = exchange(sockB.conn, "a message after grant A was revoked")
@@ -1214,7 +1214,7 @@ func (h *readHold) release(ctx context.Context) time.Time {
 // socket must be open at the revocation's send and still end within carriedBound of it.
 func (w *airlockWorld) delayedReadRow(ctx context.Context) {
 	const id = "airlock.ws.delayed-read-closes"
-	expected := fmt.Sprintf("with the watch read after the revocation held %s on a lock of airlock_placeholders in the run's database, taken before that read's earliest moment, the revoked grant's WebSocket, read from its last message on, is still open when the revocation is %s, and ends, with no close frame of any code, at most 15 s after that send", readDelay, phaseExpected)
+	expected := fmt.Sprintf("with the watch read after the revocation held %s on a lock of airlock_placeholders in the run's database, taken before that read's earliest moment, the revoked grant's WebSocket, read from its last message on, is still open when the revocation is %s, and ends, with no close frame of any code, at most 10 s after that send", readDelay, phaseExpected)
 	s, err := w.openRevocable(ctx)
 	if err != nil {
 		w.rep.add(id, false, expected, "the socket: "+err.Error(), nil)
@@ -1354,11 +1354,11 @@ func (w *airlockWorld) entries(ctx context.Context) (float64, error) {
 
 // evictRow keeps one proxy connection for a grant's call, revokes the grant through the broker's
 // API on another connection, and holds the next call on the kept connection to a 407 that reports
-// the one entry it removed, before 15 s from the revocation's send, and to the gauge's loss. Each
+// the one entry it removed, before 10 s from the revocation's send, and to the gauge's loss. Each
 // of its three answers must be in the Proto of the version the row is for.
 func (w *airlockWorld) evictRow(ctx context.Context, id, name string, http2 bool) {
 	want := protoOf(http2)
-	expected := "on the kept proxy connection, every answer in " + want + ", the first call after the revocation is refused 407 GRANT_NOT_LIVE with Cipher-Proxy-Values-Removed: 1 within 15 s of the revocation's send, the gauge loses exactly that one entry, and the call after it is refused with no header and no change"
+	expected := "on the kept proxy connection, every answer in " + want + ", the first call after the revocation is refused 407 GRANT_NOT_LIVE with Cipher-Proxy-Values-Removed: 1 within 10 s of the revocation's send, the gauge loses exactly that one entry, and the call after it is refused with no header and no change"
 	g, err := w.grantOf(ctx, w.second, name)
 	if err != nil {
 		w.rep.add(id, false, expected, "the grant: "+err.Error(), nil)

@@ -106,9 +106,9 @@ func (u *Unsent) isOpening(askID string) bool {
 	return opening
 }
 
-func (u *Unsent) queueReads(b *pgx.Batch, askID string) (keep func(), err error) {
+func (u *Unsent) queueReads(ctx context.Context, b *pgx.Batch, askID string) (keep func(), err error) {
 	held := queueHeldAnswer(b, askID)
-	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
+	parts, err := refs.QueueWholeItemIndex(ctx, u.writes.Tx(), b, refs.ItemAsk, askID)
 	if err != nil {
 		return nil, err
 	}

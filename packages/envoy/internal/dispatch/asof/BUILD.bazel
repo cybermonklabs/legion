@@ -63,6 +63,7 @@ go_test(
         "shadows_seed_test.go",
         "shadows_test.go",
         "undated_writes_test.go",
+        "waiting_post_test.go",
     ],
     args = [
         "-test.skip",

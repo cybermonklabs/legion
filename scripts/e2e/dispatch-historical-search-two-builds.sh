@@ -116,7 +116,7 @@ owners_lacking=''
 owners_embedded() {
   local body
   body=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS --max-time "$call_seconds" -H @- \
-    "$base_url/api/v1/search/coverage") || return 1
+    "$base_url/api/v2/search-coverage") || return 1
   # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
   coverage_reading=$(printf '%s' "$body" | bun -e 'let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const report = JSON.parse(data); console.log(`lacking=${report.total.lacking} failed=${report.total.failed} items=${report.total.items}`); });') || return 1
   owners_lacking=$(scalar -v lexical_key="$lexical_key" -v meaning_key="$meaning_key" \

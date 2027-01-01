@@ -45,6 +45,22 @@ func TestTheRightsAreThoseOfTheSignIn(t *testing.T) {
 	}
 }
 
+func TestRightsNameTheirProjectsAlsoWhereNoneIsLeft(t *testing.T) {
+	t.Parallel()
+	for scope, want := range map[string]bool{
+		native.RoleScopeNamed: true, native.RoleScopeNone: true, native.RoleScopeResults: true,
+		native.RoleScopePerson: false, native.RoleScopePublic: false, native.RoleScopeAll: false,
+	} {
+		got, err := nativeclient.NewRights(mySession, native.TokenAnswer{Scope: scope, Projects: []string{}, OnBehalfOf: "service:builder"})
+		if err != nil {
+			t.Fatalf("the rights of the kind %s: %v", scope, err)
+		}
+		if got.NamesProjects != want {
+			t.Errorf("rights of the kind %s without a project name their projects: %t, want %t", scope, got.NamesProjects, want)
+		}
+	}
+}
+
 func TestASignInThatStatesNoRightsGivesNone(t *testing.T) {
 	t.Parallel()
 	if got, err := nativeclient.NewRights(mySession, native.TokenAnswer{}); err == nil {

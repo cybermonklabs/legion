@@ -1,7 +1,7 @@
 import { type InfiniteData, useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 
-import { ApiError } from "../../api/client";
+import { ApiError, isInvalidQuery } from "../../api/client";
 import { queryRetry, useFailedRead } from "../../api/query-client";
 import { sameRead } from "../../api/read-purpose";
 import { conversationTreeKey } from "./conversation-tree-key";
@@ -28,16 +28,12 @@ export interface ConversationTreeRead {
 
 export class StalePlaceError extends ApiError {}
 
-function invalidQuery(error: unknown): error is ApiError {
-  return error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY";
-}
-
 export function treeReadError(error: Error | undefined): Error | undefined {
   return error instanceof StalePlaceError ? undefined : error;
 }
 
 export function treeRetry(failureCount: number, error: Error): boolean {
-  return !invalidQuery(error) && queryRetry(failureCount, error);
+  return !isInvalidQuery(error) && queryRetry(failureCount, error);
 }
 
 export async function readWholeTree(
@@ -59,7 +55,7 @@ export async function readWholeTree(
       } while (cursor !== null);
       return { pageParams, pages };
     } catch (error) {
-      if (cursor === null || !invalidQuery(error)) throw error;
+      if (cursor === null || !isInvalidQuery(error)) throw error;
       if (restarts >= CURSOR_RESTARTS) throw new StalePlaceError(error.status, error.body);
     }
   }
