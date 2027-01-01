@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var RoutePostV1MessagesIdReply = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/messages/{id}/reply",
-	Caller:  core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden},
+	Caller:  core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden, Answers: routing.AnswersWithWords},
 	Sight:   core.SightPathForAPI,
 	Description: "Reply to a message delivery or report a delivery error. An error in the exact words that Dispatch writes for an attempt a Retry in another mode replaced is 400 INVALID_MESSAGE. A failed read of the attempt is 500. Once the attempt is answered, ?follow_up=true posts other text as the session's follow-up, threaded under its first reply; with follow_up=false or absent, or with text the session already posted there, nothing is posted and the stored message comes back marked duplicate. Any other follow_up is 400 MESSAGE_INPUT. A reply, never a follow-up, names one block of message {id} in in_reply_to_block. " +
 		core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE") + "\n\n" + deliveryCallbackDescription,

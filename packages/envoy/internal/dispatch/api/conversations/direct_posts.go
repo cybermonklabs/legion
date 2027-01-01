@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
@@ -243,7 +244,7 @@ func dropDirectRefusal(ctx context.Context, post model.Comment) {
 }
 
 func AnswersDelivery(route core.ApiRoute) bool {
-	return core.AnswersSideQuestion(route) || route.Caller.Refusal == apicode.AcceptForbidden
+	return route.Caller.Answers != routing.AnswersNoDelivery
 }
 
 func AnsweredBySession(ctx context.Context, q core.Queryer, id string, viewer model.Viewer) (bool, error) {

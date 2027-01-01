@@ -102,8 +102,9 @@ const (
 	ReasonGitHub              = "This field is a GitHub read now. A past-time answer makes no GitHub read."
 	ReasonResultQualification = "This field depends on the program's current deploy or the issue's current workflow steps, plan and role holders. " +
 		"A past-time answer reads none of that current state."
-	ReasonThreadMarks  = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
-	ReasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
+	ReasonThreadMarks   = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
+	ReasonWordsRevision = "A comment keeps only the present revision of its words, so no record gives the revision at the cut."
+	ReasonPriorityRank  = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
 
 // StillRequiring is fields with why as the StillRequired of each member that pointers name. It panics
@@ -167,6 +168,29 @@ func CommentFields(prefix string) []AbsentField {
 	return append(postFields(prefix, undatedCommentAttempt),
 		AbsentField{Pointer: prefix + "/anchor/orphaned", Reason: reasonAnchorOrphaned},
 		AbsentField{Pointer: prefix + "/anchor/block_id", Reason: ReasonAnchorBlockID})
+}
+
+const oneSchemaWithTheInbox = "the anchor and the reply block have one schema with those of the Inbox, whose readers require this member."
+
+// CommentItemFields are the fields of a comment in the form displaymodel.CommentItem at prefix: those of CommentFields, its
+// attempts in the delivery that they belong to, and the revision of its words.
+func CommentItemFields(prefix string) []AbsentField {
+	fields := append(postFields(prefix, nil),
+		AbsentField{Pointer: prefix + "/anchor/orphaned", Reason: reasonAnchorOrphaned},
+		AbsentField{Pointer: prefix + "/anchor/block_id", Reason: ReasonAnchorBlockID},
+		AbsentField{Pointer: prefix + "/words_revision", Reason: ReasonWordsRevision})
+	for _, member := range UndatedCommentItemAttempt() {
+		fields = append(fields, AbsentField{Pointer: prefix + "/deliveries/*/attempts/*/" + member, Reason: reasonDeliveryState})
+	}
+	return StillRequiring(oneSchemaWithTheInbox, fields,
+		prefix+"/anchor/orphaned", prefix+"/anchor/block_id", prefix+"/reply_block/text", prefix+"/reply_block/removed")
+}
+
+// UndatedCommentItemAttempt is what displaymodel.AttemptItem leaves out of an attempt whose state has no record at the cut.
+func UndatedCommentItemAttempt() []string {
+	members := UndatedCommentAttempt()
+	members[slices.Index(members, "session_id")] = "agent"
+	return append(members, "requested_by", "urgency", "connected_only")
 }
 
 // MessageFields are the fields of an issue message at prefix, with the block that the reply names
