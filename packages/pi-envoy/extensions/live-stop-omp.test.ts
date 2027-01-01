@@ -224,6 +224,48 @@ test.skipIf(skip)(
   }
 );
 
+test.skipIf(skip)("MEASURE a Stop while a person's card waits is answered before the card's own turn ends", async () => {
+  const session = await startSession();
+  await session.send("Hold this turn until stopped.");
+  await session.nextModel("the request the stop will abort");
+  const turnId = await session.runningAfter(1);
+  const card = `Withdraw this waiting card: ${randomUUID()}`;
+  await session.send(card, { isAccepted: false });
+  const behind = `Withdraw the Send behind the card: ${randomUUID()}`;
+  await session.send(behind);
+  await session.observe("the Send behind the card in the host's steering queue", async () =>
+    (await session.state()).queuedMessages.steering.some((message) => message.includes(behind))
+  );
+  const began = performance.now();
+  const ms = () => Math.round(performance.now() - began);
+  const say = (what: string, more: unknown = {}) =>
+    console.error(`STOPCARD ${ms()} ${what} ${JSON.stringify(more)}`);
+  say("before", (await session.state()).queuedMessages);
+  let answeredAt: number | undefined;
+  const answer = session.interrupt(turnId).then(
+    (value) => {
+      answeredAt = ms();
+      say("the Stop is answered", value);
+    },
+    (error: unknown) => say("the Stop has no answer", String(error))
+  );
+  const turn = await Promise.race([
+    session.nextModel("the card's own turn"),
+    Bun.sleep(8_000).then(() => undefined),
+  ]);
+  const request = JSON.stringify(turn?.request.body ?? null);
+  say("next model request", { came: turn !== undefined, hasCard: request.includes(card), hasSend: request.includes(behind) });
+  await Bun.sleep(6_000);
+  const state = await session.state();
+  say("six seconds later", { queued: state.queuedMessages, streaming: (state as unknown as Record<string, unknown>)["isStreaming"], answeredAt });
+  const isAnsweredInTime = answeredAt !== undefined;
+  turn?.reply([{ type: "text", text: "Read the card." }]);
+  say("the card's turn is answered by the model");
+  await Promise.race([answer, Bun.sleep(8_000)]);
+  say("end", { answeredAt });
+  expect({ isAnsweredInTime }).toEqual({ isAnsweredInTime: true });
+});
+
 test.skipIf(skip).each([
   { sent: "a Send", line: (file: string) => `Withdraw this Send once it is accepted: ${file}` },
   { sent: "a shell command", line: (file: string) => `!touch '${file}'` },
