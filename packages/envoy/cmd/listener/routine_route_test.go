@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -111,6 +112,15 @@ func TestTheRoutineRoutesTakeOnlyRoutineDispatchCopies(t *testing.T) {
 			}
 		}
 	}
+	for _, pair := range []struct{ old, routine, body string }{
+		{old: sendRoute, routine: routineSendPath, body: dispatchSendBody(t, target, "routine-route-classless-pair", nil)},
+		{old: publishRoute, routine: routinePublishPath, body: dispatchRolePublishBody(t, role, "", nil)},
+	} {
+		was, got := classlessAnswer(t, routes, pair.old, pair.body), classlessAnswer(t, routes, pair.routine, pair.body)
+		if got != was {
+			t.Fatalf("the classless Dispatch answer on %s = %+v, want the answer %s gives: %+v", pair.routine, got, pair.old, was)
+		}
+	}
 	if held := storedEnvelopes(t, client, contracts.LegacyAgentSubject(target)); len(held) != 0 {
 		t.Fatalf("the stream holds %d copies for %s after the refused routine sends, want none", len(held), target)
 	}
@@ -126,6 +136,30 @@ func TestTheRoutineRoutesTakeOnlyRoutineDispatchCopies(t *testing.T) {
 	}
 	if item := waitForKeptRoleMessage(t, client, role, answer.EventID); item.DispatchDeliveryClass() != contracts.ControllerDeliveryRoutine {
 		t.Fatalf("the kept copy has class %q, want routine", item.DispatchDeliveryClass())
+	}
+}
+
+type classlessRefusal struct {
+	status                         int
+	retryAfter, code, text, fields string
+}
+
+var refusedEventID = regexp.MustCompile(`event "[^"]*"`)
+
+func classlessAnswer(t *testing.T, routes http.Handler, path, body string) classlessRefusal {
+	t.Helper()
+	answer := dispatchRouteCall(t, routes, http.MethodPost, path, body)
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
+		t.Fatalf("the classless Dispatch answer on %s: body %s: %v", path, strings.TrimSpace(answer.Body.String()), err)
+	}
+	event := refusedEventID.FindString(refusal.Error)
+	if event == "" || event == `event ""` {
+		t.Fatalf("the classless Dispatch answer on %s names the event as %q in %q, want the refused copy's event id", path, event, refusal.Error)
+	}
+	return classlessRefusal{
+		status: answer.Code, retryAfter: answer.Header().Get("Retry-After"), code: refusal.Code,
+		text: refusedEventID.ReplaceAllString(refusal.Error, `event "<id>"`), fields: strings.Join(refusal.Expected, ","),
 	}
 }
 

@@ -582,12 +582,7 @@ func refuseClasslessDispatch(w http.ResponseWriter, record *requestRecord, item 
 }
 
 func refuseOffRoutineSend(w http.ResponseWriter, record *requestRecord, request listenerwire.SendRequest) bool {
-	if request.Source == "dispatch" && request.ControllerDelivery == "" {
-		return refuseClasslessDispatch(w, record, contracts.Envelope{
-			Topic: contracts.LegacyAgentSubject(strings.TrimSpace(request.TargetSession)), Source: request.Source, SourceSession: request.SourceSession,
-		})
-	}
-	if request.Source == "dispatch" && request.ControllerDelivery == contracts.ControllerDeliveryRoutine {
+	if request.Source == "dispatch" && (request.ControllerDelivery == "" || request.ControllerDelivery == contracts.ControllerDeliveryRoutine) {
 		return false
 	}
 	record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "the routine send route requires source dispatch and controller_delivery routine",
@@ -596,10 +591,8 @@ func refuseOffRoutineSend(w http.ResponseWriter, record *requestRecord, request 
 }
 
 func refuseOffRoutinePublish(w http.ResponseWriter, record *requestRecord, request listenerwire.PublishRequest) bool {
-	if request.Source == "dispatch" && request.ControllerDelivery == "" {
-		return refuseClasslessDispatch(w, record, contracts.Envelope{Topic: request.Topic, Source: request.Source, SourceSession: request.SourceSession})
-	}
-	if request.ControllerDelivery == contracts.ControllerDeliveryRoutine && strings.HasPrefix(request.Topic, contracts.RoleTopicPrefix) {
+	classless := request.Source == "dispatch" && request.ControllerDelivery == ""
+	if (classless || request.ControllerDelivery == contracts.ControllerDeliveryRoutine) && strings.HasPrefix(request.Topic, contracts.RoleTopicPrefix) {
 		return false
 	}
 	record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "the routine publish route requires controller_delivery routine on a role topic",
