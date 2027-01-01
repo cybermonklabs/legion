@@ -2084,7 +2084,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   consumer legion-go-WIDGETS-private-wake: 0 waiting
   consumer legion-go-WIDGETS-wake-project: 0 waiting
   intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
-  intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
+  intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
   ```
 
   The `admission` line counts every issue that holds a slot, a root or a child, beside the cap.
