@@ -764,7 +764,7 @@ func (t *Turn) end(outcome Outcome) {
 	for _, text := range outcome.Late {
 		t.ShowSteered(text)
 	}
-	if outcome.Stop == acp.StopReasonCancelled {
+	if outcome.Stop == acp.StopReasonCancelled || outcome.Error != nil {
 		l.mu.Lock()
 		l.steered = nil
 		l.mu.Unlock()
