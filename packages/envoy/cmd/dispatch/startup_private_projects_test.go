@@ -283,11 +283,11 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		restored.env = decisionEnvironment(anthropicGroup(commandBarModel, nil))
 		relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
 		process, first := restored.start(t, relay.url)
-		restored.awaitRegistered(t)
+		process.awaitTheWaitForTheComparison(t)
 		select {
-		case <-time.After(500 * time.Millisecond):
 		case early := <-first.answered:
 			t.Fatalf("Dispatch answered %d %s before the list's connection came up", early.status, early.body)
+		default:
 		}
 		if early := process.linesMatching(plannerLine); len(early) != 0 {
 			t.Fatalf("the change planner started before the list of private projects was compared: %s", rawLines(early))
