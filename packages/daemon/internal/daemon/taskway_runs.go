@@ -53,7 +53,7 @@ type taskwayRuns struct {
 	recorder      taskwayRunRecorder
 	now           func() time.Time
 	launches      claimLaunchReader
-	shorten       func(claim.Token)
+	registered    func(claim.Token)
 	reread        func(issue string)
 	readIssues    func(claim.Token)
 	waiting       map[claim.Token]agentStateOfPod
@@ -384,10 +384,20 @@ func (t *taskwayRuns) turnOf(token claim.Token, session string) string {
 	return state.Turn
 }
 
-func (t *taskwayRuns) tellAgain(shorten func(claim.Token)) {
+// registers sets what hears of each registration of an agent's session.
+func (t *taskwayRuns) registers(heard func(claim.Token)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.shorten = shorten
+	t.registered = heard
+}
+
+func (t *taskwayRuns) sessionRegistered(token claim.Token) {
+	t.mu.RLock()
+	heard := t.registered
+	t.mu.RUnlock()
+	if heard != nil {
+		heard(token)
+	}
 }
 
 func (t *taskwayRuns) rereads(reread func(issue string)) {
@@ -404,7 +414,7 @@ func (t *taskwayRuns) logger() *slog.Logger {
 
 func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error {
 	t.mu.RLock()
-	runs, recorder, now, log, shorten := t.runs, t.recorder, t.now, t.log, t.shorten
+	runs, recorder, now, log := t.runs, t.recorder, t.now, t.log
 	t.mu.RUnlock()
 	if runs == nil || recorder == nil || now == nil {
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
@@ -425,9 +435,6 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	}
 	if !ordered {
 		t.toldEndAfterExit(token, podUID)
-	}
-	if shorten != nil {
-		shorten(token)
 	}
 	if saved && log != nil {
 		log.Info("taskway: a turn of an agent that the launcher runs has ended",
@@ -739,18 +746,18 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		opening.registered = func(_ context.Context, c supervise.Claim) { w.prepareReport(c) }
 	}
 	p.agentRuns.opens(opening)
-	agents, registry, _ := p.agentRuns.held()
+	_, registry, _ := p.agentRuns.held()
 	var send func(context.Context, notify.Message) error
 	if w.outbox != nil {
 		send = w.outbox.reportSender
 		w.outbox.agentRuns = p.agentRuns
 	}
-	notices := newTaskwayNotices(registry, agents, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
+	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
 	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
 	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
-	p.agentRuns.tellAgain(notices.shorten)
+	p.agentRuns.registers(notices.registered)
 	if w.taskIssues != nil {
 		p.agentRuns.rereads(w.taskIssues.retryTold)
 	}
