@@ -323,16 +323,32 @@ func TestTheWritersOfManyBusyIssuesHoldAtMostEightConnections(t *testing.T) {
 	turnProject(t, process.handler, "FREE")
 	free := turnIssue(t, process.handler, "FREE", "Free", "alpha\n")
 	keys := make([]string, turnBusyIssues)
+	owners := make([]store.Owner, len(keys))
 	for index := range keys {
 		keys[index] = turnIssue(t, process.handler, "TEST", fmt.Sprintf("Busy %d", index), "alpha\n").Key
+		owners[index] = store.IssueOwner(keys[index])
 	}
-	other := apitest.HoldIssueElsewhere(t, database, keys...)
+	other := apitest.HoldElsewhere(t, database, owners...)
+	defer other.Release()
 
-	requests := turnRequests(2*turnBusyIssues, func(i int) turnRequest {
+	const writersPerIssue = 2
+	requests := turnRequests(writersPerIssue*turnBusyIssues, func(i int) turnRequest {
 		return turnComment(keys[i%turnBusyIssues], fmt.Sprintf("comment %d", i))
 	})
 	waiting := process.sendAll(t, requests)
-	process.awaitPlaces(t, "each write to a busy issue to wait somewhere", waiting...)
+	stillHeld := func() {
+		for _, call := range waiting {
+			if call.answered() {
+				t.Fatalf("%s answered before the busy issue locks were released: %s", call.name, call.answer())
+			}
+		}
+	}
+	admitted := testwait.Until(t, "both writers of each busy issue to enter its turn queue", func() ([]int, bool) {
+		stillHeld()
+		counts := process.store.Pool.AdmittedRequestsForOwnersForTest(owners)
+		return counts, !slices.ContainsFunc(counts, func(count int) bool { return count != writersPerIssue })
+	})
+	t.Logf("busy issue writers admitted by owner: %v", admitted)
 	standing := testwait.Until(t, "the process to stand at the busy issues' locks", func() (int, bool) {
 		standing := lockWaitersOf(t, other, process)
 		return standing, standing >= turnPlaces
@@ -341,6 +357,7 @@ func TestTheWritersOfManyBusyIssuesHoldAtMostEightConnections(t *testing.T) {
 		t.Errorf("%d connections of the process wait at a lock for %d busy issues, want %d", standing, turnBusyIssues, turnPlaces)
 	}
 	process.requireAnswered(t, process.send(t, turnComment(free.Key, "the comment on a free issue")), fmt.Sprintf("while %d issues are busy", turnBusyIssues))
+	stillHeld()
 	other.Release()
 	requireTurnsSucceed(t, waiting...)
 }
