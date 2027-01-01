@@ -446,7 +446,11 @@ func openSpentProofBucket(ctx context.Context, client *bus.Client, logger *loggi
 	opened := &stepConn{}
 	runStartStep(spentProofStep(logger, grant, replicas, opened), func() (struct{}, error) {
 		opened.conn = client.Connection()
-		return struct{}{}, tokens.open(ctx, opened.conn, replicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(givesBack))
+		err := tokens.open(ctx, opened.conn, replicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(givesBack))
+		if err != nil && natsConnectionError(bus.LastTryError(err)) {
+			exitListener(1)
+		}
+		return struct{}{}, err
 	})
 }
 
