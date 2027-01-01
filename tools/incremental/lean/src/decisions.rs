@@ -8,7 +8,8 @@
 //!   result can not come to its place).
 //! - `reason`: a sentence, as in the output of the build. `why`: for one that ran, the question with the answers of then and now.
 //! - `from`: for one that is kept or restored, the record of the run that made the result (`record`), and when that was written
-//!   (`at_ms`). `holds_by` is the record by which it held, where a later run stated anew what the result rests on.
+//!   (`at_ms`). Where a later run stated anew what the result rests on, and the result held by that record, `holds_by` is that
+//!   record, with its time, and `from` has no time: the store keeps the newest statement of a run alone, and not when the run was.
 //! - `record`: for one that ran, the record that it has now. Later builds name it in `from`.
 
 use incremental::drive::End;
@@ -60,9 +61,11 @@ fn decision(engine: &Engine, unit: &str, end: &End) -> Value {
     match end {
         End::Kept(_) | End::Restored(_) => {
             if let Some(held) = engine.used(unit) {
-                let first = store.record(held.first()).unwrap_or(&held);
-                row["from"] = named(first);
-                if first.id != held.id {
+                let first = held.first();
+                if first == held.id {
+                    row["from"] = named(&held);
+                } else {
+                    row["from"] = json!({"record": first});
                     row["holds_by"] = named(&held);
                 }
             }
@@ -75,4 +78,83 @@ fn decision(engine: &Engine, unit: &str, end: &End) -> Value {
         _ => {}
     }
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use incremental::facts::Notes;
+    use incremental::message::{Answer, Complete, Ended, Given, Kept, Observer, Question, Unit};
+    use incremental::store::{Maker, Store};
+    use incremental::world::World;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    /// A store with the record of a run of the unit `u`, and, where `is_stated_anew`, a later record that states it anew. Gives its
+    /// directory, the record of the run, and the newest record.
+    fn store(name: &str, is_stated_anew: bool) -> (PathBuf, Rc<Record>, Rc<Record>) {
+        let dir = std::env::temp_dir().join(format!("leanplug-decisions-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let at = dir.join("store");
+        let mut store = Store::open(&at).unwrap();
+        let may = store.facts.note(Question::MayKeep("u".to_owned()), Answer::Found("yes".to_owned()));
+        let asks = store.facts.note(Question::Asks("u".to_owned()), Answer::Found(String::new()));
+        let run = Record {
+            id: String::new(),
+            of: None,
+            unit: "u".to_owned(),
+            maker: Rc::default(),
+            at_ms: 0,
+            standpoint: None,
+            under: 0,
+            took_ms: 0,
+            ended: Ended::Done,
+            complete: Complete::Yes,
+            observed_by: Some(Observer::PlugIn),
+            outputs: BTreeMap::from([("text".to_owned(), Kept::Text("u".to_owned()))]),
+            notes: vec![Notes::from([may, asks])],
+            sees: None,
+            carried: Vec::new(),
+        };
+        let maker = Rc::new(Maker::default());
+        store.write(&maker, vec![run]).unwrap();
+        let run = Store::open(&at).unwrap().records("u")[0].clone();
+        if is_stated_anew {
+            let again = Record { id: String::new(), of: Some(run.id.clone()), ..Record::clone(&run) };
+            Store::open(&at).unwrap().write(&maker, vec![again]).unwrap();
+        }
+        let newest = Store::open(&at).unwrap().records("u")[0].clone();
+        (dir, run, newest)
+    }
+
+    /// The line of `u`, which is kept by the newest record of the store.
+    fn line_of_kept(dir: PathBuf) -> Value {
+        let store = Store::open(&dir.join("store")).unwrap();
+        let mut engine = Engine::new(World::new(dir.clone()), store, None, Maker::default()).unwrap();
+        engine.found(None, vec![(Question::MayKeep("u".to_owned()), Given::Answer(Answer::Found("yes".to_owned())))]);
+        let unit: Unit = serde_json::from_value(json!({"unit": "u"})).unwrap();
+        engine.hold(&[unit]).unwrap();
+        let line = decision(&engine, "u", &End::Kept(Observer::PlugIn));
+        let _ = std::fs::remove_dir_all(&dir);
+        line
+    }
+
+    #[test]
+    fn a_result_is_from_the_record_of_its_run_with_its_time() {
+        let (dir, run, newest) = store("run", false);
+        assert_eq!(run.id, newest.id);
+        let line = line_of_kept(dir);
+        assert_eq!(line["from"], json!({"record": run.id, "at_ms": run.at_ms}));
+        assert!(line.get("holds_by").is_none(), "{line}");
+    }
+
+    #[test]
+    fn a_result_that_a_later_run_stated_anew_is_from_the_record_of_its_run_and_holds_by_the_later_one() {
+        let (dir, run, again) = store("again", true);
+        assert_eq!(again.of.as_deref(), Some(run.id.as_str()), "the newest record states that of the run anew");
+        let line = line_of_kept(dir);
+        // The store keeps the newest statement of a run alone, and so not the time of the run.
+        assert_eq!(line["from"], json!({"record": run.id}));
+        assert_eq!(line["holds_by"], json!({"record": again.id, "at_ms": again.at_ms}));
+    }
 }

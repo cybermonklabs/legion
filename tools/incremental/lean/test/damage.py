@@ -547,9 +547,10 @@ def refused_state(yard):
         return None, None, {}
 
     def taken(how):
-        """The records that the last build took (`from`) or made (`record`), each with its unit and its time."""
+        """The records that the last build took (`from`) or made (`record`), each with its unit and its time. Where a later record stated
+        that of the run anew and the result held by it (`holds_by`), the time is that of the later one: the file has no other."""
         rows = [json.loads(line) for line in decisions.read_text().splitlines()[1:]]
-        return {row[how]["record"]: (row["unit"], row[how]["at_ms"]) for row in rows if how in row}
+        return {row[how]["record"]: (row["unit"], row.get("holds_by", row[how])["at_ms"]) for row in rows if how in row}
 
     def undamaged(files):
         """What the next build does with the file as it is, in a copy at the same path: what it compiles, by which lists the records
