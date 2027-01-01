@@ -125,7 +125,7 @@ func TestARowParkedAfterTheBindIsReplayedAfterTheNextFetchNotOnATimer(t *testing
 	r.awaitBound()
 	r.awaitFetches(2)
 	r.parkedAt(epoch, 1000)
-	setClockOffset(t, r.tuning, time.Hour)
+	r.tuning.offset.Add(int64(time.Hour))
 	r.awaitFetches(10)
 	if n := countReplayed(calls); n != 0 {
 		t.Fatalf("with no message, a clock an hour on replayed %d rows, want none", n)
@@ -161,7 +161,7 @@ func TestARetryLaterRowWaitsItsBackoffAcrossFetches(t *testing.T) {
 	if n := countReplayed(calls); n != 1 {
 		t.Fatalf("over 100 fetches within the backoff the row was tried %d times, want once", n)
 	}
-	setClockOffset(t, r.tuning, time.Minute)
+	r.tuning.offset.Add(int64(time.Minute))
 	seq := r.publishDelivery(ciTestKind, "delivery-after-the-minute", `{}`)
 	r.awaitAckFloor(seq)
 	row := testwait.Until(t, "the second try after the minute", func() (ciParked, bool) {
@@ -206,7 +206,7 @@ func TestAFailedReplayBatchIsTriedAgainNoSoonerThanItsPause(t *testing.T) {
 	if _, held := r.parked(epoch, 1); !held {
 		t.Fatalf("the row a deadlock ends on every try is no longer parked")
 	}
-	setClockOffset(t, r.tuning, ciReplayRetryPause)
+	r.tuning.offset.Add(int64(ciReplayRetryPause))
 	seq := r.publishDelivery(ciTestKind, "delivery-after-the-pause", `{}`)
 	r.awaitAckFloor(seq)
 	testwait.Until(t, "the second try after the pause", func() (int, bool) { return countReplayed(calls), countReplayed(calls) == 2 })

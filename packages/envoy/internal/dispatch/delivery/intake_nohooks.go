@@ -31,19 +31,17 @@ func (*intakeHooks) runAfterRecordWatchAttach() {}
 
 type ciIntakeHooks struct{}
 
-func (*ciIntakeHooks) runBeforeCommit(err error) error { return err }
+func (*ciIntakeHooks) runBeforeCommit() error { return nil }
 
-func (*ciIntakeHooks) aroundFetchRecord(record func() error) func() error { return record }
+func (*ciIntakeHooks) runBeforeFetchRecord() error { return nil }
 
 func (*ciIntakeHooks) runAfterFetch(context.Context, int, error) {}
-
-func (*ciIntakeHooks) afterClockRead(now time.Time) time.Time { return now }
 
 func (*ciIntakeHooks) runAfterBatch(int) {}
 
 func (*ciIntakeHooks) runAfterWatch() {}
 
-func (*ciIntakeHooks) aroundCreate(create func() error) func() error { return create }
+func (*ciIntakeHooks) runBeforeCreate() error { return nil }
 
 type deliveryHooks struct{}
 

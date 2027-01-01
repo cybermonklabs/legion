@@ -1221,8 +1221,7 @@ func TestAPageRetriedPastTheBudgetGetsNoMoreTriesThanOneRead(t *testing.T) {
 	knowCommitPullInstallation(t, client, gadgetsRepo)
 	leaveCommitPullPermits(t, ctx, pool, 1, 3)
 	messages := &CommitMessageReads{}
-	attributor := NewAttributor()
-	attributor.waits = noPageWaits{}
+	attributor := NewAttributor().WithPageWaits(noPageWaits{})
 	pulls, err := attributor.ReadCommitPulls(ctx, pool, client, messages, gadgetsRepo, headReadX, time.Now())
 	if err != nil || len(pulls.Heads) != 1 {
 		t.Fatalf("the read whose page two GitHub answered 502 answered %d pull requests and %v, want #%d, attributed without its commit messages", len(pulls.Heads), err, number)
@@ -1417,9 +1416,7 @@ func TestASlowPermitLeavesTheSendItsWholeCallBound(t *testing.T) {
 		mustEncode(t, w, []any{headReadCommit(headReadX, "feat: the work\n\nDispatch: "+own)})
 	})
 	client := fake.newTestClient(githubapp.WithRequestTimeout(bound))
-	attributor := NewAttributor()
-	attributor.waits = noPageWaits{}
-	pulls, err := attributor.ReadCommitPulls(ctx, pool, client, &CommitMessageReads{}, gadgetsRepo, headReadX, time.Now())
+	pulls, err := NewAttributor().WithPageWaits(noPageWaits{}).ReadCommitPulls(ctx, pool, client, &CommitMessageReads{}, gadgetsRepo, headReadX, time.Now())
 	if err := <-released; err != nil {
 		t.Fatalf("hold the budget's lock: %v", err)
 	}
