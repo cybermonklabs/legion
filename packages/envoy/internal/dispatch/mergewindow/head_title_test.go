@@ -359,3 +359,41 @@ func TestASummaryKeepsEveryLineThatFits(t *testing.T) {
 		}
 	}
 }
+
+// TestAQueueStayKeepsEveryLineThatFits: a run kept while a queue place is not read again gives its
+// reason first, and then the lines of its pull requests within the room left, so information gives
+// way before a line does.
+func TestAQueueStayKeepsEveryLineThatFits(t *testing.T) {
+	t.Parallel()
+	info := PullRequestVerdict{Number: 1, Line: "#1: its line.", information: "As information only: " + strings.Repeat("i", 1000) + ".", informationBrief: "As information only: brief."}
+	filler := "#2 " + strings.Repeat("x", MaxSummaryBytes-len(settlementNotice)-len(info.Line)-len(" ")-len(info.information)-len("\n\n")-100-len("#2 "))
+	v := HeadVerdict{PullRequests: []PullRequestVerdict{info, {Number: 2, Line: filler}}}
+	v.Summary = summary(v.PullRequests)
+	if !strings.Contains(v.Summary, info.information) {
+		t.Fatal("control: the summary of the head holds #1's information in full")
+	}
+	if got := queueStaySummary(v, []int{1}); len(got) > MaxSummaryBytes || !strings.Contains(got, info.Line) || !strings.HasSuffix(got, filler) {
+		t.Fatalf("the queue stay's summary of %d bytes ends %q; want both lines whole within %d bytes", len(got), got[max(0, len(got)-120):], MaxSummaryBytes)
+	}
+}
+
+// TestAConflictCountsTheFilesItDoesNotName: where git names fewer files than conflict, the line
+// counts the others, also where it names none.
+func TestAConflictCountsTheFilesItDoesNotName(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		files []string
+		count int
+		want  string
+	}{
+		{nil, 0, "files git does not name"},
+		{nil, 1, "1 file that git does not name here"},
+		{nil, 4, "4 files that git does not name here"},
+		{[]string{"a.txt"}, 3, "`a.txt` and 2 more files"},
+		{[]string{"a.txt"}, 2, "`a.txt` and 1 more file"},
+	} {
+		if got := filesText(row.files, row.count); got != row.want {
+			t.Fatalf("filesText(%q, %d) = %q; want %q", row.files, row.count, got, row.want)
+		}
+	}
+}

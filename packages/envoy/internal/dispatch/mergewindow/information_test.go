@@ -1,6 +1,7 @@
 package mergewindow_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -31,8 +32,6 @@ func informationNumbers(v mergewindow.PullRequestVerdict) []int {
 	return numbers
 }
 
-// unreadyLadder is n pull requests, #1 of the highest rank and each next one of a lower rank, none
-// of them ready, so none holds another and each conflict is information only.
 func unreadyLadder(n int) mergewindow.Snapshot {
 	var prs []mergewindow.PullRequest
 	for k := 1; k <= n; k++ {
@@ -45,6 +44,7 @@ type informationWorker struct {
 	mu      sync.Mutex
 	sent    [][]conflicts.Question
 	refused func(conflicts.Question) bool
+	stale   bool
 }
 
 func (w *informationWorker) serve(t *testing.T) *conflicts.Client {
@@ -63,6 +63,10 @@ func (w *informationWorker) serve(t *testing.T) *conflicts.Client {
 			a := conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion}
 			if refused != nil && refused(q) {
 				a = deadlineError(q)
+			}
+			if w.stale {
+				a = conflicts.Answer{Question: q, Verdict: conflicts.VerdictError, Files: []string{}, Method: conflicts.MethodVersion,
+					Error: conflicts.StackNotUpToDatePrefix + " below is not an ancestor of head"}
 			}
 			res.Answers = append(res.Answers, a)
 		}
@@ -94,10 +98,10 @@ func questionSetOf(questions []conflicts.Question) map[conflicts.Question]bool {
 // TestInformationRequestsTakeTurnsAndAreTriedAgain: thirty pull requests, each of higher rank than
 // the next and none ready, give 435 information questions, more than the 256 that one pass sends.
 // The worker gives no usable answer to the first 256. The first pass sends those 256 and asks for
-// a later pass at a stored time. The next pass sends the other 179, not the same 256 again, and
-// asks for a later pass again, since answers are still missing. Once the worker answers, a later
-// pass sends the missing questions again, and then the window knows every answer, the next pass
-// sends nothing, and it asks for no later pass.
+// a later pass 5 seconds on. The next pass sends the other 179, not the same 256 again, and asks
+// for a later pass again, since answers are still missing. Once the worker answers, a later pass
+// sends the missing questions again, and then the window knows every answer, the next pass sends
+// nothing, and it asks for no later pass.
 func TestInformationRequestsTakeTurnsAndAreTriedAgain(t *testing.T) {
 	t.Parallel()
 	s := unreadyLadder(30)
@@ -121,6 +125,9 @@ func TestInformationRequestsTakeTurnsAndAreTriedAgain(t *testing.T) {
 		t.Fatalf("the first pass sent %d questions; want the first 256", len(sent))
 	}
 	requireWake("the first pass, whose 256 answers were unusable", wake)
+	if wake.After(time.Now().Add(6 * time.Second)) {
+		t.Fatalf("the first pass with answers missing asks for its next pass at %v; want 5 seconds on, the first step of the backoff", wake)
+	}
 	sent, _, wake = worker.pass(t, e, s)
 	got := questionSetOf(sent)
 	if len(sent) > 256 || slices.ContainsFunc(all[256:], func(q conflicts.Question) bool { return !got[q] }) {
@@ -141,27 +148,116 @@ func TestInformationRequestsTakeTurnsAndAreTriedAgain(t *testing.T) {
 }
 
 // TestTheInformationWalkKeepsToItsDeadline: the information phase reads its clock while it walks
-// the window's subjects, and sends nothing once the walk reaches the end of its 30 seconds, less
-// the worker's margin. Here each read of the clock takes one second, so a walk of sixty subjects
-// passes that end before it finishes: the phase sends no request and asks for a later pass.
+// the window's subjects, and stops the walk half way to the end of its 30 seconds, less the
+// worker's margin, so that the questions it found have time to be sent. Here each read of the
+// clock takes one second, so no pass walks all sixty subjects. Each pass sends what its walk found,
+// and the next one walks on from where the last one stopped, so every question is asked in the end.
 func TestTheInformationWalkKeepsToItsDeadline(t *testing.T) {
 	t.Parallel()
 	s := unreadyLadder(60)
+	all := mergewindow.InformationQuestions(s)
 	start := time.Now()
 	var reads atomic.Int64
 	worker := &informationWorker{}
 	e := &mergewindow.Evaluator{Worker: worker.serve(t), Clock: clocktest.WithNow(clock.Real(), func() time.Time {
 		return start.Add(time.Duration(reads.Add(1)) * time.Second)
 	})}
+	asked := map[conflicts.Question]bool{}
+	for pass := range 40 {
+		worker.mu.Lock()
+		worker.sent = append(worker.sent, nil)
+		worker.mu.Unlock()
+		_, wake := mergewindow.Inform(t.Context(), e, s, "token", start.Add(time.Duration(reads.Load())*time.Second+time.Hour))
+		worker.mu.Lock()
+		sent := worker.sent[len(worker.sent)-1]
+		worker.mu.Unlock()
+		if pass == 0 && (len(sent) == 0 || len(sent) == len(all)) {
+			t.Fatalf("the first pass sent %d of %d questions; want some and not all, since its walk stops half way to its end", len(sent), len(all))
+		}
+		for _, q := range sent {
+			asked[q] = true
+		}
+		if len(asked) == len(all) {
+			return
+		}
+		if wake.IsZero() {
+			t.Fatalf("pass %d, with %d of %d questions asked, asks for no later pass", pass, len(asked), len(all))
+		}
+	}
+	t.Fatalf("after 40 passes, %d of %d questions were asked; want each", len(asked), len(all))
+}
+
+// TestInformationKeepsToItsCallersDeadline: where the pass's context ends sooner than the phase's
+// own 30 seconds, the phase takes that end as its own, so with less than the worker's margin left
+// it sends nothing and asks for a later pass.
+func TestInformationKeepsToItsCallersDeadline(t *testing.T) {
+	t.Parallel()
+	s := unreadyLadder(3)
+	worker := &informationWorker{sent: [][]conflicts.Question{nil}}
+	e := &mergewindow.Evaluator{Worker: worker.serve(t)}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, wake := mergewindow.Inform(ctx, e, s, "token", time.Now().Add(time.Minute))
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if sent := len(worker.sent[0]); sent > 0 || wake.IsZero() {
+		t.Fatalf("a phase whose context ends in 2 seconds sent %d questions and asks for a pass at %v; want none sent, and a stored time", sent, wake)
+	}
+}
+
+// TestInformationWithNoTokenIsAskedLater: where the pass has no token to give the conflict worker,
+// the phase sends nothing, asks for a later pass while questions are open, and keeps its place,
+// so a later pass with a token asks each question.
+func TestInformationWithNoTokenIsAskedLater(t *testing.T) {
+	t.Parallel()
+	s := unreadyLadder(3)
+	worker := &informationWorker{}
+	e := &mergewindow.Evaluator{Worker: worker.serve(t)}
+	sent, _, _ := worker.pass(t, e, s)
+	if len(sent) != 3 {
+		t.Fatalf("control: a pass with a token sent %d questions; want 3", len(sent))
+	}
+	e = &mergewindow.Evaluator{Worker: worker.serve(t)}
 	worker.mu.Lock()
 	worker.sent = append(worker.sent, nil)
 	worker.mu.Unlock()
-	_, wake := mergewindow.Inform(t.Context(), e, s, "token", start.Add(time.Hour))
-	worker.mu.Lock()
-	sent := len(worker.sent[0])
-	worker.mu.Unlock()
-	if sent > 0 || wake.IsZero() {
-		t.Fatalf("a walk past its deadline sent %d questions and asks for a pass at %v; want none sent, and a stored time for the next pass", sent, wake)
+	if _, wake := mergewindow.Inform(t.Context(), e, s, "", time.Now().Add(time.Minute)); wake.IsZero() {
+		t.Fatal("a pass with no token and 3 open questions asks for no later pass")
+	}
+	if sent, _, _ := worker.pass(t, e, s); len(sent) != 3 {
+		t.Fatalf("the pass after one with no token sent %d questions; want 3", len(sent))
+	}
+}
+
+// TestAStaleStackAnswerIsKept: the worker's answer that a landing is not up to date holds while
+// the commits stay the same, and a verdict keeps it, so the information phase keeps it too: the
+// next pass sends nothing and asks for no later pass.
+func TestAStaleStackAnswerIsKept(t *testing.T) {
+	t.Parallel()
+	s := unreadyLadder(3)
+	worker := &informationWorker{stale: true}
+	e := &mergewindow.Evaluator{Worker: worker.serve(t)}
+	if sent, _, _ := worker.pass(t, e, s); len(sent) != 3 {
+		t.Fatalf("the first pass sent %d questions; want 3", len(sent))
+	}
+	if sent, _, wake := worker.pass(t, e, s); len(sent) > 0 || !wake.IsZero() {
+		t.Fatalf("the pass after stale-stack answers sent %d questions and asks for a pass at %v; want none sent and no wake", len(sent), wake)
+	}
+}
+
+// TestAHeldLineCountsTheFilesItDoesNotName: where the conflict worker names fewer files than
+// conflict, the held line counts the others.
+func TestAHeldLineCountsTheFilesItDoesNotName(t *testing.T) {
+	t.Parallel()
+	s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", 10)))
+	a := answer(s, conflictEdges(headOf(1), headOf(2))...)
+	key := mergewindow.ConflictKey{Base: s.BaseSHA, Head: headOf(1), Protected: headOf(2)}
+	given := a[key]
+	given.Files, given.FileCount = []string{"a.txt", "b.txt"}, 5
+	a[key] = given
+	h, _ := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+	if !strings.Contains(h.Summary, "`b.txt` and 3 more files") {
+		t.Fatalf("the held check does not count the 3 files git does not name:\n%s", h.Summary)
 	}
 }
 
