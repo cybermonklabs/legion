@@ -247,17 +247,17 @@ func writeStampedPointer(t *testing.T, ctx context.Context, pool *store.Pool, do
 	defer tx.Rollback(ctx)
 	var nodes []graphstore.Node
 	tuples := []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: task, Kind: "serves", ToKind: refs.BlockNodeKind, ToID: requirement,
+		FromKind: refs.BlockNodeKind, FromID: task, Kind: graphstore.LinkServes, ToKind: refs.BlockNodeKind, ToID: requirement,
 		At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}
 	for _, block := range []string{requirement, task} {
 		nodes = append(nodes, graphstore.Node{
-			Kind: refs.BlockNodeKind, ID: block, Supertag: refs.BlockNodeKind,
+			Type: graphstore.TypeBlock, ID: block,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 			MadeAt: at, MadeBy: writer, SourceEvent: graphstore.NoEvent,
 		})
 		tuples = append(tuples, graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: block, Kind: refs.TupleInDocument, ToKind: "artifact", ToID: document.refKey,
+			FromKind: refs.BlockNodeKind, FromID: block, Kind: graphstore.LinkInDocument, ToKind: "artifact", ToID: document.refKey,
 			At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: true,
 		})
 	}

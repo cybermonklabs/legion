@@ -223,8 +223,14 @@ func TestIndexBuildAnEarlierBuildReportsAnIndexOnlyALaterBuildDeclared(t *testin
 		t.Fatal("index_build_declarations holds no row of ib_decl_k once the later build's migrate has recorded it")
 	}
 	awaitOwedLongerThan(t, rig.database, indexBuildVersion(2), time.Second)
-	e := startDispatchProcessWith(t, rig.url, jobProcessEnv(earlier))
-	e.waitHealthy(t)
+	_, natsURL := multiprocessNATS(t)
+	start := func(options dispatchOptions) *dispatchProcess {
+		options.NATSURL, options.SkipProvision = natsURL, true
+		process := startDispatchProcessWith(t, rig.url, options)
+		process.waitHealthy(t)
+		return process
+	}
+	e := start(jobProcessEnv(earlier))
 
 	for _, line := range requireOverdueAtEachRead(t, overdueReads(t, e, 2), "ib_decl_k", "table", "public.ib_decl_t", "building", "false") {
 		t.Log(line.Raw)
@@ -233,8 +239,7 @@ func TestIndexBuildAnEarlierBuildReportsAnIndexOnlyALaterBuildDeclared(t *testin
 		t.Errorf("the earlier build's process logged %q; want no build of ib_decl_k, which its set lacks", rawLines(lines))
 	}
 	release()
-	l := startDispatchProcessWith(t, rig.url, jobProcessEnv(later))
-	l.waitHealthy(t)
+	l := start(jobProcessEnv(later))
 	awaitValidIndex(t, rig.database, "ib_decl_k")
 	l.awaitLoggedLine(t, logLine(owedIndexBuildingLine, "index", "public.ib_decl_k"))
 	requireNoOverdue(t, overdueReads(t, e, 1), "ib_decl_k", "once the later build's process built the index")
@@ -253,8 +258,7 @@ func TestIndexBuildAnEarlierBuildReportsAnIndexOnlyALaterBuildDeclared(t *testin
 	}
 	still := maps.Clone(later)
 	still["DISPATCH_TEST_RETIRED_INDEXES"] = "public.ib_decl_t.ib_decl_k"
-	s := startDispatchProcessWith(t, rig.url, noJobProcessEnv(still))
-	s.waitHealthy(t)
+	s := start(noJobProcessEnv(still))
 	s.awaitLoggedLine(t, logLine("dispatch: dropped a retired index", "index", "public.ib_decl_k"))
 	s.awaitLoggedLine(t, logLine("dispatch: retired the indexes this release no longer reads"))
 	if declared() {

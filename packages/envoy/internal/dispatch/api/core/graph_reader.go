@@ -70,6 +70,12 @@ func (s *Server) GraphReader(ctx context.Context, caller model.Actor) (model.Act
 	return caller, nil
 }
 
+// StoreViewerOf is viewer for a read under the row policies, and for no write: HeldTo stays empty, since model.Viewer does not
+// carry the one project that a credential writes to.
+func StoreViewerOf(viewer model.Viewer) store.Viewer {
+	return store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open}
+}
+
 func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
 	return snapshotViewerBy(ctx, func(caller model.Actor) (model.Viewer, error) {
 		read, err := access.Resolve(asof.WithoutCut(ctx), q, caller)

@@ -224,9 +224,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 	changesGraph := len(blockers) > 0 || parentKey != ""
-	if changesGraph {
-		MarkDependencyWrite(r.Context())
-	}
 	markdown := input.SeededSpec()
 	var tx pgx.Tx
 	var trees *treelocks.Trees
