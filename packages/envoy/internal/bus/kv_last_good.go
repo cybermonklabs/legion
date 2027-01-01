@@ -30,8 +30,8 @@ var ErrNoGoodValue = errors.New("no value that the bucket still has of the key i
 // if key had no value before the spoiled ones. The error is ErrNoGoodValue if nobody can know that, and newest
 // is given with it, for a caller that has the record from elsewhere. It is ErrUnreadableSubject if the leader
 // lists a value that it does not return.
-func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []byte) bool) (last LeaderEntry, newest uint64, err error) {
-	isGood := func(e LeaderEntry) bool { return e.Kind == LeaderPut && good(e.Value) }
+func (kv KeyValue) LastGood(ctx context.Context, key string, good func(LeaderEntry) bool) (last LeaderEntry, newest uint64, err error) {
+	isGood := func(e LeaderEntry) bool { return e.Kind == LeaderPut && good(e) }
 	for range 2 {
 		now, err := kv.valueFromLeader(ctx, key, 0)
 		if err != nil && !LeaderReturnedNoMessage(err) || isGood(now) {

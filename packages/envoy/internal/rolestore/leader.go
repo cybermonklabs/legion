@@ -46,6 +46,12 @@ func (c onConn) RequestWithContext(ctx context.Context, subject string, data []b
 }
 
 func streamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.StreamInfo, error) {
+	info, err := askStreamInfo(ctx, conn, stream)
+	eventline.APIError("streamInfo", "STREAM.INFO", err)
+	return info, err
+}
+
+func askStreamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.StreamInfo, error) {
 	info, err := atLeader(ctx, func(ctx context.Context) (jetstream.StreamInfo, error) {
 		return bus.AskTwice(func() (jetstream.StreamInfo, error) {
 			reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
@@ -60,7 +66,6 @@ func streamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.
 				return jetstream.StreamInfo{}, err
 			}
 			if answer.Error != nil {
-				eventline.APIError("streamInfo", "STREAM.INFO", answer.Error)
 				return jetstream.StreamInfo{}, answer.Error
 			}
 			if err := bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
