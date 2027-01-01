@@ -26,6 +26,7 @@ func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
 	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check that only the replay can make")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
+	columns := flag.String("read-columns", "", "append the columns of the isolated test template given by the replay to this file")
 	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
 	release := flag.Bool("release", false, "with --records: the candidate is a release of main, so a record whose file it lacks fails the check")
 	flag.Usage = func() {
@@ -34,19 +35,23 @@ func main() {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if *apply != "" && flag.NArg() == 0 && !*replay && !*static && !*records && !*release {
+	if *apply != "" && *columns == "" && flag.NArg() == 0 && !*replay && !*static && !*records && !*release {
 		exitOnError(applyReplayMigrations(context.Background(), os.Stdout, *apply))
 		return
 	}
+	if *columns != "" && *apply == "" && flag.NArg() == 0 && !*replay && !*static && !*records && !*release {
+		exitOnError(writeReplayColumns(context.Background(), *columns))
+		return
+	}
 	if *records {
-		if flag.NArg() != 1 || *replay || *static || *apply != "" {
+		if flag.NArg() != 1 || *replay || *static || *apply != "" || *columns != "" {
 			flag.Usage()
 			os.Exit(2)
 		}
 		exitOnError(checkRecords(os.Stdout, flag.Arg(0), *release))
 		return
 	}
-	if flag.NArg() != 2 || *apply != "" || *release || *replay && *static {
+	if flag.NArg() != 2 || *apply != "" || *columns != "" || *release || *replay && *static {
 		flag.Usage()
 		os.Exit(2)
 	}
