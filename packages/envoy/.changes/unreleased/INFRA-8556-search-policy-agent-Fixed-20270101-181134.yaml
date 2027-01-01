@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The row policy of search records no longer gives an agent the searches of its person that name
+  no project, which the server's rule of `GET /api/v2/search-records` lists only at the person's own
+  sign-in. A limited person's agent keeps that person's searches that name projects, as the rule has
+  it. The route keeps its own rule, so no reader sees a difference; the policy is the second check.
+time: 2027-01-01T18:11:34Z
+custom:
+  Issue: INFRA-8556

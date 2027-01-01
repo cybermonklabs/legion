@@ -177,7 +177,7 @@ func searchRecordPolicies(table string) []RowSecurityPolicy {
 func RowSecuritySearchPoliciesSQL() string {
 	tables := []string{"search_opened_hits", "search_records"}
 	var sql strings.Builder
-	sql.WriteString("-- A search that a session made for a person is its own, as the server's rule says (searchRecordSeenWhereSQL).\nset local lock_timeout = '500ms';\n" + lockAtOnce("access exclusive", tables))
+	sql.WriteString("-- A person's search without a project filter is no longer its agents' own: the server's rule lists it only at the person's own sign-in (searchRecordSeenWhereSQL).\nset local lock_timeout = '500ms';\n" + lockAtOnce("access exclusive", tables))
 	for _, name := range tables {
 		for _, policy := range searchRecordPolicies(name) {
 			if policy.Command == "SELECT" || policy.Command == "UPDATE" {
