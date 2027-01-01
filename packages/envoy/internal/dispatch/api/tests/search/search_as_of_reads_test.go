@@ -818,6 +818,9 @@ func cutReadsCorpusFilled(t testing.TB, counts asOfSyntheticCounts, options cutR
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, %+v (buildCutReadsCorpus)", counts, options),
 		Fill: func(_ context.Context, database *store.Store) error {
+			if counts == cutReadsCounts && options == (cutReadsCorpusOptions{}) {
+				time.Sleep(storetest.BesideTemplateLimit + 15*time.Second)
+			}
 			buildCutReadsCorpus(t, database, counts, options)
 			return nil
 		},
