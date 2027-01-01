@@ -16,7 +16,9 @@ native code. Each case comes in several ways, each in a directory of its own:
 - `record`: the same with the file of the store that says what a module's compile read and made; also with the build directory in its
   place, with the records of another version of the module beside it or alone, and with all records gone.
 - `state`: each other file that the store or the build directory keeps for the next build is cut, full of zeros, empty, gone, or has
-  another byte: alone, and together with an edit that no module or some other module uses.
+  another byte: alone, and together with an edit that no module or some other module uses. Only a build that goes back to an older
+  text writes which newer records it refused by the lists of now (`refused`), so such a build comes before each damage of that file.
+  Its other bytes are a false note: that records which hold by these lists do not. That may cost time, and nothing else.
 - `planted`: a damaged file is under the name of an object before the first build writes it.
 - `full`: the disk is full at a write into the store or into the build directory, before the write or half way through it.
 - `kill`: the program and all that it started get SIGKILL in the middle of a write into the store, before or after a file of the store
@@ -44,6 +46,7 @@ import argparse
 import concurrent.futures
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -122,6 +125,9 @@ STATE = {
     "toolchain": "store/cache/toolchain/*",
     "runtime": "tree/.lake/build/leanplug/runtime.stamps",
 }
+DAMAGES = ("cut", "zeros", "empty", "other", "gone")
+UNUSED = ", with an edit that no other module uses"
+EDITS = ("", UNUSED, ", with an edit that some use")
 # Where the program is stopped: what the build has to do, the call, the path, and what the bytes of a write begin with
 STOPS = {
     "object": ("edit", "write", "*/store/scratch/*", "olean"),
@@ -199,6 +205,45 @@ def put(file, data, moves=False):
     os.utime(to, ns=(times.st_atime_ns, times.st_mtime_ns))
     if moves:
         to.replace(file)
+
+
+def read_notes(file):
+    """What comes before the notes of `keeps-*` or `refused-*`, and the note of each record, as `engine/src/file.rs` writes them."""
+    first, _, body = file.read_bytes().partition(b"\n")
+    form, _, digest = first.rpartition(b" ")
+    if digest.decode() != sha256(body):
+        raise ValueError(f"{file.name} does not have the digest of its bytes")
+    rest = io.BytesIO(body)
+
+    def number():
+        value = shift = 0
+        while (byte := rest.read(1)[0]) > 127:
+            value |= (byte & 127) << shift
+            shift += 7
+        return value | byte << shift
+
+    number(), rest.read(number()), rest.read(number()), number()
+    start, notes, name = body[: rest.tell()], {}, ""
+    for _ in range(number()):
+        name = name[: number()] + rest.read(number()).decode()
+        notes[name] = rest.read(32)
+        if form.startswith(b"incremental refused"):
+            has = rest.read(1)
+            notes[name] += has + rest.read(32 * has[0])
+    if rest.read():
+        raise ValueError(f"{file.name} has more than its notes")
+    return (form, start), notes
+
+
+def written(before, notes):
+    """The other way of [`read_notes`]."""
+
+    def number(value):
+        return bytes([value & 127 | 128]) + number(value >> 7) if value > 127 else bytes([value])
+
+    form, start = before
+    body = start + number(len(notes)) + b"".join(b"\0" + number(len(name)) + name.encode() + notes[name] for name in sorted(notes))
+    return form + b" " + sha256(body).encode() + b"\n" + body
 
 
 class Nothing:
@@ -438,13 +483,15 @@ def of_list(text, how):
 
 def state_case(yard):
     """Each damage in turn, without an edit, with one that no other module uses, and with one that some use."""
+    if yard.way == "refused":
+        return refused_state(yard)
     pattern = str(yard.dir / STATE[yard.way])
     version, more, bad = 1, 1, {}
     yard.set_sources(sources(version, more))
     code, _, _, text = yard.build()
     yard.known("an edit is built, so that each file is there", code == 0, text[-600:])
-    for how in ("cut", "zeros", "empty", "other", "gone"):
-        for edit in ("", ", with an edit that no other module uses", ", with an edit that some use"):
+    for how in DAMAGES:
+        for edit in EDITS:
             # One that was gone and that no build had to write is gone still.
             what, count = f"{how}{edit}: the next build", sum(data is None and not file.exists() for file, data in bad.items())
             for file in yard.dir.rglob("*"):
@@ -477,6 +524,97 @@ def state_case(yard):
     if yard.way != "views":
         # A list of what an earlier build saw stays damaged until a build needs it.
         yard.whole("at the end")
+
+
+def refused_state(yard):
+    """`state` for the file that says which newer records the lists of now refused."""
+    decisions, records = yard.dir / "decisions", yard.store / "records"
+    yard.names = ["--decisions", str(decisions)]
+    old, fresh = sources(1, 1), 1
+
+    def build(what, files):
+        yard.set_sources(files)
+        code, ran, _, text = yard.build()
+        yard.known(f"{what} ends well", code == 0, text[-600:])
+        return ran
+
+    def notes_of(kind):
+        for file in yard.store.glob(f"{kind}-*"):
+            try:
+                return file, *read_notes(file)
+            except (ValueError, IndexError) as error:
+                yard.say(f"{file.name}: {error}")
+        return None, None, {}
+
+    def taken(how):
+        """The records that the last build took (`from`) or made (`record`), each with its unit and its time."""
+        rows = [json.loads(line) for line in decisions.read_text().splitlines()[1:]]
+        return {row[how]["record"]: (row["unit"], row[how]["at_ms"]) for row in rows if how in row}
+
+    def undamaged(files):
+        """What the next build does with the file as it is, in a copy at the same path: what it compiles, by which lists the records
+        hold that did not hold by the ones of their runs, and which records it takes."""
+        aside = yard.dir.with_name(f"{yard.dir.name}.aside")
+        yard.dir.rename(aside)
+        try:
+            shutil.copytree(aside, yard.dir, symlinks=True)
+            return build("the next build without the damage", files), notes_of("keeps")[2], taken("from")
+        finally:
+            shutil.rmtree(yard.dir)
+            aside.rename(yard.dir)
+
+    build("the older text", old)
+    for how, edit, twice in [*((how, edit, False) for how in DAMAGES for edit in EDITS), ("other", UNUSED, True)]:
+        name = f"{how}{edit}{', where an older record holds too' if twice else ''}"
+        what, fresh = f"{name}: the next build", fresh + 2
+        if twice:
+            # Each unit runs once more with the same text, and then has the records of before too.
+            aside = yard.dir / "records"
+            records.rename(aside)
+            shutil.rmtree(yard.tree / ".lake")
+            ran = build(f"{name}: the same text without a record", old)
+            yard.known(f"{name}: each unit has one more record", ran == UNITS, ran)
+            for file in aside.iterdir():
+                file.rename(records / file.name)
+            aside.rmdir()
+        build(f"{name}: a text that no build had", sources(fresh))
+        newer = {record: unit for record, (unit, _) in taken("record").items()}
+        build(f"{name}: going back", old)
+        file, start, notes = notes_of("refused")
+        lists = {newer[record]: note[:32] for record, note in notes.items() if record in newer}
+        if not yard.known(f"{what}: refused-* names records of the build before", lists):
+            continue
+        if edit:
+            # No build had these either: one of what no other module uses, and one of what some use.
+            old = old | {"Yard/A.lean": sources(1, fresh)["Yard/A.lean"]}
+            old |= {} if edit == UNUSED else {"Tool/D.lean": sources(fresh + 1)["Tool/D.lean"]}
+        keeps = notes_of("keeps")[2]
+        ran, later, right = undamaged(old)
+        false = {}
+        if how == "other":
+            # Each of these holds by the list that its note names, so a note that it does not is false.
+            held = {record: view for record, view in later.items() if view != keeps.get(record)}
+            held = held if edit else {record: lists[unit] for record, (unit, _) in right.items() if unit in lists}
+            false = {record: view + (b"\1" + keeps[record] if record in keeps else b"\0") for record, view in held.items()}
+            units = sorted(right[record][0] for record in false if record in right)
+            yard.known(f"{what}: records that it takes have a false note", units)
+            yard.say(f"{what}: false notes on records of {short(units, 14)}")
+        put(file, written(start, notes | false) if false else damaged(file.read_bytes(), how))
+        yard.set_sources(old)
+        yard.after(what, runs=ran)
+        notes = notes_of("refused")[2]
+        yard.check(f"{name}: the build after it finds a good file", notes)
+        if false and edit:
+            # That build wrote the file again, with what it read there.
+            yard.known(f"{what}: it read the false notes", false.items() <= notes.items())
+        if twice:
+            now = dict(taken("from").values())
+            older = sorted(unit for record, (unit, at) in right.items() if record in false and now.get(unit, at) < at)
+            yard.known(f"{what}: units with a false note are from an older record", older)
+            yard.say(f"{what}: from an older record: {short(older, 14)}")
+    yard.set_sources(sources())
+    yard.after("with the first text again the next build", runs=[])
+    yard.whole("at the end")
 
 
 def planted_case(yard):
@@ -791,7 +929,7 @@ CASES = {
     "object": (object_case, ["control", *(f"{part}-{how}" for part in PARTS for how in BYTES)]),
     "keys": (keys_case, ["control", *BYTES]),
     "record": (record_case, [*(f"{how}{where}" for how in (*BYTES, "zeros") for where in ("", "-there")), "all", "version", "version-alone"]),
-    "state": (state_case, list(STATE)),
+    "state": (state_case, [*STATE, "refused"]),
     "planted": (planted_case, [f"{part}-{how}" for part in ("olean", "object") for how in ("other", "cut", "empty")]),
     "full": (full_case, FULL),
     "kill": (kill_case, KILLS),
