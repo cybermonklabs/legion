@@ -696,7 +696,7 @@ class PackagePartsCommandTest(unittest.TestCase):
         api, delivery = f'{envoy}/internal/dispatch/api', f'{envoy}/internal/dispatch/delivery'
         web, daemon = 'packages/dispatch', 'packages/daemon'
         main = [f'{package}/BUILD.bazel' for package in (dispatch, listener, envoy, api, delivery, daemon)]
-        memory = [f'//{dispatch}:{name}' for name in ('dispatch_full_margin_memory_other_test_shard_2',
+        memory = [f'//{dispatch}:{name}' for name in ('dispatch_full_margin_memory_empty_quotes_test',
                                                       'dispatch_memory_stored_headings_test',
                                                       'results_rules_ambiguous_event_test')]
         labels = sorted([*memory, f'//{dispatch}-seed:results_rules_test', f'//{dispatch}:dispatch_named_later_test',

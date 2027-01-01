@@ -65,7 +65,7 @@ const EndChildRule = "The child's managing architect records a fold in Dispatch.
 	"Write no status on a child that is already done. " +
 	"After each move, read the child back (dispatch read --issue <KEY>)."
 
-const StatusNotTakenYet = "Check read_record before you rely on Legion having applied that status."
+const StatusNotTakenYet = "Check Legion's record of the child before you rely on Legion having applied that status."
 
 func InWorkflow(issue Issue) bool {
 	return issue.Standing().InWorkflow(OutOfWorkflow)

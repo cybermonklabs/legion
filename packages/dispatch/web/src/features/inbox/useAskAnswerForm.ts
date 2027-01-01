@@ -1,3 +1,12 @@
+import type {
+  AnswerAskInput,
+  Ask,
+  AskAnswer,
+  AskAnswerWithTrees,
+  AskEditWithTrees,
+  AskRead,
+  AskWithTrees,
+} from "@legion/contracts";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Dispatch,
@@ -12,20 +21,10 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-
 import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
 import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough, readWithinBound } from "../../api/read-bound";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskAnswer,
-  AskAnswerWithTrees,
-  AskEditWithTrees,
-  AskRead,
-  AskWithTrees,
-} from "../../api/types";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import {
@@ -79,7 +78,7 @@ import {
   useRefusedVersion,
 } from "../writes/second-press";
 import { takeAwayRefused } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import {
   answerAskInput,
   answersThisQuestion,

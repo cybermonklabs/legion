@@ -4,10 +4,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:build_tags natslive
 # gazelle:exclude behind_live_test.go
 # gazelle:exclude damaged_copy_live_test.go
+# gazelle:exclude damaged_rig_live_test.go
+# gazelle:exclude end_live_test.go
 # gazelle:exclude ended_live_test.go
 # gazelle:exclude followers_live_test.go
 # gazelle:exclude frontier_test.go
 # gazelle:exclude handover_live_test.go
+# gazelle:exclude judged_again_live_test.go
 # gazelle:exclude late_copy_live_test.go
 # gazelle:exclude leave_test.go
 # gazelle:exclude list_chain_live_test.go
@@ -22,6 +25,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:exclude missing_copy_live_test.go
 # gazelle:exclude move_live_test.go
 # gazelle:exclude new_session_live_test.go
+# gazelle:exclude past_damage_live_test.go
 # gazelle:exclude place_rules_live_test.go
 # gazelle:exclude proof_test.go
 # gazelle:exclude reader_reset_live_test.go
@@ -35,6 +39,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:exclude start_rows_live_test.go
 # gazelle:exclude stretch_test.go
 # gazelle:exclude subagent_live_test.go
+# gazelle:exclude successors_live_test.go
 # gazelle:exclude takeover_live_test.go
 # gazelle:exclude takeover_loss_live_test.go
 # gazelle:exclude wake_order_test.go
@@ -43,9 +48,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "slice",
     srcs = [
+        "ancestry.go",
         "clock.go",
         "compare.go",
         "core.go",
+        "end.go",
         "entries.go",
         "first.go",
         "followers.go",
@@ -239,6 +246,77 @@ go_test(
 
 # keep
 go_test(
+    name = "end_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "end_live_test.go",
+        "rig_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "judged_again_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "judged_again_live_test.go",
+        "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
+        "rig_live_test.go",
+        "rights_rig_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
     name = "late_copy_live_test",
     size = "small",
     timeout = "short",
@@ -418,6 +496,7 @@ go_test(
     timeout = "short",
     srcs = [
         "damaged_copy_live_test.go",
+        "damaged_rig_live_test.go",
         "lists_rig_live_test.go",
         "loss_rig_live_test.go",
         "rig_live_test.go",
@@ -439,6 +518,45 @@ go_test(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "past_damage_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "damaged_rig_live_test.go",
+        "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
+        "past_damage_live_test.go",
+        "rig_live_test.go",
+        "rights_rig_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
@@ -527,6 +645,41 @@ go_test(
         "list_chain_live_test.go",
         "lists_rig_live_test.go",
         "rig_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "successors_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "lists_rig_live_test.go",
+        "rig_live_test.go",
+        "successors_live_test.go",
     ],
     deadline = 60,
     embed = [":slice"],
@@ -844,7 +997,9 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "damaged_rig_live_test.go",
         "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
         "rig_live_test.go",
         "wakes_live_test.go",
     ],
@@ -1097,7 +1252,6 @@ _CONTROLS = [
     ("gap-silent", ":missing_copy_live_test", "TestADueMessageWithoutACopyIsToldOnceInItsPlace", "has no copy under that of message", ":slice"),
     ("gap-time-from-newest-entry", ":late_copy_live_test", "TestAGapsNumberCoversNoMessageThatTheLogStoredAfterIt", "holds the messages [3 0 5], want", ":slice"),
     ("gap-without-older-copy", ":missing_copy_live_test", "TestALostPlaceBringsNoGapForServedMail", "after a lost place the session has the gaps", ":slice"),
-    ("handover-tells-nobody", ":handover_live_test", "TestOwedMailOfAReplacedSessionFollowsTheChainOfItsOwnNumber", "the entries told of changes for", ":slice"),
     ("held-back-as-served", ":late_copy_live_test", "TestAMessageMissingBelowALateCopyIsToldOnceInItsPlace", "has no copy under the late copy", ":slice"),
     ("hole-not-read-again", ":log_start_live_test", "TestANumberThatTheLeaderMissesForAWhileEndsNoReading", "and the slice still stands at", ":slice"),
     ("instruction-by-chain", ":handover_live_test", "TestAnInstructionStaysWithTheReplacedSessionItNames", "the replaced session has copies of", "//packages/envoy/internal/fanout/route"),

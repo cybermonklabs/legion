@@ -238,6 +238,8 @@ func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID stri
 	reads := func() bool { return readsSessionConsumers(cfg) }
 	left := session.LeavesAgentMessage(cfg.machineID, &interest, recorded, reads)
 	switch {
+	case recorded && !left && cfg.edge == nil && entry.ServedElsewhere():
+		return durableDeliver, 0
 	case recorded && !left && entry.ConsumerHoldsStored(storedSeq) && reads():
 		return durableHoldForConsumer, 0
 	case recorded:
