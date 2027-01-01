@@ -620,8 +620,10 @@ func TestTheActorLauncherSaysHelloWithAFreshTokenAfterEachReconnect(t *testing.T
 // no final answer and the request files it cannot read; a report with an answer file is no hold.
 // The reports lie where the agent run saves them: in the Saved directory that agentSettings gives
 // the controller's agent run for a start whose XDG_STATE_HOME is RoleStateHome("controller"), the
-// value the sandbox runtime sets, here under a test volume in place of VolumeRoot's. The launcher
-// reads RoleStateHomeRoot under that same volume. The control is a launcher that reads
+// value that rolestart.RoleEnvironment puts in a role's start frame (its test
+// TestARolesStartFrameSetsXDGStateHomeToTheLauncherRoleStateHome holds that), here under a test
+// volume in place of VolumeRoot's. The launcher reads RoleStateHomeRoot under that same volume
+// (Config.StateHome). The control is a launcher that reads
 // `<roles dir>/<slot>/state/agent/saved` (RoleStateDir, the role's LEGION_STATE_DIR) in place of
 // the state homes: it lists no hold, and this test fails.
 func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
@@ -636,7 +638,7 @@ func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
 		t.Fatal(err)
 	}
 	stateRoot := filepath.Join(volume, RoleStateHomeRoot)
-	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) { cfg.stateHomeRoot = stateRoot })
+	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) { cfg.StateHome = stateRoot })
 	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
 	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
 		t.Fatalf("the adoption's answer is %+v, want OK", answer)

@@ -118,7 +118,6 @@ type Config struct {
 	watchmanLaunch                                       func(WatchmanConfig) ([]string, []string, error)
 	watchmanRestartDelay                                 time.Duration
 	testPG                                               testPGConfig
-	stateHomeRoot                                        string
 }
 
 func (c Config) cover() RoleCover {
@@ -136,10 +135,10 @@ func (c Config) cover() RoleCover {
 }
 
 // roleStateHomes is the directory that holds each role's XDG_STATE_HOME, which an actor's
-// launcher reads for launcher_saved_list: RoleStateHomeRoot, or a test's stateHomeRoot.
+// launcher reads for launcher_saved_list: RoleStateHomeRoot, or a test's StateHome.
 func (c Config) roleStateHomes() string {
-	if c.stateHomeRoot != "" {
-		return c.stateHomeRoot
+	if c.StateHome != "" {
+		return c.StateHome
 	}
 	return RoleStateHomeRoot
 }
