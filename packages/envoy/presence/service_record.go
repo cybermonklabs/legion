@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -41,7 +42,7 @@ func ReadServiceRecord(ctx context.Context, js jetstream.JetStream, key string) 
 	conn := js.Conn()
 	before := conn.LastError()
 	prefix := apiPrefix(js.Options())
-	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
+	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
 	if err != nil {
 		return ServiceRecord{}, failure(op, err, nil, nil)
 	}
@@ -77,6 +78,9 @@ func LastServiceRecord(ctx context.Context, conn *nats.Conn, key string) (Servic
 	eventline.APIError("LastServiceRecord", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrNoResponders) {
 		return ServiceRecord{}, &Outage{Op: op, Err: whatTheBucketLacks(ctx, conn, key)}
+	}
+	if err == nil {
+		err = bus.RefuseOutside(keyPrefix+key, message.Subject)
 	}
 	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 		return ServiceRecord{}, failure(op, err, conn, before, jetstream.DefaultAPIPrefix+"DIRECT.GET."+presenceStream+"."+keyPrefix+key)

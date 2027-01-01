@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// contentCaller is a caller of the content writes: refusal is what a write made at a count below
-// the document's answers, and above what one made at a count above it answers. The earlier page's
-// refusal comes first, so it answers ErrEarlierPageRefused at either count.
 type contentCaller struct {
 	name    string
 	context func(context.Context) context.Context
@@ -47,7 +44,14 @@ func contentWrites() []contentWrite {
 				return pageDocument(t, database, service, number, "Notes.\n")
 			},
 			write: func(ctx context.Context, service *Service, artifactID string, precondition *model.EditPrecondition) error {
-				_, err := service.ReplaceText(ctx, artifactID, "Notes, replaced whole.\n", pageActor, precondition)
+				named, err := replacementPrecondition(context.Background(), service, artifactID)
+				if err != nil {
+					return err
+				}
+				if precondition != nil {
+					named.DeleteCount = precondition.DeleteCount
+				}
+				_, err = service.ReplaceText(ctx, artifactID, "Notes, replaced whole.\n", pageActor, named)
 				return err
 			},
 		},

@@ -392,7 +392,7 @@ func (r *eventLinesRig) awaitEvent(t *testing.T, eventID, what, condition string
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("event %s: %s", eventID, what), func() (bool, bool) {
 		var holds bool
-		if err := r.database.Pool.QueryRow(context.Background(), `select `+condition+` from events where id = $1::bigint`, eventID).Scan(&holds); err != nil {
+		if err := r.database.Pool.QueryRow(context.Background(), `select `+condition+` from event_delivery where id = $1::bigint`, eventID).Scan(&holds); err != nil {
 			t.Fatalf("read event %s: %v", eventID, err)
 		}
 		return holds, holds
@@ -419,7 +419,7 @@ func (r *eventLinesRig) eventOf(t *testing.T, commentID string) string {
 func (r *eventLinesRig) published(t *testing.T, eventID string) bool {
 	t.Helper()
 	var published bool
-	if err := r.database.Pool.QueryRow(context.Background(), `select published_at is not null from events where id = $1::bigint`, eventID).Scan(&published); err != nil {
+	if err := r.database.Pool.QueryRow(context.Background(), `select published_at is not null from event_delivery where id = $1::bigint`, eventID).Scan(&published); err != nil {
 		t.Fatalf("read whether event %s is published: %v", eventID, err)
 	}
 	return published
@@ -636,7 +636,6 @@ var clickHouseConsumer = infoName{testnatsstream.NotificationsStream, testnatsst
 
 const (
 	heldLookupCaller     = "heldDurable.consumerInfo"
-	heldCreateCaller     = "refusalReads.AddConsumer"
 	ciReadCaller         = "Client.CIConsumerInfoOn"
 	ciStreamReadCaller   = "Client.CIStreamInfo"
 	clickHouseReadCaller = "Client.ClickHouseDurableReads"
@@ -671,7 +670,7 @@ func watched(name infoName) bool {
 	return ciLaneDurable(name) || ciLaneStream(name) || name == clickHouseConsumer || heldDurable(name)
 }
 
-func readerOf(name infoName, index int) string {
+func readerOf(name infoName) string {
 	switch {
 	case ciLaneDurable(name):
 		return ciReadCaller
@@ -679,8 +678,6 @@ func readerOf(name infoName, index int) string {
 		return ciStreamReadCaller
 	case name == clickHouseConsumer:
 		return clickHouseReadCaller
-	case index == heldLookups:
-		return heldCreateCaller
 	default:
 		return heldLookupCaller
 	}
@@ -786,14 +783,14 @@ func (w *infoAnswers) answered(bound time.Time) []infoRequest {
 		replies := requests[name]
 		first := replies
 		if heldDurable(name) {
-			first = replies[:min(heldLookups+1, len(replies))]
+			first = replies[:min(heldLookups, len(replies))]
 		}
 		for i, reply := range first {
 			answer, ok := w.answers[reply.Reply]
 			if !ok || !slices.Contains(notFoundCodes, answer.code) {
 				continue
 			}
-			request := infoRequest{name: name, index: i, caller: readerOf(name, i), code: answer.code, after: reply.At, required: true}
+			request := infoRequest{name: name, index: i, caller: readerOf(name), code: answer.code, after: reply.At, required: true}
 			if slices.Contains(asynchronousReaders, request.caller) {
 				request.required = answer.at.Before(bound)
 			}

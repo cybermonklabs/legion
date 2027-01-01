@@ -19,7 +19,7 @@ func (s *Server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request)
 	query := core.V2Query[ciReconcilePassesV2Query](r)
 	from := query.From
 	if from == nil && query.To != nil {
-		from = new(query.To.Add(-core.CiPassWindow))
+		from = new(query.To.Add(-CiPassWindow))
 	}
 	if from != nil && query.To != nil && !from.Before(*query.To) {
 		core.WriteError(w, r, apicode.InvalidQuery, "from must be before to")

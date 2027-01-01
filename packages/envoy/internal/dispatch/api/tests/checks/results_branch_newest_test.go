@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -74,7 +75,7 @@ func (r branchNewestRig) results(t *testing.T, query string) apitest.IssueResult
 	t.Helper()
 	response := apitest.DispatchRequest(t, r.rig.Handler, http.MethodGet, "/api/v1/issues/"+r.issue+"/results"+query, nil, "alice")
 	apitest.RequireTaken(t, "read the results of "+r.issue+query, response, http.StatusOK)
-	return apitest.IssueResults{Checks: apitest.DecodeBody[core.IssueCheckResultsForTest](t, response).Checks}
+	return apitest.IssueResults{Checks: apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, response).Checks}
 }
 
 func annotateTestResult(t *testing.T, handler http.Handler, later, earlier string) {
@@ -220,8 +221,8 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		err = rig.rig.Database.Pool.QueryRow(t.Context(), `
 			select count(*) from events where issue_key = $1 and type = 'result.superseded'
 				and payload = jsonb_build_object('result_id', $2::text, 'supersedes', $3::text,
-					'check_block_id', 'c9', 'commit_sha', $4::text)`,
-			rig.issue, pass.ID, fail.ID, branchNewestC).Scan(&events)
+					'check_block_id', 'c9')`,
+			rig.issue, pass.ID, fail.ID).Scan(&events)
 		if err != nil || events != 1 {
 			t.Fatalf("supersession wake events = %d, err=%v, want one after the original write and retry", events, err)
 		}
@@ -247,7 +248,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		if history.Code != http.StatusOK {
 			t.Fatalf("read results at the earlier cut: status=%d body=%s", history.Code, history.Body.String())
 		}
-		asOf := apitest.CheckOf(t, apitest.IssueResults{Checks: apitest.DecodeBody[core.IssueCheckResultsForTest](t, history).Checks}, "c9")
+		asOf := apitest.CheckOf(t, apitest.IssueResults{Checks: apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, history).Checks}, "c9")
 		if len(asOf.Results) != 2 || asOf.Results[0].ID != pass.ID || asOf.Results[1].ID != fail.ID ||
 			asOf.Results[0].Supersession != nil || asOf.Results[1].Retracted != nil {
 			t.Fatalf("at the earlier cut both original results should appear without the later annotation: %+v", asOf.Results)
@@ -724,7 +725,7 @@ A different observation cannot answer the disposition check.
 	hold := func(reason string) {
 		t.Helper()
 		reply := close()
-		apitest.CloseCheckRefusal(t, reply, http.StatusConflict, apitest.CloseCheckNotPassing, reason)
+		apitest.RequireRefused(t, reply, http.StatusConflict, apitest.CloseCheckNotPassing, reason)
 		apitest.CloseCheckStatus(t, rig.Database, issue, "triage", false)
 		t.Logf("close refused: %d %s", reply.Code, reason)
 	}

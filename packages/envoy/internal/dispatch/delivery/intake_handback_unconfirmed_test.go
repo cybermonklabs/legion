@@ -43,12 +43,12 @@ func TestTakingTheDurableAgainUnderOneHoldLeavesNoLossWatcherPerAttempt(t *testi
 			var creates atomic.Int32
 			tuning := tuningFor(t)
 			create := tuning.createDurable
-			tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+			tuning.createDurable = func(ctx context.Context, client *envoybustest.Client, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
 				creates.Add(1)
 				if tc.refuse {
 					return nil, fmt.Errorf("the test's grant refuses the create: %w", envoybustest.ErrPublishDenied)
 				}
-				return create(js, config, opts...)
+				return create(ctx, client, config)
 			}
 			publisher := intakeTestClient(t)
 			tries := newHoldTries()
@@ -569,18 +569,20 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	setAfterHandBackAdmitted(t, earlier, &hook)
 	go earlier.handBackOwn(msg, time.Hour)
 	testwait.Receive(t, "the first delivery's hand-back to be admitted (control)", admitted)
+	if !earlier.handBacks.Begin(1) {
+		t.Fatal("control: the first delivery refused a hand-back before the stop")
+	}
+	landEarlier := sync.OnceFunc(earlier.handBacks.Done)
+	t.Cleanup(landEarlier)
 	durable.StopDelivering(cancelled())
 
-	earlier.mu.Lock()
-	unlockEarlier := sync.OnceFunc(earlier.mu.Unlock)
-	t.Cleanup(unlockEarlier)
 	releasePublish()
 	waitFor(t, durable.handBacksSettled, func() string {
 		return "control: no flush on the moving link confirmed the first delivery's hand-back once nats.go took it"
 	})
-	if !earlier.sealed || earlier.publishing != 1 || client.CarriesUnconfirmed() {
+	if !earlier.handBacks.Stopped() || earlier.handBacks.Running() == 0 || client.CarriesUnconfirmed() {
 		t.Fatalf("control: the first delivery is not sealed with its hand-back still counted as landing (sealed %v, publishing %d), or the connection carries a mark no flush confirmed (%v)",
-			earlier.sealed, earlier.publishing, client.CarriesUnconfirmed())
+			earlier.handBacks.Stopped(), earlier.handBacks.Running(), client.CarriesUnconfirmed())
 	}
 
 	relay.Freeze()
@@ -621,7 +623,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		t.Fatalf("control: the holder's connection did not write the second filler into its socket: %v", err)
 	}
 	relay.AwaitParked(t)
-	unlockEarlier()
+	landEarlier()
 	waitFor(t, func() bool { return watchers() == 0 }, func() string {
 		return fmt.Sprintf("%d loss watchers still run after the first delivery's hand-back landed", watchers())
 	})

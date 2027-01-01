@@ -275,7 +275,7 @@ func watchConsumerLists(t *testing.T, conn *natsgo.Conn) *listWire {
 func (w *listWire) through(delivery *sessionDelivery, inbox string) consumerLists {
 	w.t.Helper()
 	mark := w.mark + "." + id.New()
-	if err := delivery.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: mark}); err != nil {
+	if err := delivery.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: mark}, nil); err != nil {
 		w.t.Fatalf("publish the wire's mark on the session-consumer connection: %v", err)
 	}
 	for {
@@ -374,7 +374,7 @@ func TestTheSweepListsNoConsumerWhileEverySessionLives(t *testing.T) {
 		rig.register(t, fmt.Sprintf("ses_sweep_lives_%d", i+1))
 		relays := rig.startRelays(t, machineID)
 		loop := rig.startLoop(t, clk)
-		relays.setOwned(true)
+		relays.setOwned(endlessTerm())
 		rig.awaitTermList(t)
 		listeners = append(listeners, listener{rig: rig, loop: loop})
 	}
@@ -415,7 +415,7 @@ func TestTheSweepsFirstPassUsesTheListOfTheDurableBinding(t *testing.T) {
 	loop := rig.startLoop(t, newSweepLoopClock())
 	before := wire.through(rig.deps.consumers, rig.inbox)
 
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	rig.awaitTermList(t)
 	loop.intervals(t, 1)
 
@@ -494,7 +494,7 @@ func TestTheSweepKeepsItsCauseAfterIncompleteStartupAndPassLists(t *testing.T) {
 		Offline: map[string]string{infos[1].Name: "consumer peers offline"},
 	})
 	relays := rig.startRelays(t, "test-machine")
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	testwait.Eventually(t, "the relays to hand over their partial startup list", func() bool {
 		rig.sweep.mu.Lock()
 		defer rig.sweep.mu.Unlock()
@@ -745,28 +745,28 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 		grant.Grant(t, slices.DeleteFunc(slices.Clone(allow), func(subject string) bool { return subject == list })...)
 
 		rig.sweep.pass(context.Background())
-		if sent := relay.Sent(); sent != 1 {
-			t.Fatalf("the pass under the refused grant sent %d lists, want the one the server refused", sent)
+		if sent := relay.Sent(); sent != refusedReadSends {
+			t.Fatalf("the pass under the refused grant sent %d lists, want %d: the one list the server refused, sent on the shared connection and again on a connection of its own", sent, refusedReadSends)
 		}
 		if !rig.deps.consumers.grantRefused() {
 			t.Fatal("the refused list started no refusal episode")
 		}
 		rig.sweep.pass(context.Background())
-		if sent := relay.Sent(); sent != 1 {
-			t.Fatalf("the passes sent %d lists, want no call while the refusal stands", sent)
+		if sent := relay.Sent(); sent != refusedReadSends {
+			t.Fatalf("the passes sent %d lists, want %d: no call while the refusal stands", sent, refusedReadSends)
 		}
 		rig.requireConsumer(t, ended)
 
 		grant.Grant(t, allow...)
 		episodes.Advance(noGrantBackoff)
 		rig.sweep.pass(context.Background())
-		if sent := relay.Sent(); sent != 2 {
-			t.Fatalf("the pass after the refusal sent %d lists in all, want 2: its cause stands", sent)
+		if sent := relay.Sent(); sent != refusedReadSends+1 {
+			t.Fatalf("the pass after the refusal sent %d lists in all, want %d: its cause stands", sent, refusedReadSends+1)
 		}
 		rig.requireNoConsumer(t, ended)
 		rig.sweep.pass(context.Background())
-		if sent := relay.Sent(); sent != 2 {
-			t.Fatalf("the pass after the one that finished sent %d lists in all, want still 2", sent)
+		if sent := relay.Sent(); sent != refusedReadSends+1 {
+			t.Fatalf("the pass after the one that finished sent %d lists in all, want still %d", sent, refusedReadSends+1)
 		}
 	})
 }
@@ -805,13 +805,13 @@ func TestTheHolderStopsObservingSessionEndsWhenItsTermEnds(t *testing.T) {
 		}
 	}
 	remove("ses_hook_active")
-	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps)
+	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps, nil)
 	holder.requireNoConsumer(t, "ses_hook_active")
 
 	stop()
 	stop()
 	remove("ses_hook_stopped")
-	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps)
+	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps, nil)
 	holder.requireConsumer(t, "ses_hook_stopped")
 }
 
@@ -853,7 +853,7 @@ func TestAFailedReceiveBeginRemovesItsSessionEndHooks(t *testing.T) {
 		t.Fatalf("delete the later registration: %v", err)
 	}
 	testwait.Receive(t, "the failed beginner's copy to read the later removal", ended)
-	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps)
+	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps, nil)
 	holder.requireConsumer(t, sessionID)
 }
 

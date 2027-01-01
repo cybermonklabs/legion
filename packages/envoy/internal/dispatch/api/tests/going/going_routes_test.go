@@ -23,10 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -189,7 +191,7 @@ func TestAProjectScopedCallerAsksAnotherProjectAndEveryProject(t *testing.T) {
 			if response.Code != http.StatusCreated {
 				t.Fatalf("asking of %s: status=%d body=%s, want 201", asked.name, response.Code, response.Body.String())
 			}
-			if recorded := apitest.DecodeBody[apiMoveGoing.GoingRequestForTest](t, response); recorded.Project != asked.project {
+			if recorded := apitest.DecodeBody[apigoing.GoingRequestForTest](t, response); recorded.Project != asked.project {
 				t.Fatalf("the question was recorded of project %q, want %q", recorded.Project, asked.project)
 			}
 		})
@@ -205,11 +207,11 @@ func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, frame := range []going.Event{going.Text("Nobody "), going.Text("has.")} {
-		if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, frame); err != nil {
+		if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, frame); err != nil {
 			t.Fatalf("append %s: %v", frame.Name, err)
 		}
 	}
-	if _, err := apiMoveGoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, going.End(2, 0)); err != nil {
+	if _, err := apigoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, going.End(2, 0)); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 
@@ -256,13 +258,10 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	staged, err := base.Pool.Exec(ctx, `update going_requests set ends_at = now() + make_interval(secs => $2) where id = $1::uuid`,
+	facts.Exec(t, base.Pool, `update going_requests set ends_at = now() + make_interval(secs => $2) where id = $1::uuid`,
 		run.ID, apitest.PastTheRun.Seconds())
-	if err != nil || staged.RowsAffected() != 1 {
-		t.Fatalf("stage the run's ends_at ahead of the database's now(): %d rows (%v)", staged.RowsAffected(), err)
-	}
 	for _, frame := range []going.Event{going.Text("Nobody "), going.Text("has.")} {
-		if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, frame); err != nil {
+		if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, frame); err != nil {
 			t.Fatalf("append %s: %v", frame.Name, err)
 		}
 	}
@@ -276,13 +275,13 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		defer close(served)
 		rig.Handler.ServeHTTP(sink, request)
 	}()
-	polls.AwaitArmedAt(t, "the stream's wait after its first poll, which read nothing past frame 2", start.Add(apiMoveGoing.GoingStreamPollForTest))
+	polls.AwaitArmedAt(t, "the stream's wait after its first poll, which read nothing past frame 2", start.Add(apigoing.GoingStreamPollForTest))
 
 	var backend uint32
 	var prepared int
 	if err := rig.Database.Pool.QueryRow(ctx, `
 		select pg_backend_pid(), count(distinct statement) from pg_prepared_statements where statement = any($1::text[])
-	`, []string{apiMoveGoing.GoingEventsAfterForTest, apiMoveGoing.GoingRunStateOfForTest}).Scan(&backend, &prepared); err != nil {
+	`, []string{apigoing.GoingEventsAfterForTest, apigoing.GoingRunStateOfForTest}).Scan(&backend, &prepared); err != nil {
 		t.Fatalf("read the statements the stream's connection has prepared: %v", err)
 	}
 	if prepared != 2 {
@@ -294,36 +293,34 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		t.Fatalf("open the transaction that ends the run: %v", err)
 	}
 	defer ending.Rollback(ctx)
-	if _, err := ending.Exec(ctx, `lock table going_requests in access exclusive mode`); err != nil {
-		t.Fatalf("lock going_requests: %v", err)
+	if _, err := ending.Exec(ctx, `lock table graph_nodes in access exclusive mode`); err != nil {
+		t.Fatalf("lock graph_nodes: %v", err)
 	}
-	if _, err := ending.Exec(ctx, `
+	facts.Exec(t, ending, `
 		insert into going_events (request_id, sequence, name, data)
 		values ($1::uuid, 3, $2, '{"items":0,"words":2}'::jsonb)
-	`, run.ID, contracts.GoingEventEnd); err != nil {
-		t.Fatalf("store the ending: %v", err)
-	}
-	polls.Advance(apiMoveGoing.GoingStreamPollForTest)
-	testwait.Until(t, "the stream's state read waiting on going_requests (the waiters pg_locks holds)", func() (int, bool) {
+	`, run.ID, contracts.GoingEventEnd)
+	polls.Advance(apigoing.GoingStreamPollForTest)
+	testwait.Until(t, "the stream's state read waiting on graph_nodes (the waiters pg_locks holds)", func() (int, bool) {
 		var waiting int
 		if err := base.Pool.QueryRow(ctx, `
-			select count(*) from pg_locks where relation = 'going_requests'::regclass and not granted
+			select count(*) from pg_locks where relation = 'graph_nodes'::regclass and not granted
 			  and database = (select oid from pg_database where datname = current_database())
 		`).Scan(&waiting); err != nil {
-			t.Fatalf("read what is waiting on going_requests: %v", err)
+			t.Fatalf("read what is waiting on graph_nodes: %v", err)
 		}
 		return waiting, waiting > 0
 	})
 	var waitingAt string
 	if err := base.Pool.QueryRow(ctx, `
 		select coalesce((select a.query from pg_stat_activity a where a.pid = $1 and exists (
-		  select from pg_locks l where l.pid = a.pid and l.relation = 'going_requests'::regclass and not l.granted
+		  select from pg_locks l where l.pid = a.pid and l.relation = 'graph_nodes'::regclass and not l.granted
 		)), '')
 	`, backend).Scan(&waitingAt); err != nil {
 		t.Fatalf("read where the stream's backend waits: %v", err)
 	}
-	if waitingAt != apiMoveGoing.GoingRunStateOfForTest {
-		t.Fatalf("the stream's backend %d waits on going_requests at %q, want its state read (goingRunStateOf): the lock the row holds is not what the second poll's state read waits on", backend, waitingAt)
+	if waitingAt != apigoing.GoingRunStateOfForTest {
+		t.Fatalf("the stream's backend %d waits on graph_nodes at %q, want its state read (goingRunStateOf): the lock the row holds is not what the second poll's state read waits on", backend, waitingAt)
 	}
 
 	if err := ending.Commit(ctx); err != nil {
@@ -365,7 +362,7 @@ func (r *goingFramesReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ p
 }
 
 func (r *goingFramesReads) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if data.SQL == apiMoveGoing.GoingEventsAfterForTest {
+	if data.SQL == apigoing.GoingEventsAfterForTest {
 		r.n.Add(1)
 	}
 }
@@ -407,14 +404,12 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
 	var id string
-	if err := rig.Database.Pool.QueryRow(context.Background(), `
+	facts.Row(t, rig.Database.Pool, &id, `
 		insert into going_requests (author, project, words, created_at, ends_at)
 		values ('{"kind":"user","id":"alice"}'::jsonb, '', 'what happened to the pod?',
 		        now() - interval '2 minutes', now() - interval '90 seconds')
 		returning id::text
-	`).Scan(&id); err != nil {
-		t.Fatalf("write the run of a pod that died: %v", err)
-	}
+	`)
 
 	response := rig.Stream(t, id, "alice", "")
 	if response.Code != http.StatusOK {
@@ -424,7 +419,7 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	if response.Body.String() != want {
 		t.Fatalf("the stream wrote %q, want the deadline's error %q", response.Body.String(), want)
 	}
-	stored, err := apiMoveGoing.ReadGoingTerminalEventForTest(context.Background(), rig.Database.Pool, id)
+	stored, err := apigoing.ReadGoingTerminalEventForTest(context.Background(), rig.Database.Pool, id)
 	if err != nil {
 		t.Fatalf("read the stored ending: %v", err)
 	}
@@ -520,12 +515,7 @@ func TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner(t *test
 	}
 	run := apitest.DecodeBody[apitest.AskedRun](t, asked)
 	rig.AwaitTerminal(t, run.ID)
-	if moved, err := rig.Database.Pool.Exec(context.Background(),
-		`update going_requests set author = jsonb_set(author, '{owner}', to_jsonb($2::text)) where id = $1::uuid`, run.ID, stored); err != nil {
-		t.Fatalf("store the run under the owner %s: %v", stored, err)
-	} else if moved.RowsAffected() != 1 {
-		t.Fatalf("restated %d run(s) with id %s, want the run", moved.RowsAffected(), run.ID)
-	}
+	facts.Exec(t, rig.Database.Pool, `update going_requests set author = jsonb_set(author, '{owner}', to_jsonb($2::text)) where id = $1::uuid`, run.ID, stored)
 	recorded, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), run.ID, signedInAsker)
 	if err != nil {
 		t.Fatalf("read the recorded run: %v", err)
@@ -603,10 +593,10 @@ func TestGoingStreamReadsAResumePointPastTheSequenceColumnAsNone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, going.Text("Nobody has.")); err != nil {
+	if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, going.Text("Nobody has.")); err != nil {
 		t.Fatalf("append the answer: %v", err)
 	}
-	if _, err := apiMoveGoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, going.End(2, 0)); err != nil {
+	if _, err := apigoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, going.End(2, 0)); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 
@@ -651,7 +641,7 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 
 	marked := poolguard.WithTransactionTracking(context.Background())
 	request := httptest.NewRequestWithContext(marked, http.MethodPost, "/api/v2/going-requests", nil)
-	request = api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Body: apiMoveGoing.CreateGoingRequestInputForTest{Words: "who holds the connection?"}}))
+	request = requestkit.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Body: apigoing.CreateGoingRequestInputForTest{Words: "who holds the connection?"}}))
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	api.ServerCreateGoingRequestV2ForTest(rig.Server, response, testserver.WithAdmittedCaller(t, rig.Server, request))
@@ -686,7 +676,7 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	defer release()
 
 	request := httptest.NewRequestWithContext(held, http.MethodPost, "/api/v2/going-requests", nil)
-	request = api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Body: apiMoveGoing.CreateGoingRequestInputForTest{Words: "who answers a run nothing can detach?"}}))
+	request = requestkit.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Body: apigoing.CreateGoingRequestInputForTest{Words: "who answers a run nothing can detach?"}}))
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	api.ServerCreateGoingRequestV2ForTest(rig.Server, response, request)

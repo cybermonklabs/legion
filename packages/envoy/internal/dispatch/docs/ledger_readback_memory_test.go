@@ -2,13 +2,18 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"testing"
 	"time"
 	"weak"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const uploadedReadBackText = `# Uploaded
@@ -127,6 +132,58 @@ func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
 					len(held.Children))
 			}
 			runtime.KeepAlive(joined)
+		})
+	}
+}
+
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC) and holds the document an edit loaded before its lock to going in them.
+func TestTheDocumentAnEditLoadedGoesWhenTheEditEndsWithoutTakingIt(t *testing.T) {
+	errRefused := errors.New("the opening refuses the edit")
+	for _, ending := range []struct {
+		name    string
+		opening error
+	}{
+		{name: "its opening refuses it", opening: errRefused},
+		{name: "it is rolled back after its opening"},
+	} {
+		t.Run(ending.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "# First\n\nSecond.\n")
+			closeDocumentRoom(t, service, artifactID)
+
+			owner := store.ArtifactOwner(artifactID)
+			ctx, load := service.LoadBeforeLock(context.Background(), artifactID, owner)
+			var loaded weak.Pointer[crdt.Doc]
+			tx, err := service.store.Pool.BeginInTurnLoading(ctx, load, func(ctx context.Context, tx pgx.Tx) error {
+				if err := store.LockOwner(ctx, tx, owner); err != nil {
+					return err
+				}
+				loaded = weak.Make(ctx.Value(preloadedEditKey{}).(*preloadedEdit).loaded.Doc)
+				if loaded.Value() == nil {
+					t.Error("the edit loaded no document before its lock, so this test guards nothing")
+				}
+				return ending.opening
+			})
+			if !errors.Is(err, ending.opening) {
+				t.Fatalf("the edit's opening answered %v, want %v", err, ending.opening)
+			}
+			if err == nil {
+				if err := tx.Rollback(ctx); err != nil {
+					t.Fatalf("roll the edit back: %v", err)
+				}
+			}
+
+			for range 5 {
+				runtime.GC()
+				if loaded.Value() == nil {
+					break
+				}
+			}
+			if loaded.Value() != nil {
+				t.Fatal("the document the edit loaded before its lock is still reachable once the edit ended: the edit's context holds it, and an idle connection keeps the context of its last statement")
+			}
+			runtime.KeepAlive(ctx)
 		})
 	}
 }

@@ -200,9 +200,7 @@ The next generation uses the daemon's record, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live review role its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.
 The task or message goes to that generation once it is ready.
 A relaunch whose launch still gives the review role another head is not raised a second time for that head: the task waits, with one error line, until the record holds another head.
-A project release has the launcher read the issue workspace of a pod where no role process runs ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
-When an older launcher answers clean without affirming that its read counts side heads, the daemon asks it for its all-head read.
-An all-head reply must affirm that scope.
+No daemon path has the launcher read an issue workspace: a project release reads none ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
 If the launcher cannot make it, the read fails rather than proving the disk clean.
 The all-head read also counts commits a fetch left visible.
 The launcher read covers the other roles' private paths and the retired review-clone root.
@@ -259,5 +257,5 @@ The release whose listener names a Legion daemon outbox message by its key and a
 - **The daemon before the listener costs nothing.**
   The new daemon sends an outbox row's same bytes at every attempt (`outbox.first_publish`), and the listener of the release before names them by the key, as it named the earlier daemon's retries.
 
-Before a listener pin moves to that listener, generate the project manifest described in the [daemon release gate instructions](../../packages/envoy/scripts/README.md#daemon-release-gatesh) from the selected deployment.
+Before a listener pin moves to that listener, generate the project manifest that the [daemon release gate](../../packages/envoy/scripts/daemon-release-gate.sh) needs from the selected deployment.
 Run the daemon release gate with the commit that carries the new daemon, and move the pin only when it prints `GATE OPEN`.

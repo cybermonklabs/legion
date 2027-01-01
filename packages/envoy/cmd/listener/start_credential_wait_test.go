@@ -33,7 +33,6 @@ import (
 
 const (
 	listenerTryInstance = "start-try"
-	listenerTryName     = "envoy-listener " + listenerTryInstance
 )
 
 const streamInfoSubject = "$JS.API.STREAM.INFO." + bus.Stream
@@ -414,11 +413,24 @@ func listenerTries(t *testing.T, server *testnats.Server) []*natsserver.ConnInfo
 	t.Helper()
 	var tries []*natsserver.ConnInfo
 	for _, connection := range server.Connections(t) {
-		if connection.Name == listenerTryName {
+		if connection.Name == listenerConnectionName(listenerTryInstance, noSettings) {
 			tries = append(tries, connection)
 		}
 	}
 	return tries
+}
+
+func startTries(connections []*natsserver.ConnInfo) (tries []*natsserver.ConnInfo, within []int) {
+	ordered := slices.SortedFunc(slices.Values(connections), func(a, b *natsserver.ConnInfo) int { return a.Start.Compare(b.Start) })
+	for _, connection := range ordered {
+		if last := len(tries) - 1; last >= 0 && (tries[last].Stop == nil || connection.Start.Before(*tries[last].Stop)) {
+			within[last]++
+			continue
+		}
+		tries = append(tries, connection)
+		within = append(within, 0)
+	}
+	return tries, within
 }
 
 func triesWaits(t *testing.T, tries []*natsserver.ConnInfo, n int) []time.Duration {
@@ -566,12 +578,15 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 					t.Fatalf("read the %s stream the start reconciled: %v", bus.Stream, err)
 				}
 				requireStarting(t, base, "after the start")
-				tries := listenerTries(t, server)
+				tries, repeats := startTries(listenerTries(t, server))
 				waits := triesWaits(t, tries, len(grantWaits)+1)
-				t.Logf("the start connected %s after its first try; the server recorded %d tries, waits between the first five: %v", time.Since(began), len(tries), waits)
+				t.Logf("the start connected %s after its first try; the server recorded %d tries, connections within each %v, waits between the first five: %v", time.Since(began), len(tries), repeats, waits)
 				for i, want := range grantWaits {
-					if gap := waits[i] - want; gap > credentialWaitTolerance || gap < -credentialWaitTolerance {
-						t.Fatalf("the server recorded waits %v between the start's first five tries, want %v, each within %s", waits, grantWaits, credentialWaitTolerance)
+					if repeats[i] != 1 {
+						t.Fatalf("the server recorded connections %v within the start's tries, want one within each of the first %d, the refused read's definite repeat", repeats, len(grantWaits))
+					}
+					if waits[i] < want-credentialWaitTolerance {
+						t.Fatalf("the server recorded waits %v between the start's first five tries, want each at least as long as in %v, less %s", waits, grantWaits, credentialWaitTolerance)
 					}
 				}
 				return

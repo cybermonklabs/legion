@@ -62,11 +62,6 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 	return b.outcome
 }
 
-// watch stops the batch when its connection is lost, and when the server refuses a publish to one of
-// its subjects on that connection while it is open, from the hand-off of its first message on
-// (firstAnswer). The refusal names the subject alone and can be
-// another send's, so the stop's cause is uncertain (ErrPublishUncertain): the items past Stored go
-// again one at a time, and each gets its own answer.
 func (b *batchSend) watch() {
 	subjects := make([]string, 0, len(b.messages))
 	for _, msg := range b.messages {
@@ -190,7 +185,7 @@ func (b *batchSend) first(msg *nats.Msg) error {
 	ack, err := b.firstAnswer(msg)
 	if ack != nil {
 		b.store(int(ack.AckSequence))
-		b.w.client.observeAcknowledgedSend(time.Since(began))
+		b.w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: msg.Subject, RoundTrip: time.Since(began)})
 	}
 	return err
 }
@@ -198,7 +193,6 @@ func (b *batchSend) first(msg *nats.Msg) error {
 func (b *batchSend) firstAnswer(msg *nats.Msg) (*jetstreamext.FastPubAck, error) {
 	answered := make(chan firstAnswer, 1)
 	go func() {
-		// The batch hears refusals from the hand-off of its first message on (watch).
 		b.sent.arm()
 		ack, err := b.publisher.AddMsg(msg)
 		answered <- firstAnswer{ack, err}
@@ -270,7 +264,7 @@ func (b *batchSend) commit(msg *nats.Msg) error {
 		return err
 	}
 	b.store(min(len(b.messages), int(ack.BatchSize)))
-	b.w.client.observeAcknowledgedSend(time.Since(began))
+	b.w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: msg.Subject, RoundTrip: time.Since(began)})
 	if ack.BatchSize != whole {
 		return fmt.Errorf("commit covered %d of %d messages", ack.BatchSize, len(b.messages))
 	}

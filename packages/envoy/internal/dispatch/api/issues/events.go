@@ -76,21 +76,17 @@ func (s *Server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
+	list := core.ScopedEvents(events)
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
-		core.WriteJSON(w, http.StatusOK, core.ScopedEvents(events))
-		return
-	}
-	encoded, err := core.EncodeListAnswer(core.ScopedEvents(events))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		core.WriteTreesJSON(w, r, list)
 		return
 	}
 	if atCut {
-		s.WritePastListAnswer(w, r, cut, encoded, trees)
+		s.WritePastListAnswer(w, r, cut, list, trees)
 		return
 	}
-	s.WriteListAnswer(w, kept, encoded, issueHeld)
+	s.WriteListAnswer(w, r, kept, list, issueHeld)
 }
 
 func (s *Server) eventFeedETag(who model.Actor, basis EventFeedBasis, options core.EventListOptions, sight string, trees bool) string {
@@ -143,7 +139,9 @@ var (
 
 var childEventFeedDescription = " A child event (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
 	") of a child whose project the caller cannot see is a row of type " + contracts.DispatchWithheldEvent + ": it keeps the event's id, seq and time, its payload is empty, " +
-	"and its actor is the same on each such row. The limit counts it. The ETag for a present read also depends on the projects the caller sees."
+	"and its actor is the same on each such row. The limit counts it. An event that tells what became of a delivery (" +
+	strings.Join(contracts.DispatchReceiptEventTypes(), ", ") + ") to a role of a project that the caller cannot see is such a row too, unless the delivery reached the caller. " +
+	"The ETag for a present read also depends on the projects the caller sees."
 
 func eventScopeEvidence(alias string) string {
 	return `concat_ws('|', ` + refs.ScopeEvidenceByKind(core.EventSourceKind(alias), store.CastableUUID(alias+`.payload->>'id'`)) +

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -341,11 +342,15 @@ type KeptDelivery struct {
 	Reply string
 }
 
-// APIRequest is a JetStream API request a client sent through the proxy.
+// APIRequest is a JetStream API request a client sent through the proxy. Conn is the proxy's number
+// of the connection that carried it, counted from 1 in the order the proxy accepted its connections,
+// and Body is its payload, without its headers.
 type APIRequest struct {
 	Subject string
 	Reply   string
 	At      time.Time
+	Conn    int
+	Body    []byte
 	Get     *StoredMessageGet
 }
 
@@ -388,13 +393,17 @@ func (p *Proxy) recordAPIRequest(request APIRequest) {
 	p.recorded()
 }
 
-func storedMessageGet(message []byte, hpub bool) *StoredMessageGet {
+func requestBody(message []byte, hpub bool) []byte {
 	body := bytes.TrimSuffix(message, []byte("\r\n"))
 	if hpub {
 		if _, payload, ok := bytes.Cut(body, []byte("\r\n\r\n")); ok {
 			body = payload
 		}
 	}
+	return body
+}
+
+func storedMessageGet(body []byte) *StoredMessageGet {
 	var get StoredMessageGet
 	if json.Unmarshal(body, &get) != nil {
 		return &StoredMessageGet{}
@@ -575,7 +584,10 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
 		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
-		operations.requested = p.recordAPIRequest
+		operations.requested = func(request APIRequest) {
+			request.Conn = c.number
+			p.recordAPIRequest(request)
+		}
 	}
 	go func() {
 		defer queue.close()
@@ -656,7 +668,7 @@ type clientOperations struct {
 	pull       *PullRequest
 	requested  func(APIRequest)
 	request    *APIRequest
-	get        []byte
+	data       []byte
 	hpub       bool
 	sub        []byte
 	notSub     bool
@@ -685,8 +697,8 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 		} else {
 			out = append(out, data[:taken]...)
 		}
-		if s.get != nil {
-			s.get = append(s.get, data[:taken]...)
+		if s.data != nil {
+			s.data = append(s.data, data[:taken]...)
 		}
 		s.payload -= taken
 		data = data[taken:]
@@ -695,9 +707,11 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 			s.pull = nil
 		}
 		if s.payload == 0 && s.request != nil {
-			if s.get != nil {
-				s.request.Get, s.get = storedMessageGet(s.get, s.hpub), nil
+			s.request.Body = requestBody(s.data, s.hpub)
+			if strings.HasPrefix(s.request.Subject, storedMessageGetSubjects) {
+				s.request.Get = storedMessageGet(s.request.Body)
 			}
+			s.data = nil
 			s.requested(*s.request)
 			s.request = nil
 		}
@@ -778,9 +792,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		}
 		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(apiSubjects)) {
 			s.request = &APIRequest{Subject: string(name), Reply: string(s.line[reply[0]:reply[1]])}
-			if bytes.HasPrefix(name, []byte(storedMessageGetSubjects)) {
-				s.get, s.hpub = make([]byte, 0, min(s.payload, proxyReadBuffer)), mayBeOperation(s.line, "HPUB")
-			}
+			s.data, s.hpub = make([]byte, 0, min(s.payload, proxyReadBuffer)), mayBeOperation(s.line, "HPUB")
 		}
 		switch {
 		case !kept:

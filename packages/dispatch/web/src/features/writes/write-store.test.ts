@@ -42,7 +42,7 @@ import {
 import type { WritePick } from "./write-groups";
 import "./kinds";
 import { KEPT_SEND_RESUME_MS, type KeptState, type KeptWrite } from "./write-storage";
-import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
+import { defineWriteKind, lastMadeOf, plainWrite, type Write, Writes } from "./write-store";
 
 function signedIn(login = "alice"): QueryClient {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
@@ -904,7 +904,7 @@ test.each([
     file: spec,
     press: async (bounds: WriteBounds) => {
       const base = await captureUploadBase({ issue: "CORE-1" }, spec);
-      return uploadFile({ issue: "CORE-1" }, spec, { base }, bounds);
+      return uploadFile({ issue: "CORE-1" }, spec, { readBase: async () => base }, bounds);
     },
     sent: "1",
   },
@@ -2017,6 +2017,7 @@ test("the backoff doubles from 1 s and is capped at 30 s", async () => {
 test.each([
   ["SOURCE_NOT_FOUND", "/api/v2/projects/CORE/architecture-sources/legion/arch"],
   ["ARTIFACT_NOT_FOUND", "/api/v1/artifacts/artifact-1"],
+  ["ARTIFACT_NOT_FOUND", "/api/v2/artifacts/artifact-1"],
 ])(
   "a resent DELETE answered 404 %s lands where its route says so of what is gone",
   async (code, path) => {
@@ -2066,6 +2067,13 @@ test.each([
     "a document's deletion",
     "ARTIFACT_NOT_FOUND",
     "/api/v1/artifacts/artifact-1",
+    undefined,
+    "landed",
+  ],
+  [
+    "a document's deletion",
+    "ARTIFACT_NOT_FOUND",
+    "/api/v2/artifacts/artifact-1",
     undefined,
     "landed",
   ],
@@ -2347,7 +2355,7 @@ test("a write waiting its turn and never sent can be discarded; one out cannot",
   });
 });
 
-test("a write answered 503 DATABASE_BUSY or REQUEST_TIMEOUT waits out its Retry-After, any other 503 backs off", async () => {
+test("a write answered 503 because the server is busy waits out its Retry-After, any other 503 backs off", async () => {
   await onFakeClock(async () => {
     const gapsAfter = async (code: string, ms: number) => {
       const { writes } = storeOf();
@@ -2364,6 +2372,7 @@ test("a write answered 503 DATABASE_BUSY or REQUEST_TIMEOUT waits out its Retry-
     };
     expect(await gapsAfter("DATABASE_BUSY", 21_500)).toEqual([7, 7, 7]);
     expect(await gapsAfter("REQUEST_TIMEOUT", 21_500)).toEqual([7, 7, 7]);
+    expect(await gapsAfter("REQUEST_BODIES_BUSY", 21_500)).toEqual([7, 7, 7]);
     expect(await gapsAfter("UNAVAILABLE", 7_500)).toEqual([1, 2, 4]);
   });
 });
@@ -3143,6 +3152,41 @@ test("a reload reads back whether each write goes under its key, with no request
   });
 });
 
+test("after a Retry of the older of two writes and a reload, the newer one is still the last made, and the older one the last sent", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    try {
+      const before = new Writes(signedIn(), tab.page(), memoryFiles());
+      const refused = () =>
+        Promise.reject(new ApiError(403, { code: "FORBIDDEN", error: "not yours" }));
+      for (const label of ["older", "newer"]) {
+        statusWrite(before, refused, { label }).catch(() => {});
+        await tick(1_000);
+      }
+      const lastSent = (writes: Writes) =>
+        [...writes.rows()].sort((a, b) => a.joined - b.joined).at(-1)?.label;
+      expect(lastMadeOf(before.rows())?.label).toBe("newer");
+      expect(lastSent(before)).toBe("newer");
+      for (const reload of ["the first reload", "the second reload"]) {
+        const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+        writes.resume("alice");
+        await settle();
+        expect(writes.rows(), reload).toHaveLength(2);
+        expect(lastMadeOf(writes.rows())?.label, reload).toBe("newer");
+        expect(lastSent(writes), reload).toBe(reload === "the first reload" ? "newer" : "older");
+        if (reload === "the second reload") return;
+        spyOn(api, "send").mockImplementation(refused);
+        writes.retry(writes.rows().find(({ label }) => label === "older")?.id ?? 0);
+        await tick(1_000);
+        expect(lastMadeOf(writes.rows())?.label).toBe("newer");
+        expect(lastSent(writes)).toBe("older");
+      }
+    } finally {
+      tab.close();
+    }
+  });
+});
+
 const unreadable = () =>
   new ApiError(400, { code: "INVALID_JSON", error: "the body is not the JSON it should be" });
 
@@ -3742,4 +3786,42 @@ test("a reader of a name's prefix reads each write named under it, and hears of 
     stopY();
     writes.clear();
   }
+});
+
+test("what a page does once for a write is done once over a reload, and once more for a new refusal", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const refusal = { code: "FORBIDDEN", kind: "api", message: "not now", status: 403 } as const;
+    const sent = recordedKeys(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ code: "FORBIDDEN", error: "still not" }), {
+          headers: { "Content-Type": "application/json" },
+          status: 403,
+        })
+      )
+    );
+    try {
+      const before = resuming(tab, "a-key", { refusal, status: "refused" });
+      const id = row(before)?.id ?? 0;
+      expect(before.once(id, "for its refusal")).toBe(true);
+      expect(before.once(id, "for its refusal")).toBe(false);
+      expect(before.once(id, "for its body")).toBe(true);
+      await settle();
+
+      const after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      const again = row(after)?.id ?? 0;
+      expect(after.once(again, "for its refusal")).toBe(false);
+
+      after.retry(again);
+      await settle();
+      expect(sent.keys).toHaveLength(1);
+      expect(row(after)).toMatchObject({ refusal: { message: "still not" }, status: "refused" });
+      expect(after.once(again, "for its body")).toBe(false);
+      expect(after.once(again, "for its refusal")).toBe(true);
+    } finally {
+      sent.restore();
+      tab.close();
+    }
+  });
 });

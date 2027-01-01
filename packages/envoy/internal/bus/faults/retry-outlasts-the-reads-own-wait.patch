@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -630,7 +630,7 @@
+ 	if _, bounded := ctx.Deadline(); !bounded {
+ 		wait, _ := ctx.Value(definiteWaitKey{}).(time.Duration)
+ 		var cancel context.CancelFunc
+-		ctx, cancel = context.WithTimeout(ctx, cmp.Or(wait, owner.confirmedWait()))
++		ctx, cancel = context.WithTimeout(ctx, cmp.Or(owner.confirmedWait(), wait))
+ 		defer cancel()
+ 	}
+ 	owner.beforeDefiniteDialForTest(ctx)

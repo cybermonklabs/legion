@@ -56,8 +56,6 @@ func (h *heldWatch) WatchFiltered(ctx context.Context, keys []string, opts ...je
 	return h.hold(func() (jetstream.KeyWatcher, error) { return h.KeyValue.WatchFiltered(ctx, keys, opts...) })
 }
 
-// errorsHandled passes on each error of conn's error callback once the client has handled it: a
-// refusal it passes on has reached every send open on conn.
 func errorsHandled(t *testing.T, conn *nats.Conn) <-chan error {
 	t.Helper()
 	handle, passed := conn.ErrorHandler(), make(chan error, 16)
@@ -102,7 +100,6 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 	return client, held, watched, handled
 }
 
-// awaitHandledRefusal waits until the client has handled the server's refusal of subject.
 func awaitHandledRefusal(t *testing.T, handled <-chan error, subject string) {
 	t.Helper()
 	for {
@@ -219,9 +216,6 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 				_, held, answered, _ := startHeldWatch(t, watch.own, watch.call)
 				held.release()
 				got := testwait.Receive(t, "the answer of the watch whose own create the grant refuses", answered)
-				// The watch's create names a consumer of its own choosing, which is not safe to send twice,
-				// so the refusal it hears stays uncertain: the bus cannot tell it from the refusal of
-				// another create of the same shape on the connection.
 				if !errors.Is(got.err, ErrPublishUncertain) || errors.Is(got.err, ErrPublishDenied) {
 					t.Fatalf("a watch whose own create the grant refuses = %v, want ErrPublishUncertain and no ErrPublishDenied", got.err)
 				}
