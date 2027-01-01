@@ -389,9 +389,20 @@ func (s *Server) ReleaseRole(role string) error {
 	return claims.Delete(role)
 }
 
-// EndSession removes sessionID's registration from the session bucket and waits until
+// EndSession stops stand as its plugin does when the agent stops: its relay subscription goes with
+// its connection, and its registration leaves the session bucket, so nothing answers the listener's
+// probe of its relay subject and the listener reads the session stopped. It waits until the
+// listener's registry lookup no longer finds it among live or unresponsive sessions.
+func (s *Server) EndSession(t testing.TB, stand *Session) {
+	t.Helper()
+	stand.closed.Store(true)
+	stand.conn.Close()
+	s.RemoveRegistration(t, stand.ID)
+}
+
+// RemoveRegistration removes sessionID's registration from the session bucket and waits until
 // the listener's registry lookup no longer finds it among live or unresponsive sessions.
-func (s *Server) EndSession(t testing.TB, sessionID string) {
+func (s *Server) RemoveRegistration(t testing.TB, sessionID string) {
 	t.Helper()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {

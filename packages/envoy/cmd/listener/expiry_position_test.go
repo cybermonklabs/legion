@@ -518,7 +518,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			}
 			testwait.Eventually(t, "the listener's copy of the record to hold the open set", func() bool {
 				record, _ := rig.deps.known.Get(rig.sessionID)
-				return expiryPending(record.Expiry)
+				return expiryPending(record.Expiry, nil)
 			})
 			if row.before {
 				sleep(t)

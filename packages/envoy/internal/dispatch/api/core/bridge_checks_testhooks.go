@@ -74,7 +74,7 @@ type CheckStatesHooksFieldsForTest struct {
 }
 
 func CheckStatesHooksWaitingForTest(v *CheckStatesHooks) *func(at time.Time, ok bool) {
-	return &v.Waiting
+	return &v.Woken.Waiting
 }
 
 func CheckStatesScheduleMinGapForTest(v *CheckStatesSchedule) time.Duration { return v.MinGap }
@@ -308,8 +308,6 @@ type SpecFormResultForTest = specFormResult
 var SpecFormResultRefusingForTest = specFormResult.refusing
 
 var SubjectStateForTest = SubjectState
-
-var ValidDeliveryForTest = ValidDelivery
 
 var ValidMessageUrgencyForTest = validMessageUrgency
 

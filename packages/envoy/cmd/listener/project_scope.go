@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -477,7 +478,7 @@ func edgeTopicRule(sessionID string, projects []string, topic string) (reason, o
 	case ownAgentSubject(sessionID, projects, topic):
 		return "", "", ""
 	case strings.HasPrefix(topic, contracts.GithubTopicPrefix):
-		if owner, name, single := githubSubjectRepository(topic); single {
+		if owner, name, single := copyrules.GithubSubjectRepository(topic); single {
 			return "", owner, name
 		}
 		return edgeRepositoryNotInProject, "", ""
@@ -883,7 +884,7 @@ func (d *listenerDeps) githubTopicsLeaving(sessionID string, entry session.Sessi
 		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			continue
 		}
-		if owner, name, single := githubSubjectRepository(topic); !single || !repositoryAmong(repositories, owner, name) {
+		if owner, name, single := copyrules.GithubSubjectRepository(topic); !single || !repositoryAmong(repositories, owner, name) {
 			leaving = append(leaving, topic)
 		}
 	}
@@ -896,32 +897,32 @@ func (d *listenerDeps) githubTopicsLeaving(sessionID string, entry session.Sessi
 func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string, leaving []string, logger *logging.Logger) ([]string, error) {
 	removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
 	defer cancel()
-	sent := sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune")
-	removal, err := d.registry.RemoveTopics(removeCtx, sessionID, leaving, sent)
+	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune")}
+	removal, err := d.registry.RemoveTopics(removeCtx, sessionID, leaving, mutation)
 	if err != nil {
-		return nil, err
+		return nil, completeInterestRemoval(removeCtx, d, sessionID, store.InterestRemoval{}, err, mutation, logger)
 	}
 	defer removal.End()
-	left, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, sent)
-	recordFollowedTopics(removeCtx, d, sessionID, sent, logger)
+	left, restored, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)
+	recordFollowedTopics(removeCtx, d, sessionID, mutation.sent, removalStands(removal, restored), logger, restored...)
 	d.consumers.refollow(ctx, d, sessionID)
 	return left, err
 }
 
-func (d *listenerDeps) keepGithubTopicsAllowedSince(ctx context.Context, sessionID string, removal *store.TopicRemoval, sent bus.Sent) (left []string, err error) {
+func (d *listenerDeps) keepGithubTopicsAllowedSince(ctx context.Context, sessionID string, removal *store.TopicRemoval, sent bus.Sent) (left, restored []string, err error) {
 	entry, found, err := d.sessions.ReadEntry(ctx, sessionID)
 	if err == nil && !found {
-		return removal.Taken, nil
+		return removal.Taken, nil, nil
 	}
 	if err == nil {
 		left, _ = d.githubTopicsLeaving(sessionID, entry, removal.Taken)
 	}
-	allowed := slices.DeleteFunc(slices.Clone(removal.Taken), func(topic string) bool { return slices.Contains(left, topic) })
+	allowed := topicsBeside(removal.Taken, left)
 	if len(allowed) == 0 {
-		return left, err
+		return left, nil, err
 	}
-	_, restoreErr := removal.Restore(ctx, allowed, sent)
-	return left, errors.Join(err, restoreErr)
+	restored, restoreErr := removal.Restore(ctx, allowed, sent)
+	return left, restored, errors.Join(err, restoreErr)
 }
 
 func (e *edgeRepositories) notePruneList(err error) bool {

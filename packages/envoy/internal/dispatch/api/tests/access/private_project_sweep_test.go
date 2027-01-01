@@ -23,8 +23,6 @@ import (
 
 var sweepKinds = []string{"issues", "projects", "artifacts", "asks", "comments", "messages", "results"}
 
-// sweepKind is the kind of the object that pattern names, empty where it names none that a sweep
-// can make.
 func sweepKind(pattern string) string {
 	_, versioned, _ := strings.Cut(strings.TrimPrefix(pattern, "/api/"), "/")
 	kind, object, _ := strings.Cut(versioned, "/")
@@ -185,9 +183,6 @@ var sweepLeftOut = []struct {
 	},
 }
 
-// sweepVisits holds the sweep of t to every composed project write but those that sweepLeftOut
-// leaves out of it, whose reasons it answers by route. A listed route that the sweep does reach is
-// then no route of its class, and fails it.
 func sweepVisits(t *testing.T) (*apptest.Visits, map[string]string) {
 	t.Helper()
 	composed := map[string]bool{}
@@ -210,8 +205,6 @@ func sweepVisits(t *testing.T) (*apptest.Visits, map[string]string) {
 	}), leftOut
 }
 
-// A route that admits the project's own daemon alone refuses another project's credential even
-// where the project is public, and states no OwnProjectOnly.
 func servesItsOwnProjectAlone(route core.ApiRouteForTest) bool {
 	return route.OwnProjectOnly || route.Caller.Kind == core.CallerProjectDaemonForTest
 }
@@ -230,12 +223,14 @@ func sweepTokens(rig *testserver.PrivateProjectRig, route core.ApiRouteForTest) 
 func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
+	supportByKind := make(map[string]*testserver.SweepSupport, len(sweepKinds))
+	for _, kind := range sweepKinds {
+		supportByKind[kind] = &testserver.SweepSupport{}
+	}
 	visits, leftOut := sweepVisits(t)
-	// Each route is a direct child of the test: under a serial subtest, the routes' wait for a
-	// parallel slot is charged to the test as its own time.
 	for _, served := range projectWriteRoutes() {
 		route, method, pattern := apptest.RouteName(served), served.Method, served.Pattern
 		t.Run("each route/"+route, func(t *testing.T) {
@@ -256,7 +251,7 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 				}
 				return
 			}
-			for _, path := range sweepHeld(pattern, rig.SweepMake(t, "PUB", kind)) {
+			for _, path := range sweepHeld(pattern, rig.SweepMake(t, "PUB", kind, supportByKind[kind])) {
 				if got := rig.SweepSend(t, outside, method, path); apitest.AnswersCode(got.Code, apicode.ProjectScope) != servesItsOwnProjectAlone(served) {
 					t.Errorf("%s at %s: %d %s; refused %s = %v, want %v", route, path, got.Status, got.Code,
 						apicode.ProjectScope.Name(), !servesItsOwnProjectAlone(served), servesItsOwnProjectAlone(served))
@@ -306,7 +301,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 					}
 					continue
 				}
-				held := sweepHeld(route.Pattern, rig.SweepMake(t, apitest.PrivateTestProject, kind))
+				held := sweepHeld(route.Pattern, rig.SweepMake(t, apitest.PrivateTestProject, kind, &testserver.SweepSupport{}))
 				filed = append(filed, objects{route, held, missing})
 			}
 			rig.MakePrivate(t)
@@ -341,7 +336,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 			}
 			for _, set := range filed {
 				_, naming := sweepTokens(rig, set.route)
-				for _, path := range sweepHeld(set.route.Pattern, rig.SweepMake(t, apitest.PrivateTestProject, kind)) {
+				for _, path := range sweepHeld(set.route.Pattern, rig.SweepMake(t, apitest.PrivateTestProject, kind, &testserver.SweepSupport{})) {
 					if got := rig.SweepSend(t, naming, set.route.Method, path); apitest.AnswersCode(got.Code, apicode.ProjectScope) {
 						t.Errorf("%s at %s by the token that names the private project: %d %s, want the handler's answer", apptest.RouteName(set.route), path, got.Status, got.Code)
 					}
@@ -386,7 +381,7 @@ func TestAnAcceptanceListsOnlyThePublicChild(t *testing.T) {
 func TestAParentStatusConflictListsOnlyThePublicChild(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject, apitest.PrivateTestProject, "PUB"}})
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
 	mixed := rig.Issue(t, apitest.BrokerTestProject, "Closed with mixed children", nil)
