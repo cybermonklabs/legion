@@ -91,6 +91,10 @@ func TestAReadingRecordHoldsUnderTheSchemaItWasMadeWith(t *testing.T) {
 	if !held {
 		t.Fatalf("the document %q has no reading to store", read.Markdown)
 	}
+	edited := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Insert(slices.Clone(doc.Children), 1, parsedDoc(t, "Added.\n").Children...)}
+	if !readsBlocksOfAnyLengthOf(doc, read).proven.prove(edited) {
+		t.Fatal("the added paragraph is not read by its blocks")
+	}
 	made := ServedSchema()
 	other := schema
 	other.Types = slices.Clone(schema.Types)
@@ -101,6 +105,9 @@ func TestAReadingRecordHoldsUnderTheSchemaItWasMadeWith(t *testing.T) {
 	}
 	if got := stored.Of(read.Markdown); got != (TextReading{}) {
 		t.Errorf("the reading made under another schema comes back as %+v, want none", got)
+	}
+	if readsBlocksOfAnyLengthOf(doc, read).proven.prove(edited) {
+		t.Error("the added paragraph is read by its blocks beside a reading made under another schema")
 	}
 	if late, held := read.Layout.ReadingRecord(read.Markdown); !held || late.SchemaDigest != made.Digest() {
 		t.Errorf("a reading stored after an install names the schema %q, want the one it was made with, %q", late.SchemaDigest, made.Digest())
