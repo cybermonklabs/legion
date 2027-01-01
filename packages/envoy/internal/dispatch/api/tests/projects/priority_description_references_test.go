@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -248,11 +249,11 @@ func TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateInteractionIssue(t, handler, "CORE", "The issue the description cites first", "A spec.\n")
-	keys := make([]string, core.ReferenceTargetsMaxForTest+1)
-	want := make([]string, core.ReferenceTargetsMaxForTest)
+	keys := make([]string, graphkit.ReferenceTargetsMaxForTest+1)
+	want := make([]string, graphkit.ReferenceTargetsMaxForTest)
 	for index := range keys {
 		keys[index] = fmt.Sprintf("CORE-%d", index+1)
-		if index < core.ReferenceTargetsMaxForTest {
+		if index < graphkit.ReferenceTargetsMaxForTest {
 			want[index] = "dispatch://" + keys[index]
 		}
 	}
@@ -267,7 +268,7 @@ func TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: a description citing %d keys carries the members %q, want the first %d in order",
-				version, len(keys), got, core.ReferenceTargetsMaxForTest)
+				version, len(keys), got, graphkit.ReferenceTargetsMaxForTest)
 		}
 	}
 	check("GET /api/v1/priorities", apitest.DecodeBody[displaymodel.Priorities](t,

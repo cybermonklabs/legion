@@ -260,7 +260,8 @@ func requireGetURL(t *testing.T, dir string, environ []string, url, want string)
 func gitAnswering(t *testing.T, url string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nprintf '%s\\n' '"+url+"'\n"), 0o755); err != nil {
+	script := "#!/bin/sh\ntest \"$*\" = 'ls-remote --get-url https://github.com/' || exit 1\nprintf '%s\\n' '" + url + "'\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -1131,6 +1132,77 @@ func TestGitUnderTheRunKeepsGitHubURLsOverACacheRouteAndLeavesOtherRewrites(t *t
 			requireGetURL(t, world.repo, withGitPairs(child, slices.Concat(inherited, own)...), "https://github.com/acme-org/proofs", "https://job-mirror.example.test/acme-org/proofs")
 		})
 	})
+	t.Run("a cache's route beside a rewrite of https://github.com/a to ssh in the global file: the run adds the rewrites, that rewrite keeps its URLs, and other owners stay on GitHub", func(t *testing.T) {
+		t.Parallel()
+		world := newGitWorld(t, gitPair{"url.git@github.com:a.insteadOf", "https://github.com/a"})
+		inherited := []gitPair{{"include.path", route}}
+		child := run(t, world, parentWith(world, inherited), githubName, "GHNAME")
+		own := githubPairs(proxyOf(t, child))
+		requireGitPairs(t, child, slices.Concat(inherited, own, githubSelfMaps())...)
+		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", "git@github.com:acme-org/proofs")
+		requireGetURL(t, world.repo, child, "https://github.com/Acme-Org/proofs", "https://github.com/Acme-Org/proofs")
+		requireGetURL(t, world.repo, child, "https://github.com/1password/onepassword-sdk-go", "https://github.com/1password/onepassword-sdk-go")
+		t.Run("the control: without the rewrites, other owners go to the cache", func(t *testing.T) {
+			without := withGitPairs(child, slices.Concat(inherited, own)...)
+			requireGetURL(t, world.repo, without, "https://github.com/acme-org/proofs", "git@github.com:acme-org/proofs")
+			requireGetURL(t, world.repo, without, "https://github.com/Acme-Org/proofs", gitCacheURL+"Acme-Org/proofs")
+			requireGetURL(t, world.repo, without, "https://github.com/1password/onepassword-sdk-go", gitCacheURL+"1password/onepassword-sdk-go")
+		})
+	})
+	t.Run("a cache's route beside an alias whose target is https://github.com/a, read before a rewrite of https://github.com/a to ssh: the appended rewrite joins that target and wins the tie, so those URLs go to GitHub", func(t *testing.T) {
+		t.Parallel()
+		world := newGitWorld(t, gitPair{"url.https://github.com/a.insteadOf", "gh-a:"}, gitPair{"url.git@github.com:a.insteadOf", "https://github.com/a"})
+		inherited := []gitPair{{"include.path", route}}
+		child := run(t, world, parentWith(world, inherited), githubName, "GHNAME")
+		own := githubPairs(proxyOf(t, child))
+		requireGitPairs(t, child, slices.Concat(inherited, own, githubSelfMaps())...)
+		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", "https://github.com/acme-org/proofs")
+		t.Run("the control: without the rewrites, the ssh rewrite keeps its URLs", func(t *testing.T) {
+			requireGetURL(t, world.repo, withGitPairs(child, slices.Concat(inherited, own)...), "https://github.com/acme-org/proofs", "git@github.com:acme-org/proofs")
+		})
+	})
+	t.Run("a rewrite of https://github.com/ to ssh in the global file beside a rewrite of https://github.com/a to another https host: the run adds no rewrite, and other owners stay on ssh", func(t *testing.T) {
+		t.Parallel()
+		world := newGitWorld(t, toSSH...)
+		inherited := []gitPair{{"url.https://job-mirror.example.test/a.insteadOf", "https://github.com/a"}}
+		child := run(t, world, parentWith(world, inherited), githubName, "GHNAME")
+		own := githubPairs(proxyOf(t, child))
+		requireGitPairs(t, child, slices.Concat(inherited, own)...)
+		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", "https://job-mirror.example.test/acme-org/proofs")
+		requireGetURL(t, world.repo, child, "https://github.com/Acme-Org/proofs", "git@github.com:Acme-Org/proofs")
+		requireGetURL(t, world.repo, child, "https://github.com/1password/onepassword-sdk-go", "git@github.com:1password/onepassword-sdk-go")
+		t.Run("the control: with the rewrites, git would take other owners off ssh", func(t *testing.T) {
+			with := withGitPairs(child, slices.Concat(inherited, own, githubSelfMaps())...)
+			requireGetURL(t, world.repo, with, "https://github.com/Acme-Org/proofs", "https://github.com/Acme-Org/proofs")
+			requireGetURL(t, world.repo, with, "https://github.com/1password/onepassword-sdk-go", "https://github.com/1password/onepassword-sdk-go")
+		})
+	})
+	t.Run("a cache's route of every https:// URL: the run adds the rewrites", func(t *testing.T) {
+		t.Parallel()
+		world := newGitWorld(t)
+		inherited := []gitPair{{"url." + gitCacheURL + ".insteadOf", "https://"}}
+		child := run(t, world, parentWith(world, inherited), githubName, "GHNAME")
+		own := githubPairs(proxyOf(t, child))
+		requireGitPairs(t, child, slices.Concat(inherited, own, githubSelfMaps())...)
+		for _, repo := range routedRepos {
+			requireGetURL(t, world.repo, child, "https://github.com/"+repo, "https://github.com/"+repo)
+		}
+		t.Run("the control: without the rewrites, git takes the route to the cache", func(t *testing.T) {
+			without := withGitPairs(child, slices.Concat(inherited, own)...)
+			for _, repo := range routedRepos {
+				requireGetURL(t, world.repo, without, "https://github.com/"+repo, gitCacheURL+"github.com/"+repo)
+			}
+		})
+	})
+	t.Run("a route of one owner prefix: the run adds no rewrite, and URLs under that prefix still follow the route", func(t *testing.T) {
+		t.Parallel()
+		world := newGitWorld(t)
+		inherited := []gitPair{{"url." + gitCacheURL + "acme-.insteadOf", "https://github.com/acme-"}}
+		child := run(t, world, parentWith(world, inherited), githubName, "GHNAME")
+		requireGitPairs(t, child, slices.Concat(inherited, githubPairs(proxyOf(t, child)))...)
+		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", gitCacheURL+"acme-org/proofs")
+		requireGetURL(t, world.repo, child, "https://github.com/Acme-Org/proofs", "https://github.com/Acme-Org/proofs")
+	})
 	t.Run("GIT_CONFIG_COUNT=2147483645 under a grant of another host: git cannot read the inherited pairs, so the run adds no rewrite and goes on", func(t *testing.T) {
 		t.Parallel()
 		world := newGitWorld(t)
@@ -1155,7 +1227,7 @@ func TestTheRunsGitHubRewritesFollowTheRouteItsBindingAndItsBundle(t *testing.T)
 	root := proxyTestRoot(t, "test proxy root of the GitHub rewrites")
 	rootFile := writeLoginFile(t, "root.pem", root)
 	route := []gitPair{{"include.path", gitCacheRoute(t)}}
-	cacheGit, githubGit := gitAnswering(t, gitCacheURL+"a"), gitAnswering(t, "https://github.com/a")
+	cacheGit, githubGit := gitAnswering(t, gitCacheURL), gitAnswering(t, "https://github.com/")
 	githubSlot := map[string]string{"value": testAirlockPlaceholder}
 	trustWords := map[bool]string{true: "under the trust the command has", false: "under the trust bundle the run writes"}
 	prepare := func(t *testing.T, inStore bool, hosts []string, slots map[string]string, parent ...string) ([]string, *AirlockRelease, string) {

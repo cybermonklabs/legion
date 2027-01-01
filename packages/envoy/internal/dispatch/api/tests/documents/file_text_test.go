@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -558,6 +560,24 @@ func TestAnIdleFileTextExtractorSendsNoStatement(t *testing.T) {
 	}
 }
 
+func TestAFileTextLaneThatKeepsFailingWaitsASecondDoubledUpToAMinute(t *testing.T) {
+	t.Parallel()
+	unreachable := storetest.SecondProcess(t, storetest.Open(t))
+	unreachable.Pool.Close()
+	fake := clocktest.New(fileTextClockStart)
+	lane := documents.FileTextExtractorFreshForTest(documents.NewFileTextExtractorForTest(unreachable, "", fake), nil)
+	want := []time.Duration{
+		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
+	}
+	var got []time.Duration
+	for range want {
+		got = append(got, lane.Pass(t.Context()).Sub(fake.Now()))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("a file text lane that keeps failing waits %v, want %v", got, want)
+	}
+}
+
 // TestASecondVersionBeforeTheFirstIsReadWakesTheExtractor: the insert of each version of the release
 // before this one notifies events.EventsChannel at its commit, on which that release wakes its
 // extractor, a second version of a file whose first still owes its text too, whose row stays pending
@@ -650,12 +670,12 @@ func TestTheBacklogLaneRepairsSearchAfterEachRoll(t *testing.T) {
 	run.Release(t)
 	fake.Advance(documents.FileTextRollRetryForTest)
 	failed := run.Next(t, "the lane's wait after a failed owing")
-	if !failed.OK || failed.At.Sub(fake.Now()) != core.SearchItemsWorkerRetryForTest {
-		t.Fatalf("after a failed owing the lane waits %+v, want a retry in %v", failed, core.SearchItemsWorkerRetryForTest)
+	if !failed.OK || failed.At.Sub(fake.Now()) != searchkit.SearchItemsWorkerRetryForTest {
+		t.Fatalf("after a failed owing the lane waits %+v, want a retry in %v", failed, searchkit.SearchItemsWorkerRetryForTest)
 	}
 	execFileText(t, database, "mend the owing", `alter table file_text_search_owed_gone rename to file_text_search_owed`)
 	run.Release(t)
-	fake.Advance(core.SearchItemsWorkerRetryForTest)
+	fake.Advance(searchkit.SearchItemsWorkerRetryForTest)
 	run.Next(t, "the lane's wait after the owing was tried again")
 	if !queued(taken) {
 		t.Fatal("once the roll ended and the owing was tried again, the taken upload's item is not queued")

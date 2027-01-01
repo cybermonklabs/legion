@@ -6,7 +6,12 @@ import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import { DASHBOARD_WORDS } from "./page-words";
 import { ShowNext } from "./ShowNext";
 
-const NEXT = { label: DASHBOARD_WORDS.next_twenty, variant: "secondary" } as const;
+const NEXT = {
+  busy: false,
+  label: DASHBOARD_WORDS.next_twenty,
+  ref: null,
+  variant: "secondary",
+} as const;
 
 test("the control for the next rows marks the number left as a value, and while rows are read it says so, keeps the focus and takes no press", async () => {
   const user = userEvent.setup();

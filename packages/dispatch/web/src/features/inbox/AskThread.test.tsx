@@ -1,6 +1,15 @@
 import { beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
+  fireEvent,
+  type RenderResult,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
@@ -8,9 +17,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld, pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import {
@@ -47,6 +58,8 @@ import { writesOf } from "../writes/write-store";
 import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
 import { threadOwner } from "./list-row";
 import { setReplyDraft } from "./reply-drafts";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -531,6 +544,68 @@ test("a reply goes as written and its landing empties the box, and whitespace al
     await waitFor(() => expect(box().value).toBe(""));
   } finally {
     view.unmount();
+    writesOf(client).clear();
+  }
+});
+
+test("Reply stays held for a picture that still uploads after the reader left the question and came back", async () => {
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
+    await landed;
+    return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
+  });
+  const posted = answerIssueComments().mockImplementation(async (_issueKey, input) => ({
+    ...reply,
+    body: input.body ?? "",
+  }));
+  const client = signedInClient();
+  const thread = { data: { ...read, replies: [] } } as unknown as AskThreadQuery;
+  const page = () => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AskThread
+          ask={answeredAsk}
+          order="oldest"
+          thread={thread}
+          uploadOwner={{ issue: "CORE-1" }}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const words = "The picture shows the staging number.";
+  const first = render(page());
+  let again: RenderResult | undefined;
+  try {
+    const user = userEvent.setup();
+    const box = first.getByRole("textbox", { name: "Reply" });
+    await user.click(box);
+    await user.paste(words);
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
+      },
+    });
+    await first.findByText("Uploading file…");
+    first.unmount();
+
+    again = render(page());
+    await user.click(again.getByRole("button", { name: "Reply" }));
+    await afterFrameAndTasks();
+    expect(posted).not.toHaveBeenCalled();
+
+    land();
+    const withPicture = `${words} ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)`;
+    const back = again;
+    await waitFor(() =>
+      expect(back.getByRole("textbox", { name: "Reply" })).toHaveValue(withPicture)
+    );
+    await user.click(back.getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: "ask-1", body: withPicture });
+  } finally {
+    again?.unmount();
+    land();
+    uploadArtifact.mockRestore();
     writesOf(client).clear();
   }
 });

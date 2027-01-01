@@ -49,10 +49,10 @@ func refusedWeight(parameters string) bool {
 	return false
 }
 
-const answerCompressionLevel = gzip.BestSpeed
+const AnswerCompressionLevel = gzip.BestSpeed
 
 var gzipWriters = sync.Pool{New: func() any {
-	writer, _ := gzip.NewWriterLevel(io.Discard, answerCompressionLevel)
+	writer, _ := gzip.NewWriterLevel(io.Discard, AnswerCompressionLevel)
 	return writer
 }}
 
