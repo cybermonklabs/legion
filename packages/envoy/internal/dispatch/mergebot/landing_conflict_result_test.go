@@ -835,6 +835,60 @@ func TestAMergeThatShowsDuringTheSecondRefusalCounts(t *testing.T) {
 	}
 }
 
+// mergedAtRefusal refuses the merge call, then merges the pull request for the success that the bot
+// posted (as anyone or auto-merge can), and then does not answer the read of that pull request until
+// answer.
+type mergedAtRefusal struct {
+	*unreadAfterRefusal
+}
+
+func (m mergedAtRefusal) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
+	commit, err := m.landingGitHub.SquashMerge(ctx, repo, number, head, message, workflows)
+	if err != nil {
+		m.mu.Lock()
+		m.record("auto-merge #%d", number)
+		m.apply(number)
+		m.mu.Unlock()
+		m.hide(number, err)
+	}
+	return commit, err
+}
+
+// GitHub can refuse the bot's merge call and then merge the pull request for the success that still
+// stands, while the read after the refusal fails. The bot counts that read as not merged and takes its
+// success back with a failure, which is wrong for a head that merged. Once GitHub answers again, the
+// landing finds the merge and records it, the pull request does not leave, and the others merge.
+func TestAMergeThatGitHubMakesAfterARefusalWhoseReadFailsIsFound(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	w.g.refuse[1] = notMergeable
+	unread := &unreadAfterRefusal{landingGitHub: w.g, kept: map[int]*landingPull{}}
+	w.b.Writes = mergedAtRefusal{unread}
+	w.step(t)
+	w.requireMerges(t, "at the refusal", "merge #1 head-1")
+	if got := w.g.check("head-1"); got != "failure" || !slices.Equal(w.g.applied, []int{1}) {
+		t.Fatalf("setup: merge-bot on head-1 is %q after the failed read, want failure; merged %v; calls=%v", got, w.g.applied, w.g.calls)
+	}
+	w.g.mu.Lock()
+	commit := unread.kept[1].mergeCommit
+	w.g.mu.Unlock()
+	unread.answer()
+	w.landSteps(t, w.g, 3)
+	w.requireMerges(t, "after GitHub answers again", "merge #1 head-1", "merge #2 head-2")
+	rows, err := w.s.Merges(t.Context(), stagingRepo, w.staging)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := slices.ContainsFunc(rows, func(a mergebot.MergeAction) bool {
+		return a.Action == mergebot.MergeFoundDone && !a.ConfirmedAt.IsZero() && len(a.Layers) == 1 &&
+			a.Layers[0].Number == 1 && a.Layers[0].Head == "head-1" && a.Layers[0].Commit == commit
+	})
+	failure, left := landingFailureOf(t, w.stagingRig, w.staging), departures(t, w.stagingRig, w.staging)
+	if !found || failure != "" || len(left) != 0 || !landed(t, w.stagingRig) || !slices.Equal(w.g.applied, []int{1, 2}) {
+		t.Fatalf("found #1's merge %s at head-1: %t; failure=%q left=%+v landed=%t merged=%v; want it found, nobody out and both merged\nrows=%+v\ncalls=%v\n%s",
+			commit, found, failure, left, landed(t, w.stagingRig), w.g.applied, rows, w.g.calls, w.logs.String())
+	}
+}
+
 // While GitHub does not say whether a call of unknown outcome merged, no other merge starts and nobody
 // leaves. Where it says that it did not merge, the bot calls again after a minute, then after 2, 4 and
 // 8 minutes.
