@@ -279,7 +279,7 @@ func TestTheRecordOfTheStopsPagesNewestFirst(t *testing.T) {
 func TestTheOwnerProxysSessionTokenStopsAndResumesTheMergeBot(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		DeliveryTestOptions: apitest.DeliveryTestOptions{MergeWindowRepos: []string{stopRepo}},
+		DeliveryTestOptions: apitest.DeliveryTestOptions{MergeWindowRepos: []string{stopRepo, stopOtherRepo}},
 	})
 	apitest.SeedPeople(t, rig.Database, "alice")
 	send := func(answer func(jkt string) ciphertoken.Introspection, body any) *httptest.ResponseRecorder {

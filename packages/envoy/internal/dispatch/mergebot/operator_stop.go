@@ -25,9 +25,15 @@ type OperatorStop struct {
 	At      time.Time
 }
 
-const operatorStopReason = "an operator stopped the merge bot's landings in the repository"
+const (
+	operatorStopReason       = "an operator stopped the merge bot's landings in the repository"
+	operatorStopUnreadReason = "the merge bot could not read the operator's stop before it sent"
+)
 
-var errOperatorStop = fmt.Errorf("%w: %s", errLandingWaits, operatorStopReason)
+var (
+	errOperatorStop       = fmt.Errorf("%w: %s", errLandingWaits, operatorStopReason)
+	errOperatorStopUnread = errors.New(operatorStopUnreadReason)
+)
 
 func (l *landing) operatorStop(ctx context.Context) error {
 	stop, err := l.store.OperatorStop(ctx, l.s.Repo)
@@ -51,13 +57,23 @@ func (l *landing) unlessStopped(ctx context.Context, send func(context.Context) 
 		return err
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errOperatorStopUnread, err)
 	}
 	l.b.noticeOperatorStop(l.s.Repo, stop)
 	if stop.Stopped {
 		return errOperatorStop
 	}
 	return nil
+}
+
+func unsentReason(err error, otherwise string) (string, error) {
+	switch {
+	case errors.Is(err, errLandingWaits):
+		return landingWaitReason(err), nil
+	case errors.Is(err, errOperatorStopUnread):
+		return operatorStopUnreadReason, err
+	}
+	return otherwise, err
 }
 
 func (b *Bot) noticeOperatorStop(repo string, stop OperatorStop) {

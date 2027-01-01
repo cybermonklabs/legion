@@ -45,6 +45,7 @@ type landingGitHub struct {
 	failPostAt    map[string]bool
 	onMerge       func()
 	beforeMerge   func(number int)
+	beforePost    func(githubapp.CheckRunPost)
 	failStack     bool
 	loseStack     bool
 	stackMessage  func(int, string) string
@@ -201,6 +202,12 @@ func (g *landingGitHub) PostCheck(ctx context.Context, _ string, post githubapp.
 		if err := beforeSend(ctx); err != nil {
 			return 0, err
 		}
+	}
+	g.mu.Lock()
+	beforePost := g.beforePost
+	g.mu.Unlock()
+	if beforePost != nil {
+		beforePost(post)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()

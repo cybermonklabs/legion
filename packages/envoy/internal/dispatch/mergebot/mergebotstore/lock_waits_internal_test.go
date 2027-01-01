@@ -39,17 +39,20 @@ func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
 		_, err := advisorystore.LockPullRequestLinkReads("example/wait", []int64{7, 8}).Exec(ctx, tx)
 		return err
 	}
-	sends := func(ctx context.Context, tx pgx.Tx) error {
-		return holdOperatorStopFence(ctx, tx, "example/wait", false)
+	if _, err := database.Pool.Exec(ctx, `insert into merge_bot_operator_stop_fences (repo) values ('example/standing')`); err != nil {
+		t.Fatal(err)
 	}
-	stops := func(ctx context.Context, tx pgx.Tx) error {
-		return holdOperatorStopFence(ctx, tx, "example/wait", true)
+	stops := func(repo string) func(ctx context.Context, tx pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, err := lockOperatorStopFence(ctx, tx, repo)
+			return err
+		}
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a repository's staging starts (advisorystore.LockMergeBotStagingStart)", Hold: starts, Wait: starts},
 		{Name: "a staging half's pull requests (advisorystore.LockPullRequestLinkReads)", Hold: pulls, Wait: pulls},
 		{Name: "a confirmed merge's staging row (lockMergeStaging)", Hold: confirm, Wait: confirm},
-		{Name: "a stop's change behind a send (holdOperatorStopFence)", Hold: sends, Wait: stops},
-		{Name: "a send behind a stop's change (holdOperatorStopFence)", Hold: stops, Wait: sends},
+		{Name: "a stop's change behind another that claims the fence (lockOperatorStopFence)", Hold: stops("example/wait"), Wait: stops("example/wait")},
+		{Name: "a stop's change behind another on a fence that stands (lockOperatorStopFence)", Hold: stops("example/standing"), Wait: stops("example/standing")},
 	})
 }

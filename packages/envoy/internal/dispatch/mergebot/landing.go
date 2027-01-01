@@ -712,11 +712,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			_, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, ""), guard)
 			return err
 		})
-		if errors.Is(err, errLandingWaits) {
-			return false, "", l.revokeAfter(ctx, id, landingWaitReason(err), nil)
-		}
 		if err != nil {
-			return false, "", l.revokeAfter(ctx, id, "a merge-bot post failed before the merge", err)
+			reason, err := unsentReason(err, "a merge-bot post failed before the merge")
+			return false, "", l.revokeAfter(ctx, id, reason, err)
 		}
 	}
 	if err := l.store.PostedSuccess(ctx, id); err != nil {
@@ -750,10 +748,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return err
 	})
 	if !pending {
-		reason := "the merge bot stopped before sending the direct squash"
-		if errors.Is(err, errLandingWaits) {
-			reason, err = landingWaitReason(err), nil
-		}
+		reason, err := unsentReason(err, "the merge bot stopped before sending the direct squash")
 		return false, "", l.revokeAfter(ctx, id, reason, err)
 	}
 	if err != nil {
@@ -903,10 +898,7 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		return err
 	})
 	if !marked {
-		reason := "the merge bot could not journal its stack merge before the call"
-		if errors.Is(err, errLandingWaits) {
-			reason, err = landingWaitReason(err), nil
-		}
+		reason, err := unsentReason(err, "the merge bot could not journal its stack merge before the call")
 		return false, "", l.revokeAfter(ctx, id, reason, err)
 	}
 	if err == nil {

@@ -12,14 +12,21 @@
 --   stopped_at      the database's clock when the stop was set.
 --   cleared_by      who cleared the stop, as stopped_by names them, cleared_at when, and cleared_reason
 --                   why: all three are null while the stop stands.
--- At most one stop stands for a repository (merge_bot_operator_stops_standing), and the newest row of a
--- repository is its state (merge_bot_operator_stops_newest).
+--   last_change     the number of the repository's change that made the row what it is, its stop or
+--                   its clearing, from merge_bot_operator_stop_fences.changes.
+-- At most one stop stands for a repository (merge_bot_operator_stops_standing), and the row of a
+-- repository's highest last_change is its state (merge_bot_operator_stops_last_change), whatever the
+-- clock said at each change.
 --
--- merge_bot_operator_stop_fences holds one row for each repository whose stop somebody changed or whose
--- landing sent anything to GitHub. The bot holds the row FOR SHARE from its last read of the stop until
--- the merge call or the merge-bot post that the read let through has returned, and a change of the stop
--- holds it FOR UPDATE before its first write, so a stop that is set while the bot sends commits only
--- once that send has returned, and no send begins after it. The row holds nothing but the name.
+-- merge_bot_operator_stop_fences holds one row for each repository whose stop somebody changed. A
+-- change of the stop holds the row FOR UPDATE before its first write, so two changes of one repository
+-- take their turns, and counts the change in changes.
+--
+-- merge_bot_operator_stop_sends holds one row for each merge call or merge-bot post that the bot may be
+-- sending: the bot writes the row, then reads the stop, and sends only where no stop stands, on a
+-- deadline before ends_at; it deletes the row once the send has returned. A change that leaves a stop
+-- standing waits, after its commit, until no row of the repository ends after the database's clock, so
+-- once it answers, no send that it did not see can begin there.
 --
 -- The tables are new and no other table refers to them. The release before this one neither reads nor
 -- writes them, so they serve beside this one while the release rolls (internal/dispatch/store/README.md),
@@ -34,21 +41,32 @@ create table public.merge_bot_operator_stops (
   cleared_by jsonb,
   cleared_at timestamptz,
   cleared_reason text check (cleared_reason <> ''),
+  last_change bigint not null check (last_change > 0),
   check ((cleared_by is null) = (cleared_at is null) and (cleared_at is null) = (cleared_reason is null))
 );
 create unique index merge_bot_operator_stops_standing on public.merge_bot_operator_stops (repo) where cleared_at is null;
+create unique index merge_bot_operator_stops_last_change on public.merge_bot_operator_stops (repo, last_change);
 create index merge_bot_operator_stops_newest on public.merge_bot_operator_stops (repo, stopped_at desc);
 
 create table public.merge_bot_operator_stop_fences (
-  repo text primary key check (repo <> '' and repo = lower(repo))
+  repo text primary key check (repo <> '' and repo = lower(repo)),
+  changes bigint not null default 0 check (changes >= 0)
 );
+
+create table public.merge_bot_operator_stop_sends (
+  id uuid primary key default gen_random_uuid(),
+  repo text not null check (repo <> '' and repo = lower(repo)),
+  ends_at timestamptz not null
+);
+create index merge_bot_operator_stop_sends_repo on public.merge_bot_operator_stop_sends (repo, ends_at);
 
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (id, repo, stopped_by, reason, stopped_at, cleared_by, cleared_at, cleared_reason)
+    grant select (id, repo, stopped_by, reason, stopped_at, cleared_by, cleared_at, cleared_reason, last_change)
       on public.merge_bot_operator_stops to dispatch_reader;
-    grant select (repo) on public.merge_bot_operator_stop_fences to dispatch_reader;
+    grant select (repo, changes) on public.merge_bot_operator_stop_fences to dispatch_reader;
+    grant select (id, repo, ends_at) on public.merge_bot_operator_stop_sends to dispatch_reader;
   end if;
 end
 $$;

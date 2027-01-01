@@ -149,18 +149,20 @@ so may the owner proxy. A restricted member may not, and neither may a credentia
 person. A repeat of the state that stands changes nothing.
 
 The bot reads the stop right before each `merge-bot` success it posts and each merge call it sends,
-and at each landing step once the merges it sent settle. It holds the repository's stop fence from
-that last read until the post or the call returns, and a stop waits for that fence before it is
-written. So `dispatch merge-bot-stop` returns only after a post or a merge call in flight has
-returned, a minute at most, and from then on the bot sends no new merge call and posts no new
-success in the repository. A call sent before the stop is not taken back: a squash merge GitHub
-received stays merged, and a stack merge GitHub accepted runs to its end. While the stop stands the
-bot still settles the merges it sent, takes back each success that no merge holds, and keeps its
-stagings: a passed staging waits and lands after the resume. A stop that the bot cannot read holds
-the landing too. Drain sends no merge call either way. `GET /api/v2/settings?include=merge_bot`
-shows the stop of each repository that the bot serves, and `dispatch merge-bot-stops`
-(`GET /api/internal/merge-bot/stops`) lists who stopped and resumed each repository, when and why,
-newest first.
+and at each landing step once the merges it sent settle. Before its last read, right before the send,
+it records the send with an end 65 seconds away, and it sends on a deadline that comes before that
+end, a minute at most. A stop commits first, and then waits until each recorded send of its
+repository has returned or ended. So once `dispatch merge-bot-stop` answers, the bot begins no new
+merge call and posts no new success in the repository while the stop stands, also where the process
+or the database connection that sent went away. If the command fails or times out, the stop may
+still stand: read `GET /api/v2/settings?include=merge_bot`. A call sent before the stop is not taken
+back: a squash merge that GitHub accepted stays merged, and a stack merge that GitHub accepted runs
+to its end. While the stop stands the bot still settles the merges it sent, posts the `merge-bot`
+failure that takes back each success that no merge holds, and keeps its stagings: a passed staging
+waits and lands after the resume. A stop that the bot cannot read holds the landing too. Drain sends
+no merge call either way. `GET /api/v2/settings?include=merge_bot` shows the stop of each repository
+that the bot serves, and `dispatch merge-bot-stops` (`GET /api/internal/merge-bot/stops`) lists who
+stopped and resumed each repository, when and why, newest first.
 
 The stop blocks the bot's new sends only. While the branch ruleset requires `merge-bot` from the
 bot's App, a pull request merges outside the bot (other than through the ruleset's bypass) only

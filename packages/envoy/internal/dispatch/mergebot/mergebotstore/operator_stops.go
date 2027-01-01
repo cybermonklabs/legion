@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,16 +19,24 @@ import (
 
 const operatorStopState = `select s.cleared_at is null, case when s.cleared_at is null then s.reason else s.cleared_reason end,
 	case when s.cleared_at is null then s.stopped_by else s.cleared_by end, coalesce(s.cleared_at, s.stopped_at)
-	from merge_bot_operator_stops s where s.repo = $1
-	order by (s.cleared_at is null) desc, coalesce(s.cleared_at, s.stopped_at) desc, s.id desc limit 1`
+	from merge_bot_operator_stops s where s.repo = $1 order by s.last_change desc limit 1`
 
 const (
-	claimOperatorStopFence  = `insert into merge_bot_operator_stop_fences (repo) values ($1) on conflict (repo) do nothing`
-	shareOperatorStopFence  = `select from merge_bot_operator_stop_fences where repo = $1 for share`
-	changeOperatorStopFence = `select from merge_bot_operator_stop_fences where repo = $1 for update`
+	claimOperatorStopFence = `insert into merge_bot_operator_stop_fences (repo) values ($1) on conflict (repo) do nothing`
+	holdOperatorStopFence  = `select from merge_bot_operator_stop_fences where repo = $1 for update`
+	countOperatorStopFence = `update merge_bot_operator_stop_fences set changes = changes + 1 where repo = $1 returning changes`
+	openOperatorStopSend   = `with ended as (delete from merge_bot_operator_stop_sends where repo = $1 and ends_at <= clock_timestamp())
+		insert into merge_bot_operator_stop_sends (repo, ends_at) values ($1, clock_timestamp() + make_interval(secs => $2)) returning id::text`
+	closeOperatorStopSend = `delete from merge_bot_operator_stop_sends where id = $1::uuid`
+	openOperatorStopSends = `select exists (select from merge_bot_operator_stop_sends where repo = any($1) and ends_at > clock_timestamp())`
 )
 
-const operatorStopSendLimit = time.Minute
+const (
+	operatorStopSendLimit  = time.Minute
+	operatorStopSendMargin = 5 * time.Second
+	operatorStopSendPoll   = 100 * time.Millisecond
+	operatorStopSendClose  = 10 * time.Second
+)
 
 // OperatorStopChange is one repository's change of its stop: Stopped true stops its landings and
 // false resumes them, for Reason.
@@ -57,7 +66,10 @@ func (s *Store) SetOperatorStop(ctx context.Context, repo string, by model.Actor
 // SetOperatorStops makes each change as the operator by, all in one transaction, in the order of
 // the repositories' names. It answers each repository's stop as it stands after the changes, and
 // whether each change changed it, in the order of changes: a change that asks for the state that
-// stands changes nothing and records nothing.
+// stands changes nothing and records nothing. Where a stop stands after the changes, it answers only
+// once each send that SendUnlessStopped recorded in the repository before the commit has returned or
+// passed its deadline, so once it answers, the merge bot begins no send there while the stop stands.
+// Where that wait fails, the stop stands all the same, and the error says so.
 func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []OperatorStopChange) ([]mergebot.OperatorStop, []bool, error) {
 	actor, err := json.Marshal(by.Recorded())
 	if err != nil {
@@ -70,20 +82,23 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(changes[a].Repo, changes[b].Repo) })
 	stops, changed := make([]mergebot.OperatorStop, len(changes)), make([]bool, len(changes))
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		counts := make([]int64, len(changes))
 		for _, at := range order {
-			if err := holdOperatorStopFence(ctx, tx, changes[at].Repo, true); err != nil {
+			count, err := lockOperatorStopFence(ctx, tx, changes[at].Repo)
+			if err != nil {
 				return err
 			}
+			counts[at] = count
 		}
 		for _, at := range order {
 			change := changes[at]
-			write := `update merge_bot_operator_stops set cleared_by = $2, cleared_at = clock_timestamp(), cleared_reason = $3
+			write := `update merge_bot_operator_stops set cleared_by = $2, cleared_at = clock_timestamp(), cleared_reason = $3, last_change = $4
 				where repo = $1 and cleared_at is null`
 			if change.Stopped {
-				write = `insert into merge_bot_operator_stops (repo, stopped_by, reason, stopped_at)
-					values ($1, $2, $3, clock_timestamp()) on conflict (repo) where cleared_at is null do nothing`
+				write = `insert into merge_bot_operator_stops (repo, stopped_by, reason, stopped_at, last_change)
+					values ($1, $2, $3, clock_timestamp(), $4) on conflict (repo) where cleared_at is null do nothing`
 			}
-			tag, err := tx.Exec(ctx, write, change.Repo, actor, change.Reason)
+			tag, err := tx.Exec(ctx, write, change.Repo, actor, change.Reason, counts[at])
 			if err != nil {
 				return err
 			}
@@ -101,63 +116,94 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 	if err != nil {
 		return nil, nil, err
 	}
+	var stopped []string
+	for _, at := range order {
+		if stops[at].Stopped {
+			stopped = append(stopped, changes[at].Repo)
+		}
+	}
+	if err := s.waitOutOperatorStopSends(ctx, stopped); err != nil {
+		return nil, nil, fmt.Errorf("the stop of %s stands, but a send that the merge bot began before it may still run: %w", strings.Join(stopped, ", "), err)
+	}
 	return stops, changed, nil
 }
 
 // SendUnlessStopped runs send unless an operator's stop of repo stands, and answers the stop that it
-// read (mergebot.LandStore). It holds repo's stop fence shared from that read until send returns,
-// and SetOperatorStops holds the fence of each repository that it changes exclusive before its
-// first write, so a stop that is set while send runs commits only once send has returned. send runs
-// on ctx bounded to the merge window's pass, a minute at most, and the transaction that holds the
-// fence may sit idle that long while send runs. The error is send's where send ran, and the store's
-// where it did not.
+// read (mergebot.LandStore). Before it reads the stop, it records the send in
+// merge_bot_operator_stop_sends, to end a margin after send's deadline, and it deletes the record once
+// send has returned. SetOperatorStops commits a stop before it reads the records, so either the read
+// here sees the stop, or the change sees the record and waits for it. send runs on ctx bounded to a
+// minute at most, so a record that nobody deleted ends only once send can begin nothing more. The
+// error is send's where send ran, and the store's where it did not.
 func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(context.Context) error) (mergebot.OperatorStop, error) {
 	limit := operatorStopSendLimit
 	if deadline, ok := ctx.Deadline(); ok {
 		limit = min(limit, time.Until(deadline))
 	}
-	var stop mergebot.OperatorStop
-	var ran bool
-	var sent error
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := holdOperatorStopFence(ctx, tx, repo, false); err != nil {
-			return err
-		}
-		var err error
-		if stop, err = readOperatorStop(ctx, tx.QueryRow, repo); err != nil || stop.Stopped {
-			return err
-		}
-		return store.AllowIdleDuring(ctx, tx, limit, func() {
-			bounded, cancel := context.WithTimeout(ctx, limit)
-			defer cancel()
-			ran, sent = true, send(bounded)
-		})
-	})
-	switch {
-	case ran:
-		return stop, sent
-	case err != nil:
-		return mergebot.OperatorStop{}, fmt.Errorf("read the operator's stop of %s under its fence: %w", repo, err)
+	if limit <= 0 {
+		return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s: %w", repo, context.DeadlineExceeded)
 	}
-	return stop, nil
+	bounded, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	var id string
+	if err := s.pool.QueryRow(bounded, openOperatorStopSend, repo, (limit + operatorStopSendMargin).Seconds()).Scan(&id); err != nil {
+		return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s before reading its operator's stop: %w", repo, err)
+	}
+	defer s.closeOperatorStopSend(ctx, id)
+	stop, err := s.OperatorStop(bounded, repo)
+	if err != nil {
+		return mergebot.OperatorStop{}, fmt.Errorf("read the operator's stop of %s: %w", repo, err)
+	}
+	if stop.Stopped {
+		return stop, nil
+	}
+	return stop, send(bounded)
 }
 
-func holdOperatorStopFence(ctx context.Context, tx pgx.Tx, repo string, change bool) error {
+func (s *Store) closeOperatorStopSend(ctx context.Context, id string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operatorStopSendClose)
+	defer cancel()
+	_, _ = s.pool.Exec(ctx, closeOperatorStopSend, id)
+}
+
+func (s *Store) waitOutOperatorStopSends(ctx context.Context, repos []string) error {
+	if len(repos) == 0 {
+		return nil
+	}
+	poll := time.NewTicker(operatorStopSendPoll)
+	defer poll.Stop()
+	for {
+		var open bool
+		if err := s.pool.QueryRow(ctx, openOperatorStopSends, repos).Scan(&open); err != nil {
+			return err
+		}
+		if !open {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-poll.C:
+		}
+	}
+}
+
+func lockOperatorStopFence(ctx context.Context, tx pgx.Tx, repo string) (int64, error) {
 	if _, err := store.ExecLockWaitTag(ctx, tx, claimOperatorStopFence, repo); err != nil {
-		return fmt.Errorf("claim the stop fence of %s: %w", repo, err)
+		return 0, fmt.Errorf("claim the stop fence of %s: %w", repo, err)
 	}
-	hold := shareOperatorStopFence
-	if change {
-		hold = changeOperatorStopFence
-	}
-	tag, err := store.ExecLockWaitTag(ctx, tx, hold, repo)
+	tag, err := store.ExecLockWaitTag(ctx, tx, holdOperatorStopFence, repo)
 	if err != nil {
-		return fmt.Errorf("hold the stop fence of %s: %w", repo, err)
+		return 0, fmt.Errorf("hold the stop fence of %s: %w", repo, err)
 	}
 	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("the stop fence of %s holds no row", repo)
+		return 0, fmt.Errorf("the stop fence of %s holds no row", repo)
 	}
-	return nil
+	var count int64
+	if err := tx.QueryRow(ctx, countOperatorStopFence, repo).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count the change of the stop of %s: %w", repo, err)
+	}
+	return count, nil
 }
 
 // OperatorStops answers the stop of each of repos as it stands, in the order of repos.
