@@ -123,7 +123,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 		}
 		if w.taskIssues != nil && recorded != nil && recorded.Parent != nil && *recorded.Parent == fact.Parent &&
-			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) && !fact.AncestorReopened() {
+			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
 			if err != nil {
