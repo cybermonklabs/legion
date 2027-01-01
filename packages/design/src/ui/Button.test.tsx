@@ -118,6 +118,26 @@ test("a refused button keeps its label and Tab stop, says why, and a press does 
   expect(press).not.toHaveBeenCalled();
 });
 
+test("a press of a refused button tells its owner, and a press of a pending or an open one does not", () => {
+  const press = mock(() => {});
+  const refusedPress = mock(() => {});
+  const button = (held: Pick<ButtonProps, "pending" | "refused">) => (
+    <Button {...held} onClick={press} onRefusedPress={refusedPress}>
+      Merge
+    </Button>
+  );
+  const view = render(button({ refused: "Checks have not passed" }));
+  fireEvent.click(screen.getByRole("button", { name: "Merge" }));
+  expect(refusedPress).toHaveBeenCalledTimes(1);
+  expect(press).not.toHaveBeenCalled();
+  view.rerender(button({ pending: true, refused: "Checks have not passed" }));
+  fireEvent.click(screen.getByRole("button", { name: "Merge" }));
+  view.rerender(button({}));
+  fireEvent.click(screen.getByRole("button", { name: "Merge" }));
+  expect(refusedPress).toHaveBeenCalledTimes(1);
+  expect(press).toHaveBeenCalledTimes(1);
+});
+
 for (const [state, held] of [
   ["busy", { pending: true }],
   ["refused", { refused: "Another change is being saved" }],

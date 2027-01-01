@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { Button, CLEARANCE_FOR_28, CONTROL_WRAP } from "@legion/design/ui";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -20,13 +20,12 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRewriteAnswer } from "../../api/types";
 import { DeclineIcon, dsGhostControl } from "../../components/design-controls";
 import { ARM_ON_PRESS } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick, pressState } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { askUrgency } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton, refusableLook } from "../../components/RefusableButton";
 import { KindBullet } from "../../components/RowMarks";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -35,20 +34,14 @@ import {
   lineBoxFlush,
   pageKindBullet,
   pageStateText,
-  primaryButtonDisabled,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
   linkHoverText,
   linkText,
-  pageInkFill,
   pageInkText,
-  pageLineBorder,
   pageMutedText,
   pageQuietText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButton,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
@@ -117,8 +110,6 @@ import { useAskRewrite } from "./useAskRewrite";
 import { useGrowingBox } from "./useGrowingBox";
 
 const ON_PAGE = {
-  action: `${pageLineBorder} ${pageMutedText}`,
-  filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   ink: pageInkText,
   link: pageInkText,
   prose:
@@ -608,89 +599,80 @@ export function AskBody({
     ? (displayedAsk.options ?? []).find((option) => requiresReason(option.label))
     : undefined;
 
-  const filledLook = tooltips
-    ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`
-    : ON_PAGE.filled;
-  const answerBusy =
-    refusing && answerOut
-      ? ASK_FORM_WORDS.saving
-      : uploading
-        ? ASK_FORM_WORDS.save_answer
-        : undefined;
+  const answering = refusing && answerOut;
   const answerActions = ({
     reasonId,
     refusedPress,
   }: Pick<AskAnswerParts<AnswerRefusalName>, "reasonId" | "refusedPress">): ReactNode => {
     askBackRefusedRef.current = refusedPress.askBack;
     return choiceShown ? (
-      <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
-        <button
-          {...heldPress(refusing, sendClarification)}
-          className={`${outline ? "min-h-6 rounded-md px-2 text-xs" : "min-h-11 rounded-lg px-3 py-2 text-sm"} font-semibold ${filledLook}`}
-          disabled={uploading}
+      <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className={CONTROL_WRAP}>
+        <Button
+          onClick={(event) => {
+            armHeldClick(event);
+            sendClarification();
+          }}
+          pending={refusing || uploading}
           ref={focusAskBackInstead}
-          type="button"
+          variant="primary"
           {...marks?.pageChrome}
         >
           {questionBackOut ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
-        </button>
-        <RefusableButton
-          busy={
-            refusing && answerOut
-              ? ASK_FORM_WORDS.answering
-              : uploading
-                ? ASK_FORM_WORDS.answer_anyway
-                : undefined
-          }
-          held={refusing}
-          look={outline ? "secondary-small" : "secondary"}
-          onPress={() => sendAnswer(words.read(), answerPress.take())}
-          onRefusedPress={refusedPress.anyway}
-          refusal={answerRefusal}
-          refusalShownBy={reasonId.anyway}
-          wordsMark={{
-            ...marks?.pageChrome,
-            "data-dd-action-name": TIMING_ACTION.askAnswer,
-            "data-timing-submit": "",
+        </Button>
+        <Button
+          data-dd-action-name={TIMING_ACTION.askAnswer}
+          data-timing-submit=""
+          onClick={(event) => {
+            armHeldClick(event);
+            sendAnswer(words.read(), answerPress.take());
           }}
+          onRefusedPress={refusedPress.anyway}
+          {...pressState({
+            busy: answering || uploading,
+            held: refusing,
+            refusal: answerRefusal,
+            shownBy: reasonId.anyway,
+          })}
+          {...marks?.pageChrome}
         >
-          {ASK_FORM_WORDS.answer_anyway}
-        </RefusableButton>
+          {answering ? ASK_FORM_WORDS.answering : ASK_FORM_WORDS.answer_anyway}
+        </Button>
       </fieldset>
     ) : changing ? (
       <div
-        className={framed ? "flex flex-wrap items-center gap-x-2 gap-y-3" : "flex gap-2"}
+        className="flex flex-wrap items-center gap-x-2 gap-y-3"
         data-ask-box-controls={framed ? "" : undefined}
       >
         {framed ? <AskReaches ask={displayedAsk} thread={threadQuery.data} /> : null}
-        <RefusableButton
-          busy={answerBusy}
-          className={framed ? "ml-auto min-h-11" : "min-h-11"}
-          held={refusing}
-          onRefusedPress={refusedPress.answer}
-          refusal={answerRefusal}
-          refusalShownBy={reasonId.answer}
-          type="submit"
-          wordsMark={{
-            ...marks?.pageChrome,
-            "data-dd-action-name": TIMING_ACTION.askAnswer,
-            "data-timing-submit": "",
-          }}
-        >
-          {ASK_FORM_WORDS.save_answer}
-        </RefusableButton>
-        <button
-          {...heldPress(refusing, cancelChanging)}
-          className={
-            tooltips
-              ? secondaryButton
-              : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`
-          }
-          type="button"
-          {...marks?.pageChrome}
-        >
-          {ASK_FORM_WORDS.cancel}
-        </button>
+        <div className={`${framed ? "ml-auto " : ""}${CONTROL_WRAP}`}>
+          <Button
+            data-dd-action-name={TIMING_ACTION.askAnswer}
+            data-timing-submit=""
+            onClick={armHeldClick}
+            onRefusedPress={refusedPress.answer}
+            type="submit"
+            variant="primary"
+            {...pressState({
+              busy: answering || uploading,
+              held: refusing,
+              refusal: answerRefusal,
+              shownBy: reasonId.answer,
+            })}
+            {...marks?.pageChrome}
+          >
+            {answering ? ASK_FORM_WORDS.saving : ASK_FORM_WORDS.save_answer}
+          </Button>
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              cancelChanging();
+            }}
+            pending={refusing}
+            {...marks?.pageChrome}
+          >
+            {ASK_FORM_WORDS.cancel}
+          </Button>
+        </div>
       </div>
     ) : framed ? (
       <div
@@ -725,61 +707,52 @@ export function AskBody({
         >
           {approvalFoot !== undefined && reasonRequired ? (
             <>
-              {/* biome-ignore lint/plugin/native-control: Cancel takes the card's secondary look (refusableLook card-secondary) beside Send request for changes; the design Button takes no className, so it cannot draw this look unchanged */}
-              <button
-                aria-disabled={refusing || undefined}
-                className={refusableLook("card-secondary", tooltips)}
+              <Button
                 data-ask-approval-cancel=""
                 onClick={(event) => {
-                  if (refusing) return;
                   changesCancelledIn.current = event.currentTarget.parentElement;
                   clearChoice();
                 }}
-                type="button"
+                pending={refusing}
                 {...marks?.pageChrome}
               >
                 {ASK_FORM_WORDS.cancel}
-              </button>
-              <RefusableButton
-                busy={
-                  refusing && answerOut
-                    ? ASK_FORM_WORDS.sending
-                    : uploading
-                      ? ASK_APPROVAL_WORDS.send_changes
-                      : undefined
-                }
-                held={refusing}
-                look="card"
+              </Button>
+              <Button
+                onClick={armHeldClick}
                 onRefusedPress={refusedPress.answer}
-                refusal={answerRefusal}
-                refusalShownBy={reasonId.answer}
                 type="submit"
-                wordsMark={marks?.pageChrome}
+                variant="primary"
+                {...pressState({
+                  busy: answering || uploading,
+                  held: refusing,
+                  refusal: answerRefusal,
+                  shownBy: reasonId.answer,
+                })}
+                {...marks?.pageChrome}
               >
-                {ASK_APPROVAL_WORDS.send_changes}
-              </RefusableButton>
+                {answering ? ASK_FORM_WORDS.sending : ASK_APPROVAL_WORDS.send_changes}
+              </Button>
               <AskMenuButton look="card" menu={menu} menuOnly />
             </>
           ) : approvalFoot !== undefined ? (
             <>
-              <RefusableButton
-                busy={
-                  questionBackOut
-                    ? ASK_APPROVAL_WORDS.replying
-                    : uploading
-                      ? ASK_APPROVAL_WORDS.reply
-                      : undefined
-                }
-                held={refusing}
-                look="card-secondary"
-                onPress={() => sendClarification()}
+              <Button
+                onClick={(event) => {
+                  armHeldClick(event);
+                  sendClarification();
+                }}
                 onRefusedPress={refusedPress.askBack}
-                refusal={clarificationRefusal}
-                refusalShownBy={reasonId.askBack}
-                wordsMark={marks?.pageChrome}
+                {...pressState({
+                  busy: questionBackOut || uploading,
+                  held: refusing,
+                  refusal: clarificationRefusal,
+                  shownBy: reasonId.askBack,
+                })}
+                {...marks?.pageChrome}
               >
-                {ASK_APPROVAL_WORDS.reply}
-              </RefusableButton>
+                {questionBackOut ? ASK_APPROVAL_WORDS.replying : ASK_APPROVAL_WORDS.reply}
+              </Button>
               <AskMenuButton look="card" menu={menu} menuOnly />
               {approvalFoot({
                 held: questionBackOut || uploading,
@@ -790,20 +763,23 @@ export function AskBody({
                 versionHeld: versionHeldNow,
               })}
               {changesOption === undefined ? null : (
-                <RefusableButton
-                  held={refusing}
-                  look="card-secondary"
-                  onPress={() => {
+                <Button
+                  data-ask-request-changes=""
+                  onClick={(event) => {
+                    armHeldClick(event);
                     focusReasonOnShow.current = true;
                     selectRealOption(changesOption.label);
                   }}
                   onRefusedPress={refusedPress.approve}
-                  refusal={versionHold}
-                  refusalShownBy={reasonId.approve}
-                  wordsMark={{ ...marks?.pageChrome, "data-ask-request-changes": "" }}
+                  {...pressState({
+                    held: refusing,
+                    refusal: versionHold,
+                    shownBy: reasonId.approve,
+                  })}
+                  {...marks?.pageChrome}
                 >
                   {ASK_APPROVAL_WORDS.request_changes}
-                </RefusableButton>
+                </Button>
               )}
             </>
           ) : (
@@ -829,6 +805,9 @@ export function AskBody({
       </div>
     );
   };
+  const drawActions = (parts: Parameters<typeof answerActions>[0]) => (
+    <PagePalette>{answerActions(parts)}</PagePalette>
+  );
   const answerArea = (
     <AnswerBox
       quote={{
@@ -902,8 +881,8 @@ export function AskBody({
               {answerClosed
                 ? null
                 : outline && !changing && actionsSlot !== null
-                  ? createPortal(answerActions({ reasonId, refusedPress }), actionsSlot)
-                  : answerActions({ reasonId, refusedPress })}
+                  ? createPortal(drawActions({ reasonId, refusedPress }), actionsSlot)
+                  : drawActions({ reasonId, refusedPress })}
             </>
           )}
         </AskAnswerArea>

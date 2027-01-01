@@ -7,14 +7,26 @@ import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld } from "../__tests__/held-press";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
-import { PAGE_LOOKS, RefusableButton, refusableLook } from "./RefusableButton";
+import { PAGE_WORDS } from "../features/issue-page/NoTooltips";
+import { PAGE_LOOKS, RefusableButton } from "./RefusableButton";
+import { PageWordsProvider } from "./tooltips";
 
 test.each(Object.keys(PAGE_LOOKS) as (keyof typeof PAGE_LOOKS)[])(
   "a refused %s button is drawn as refused, on the page and in the app",
   (look) => {
-    for (const tooltips of [true, false]) {
-      expect(refusableLook(look, tooltips)).toMatch(/(?:^| )refused:(?:bg|opacity|text)-/u);
-    }
+    const button = (
+      <RefusableButton look={look} refusal="Write a reason first.">
+        Send
+      </RefusableButton>
+    );
+    const view = render(button);
+    const drawnAsRefused = () =>
+      expect(view.getByRole("button", { name: "Send" }).className).toMatch(
+        /(?:^| )refused:(?:bg|opacity|text)-/u
+      );
+    drawnAsRefused();
+    view.rerender(<PageWordsProvider words={PAGE_WORDS}>{button}</PageWordsProvider>);
+    drawnAsRefused();
   }
 );
 

@@ -1,9 +1,10 @@
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useId, useState } from "react";
 
 import type { Subscriber } from "../../api/types";
+import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { RefusableButton } from "../../components/RefusableButton";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { PagePalette, usePageWords, useTooltips } from "../../components/tooltips";
 import { pageLabelChip } from "../../theme/classes";
 import {
   pageMutedText,
@@ -61,6 +62,10 @@ export function SubscribedAgents({
     return null;
   }
   const shown = requestedFirst(subscribers).slice(0, drawn);
+  const widerReason = ({ session_id, via }: Subscriber) => {
+    const words = unsubscribeWiderTooltip(via);
+    return page === null ? words : { id: `${widerId}-${session_id}`, words };
+  };
 
   return (
     <section aria-label="Subscribed agents" className="mt-2">
@@ -96,16 +101,19 @@ export function SubscribedAgents({
                 {UNSUBSCRIBE_REQUESTED}
               </span>
             ) : (
-              <RefusableButton
-                held={unsubscribing !== undefined}
-                look="chip-remove"
-                onPress={() => setConfirming(subscriber)}
-                refusal={subscriber.removable ? null : unsubscribeWiderTooltip(subscriber.via)}
-                refusalShownBy={page === null ? undefined : `${widerId}-${subscriber.session_id}`}
-                tabIndex={subscriber.removable ? undefined : -1}
-              >
-                {unsubscribing === subscriber.session_id ? UNSUBSCRIBE_SENDING : UNSUBSCRIBE}
-              </RefusableButton>
+              <PagePalette>
+                <Button
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    setConfirming(subscriber);
+                  }}
+                  pending={unsubscribing !== undefined}
+                  variant="link-danger"
+                  {...refusedFor(subscriber.removable ? undefined : widerReason(subscriber))}
+                >
+                  {unsubscribing === subscriber.session_id ? UNSUBSCRIBE_SENDING : UNSUBSCRIBE}
+                </Button>
+              </PagePalette>
             )}
           </li>
         ))}

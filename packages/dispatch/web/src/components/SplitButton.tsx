@@ -1,5 +1,5 @@
-import { Icon } from "@legion/design/ui";
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { Icon, IconButton } from "@legion/design/ui";
+import { type ComponentProps, type ReactNode, useEffect, useId, useRef } from "react";
 import {
   menuItemActiveBg,
   menuItemRefusedText,
@@ -31,8 +31,9 @@ import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { dsControlBox } from "./design-controls";
-import { refusableLook } from "./RefusableButton";
-import { useTooltips } from "./tooltips";
+import { PagePalette, useTooltips } from "./tooltips";
+
+const LABEL = "More actions";
 
 const ON_PAGE = {
   frame: `${pageLineBorder} ${pagePaperBg}`,
@@ -154,6 +155,19 @@ export function SplitButton({
     : cannotPress
       ? ON_PAGE.refusedLive
       : ON_PAGE.live;
+  const chevron = {
+    "aria-expanded": menuOpen,
+    "aria-haspopup": "menu",
+    "data-ask-menu-button": "",
+    onClick: () => onMenuOpenChange(!menuOpen),
+    onKeyDown: (event) => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      onMenuOpenChange(true);
+    },
+    onMouseDown: (event) => event.preventDefault(),
+    ref: chevronRef,
+  } satisfies ComponentProps<"button"> & { "data-ask-menu-button": "" };
   return (
     <div
       className={`relative inline-flex shrink-0 ${look === "card" ? "rounded-md" : "rounded-lg border shadow-xs"} ${action === undefined ? "" : frameLook}`}
@@ -200,37 +214,31 @@ export function SplitButton({
           <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
         </>
       )}
-      <button
-        aria-expanded={menuOpen}
-        aria-haspopup="menu"
-        aria-label="More actions"
-        className={
-          look === "card"
-            ? action === undefined
-              ? refusableLook("card-secondary", tooltips)
-              : `${dsControlBox} rounded-l-none ${chevronLook}`
-            : // biome-ignore lint/plugin/literal-style: main's page look of the chevron half, kept as is; only the size moved to SIZES
-              `${SIZES[size].chevron} flex items-center rounded-r-[7px] ${chevronLook}`
-        }
-        data-ask-menu-button=""
-        onClick={() => onMenuOpenChange(!menuOpen)}
-        onKeyDown={(event) => {
-          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-          event.preventDefault();
-          onMenuOpenChange(true);
-        }}
-        onMouseDown={(event) => event.preventDefault()}
-        ref={chevronRef}
-        title={tooltips ? "More actions" : undefined}
-        type="button"
-      >
-        <ChevronIcon expanded={menuOpen} />
-      </button>
+      {action === undefined ? (
+        <PagePalette>
+          <IconButton {...chevron} icon="chevron-down" label={LABEL} variant="secondary" />
+        </PagePalette>
+      ) : (
+        <button
+          {...chevron}
+          aria-label={LABEL}
+          className={
+            look === "card"
+              ? `${dsControlBox} rounded-l-none ${chevronLook}`
+              : // biome-ignore lint/plugin/literal-style: main's page look of the chevron half, kept as is; only the size moved to SIZES
+                `${SIZES[size].chevron} flex items-center rounded-r-[7px] ${chevronLook}`
+          }
+          title={tooltips ? LABEL : undefined}
+          type="button"
+        >
+          <ChevronIcon expanded={menuOpen} />
+        </button>
+      )}
       {menuOpen ? (
         <AnchoredPanel
           anchorRef={groupRef}
           className={`z-50 w-68 max-w-[calc(100vw-1rem)] rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.menu}`}
-          label="More actions"
+          label={LABEL}
           onDismiss={close}
           returnFocusRef={chevronRef}
           role="menu"

@@ -1,4 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useContext, useRef, useState } from "react";
@@ -7,7 +8,7 @@ import { askThreadQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
-import { useHeldThroughAnswer } from "../../components/held-press";
+import { armHeldClick, pressState, useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import {
   askSendReadKey,
@@ -15,8 +16,7 @@ import {
   useInboxSendHold,
 } from "../../components/list-pane/own-send-landing";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { textPrimaryOnSurface, textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
@@ -449,18 +449,23 @@ export function AskReplyComposer({
       >
         {({ field, notes, reasonId, refusedPress }) => {
           const reply = (
-            <RefusableButton
-              busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
-              className={reaches === undefined ? "self-start" : "ml-auto"}
-              held={held}
-              look="secondary-compact"
-              onRefusedPress={refusedPress.reply}
-              refusal={refusal}
-              refusalShownBy={reasonId.reply}
-              type="submit"
-            >
-              Reply
-            </RefusableButton>
+            <span className={reaches === undefined ? "self-start" : "ml-auto"}>
+              <PagePalette>
+                <Button
+                  onClick={armHeldClick}
+                  onRefusedPress={refusedPress.reply}
+                  type="submit"
+                  {...pressState({
+                    busy: writing || uploading,
+                    held,
+                    refusal,
+                    shownBy: reasonId.reply,
+                  })}
+                >
+                  {writing ? "Replying…" : "Reply"}
+                </Button>
+              </PagePalette>
+            </span>
           );
           const sent = replySent ? <ReplySent className={textSecondaryOnCanvas} /> : null;
           return (

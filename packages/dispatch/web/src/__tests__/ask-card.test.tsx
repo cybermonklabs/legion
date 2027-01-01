@@ -1157,7 +1157,8 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
     const askBack = within(choice).getByRole("button", { name: "Ask back instead" });
     expect(anyway.getAttribute("aria-disabled")).toBe("true");
     expect(anyway.hasAttribute("disabled")).toBe(false);
-    expect(askBack.hasAttribute("disabled")).toBe(true);
+    expect(askBack.getAttribute("aria-disabled")).toBe("true");
+    expect(askBack.hasAttribute("disabled")).toBe(false);
     act(() => anyway.focus());
     await user.click(anyway);
     expect(anyway).toHaveFocus();

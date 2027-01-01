@@ -424,7 +424,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › focusRing": ["focus:ring=sky-600/sky-400"],
   "classes.ts › hasFocusVisibleRing": ["has-focus-visible:ring=sky-600/sky-400"],
   "classes.ts › highlightRing": ["ring=sky-400/sky-400"],
-  "classes.ts › hoverToDangerText": ["hover:text=rose-700/rose-400"],
   "classes.ts › iconRailAccentBg": ["bg=icon-rail-accent/icon-rail-accent"],
   "classes.ts › iconRailActive": ["bg=icon-rail-active/icon-rail-active", "text=white/white"],
   "classes.ts › iconRailBg": ["bg=icon-rail/icon-rail"],

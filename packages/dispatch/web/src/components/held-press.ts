@@ -149,3 +149,24 @@ export function useHeldThroughAnswer(pending: boolean, press?: WritePress): bool
   useEffect(() => (held ? holdHandOff(holds) : undefined), [held, holds]);
   return held;
 }
+
+export function pressState({
+  busy = false,
+  held = false,
+  refusal,
+  shownBy,
+}: {
+  readonly busy?: boolean;
+  readonly held?: boolean;
+  readonly refusal: string | null;
+  readonly shownBy?: string | undefined;
+}): {
+  readonly pending: boolean;
+  readonly refused: string | { readonly id: string; readonly words: string } | undefined;
+} {
+  const words = refusal ?? undefined;
+  return {
+    pending: busy || (held && words === undefined),
+    refused: words === undefined || shownBy === undefined ? words : { id: shownBy, words },
+  };
+}

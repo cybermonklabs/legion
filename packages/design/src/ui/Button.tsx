@@ -95,6 +95,7 @@ export type PressProps = Omit<
   "children" | "className" | "disabled" | "style" | "type"
 > & {
   readonly refused?: string | ShownReason;
+  readonly onRefusedPress?: () => void;
   readonly pending?: boolean;
   readonly type?: "button" | "submit";
 };
@@ -182,6 +183,7 @@ export function PressButton(all: PressButtonProps) {
     wrap,
     corner,
     refused,
+    onRefusedPress,
     pending = false,
     square,
     type = "button",
@@ -211,6 +213,7 @@ export function PressButton(all: PressButtonProps) {
         onClick={(event) => {
           if (held) {
             event.preventDefault();
+            if (!pending) onRefusedPress?.();
             const { form, formNoValidate } = event.currentTarget;
             if (type !== "submit" || form === null || formNoValidate) return;
             if (Element.prototype.hasAttribute.call(form, "novalidate")) return;

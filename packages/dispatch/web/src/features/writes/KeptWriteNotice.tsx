@@ -3,7 +3,6 @@ import type { ComponentProps, ComponentPropsWithoutRef, ReactNode } from "react"
 
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { PagePalette } from "../../components/tooltips";
 import { DISCARD_LABEL } from "./write-words";
 
@@ -26,18 +25,24 @@ export function KeptWriteNotice({
 }): ReactNode {
   const row = `${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`;
   const note = { alert, message, onRetry, retrying };
+  const discard = (
+    <PagePalette>
+      <Button
+        onClick={(event) => {
+          armHeldClick(event);
+          onDiscard();
+        }}
+        variant={compact ? "link-danger" : "secondary-compact"}
+      >
+        {DISCARD_LABEL}
+      </Button>
+    </PagePalette>
+  );
   if (compact) {
     return (
       <div className={`${row} min-w-0`} {...line}>
         <QueryError compact {...note}>
-          <RefusableButton
-            className="text-sm underline"
-            look="chip-remove"
-            onPress={onDiscard}
-            refusal={null}
-          >
-            {DISCARD_LABEL}
-          </RefusableButton>
+          {discard}
         </QueryError>
       </div>
     );
@@ -45,17 +50,7 @@ export function KeptWriteNotice({
   return (
     <div className={row} {...line}>
       <QueryError {...note} />
-      <PagePalette>
-        <Button
-          onClick={(event) => {
-            armHeldClick(event);
-            onDiscard();
-          }}
-          variant="secondary-compact"
-        >
-          {DISCARD_LABEL}
-        </Button>
-      </PagePalette>
+      {discard}
     </div>
   );
 }

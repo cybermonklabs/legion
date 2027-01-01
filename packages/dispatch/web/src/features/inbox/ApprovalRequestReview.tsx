@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -5,10 +6,10 @@ import { Link } from "react-router-dom";
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, Ask, AskApprovalDocument, InboxRow } from "../../api/types";
+import { armHeldClick, pressState } from "../../components/held-press";
 import { useDrawnThroughOwnAnswer } from "../../components/list-pane/own-send-landing";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { StripMeasure } from "../../components/strip-measure";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -395,11 +396,10 @@ export function ApprovalRequestReview({
   return (
     <>
       {requestAwaitsDecision(documents) ? (
-        <RefusableButton
-          busy={pending ? APPROVAL_REQUEST_WORDS.approving : undefined}
-          held={held || reading}
-          look="card"
-          onPress={() =>
+        <Button
+          data-approval-request-approve=""
+          onClick={(event) => {
+            armHeldClick(event);
             submitGuard.guard("approve", () => {
               setFormRefusal(formRefusalKey, undefined);
               const button = approveButton.current;
@@ -415,16 +415,20 @@ export function ApprovalRequestReview({
                 names: documents.map(({ document }) => document.name).join(" and "),
                 note: note?.().trim() ?? "",
               });
-            })
-          }
+            });
+          }}
           onRefusedPress={onRefusedPress}
           ref={approveButton}
-          refusal={noteRefusal}
-          refusalShownBy={refusalShownBy}
-          wordsMark={{ "data-approval-request-approve": "" }}
+          variant="primary"
+          {...pressState({
+            busy: pending,
+            held: held || reading,
+            refusal: noteRefusal,
+            shownBy: refusalShownBy,
+          })}
         >
-          {APPROVAL_REQUEST_WORDS.approve}
-        </RefusableButton>
+          {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
+        </Button>
       ) : null}
       {approve.late === undefined ? null : (
         <LateStatus

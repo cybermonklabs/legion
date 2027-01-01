@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import { Button } from "@legion/design/ui";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -31,6 +32,7 @@ import {
   heldField,
   heldOrDisabled,
   heldPress,
+  pressState,
   useHeldThroughAnswer,
 } from "./held-press";
 
@@ -902,3 +904,23 @@ test.each([
     }
   }
 );
+
+test("a held button that is refused tells its owner of a press, and a busy one does not", async () => {
+  const refusedPress = mock(() => {});
+  const button = (state: Parameters<typeof pressState>[0]) => (
+    <Button onRefusedPress={refusedPress} {...pressState(state)}>
+      Send
+    </Button>
+  );
+  const view = render(button({ held: true, refusal: "Write a reason first." }));
+  const send = screen.getByRole("button", { name: "Send" });
+  await userEvent.click(send);
+  expect(refusedPress).toHaveBeenCalledTimes(1);
+  expect(send).toHaveAccessibleDescription("Write a reason first.");
+  view.rerender(button({ busy: true, refusal: "Write a reason first." }));
+  await userEvent.click(send);
+  view.rerender(button({ held: true, refusal: null }));
+  await userEvent.click(send);
+  expect(refusedPress).toHaveBeenCalledTimes(1);
+  expect(send).toHaveAttribute("aria-disabled", "true");
+});
