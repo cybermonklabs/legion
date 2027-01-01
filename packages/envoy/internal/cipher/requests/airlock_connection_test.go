@@ -618,6 +618,12 @@ func TestAirlockConnectionNamesTheEndOfAGrantThatIsNotLive(t *testing.T) {
 			revokedBy: func(string) string { return "broker" },
 		},
 		{
+			name: "a grant whose enrollment the end of its pod took, which cut its lease first", why: GrantEnrollmentEnded,
+			end: func(t *testing.T, m *Machine, enr, _ string) time.Time {
+				return at(t, m, `update enrollments set lease_expires_at = $2, revoked_at = now() where id = $1 returning revoked_at`, enr, enroll.LeaseCut)
+			},
+		},
+		{
 			name: "a grant a person revoked an hour before its enrollment ended", why: GrantRevoked,
 			end: func(t *testing.T, m *Machine, enr, grantID string) time.Time {
 				revoked := at(t, m, `update grants set revoked_at = now() - interval '1 hour', revoked_by = 'a-person@example.com' where id = $1 returning revoked_at`, grantID)

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -51,6 +52,8 @@ type PaneRegistrant struct {
 	// The principal of the machine identity whose subject token authenticated the write: the
 	// registrar, since a box registers its own panes.
 	Machine string
+	// The origin of that subject token.
+	Origin serviceends.Origin
 	// The person the machine's exchange entry names, whom a name the write binds belongs to.
 	Person string
 	// PersonOf answers the person the exchange entry of a machine names now, or "" for none. It
@@ -118,7 +121,11 @@ func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistra
 		return PaneSessionRegistration{}, fmt.Errorf("register the pane's session name: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	stored, err := s.writePaneSession(WithTx(ctx, tx), registrant, session, jkt, generation)
+	var stored PaneSessionRegistration
+	err = serviceends.Admit(ctx, tx, registrant.Origin)
+	if err == nil {
+		stored, err = s.writePaneSession(WithTx(ctx, tx), registrant, session, jkt, generation)
+	}
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
@@ -176,8 +183,8 @@ func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant,
 	}
 	var row PaneSessionRegistration
 	var live bool
-	err := s.db(ctx).QueryRow(ctx, `select expires_at, jkt, generation, expires_at > now() and released_at is null
-		from oauth_pane_sessions where machine = $1 and session = $2 for update`, machine, session).Scan(&row.ExpiresAt, &row.JKT, &row.Generation, &live)
+	err := s.db(ctx).QueryRow(ctx, `select pane.expires_at, pane.jkt, pane.generation, `+livePane+`
+		from oauth_pane_sessions pane where machine = $1 and session = $2 for update`, machine, session).Scan(&row.ExpiresAt, &row.JKT, &row.Generation, &live)
 	found := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return PaneSessionRegistration{}, fmt.Errorf("read the pane's registration: %w", err)
@@ -201,6 +208,23 @@ func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant,
 	return stored, nil
 }
 
+// livePane is the SQL condition that the registration pane is live: a trade may still name its session.
+const livePane = `(pane.expires_at > now() and pane.released_at is null)`
+
+// LivePanes answers the sessions of the live registrations that machine wrote, in the order of their names.
+func LivePanes(ctx context.Context, db Querier, machine string) ([]string, error) {
+	rows, err := db.Query(ctx, `select pane.session from oauth_pane_sessions pane
+		where pane.machine = $1 and pane.machine <> '' and `+livePane+` order by pane.session`, machine)
+	if err != nil {
+		return nil, fmt.Errorf("read the live panes of a machine: %w", err)
+	}
+	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the live panes of a machine: %w", err)
+	}
+	return sessions, nil
+}
+
 // PaneSessionRegistered answers the thumbprint of the key the machine machine's live, unreleased
 // registration of session is bound to, or "" when there is none, and the person the name belongs
 // to (pane_session_registrars), or "" for a name bound before names were bound to a person, which
@@ -216,7 +240,7 @@ func (s *Store) PaneSessionRegistered(ctx context.Context, machine, session stri
 	}
 	err = s.db(ctx).QueryRow(ctx, `select pane.jkt, coalesce(registrar.person, '') from oauth_pane_sessions pane
 		left join pane_session_registrars registrar on registrar.session_name = pane.session
-		where pane.machine = $1 and pane.session = $2 and pane.expires_at > now() and pane.released_at is null`, machine, session).Scan(&jkt, &person)
+		where pane.machine = $1 and pane.session = $2 and `+livePane, machine, session).Scan(&jkt, &person)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return "", "", nil
