@@ -69,12 +69,12 @@ func containerOfChildren(container *Node, children []int) *Node {
 	return &small
 }
 
-func sharesFence(blocks ...*Node) bool {
+func (kept *PairReads) sharesFence(blocks ...*Node) bool {
 	if blocks[0].Type == "table" {
 		return true
 	}
-	fence := typedFence(blocks[0], 0)
-	return !slices.ContainsFunc(blocks[1:], func(block *Node) bool { return typedFence(block, 0) != fence })
+	fence := kept.fence(blocks[0])
+	return !slices.ContainsFunc(blocks[1:], func(block *Node) bool { return kept.fence(block) != fence })
 }
 
 type textSpan struct{ from, to int }
