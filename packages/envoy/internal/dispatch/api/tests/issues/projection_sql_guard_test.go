@@ -701,9 +701,6 @@ var bridgeProjectionWrites = map[string][]string{
 	"migration": {
 		"20261230200104_message_bridge.up.sql: insert into comments",
 	},
-	"stored function": {
-		"message_comments_make(uuid[]): insert into comments",
-	},
 }
 
 func requireOnlyTheBridgeWritesAProjection(t *testing.T, kind string, writes []string) {

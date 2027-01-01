@@ -115,7 +115,6 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			actual := map[string]model.SearchCoverageCounts{
 				"issue": report.Kinds.Issue, "document_block": report.Kinds.DocumentBlock,
 				"ask_part": report.Kinds.AskPart, "comment_block": report.Kinds.CommentBlock,
-				"message_block": report.Kinds.MessageBlock,
 			}
 			var total model.SearchCoverageCounts
 			for kind := range actual {

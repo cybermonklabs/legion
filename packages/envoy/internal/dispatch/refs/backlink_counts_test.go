@@ -707,7 +707,6 @@ var graphViewArms = []graphViewArm{
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment"},
 	{table: "comments", fromKind: "comment", kind: "answers", toKind: "comment"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask"},
-	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message"},
 	{table: "ask_followers", fromKind: "ask", kind: "followed_by", toKind: "session"},
 	{table: "components", fromKind: "component", kind: "part_of", toKind: "component"},
 	{table: "component_depends", fromKind: "component", kind: "depends_on", toKind: "component"},
@@ -717,14 +716,11 @@ var graphViewArms = []graphViewArm{
 	{table: "graph_tuples", fromKind: "lens_block"},
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
 	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
-	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},
 	{table: "ask_blocks", fromKind: "ask_block", kind: "part_of", toKind: "ask"},
 	{table: "comment_block_refs", fromKind: "comment_block"},
-	{table: "message_block_refs", fromKind: "message_block"},
 	{table: "ask_block_refs", fromKind: "ask_block"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
-	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
 }
 
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {

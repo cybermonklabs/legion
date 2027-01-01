@@ -48,6 +48,7 @@ A comment or document meaning arm over `embeddings` would have to scan its kind'
 At production scale, a scan of every project's vectors alone exceeds `api.SearchStatementBound`.
 A moved post, a comment that was a message before (`comments.moved`), is a comment here as any other is: its words find it, and its own windows rank it.
 Until its windows are written ([Backfills](/legion/dispatch/server/backfills/)), it ranks on its words alone and names no block.
+No search reads the windows of the message itself, and the search upkeep deletes them ([Backfills](/legion/dispatch/server/backfills/)).
 A direct post, a comment with no issue and no document, is in no search source and gets no window and no vector, so no search finds it.
 So those two arms read `meaning_vectors` alone, and run only with [`DISPATCH_MEANING_VECTOR_ARMS`](#meaning-search-by-project) on, or for the one search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on`.
 

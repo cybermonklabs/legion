@@ -387,7 +387,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	}
 	query = strings.NewReplacer("p_kind", "$1", "p_model", "$2", "p_by", "$3::timestamptz", "p_project", "$4::text", "p_query", "$5::vector").Replace(query)
 	alone := strings.ReplaceAll(query, "(x.embedding <=> $5::vector) + 0", "x.embedding <=> $5::vector")
-	for kind, index := range map[string]string{"issue": "embeddings_cosine_issue", "ask_part": "embeddings_cosine_ask_part", "message_block": "embeddings_cosine_message_block"} {
+	for kind, index := range map[string]string{"issue": "embeddings_cosine_issue", "ask_part": "embeddings_cosine_ask_part"} {
 		for _, project := range []*string{nil, &built.project} {
 			args := []any{kind, identity, built.cut.Time(), project, embed.Literal(apitest.QueryVector())}
 			if got := walked(explaintest.Statement{SQL: query, Args: args}); len(got) != 0 {

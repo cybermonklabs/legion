@@ -57,7 +57,7 @@ func compareCoverage(t *testing.T, marker string, report model.SearchCoverage, s
 	t.Helper()
 	got := map[string]model.SearchCoverageCounts{
 		"issue": report.Kinds.Issue, "document_block": report.Kinds.DocumentBlock,
-		"comment_block": report.Kinds.CommentBlock, "message_block": report.Kinds.MessageBlock, "ask_part": report.Kinds.AskPart,
+		"comment_block": report.Kinds.CommentBlock, "ask_part": report.Kinds.AskPart,
 	}
 	for _, n := range report.NotIndexed {
 		got[n.Kind] = model.SearchCoverageCounts{Items: n.Items}
@@ -71,7 +71,7 @@ func compareCoverage(t *testing.T, marker string, report model.SearchCoverage, s
 		compareCoverageCounts(t, marker+" "+kind, actual, source[kind])
 	}
 	var total model.SearchCoverageCounts
-	for _, kind := range []string{"issue", "document_block", "comment_block", "message_block", "ask_part"} {
+	for _, kind := range []string{"issue", "document_block", "comment_block", "ask_part"} {
 		n := source[kind]
 		total.Items += n.Items
 		total.Current += n.Current
