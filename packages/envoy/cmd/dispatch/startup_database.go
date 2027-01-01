@@ -162,9 +162,6 @@ func (startup *startupState) openDatabase() {
 			index   int
 			failure string
 		}{
-			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
-			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
-			{personAnswersReleasePass, "dispatch: fill person_answers for the answers and replies stored before this release"},
 			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
 			{workflowTaskAttemptKeysReleasePass, "dispatch: fill workflow task attempt keys for the attempts stored before this release"},
 		} {
@@ -318,8 +315,8 @@ func explainMigrateError(err error) error {
 	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE ROLE, and a role that the migration makes does not exist "+
-				"yet: dispatch_reader, dispatch_app or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
-				"master role, must make all three before Dispatch boots - on AWS, apply the Dispatch component version whose "+
+				"yet: dispatch_reader, dispatch_app, dispatch_open or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
+				"master role, must make all four before Dispatch boots - on AWS, apply the Dispatch component version whose "+
 				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
 			err,
 		)

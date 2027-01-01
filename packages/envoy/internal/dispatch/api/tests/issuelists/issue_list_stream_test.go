@@ -188,7 +188,7 @@ const issueListScaleTestsEnv = "DISPATCH_ISSUE_LIST_SCALE_TESTS"
 func requireIssueListScaleTests(t *testing.T) {
 	t.Helper()
 	if os.Getenv(issueListScaleTestsEnv) != "1" {
-		t.Skip(issueListScaleTestsEnv + " is unset: this test reads a corpus of production's size or larger, and runs where api_issue_list_stream_test, " +
+		t.Skip(issueListScaleTestsEnv + " is unset: this test reads a corpus of production's size or larger, and runs where issue_list_stream_test, " +
 			"issue_list_scale_test or the Job's check-stream or scale-tests mode (packages/envoy/loadtest/job/issue-list-run.sh) sets it to 1")
 	}
 }
@@ -239,10 +239,10 @@ func setIssueStreamTestBlock(t *testing.T, served *api.ServerForTest) {
 // text for it (mainEf59383ePriorityList).
 //
 // The large scale is Scale(75580) unless DISPATCH_ISSUE_LIST_LARGE_SCALE names another count of
-// issues. api_issue_list_stream_test names 30,000, about production's size: the making of a corpus of
+// issues. issue_list_stream_test names 30,000, about production's size: the making of a corpus of
 // 75,580 issues takes most of its time limit on a slow machine.
 //
-// Scale test: api_issue_list_stream_test and the Job's check-stream mode run it with
+// Scale test: issue_list_stream_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its stream fetches that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it.
@@ -587,7 +587,7 @@ func TestAListingByRouteStatusStartsItsBoundBeforeItAsksForTheSessions(t *testin
 // disk's. A full run reads its keys once for each kind of value: keys read again for each row cost no
 // buffer and grow with the square of the run.
 //
-// Scale test: api_issue_list_stream_test and the Job's check-stream mode run it with
+// Scale test: issue_list_stream_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 	t.Parallel()
@@ -914,7 +914,7 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 // of an answer that is not compressed. A compressed
 // answer has no reading at its writes, a few hundred bytes each.
 //
-// Scale test: api_issue_list_stream_test and the Job's check-stream mode run it with
+// Scale test: issue_list_stream_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its streams fetch that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it: loadtest/job/issue-list-run.sh
@@ -1037,7 +1037,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 // blocked write (which also cancels r.Context()), the body is cut, the line records aborted=true
 // and stream_end=timeout (never 499), and the connection returns to the pool.
 //
-// Scale test: api_issue_list_stream_test and the Job's check-stream mode run it with
+// Scale test: issue_list_stream_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
@@ -1188,7 +1188,7 @@ func TestListStreamsReleaseTheirConnectionsAtTheRequestDeadline(t *testing.T) {
 // logged 499, with no early end. After each, the pooled connection is back and no backend stands
 // idle in transaction.
 //
-// Scale test: api_issue_list_stream_test and the Job's check-stream mode run it with
+// Scale test: issue_list_stream_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
