@@ -14,7 +14,6 @@ test.skipIf(skip)(
       name: "stall-control",
       stateDir: scratchDir("control-state"),
       boundMs: 1_500,
-      config: ["bash:", "  autoBackground:", "    enabled: true", "    thresholdMs: 3000"],
       // Leave room for the native foreground wait and its one-second deadline buffer.
       reply: (index) =>
         index === 1
