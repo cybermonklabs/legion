@@ -33,6 +33,7 @@ go_library(
         "project_scope.go",
         "read_classes.go",
         "recovery_handle.go",
+        "request_key_reading.go",
         "request_key_replay_access.go",
         "request_key_sight.go",
         "request_keys.go",

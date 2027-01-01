@@ -88,6 +88,7 @@ type RouteRow struct {
 	Resumes                bool
 	KeyedFor               func(*http.Request) (KeyedRoute, bool)
 	AnswerHoldsSecret      bool
+	AnswerForm             string
 	CacheControl           string
 	DocumentOwner          routing.DocumentOwnerKind
 	StatusChangeForm       bool

@@ -722,6 +722,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	s.RouteIndex = routeIndexEntries(composedV1)
 	s.RouteIndexV2 = requestkit.RouteIndexV2Entries(composedV2)
 	s.V2Routes = composedV2
+	s.AnswerReaders = core.AnswerReadersOf(routes)
 	s.openAPI = ServedOpenAPI{
 		root: core.VersionPrefix(core.ApiV2), render: renderV2OpenAPIDocument,
 		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, routes)), invocationsDeclared: s.Deps.InvocationsDeclared,
@@ -762,6 +763,7 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 			requestkit.DefaultRefusals(registries.V1Legacy.Module, registries.V1Legacy.Defaults)))
 	refuse("api.Register: the route table holds a route whose cases the server cannot tell apart or serve: ", s.caseFaults(routes))
 	refuse("api.Register: the route table holds an internal address that breaks its row: ", requestkit.InternalAddressFaults(routes))
+	refuse("api.Register: the route table holds a route whose AnswerForm cannot stand: ", core.AnswerFormFaults(routes))
 	routes = core.RoutesAndEntries(routes)
 	refuse("api.Register: the route table holds a mutating row the project-scope check cannot decide: ", apiusecases.Of(s.Server).UndecidableWrites(routes))
 	refuse("api.Register: the route table names the controller rule where it may not stand: ", requestkit.ControllerRuleFaults(routes))

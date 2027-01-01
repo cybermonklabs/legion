@@ -190,10 +190,27 @@ type HeldRequestKey struct {
 	Expired          bool                              `json:"-" dispatch:"private"`
 	ChargedSession   string                            `json:"-" dispatch:"private"`
 	Writer           string                            `json:"-" dispatch:"private"`
+	AnswerForm       string                            `json:"-" dispatch:"private"`
+
+	// Unread is whether no row that the server serves reads the kept answer, since none has its form.
+	Unread bool `json:"-" dispatch:"private"`
 
 	// AnsweredBeforeReadCheck is whether the answer went to somebody who had not been let through to the row of the
 	// path, or from whom the gate had marked it as hidden, so that it tells nothing of that row.
 	AnsweredBeforeReadCheck bool `json:"-" dispatch:"private"`
+}
+
+// WithoutAnswer is held, and its state for a repeat, where no row reads its answer. A state in which the repeat would
+// get that answer becomes the one in which it is told that the answer is not kept.
+func (held HeldRequestKey) WithoutAnswer(state KeyState) (HeldRequestKey, KeyState) {
+	held.Kept, held.Response, held.Unread = false, nil, true
+	switch {
+	case state != KeyRecovered:
+		return held, state
+	case held.Status == nil:
+		return held, KeyCommitted
+	}
+	return held, KeyAnswered
 }
 
 func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
@@ -342,7 +359,10 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		return
 	}
 	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", KeyedAnswerKept)
-	if ended {
+	switch {
+	case held.Unread:
+		cause = "Dispatch no longer answers in the form that it has"
+	case ended:
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
 	}
 	s.RefuseAnswerNotKept(w, r, route, held, cause)

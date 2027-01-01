@@ -43,19 +43,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	wildcards := core.PatternWildcards(pattern)
 	keepsAnswer, releasesRefusals := !mounted.AnswerHoldsSecret, mounted.ReleasesRefusals()
 	run := apiplatform.Of(s.Server).Slowed(handler)
-	base := mounted.Keyed()
-	if missing := mounted.HidesRow; missing != nil {
-		base.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
-			// The request's viewer was read before the key was claimed, so access that ended since would
-			// still pass: a repeat reads the caller's access again before it shows the kept answer.
-			ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
-			if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
-				s.WriteHandlerError(&core.ReplayedRefusal{ResponseWriter: w}, r, err)
-				return false
-			}
-			return s.RequireCallerReads(&core.ReplayedRefusal{ResponseWriter: w}, r.WithContext(ctx), missing(r.PathValue("id")), mounted.ProjectOf)
-		}
-	}
+	base := s.keyedRouteOf(mounted)
 	return func(w http.ResponseWriter, r *http.Request) {
 		prepared := requestkit.PreparedKeyedRequestOf(r)
 		var key core.ParsedRequestKey
@@ -68,12 +56,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
 			return
 		}
-		route := base
-		if mounted.KeyedFor != nil {
-			if selected, ok := mounted.KeyedFor(r); ok {
-				route = selected
-			}
-		}
+		route := keyedFor(mounted, base, r)
 		if prepared == nil {
 			invocation, invocationErr := requestkit.ParseInvocation(r)
 			if invocationErr != nil {
@@ -232,6 +215,32 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	}
 }
 
+func (s *Server) keyedRouteOf(mounted core.ApiRoute) core.KeyedRoute {
+	base := mounted.Keyed()
+	if missing := mounted.HidesRow; missing != nil {
+		base.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
+			// The request's viewer was read before the key was claimed, so access that ended since would
+			// still pass: a repeat reads the caller's access again before it shows the kept answer.
+			ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
+			if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
+				s.WriteHandlerError(&core.ReplayedRefusal{ResponseWriter: w}, r, err)
+				return false
+			}
+			return s.RequireCallerReads(&core.ReplayedRefusal{ResponseWriter: w}, r.WithContext(ctx), missing(r.PathValue("id")), mounted.ProjectOf)
+		}
+	}
+	return base
+}
+
+func keyedFor(mounted core.ApiRoute, base core.KeyedRoute, r *http.Request) core.KeyedRoute {
+	if mounted.KeyedFor != nil {
+		if selected, ok := mounted.KeyedFor(r); ok {
+			return selected
+		}
+	}
+	return base
+}
+
 func replaysDecision(route core.KeyedRoute, mounted core.ApiRoute, prepared *requestkit.PreparedKeyedRequest) bool {
 	return route.ReplayBeforeClaim != nil && !prepared.RunRefused && prepared.InspectErr == nil &&
 		prepared.Err == nil && prepared.Digest != "" && prepared.Size <= mounted.BodyLimit.Bytes
@@ -266,7 +275,7 @@ func (s *Server) ClaimRequestKey(
 		if invocation != nil {
 			var step core.RequestKeyClaim
 			var inserted bool
-			step, inserted, err = requestkit.Of(s.Server).ClaimInvocationStep(ctx, login, invocation, key, digest, r.Method, r.URL.Path)
+			step, inserted, err = requestkit.Of(s.Server).ClaimInvocationStep(ctx, login, invocation, key, digest, r.Method, r.URL.Path, mounted.AnswerForm)
 			if step.Key != "" {
 				claim = step
 			}
@@ -282,11 +291,11 @@ func (s *Server) ClaimRequestKey(
 			}
 		} else {
 			err = pool.QueryRow(ctx, `
-				insert into request_keys (login, idempotency_key, request_digest, method, path)
-				values ($1, $2, $3, $4, $5)
+				insert into request_keys (login, idempotency_key, request_digest, method, path, answer_form)
+				values ($1, $2, $3, $4, $5, $6)
 				on conflict do nothing
 				returning attempt, created_at
-			`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.Attempt, &claim.CreatedAt)
+			`, login, key, digest, r.Method, r.URL.Path, mounted.AnswerForm).Scan(&claim.Attempt, &claim.CreatedAt)
 			if err == nil {
 				return claim, false
 			}
@@ -305,7 +314,7 @@ func (s *Server) ClaimRequestKey(
 			lost.NoteChargedSession(r.Context())
 			return claim, true
 		}
-		held, found, err := s.ReadHeldRequestKeyReleasingRefusal(ctx, login, claim.Key, r.Method, r.URL.Path, mounted.ReleasesRefusals())
+		held, found, err := s.ReadHeldRequestKeyReleasingRefusal(ctx, login, claim.Key, r.Method, r.URL.Path, mounted.ReleasesRefusals(), mounted.AnswerForm)
 		if err != nil {
 			s.RefuseKeyed(w, r, route, err, nil)
 			lost.NoteChargedSession(r.Context())
@@ -315,11 +324,11 @@ func (s *Server) ClaimRequestKey(
 			lost = core.HeldRequestKey{}
 			continue
 		}
-		state := held.State(digest, route)
-		if s.answerHeldKey(w, r, login, claim.Key, key, held, state, mounted, route) {
+		reading := s.readingOf(w, r, digest, mounted, route, held)
+		if s.answerHeldKey(w, login, claim.Key, key, reading) {
 			return claim, true
 		}
-		if state == core.KeyExpired {
+		if reading.state == core.KeyExpired {
 			lost = core.HeldRequestKey{}
 			if _, err := pool.Exec(ctx, `
 				delete from request_keys
@@ -334,16 +343,16 @@ func (s *Server) ClaimRequestKey(
 		var tag pgconn.CommandTag
 		if route.Resumes {
 			tag, err = pool.Exec(ctx, `
-				update request_keys set attempt = attempt + 1, leased_at = now()
+				update request_keys set attempt = attempt + 1, leased_at = now(), answer_form = $5
 				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
 				  and not `+recoveryPointFinished+`
-			`, login, claim.Key, held.Attempt, held.CreatedAt)
+			`, login, claim.Key, held.Attempt, held.CreatedAt, mounted.AnswerForm)
 		} else {
 			tag, err = pool.Exec(ctx, `
-				update request_keys set attempt = attempt + 1, leased_at = now()
+				update request_keys set attempt = attempt + 1, leased_at = now(), answer_form = $5
 				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
 				  and status is null and (`+core.RecoveryPointAbsent+` or recovery ? '`+core.PointOutside+`') and committed_at is null
-			`, login, claim.Key, held.Attempt, held.CreatedAt)
+			`, login, claim.Key, held.Attempt, held.CreatedAt, mounted.AnswerForm)
 		}
 		if err != nil {
 			s.RefuseKeyed(w, r, route, fmt.Errorf("take over an idempotency key: %w", err), nil)
@@ -362,9 +371,9 @@ func (s *Server) ClaimRequestKey(
 }
 
 func (s *Server) ReadHeldRequestKeyReleasingRefusal(
-	ctx context.Context, login, key, method, path string, releasesRefusals bool,
+	ctx context.Context, login, key, method, path string, releasesRefusals bool, answerForm string,
 ) (held core.HeldRequestKey, found bool, err error) {
-	const releasedRefusal = `$5::boolean and method = $6 and path = $7 and status between 400 and 499
+	const releasedRefusal = `$5::boolean and method = $6 and path = $7 and answer_form = $8 and status between 400 and 499
 		and recovery is null and committed_at is null`
 	err = s.Deps.Store.Pool.QueryRow(ctx, `
 		with released as (
@@ -374,12 +383,12 @@ func (s *Server) ReadHeldRequestKeyReleasingRefusal(
 		       response is not null, `+core.RecoveryPointRead+`, `+recoveryPointFinished+`,
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
-		       `+platform.RequestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check
+		       `+platform.RequestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check, answer_form
 		from request_keys where login = $1 and idempotency_key = $2 and not coalesce(`+releasedRefusal+`, false)
-	`, login, key, requestkit.Of(s.Server).KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), releasesRefusals, method, path).Scan(
+	`, login, key, requestkit.Of(s.Server).KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), releasesRefusals, method, path, answerForm).Scan(
 		&held.Digest, &held.Method, &held.Path, &held.Attempt, &held.CreatedAt, &held.Status, &held.Headers,
 		&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Committed, &held.Lapsed, &held.Expired,
-		&held.ChargedSession, &held.AnsweredBeforeReadCheck,
+		&held.ChargedSession, &held.AnsweredBeforeReadCheck, &held.AnswerForm,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return held, false, nil
@@ -409,9 +418,8 @@ func (s *Server) ReadHeldRequestKeyReleasingRefusal(
 	return held, true, nil
 }
 
-func (s *Server) answerHeldKey(
-	w http.ResponseWriter, r *http.Request, login, storageKey, key string, held core.HeldRequestKey, state core.KeyState, mounted core.ApiRoute, route core.KeyedRoute,
-) bool {
+func (s *Server) answerHeldKey(w http.ResponseWriter, login, storageKey, key string, reading keptReading) bool {
+	r, held, state, mounted, route := reading.request, reading.held, reading.state, reading.mounted, reading.route
 	prepared := requestkit.PreparedKeyedRequestOf(r)
 	if state == core.KeyCommitted && prepared != nil && replaysDecision(route, mounted, prepared) &&
 		route.ReplayBeforeClaim(w, r, login, storageKey, prepared.Digest) {
@@ -431,8 +439,7 @@ func (s *Server) answerHeldKey(
 		held.NoteChargedSession(r.Context())
 		return true
 	}
-	answered := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered
-	if answered && !s.seesKept(w, r, mounted, route, held) {
+	if givesAnswer(state) && !s.seesKept(w, r, mounted, route, held) {
 		held.NoteChargedSession(r.Context())
 		return true
 	}
@@ -514,17 +521,17 @@ func (s *Server) answerFromKeyAlone(
 	key.Echo(w)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
 	defer cancel()
-	held, found, err := s.ReadHeldRequestKeyReleasingRefusal(ctx, prepared.Login, prepared.StorageKey, r.Method, r.URL.Path, mounted.ReleasesRefusals())
+	held, found, err := s.ReadHeldRequestKeyReleasingRefusal(ctx, prepared.Login, prepared.StorageKey, r.Method, r.URL.Path, mounted.ReleasesRefusals(), mounted.AnswerForm)
 	if err != nil {
 		s.RefuseKeyed(w, r, route, err, nil)
 		return
 	}
 	if found {
-		state := held.State(prepared.Digest, route)
-		if s.answerHeldKey(w, r, prepared.Login, prepared.StorageKey, key.Logical, held, state, mounted, route) {
+		reading := s.readingOf(w, r, prepared.Digest, mounted, route, held)
+		if s.answerHeldKey(w, prepared.Login, prepared.StorageKey, key.Logical, reading) {
 			return
 		}
-		if state == core.KeyAbandoned {
+		if reading.state == core.KeyAbandoned {
 			unanswered(w, false, held.Recovery)
 			held.NoteChargedSession(r.Context())
 			return

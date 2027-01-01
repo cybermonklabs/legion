@@ -24,8 +24,8 @@ type StreamOrigins struct {
 }
 
 func (s *Server) StreamOriginsFor(ctx context.Context, w http.ResponseWriter) *StreamOrigins {
-	layer := blockPasserWithin(w)
-	if layer == nil {
+	layer, found := layerWithin[blockPasser](w)
+	if !found {
 		return nil
 	}
 	viewer, unread := s.RequestViewer(ctx)
@@ -37,19 +37,6 @@ func (s *Server) StreamOriginsFor(ctx context.Context, w http.ResponseWriter) *S
 }
 
 type blockPasser interface{ PassBlocks() }
-
-func blockPasserWithin(w http.ResponseWriter) blockPasser {
-	for {
-		if layer, found := w.(blockPasser); found {
-			return layer
-		}
-		wrapper, wraps := w.(interface{ Unwrap() http.ResponseWriter })
-		if !wraps {
-			return nil
-		}
-		w = wrapper.Unwrap()
-	}
-}
 
 // Hide takes the origins of agents that the reader does not see out of a block before it is written:
 // texts are its parts that are JSON already, and actors are those that its values hold, each of which

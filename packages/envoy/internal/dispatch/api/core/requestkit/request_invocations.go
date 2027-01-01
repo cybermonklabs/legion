@@ -98,7 +98,7 @@ func (s *Server) ResolveInvocationKey(ctx context.Context, owner string, input *
 	return "/" + generation + "/" + logicalKey, true, nil
 }
 
-func (s *Server) ClaimInvocationStep(ctx context.Context, owner string, input *invocationInput, logicalKey, requestDigest, method, path string) (claim core.RequestKeyClaim, inserted bool, err error) {
+func (s *Server) ClaimInvocationStep(ctx context.Context, owner string, input *invocationInput, logicalKey, requestDigest, method, path, answerForm string) (claim core.RequestKeyClaim, inserted bool, err error) {
 	ctx = store.AsideFromRequest(ctx)
 	tx, err := s.Deps.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -151,11 +151,11 @@ func (s *Server) ClaimInvocationStep(ctx context.Context, owner string, input *i
 	}
 	claim = core.RequestKeyClaim{Login: owner, Key: "/" + generation + "/" + logicalKey, Logical: logicalKey, Generation: generation}
 	err = tx.QueryRow(ctx, `
-		insert into request_keys (login, idempotency_key, request_digest, method, path, created_at, leased_at)
-		values ($1, $2, $3, $4, $5, statement_timestamp(), statement_timestamp())
+		insert into request_keys (login, idempotency_key, request_digest, method, path, answer_form, created_at, leased_at)
+		values ($1, $2, $3, $4, $5, $6, statement_timestamp(), statement_timestamp())
 		on conflict do nothing
 		returning attempt, created_at
-	`, owner, claim.Key, requestDigest, method, path).Scan(&claim.Attempt, &claim.CreatedAt)
+	`, owner, claim.Key, requestDigest, method, path, answerForm).Scan(&claim.Attempt, &claim.CreatedAt)
 	if err == nil {
 		inserted = true
 		if _, err := tx.Exec(ctx, `

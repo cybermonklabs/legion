@@ -102,6 +102,7 @@ type Policy struct {
 	NoWriteRecipients       bool
 	Resumes                 bool
 	AnswerHoldsSecret       bool
+	AnswerForm              string
 	NoSession               bool
 	Versions                Versions
 	Undecoded               bool

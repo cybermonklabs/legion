@@ -18,8 +18,7 @@ import (
 )
 
 func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	stored := route.Shape.Opaque != "" && route.Shape.Response == nil
-	deliveries := answersDeliveries(route)
+	stored, deliveries := answersStored(route), answersDeliveries(route)
 	tagsCut := route.Method == http.MethodGet && (deliveries || route.Shape.Opaque == "" && answersAny(route, reflect.TypeFor[model.Actor]()))
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, admitted := core.AdmittedCallerOf(r)
@@ -29,23 +28,27 @@ func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) ht
 		}
 		r = core.RequestWithViewer(r, caller)
 		r = r.WithContext(access.WithReaders(r.Context()))
-		answer := &originWriter{ResponseWriter: w, ctx: r.Context(), stored: stored}
+		answer := &originWriter{ResponseWriter: w, ctx: r.Context(), stored: stored, deliveries: deliveries}
 		asked := r
 		if tagsCut {
 			asked = s.askedByNoTag(r)
 		}
 		next(answer, asked)
 		if answer.held != nil {
-			s.writeWithoutHiddenAgents(answer, r, deliveries, tagsCut)
+			s.writeWithoutHiddenAgents(answer, r, tagsCut)
 			requestkit.ReleaseAnswer(answer.held)
 		}
 	}
 }
 
-func (s *server) writeWithoutHiddenAgents(answer *originWriter, r *http.Request, deliveries, tagsCut bool) {
+func answersStored(route core.ApiRoute) bool {
+	return route.Shape.Opaque != "" && route.Shape.Response == nil
+}
+
+func (s *server) writeWithoutHiddenAgents(answer *originWriter, r *http.Request, tagsCut bool) {
 	ctx, header := r.Context(), answer.Header()
 	body, err := s.withoutHiddenOrigins(ctx, header, answer.held.Bytes())
-	if err == nil && deliveries {
+	if err == nil && answer.deliveries {
 		body, err = s.withoutHiddenDeliveries(ctx, header, body)
 	}
 	if err != nil {
@@ -112,11 +115,12 @@ func (s *server) hidingReaders(ctx context.Context) ([]model.Viewer, error) {
 
 type originWriter struct {
 	http.ResponseWriter
-	ctx    context.Context
-	stored bool
-	passes bool
-	status int
-	held   *bytes.Buffer
+	ctx        context.Context
+	stored     bool
+	deliveries bool
+	passes     bool
+	status     int
+	held       *bytes.Buffer
 }
 
 func (w *originWriter) decide(status int) {
@@ -176,5 +180,9 @@ func (w *originWriter) Flush() {
 }
 
 func (w *originWriter) PassBlocks() { w.passes = true }
+
+func (w *originWriter) AnswerAs(row core.ApiRoute) {
+	w.stored, w.deliveries = answersStored(row), answersDeliveries(row)
+}
 
 func (w *originWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

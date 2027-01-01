@@ -31,6 +31,7 @@ go_library(
         "agents.go",
         "agents_known.go",
         "anchors.go",
+        "answer_forms.go",
         "api_version.go",
         "artifact_removal.go",
         "artifacts.go",
