@@ -176,6 +176,9 @@ func TestTheItemBlockMigrationsOweEveryStoredItem(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	if _, err := store.Pool.Exec(ctx, `delete from message_block_state where message_id = $1`, racedMessage); err != nil {
+		t.Fatalf("remove the raced message's owed row: %v", err)
+	}
 	for _, item := range []struct{ what, kind, id string }{
 		{"a comment stored before 0142", "comment", olderComment},
 		{"a comment written between 0142 and its trigger", "comment", racedComment},
