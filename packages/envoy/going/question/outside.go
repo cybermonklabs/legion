@@ -470,16 +470,141 @@ func (a *answer) searchWordsOffered() []searchWords {
 	return offered
 }
 
-func (a *answer) webFirst() bool {
-	if !a.projectsWhole() || a.namesDispatch(a.request.Words) || a.namesDispatch(a.chosenSearchWords()) {
+func (a *answer) webFirst(ctx context.Context) (bool, error) {
+	if !a.projectsWhole() {
 		a.webHeld = true
-		return false
+		return false, nil
 	}
-	return true
+	words := a.chosenSearchWords()
+	if named := a.meantUnknown(a.namedIn(words)); len(named) > 0 {
+		questions := map[string]agentloop.Question{}
+		a.askMeant(questions, named)
+		state, err := json.Marshal(outsideState{Request: a.request.Words, Earlier: a.earlierWords(), Named: namedProjects(named)})
+		if err != nil {
+			return false, err
+		}
+		found, err := a.decideRead(ctx, state, questions, doOutside)
+		switch {
+		case errors.Is(err, errNoCall):
+			a.uncalled = slices.DeleteFunc(a.uncalled, func(step string) bool { return step == doOutside })
+			a.noMeantCall = true
+			a.keepMeant(nil, named)
+		case err != nil:
+			return false, err
+		default:
+			if missed := misanswered(questions, found); missed != "" {
+				return false, fmt.Errorf("question: the decision model answered no %s", missed)
+			}
+			a.keepMeant(decisions(found), named)
+		}
+	}
+	return a.searchable(words), nil
 }
 
-func (a *answer) namesDispatch(text string) bool {
-	return slices.ContainsFunc(a.projectNames(), func(name *regexp.Regexp) bool { return name.MatchString(text) })
+func (a *answer) namedIn(words string) []projectRead {
+	var named []projectRead
+	for _, project := range a.projects {
+		if slices.ContainsFunc([]string{project.Key, project.Name}, func(name string) bool {
+			return strings.TrimSpace(name) != "" && wholeWords(strings.TrimSpace(name)).MatchString(words)
+		}) {
+			named = append(named, project)
+		}
+	}
+	return named
+}
+
+func (a *answer) meantUnknown(named []projectRead) []projectRead {
+	var left []projectRead
+	for _, project := range named {
+		_, judged := a.meant[project.Key]
+		if !judged && !slices.ContainsFunc(left, func(p projectRead) bool { return p.Key == project.Key }) {
+			left = append(left, project)
+		}
+	}
+	return left
+}
+
+func (a *answer) askMeant(questions map[string]agentloop.Question, named []projectRead) {
+	for _, project := range named {
+		questions[meantPrefix+project.Key] = choice(meantOptions, "What does `request` mean where it says %q or %q, the key and the name of the project %s of Dispatch in `named_projects`?", project.Key, project.Name, project.Key)
+	}
+}
+
+func (a *answer) keepMeant(judged decisions, named []projectRead) {
+	if a.meant == nil {
+		a.meant = map[string]string{}
+	}
+	for _, project := range named {
+		a.meant[project.Key] = judged.pick(meantPrefix + project.Key)
+	}
+}
+
+func (a *answer) searchable(words string) bool {
+	var barred []projectRead
+	for _, project := range a.namedIn(words) {
+		if meant := a.meant[project.Key]; meant != meantPublic && meant != meantOrdered {
+			barred = append(barred, project)
+		}
+	}
+	for _, project := range barred {
+		if !slices.ContainsFunc(a.barred, func(p projectRead) bool { return p.Key == project.Key }) {
+			a.barred = append(a.barred, project)
+		}
+	}
+	if len(barred) > 0 && !slices.Contains(a.facts, barredFact) {
+		a.facts = append(a.facts, barredFact)
+	}
+	return len(barred) == 0
+}
+
+func (a *answer) sayBarred() {
+	if len(a.barred) == 0 {
+		return
+	}
+	names := make([]string, len(a.barred))
+	for at, project := range a.barred {
+		names[at] = project.Name
+		if strings.TrimSpace(project.Name) == "" {
+			names[at] = project.Key
+		}
+	}
+	deeper := ""
+	if a.noMeantCall && a.request.Level != "" {
+		deeper = strings.ToUpper(a.request.Level[:1]) + a.request.Level[1:]
+	}
+	a.notes = append(a.notes, barredNote(names, deeper))
+}
+
+func barredNote(names []string, deeper string) string {
+	quoted := make([]string, len(names))
+	for at, name := range names {
+		quoted[at] = "“" + name + "”"
+	}
+	said := fmt.Sprintf("Dispatch did not search the web, because %s %s the name of a project here. To search the web for it, ask again and say so, such as “search the web for %s”",
+		strings.Join(quoted, " and "), map[bool]string{true: "is", false: "are"}[len(names) == 1], names[0])
+	if deeper != "" {
+		said += ", at a deeper level than " + deeper
+	}
+	return said + "."
+}
+
+func namedProjects(named []projectRead) []namedProject {
+	out := make([]namedProject, len(named))
+	for at, project := range named {
+		out[at] = namedProject{Key: project.Key, Name: project.Name}
+		if project.Repository != nil {
+			out[at].Repository = *project.Repository
+		}
+	}
+	return out
+}
+
+func (a *answer) earlierWords() []string {
+	var words []string
+	for _, turn := range a.request.Earlier {
+		words = append(words, turn.Words)
+	}
+	return words
 }
 
 func (a *answer) bringsIn(words string) bool {
@@ -524,16 +649,40 @@ func searchOptions(words []searchWords) map[string]string {
 	return options
 }
 
+const (
+	meantPrefix  = "meant_"
+	meantProject = "project"
+	meantPublic  = "public"
+	meantUnsaid  = "unsaid"
+	meantOrdered = "ordered"
+)
+
+var meantOptions = map[string]string{
+	meantProject: "the project of that key or name in Dispatch, in `named_projects`",
+	meantPublic:  "something public outside Dispatch that has that name, such as a product, a library, a company, a place or a common word",
+	meantUnsaid:  "`request` does not say which of the two it means",
+	meantOrdered: "whatever it means, the person orders in so many words a search of the web for it",
+}
+
+const barredFact = "Dispatch did not search the web for this question, because its words name a project in Dispatch. Dispatch says so below your answer: write nothing about it, and answer from what Dispatch holds."
+
+type namedProject struct {
+	Key        string `json:"key"`
+	Name       string `json:"name"`
+	Repository string `json:"default_repository,omitempty"`
+}
+
 type outsideState struct {
-	Request     string   `json:"request"`
-	ThisIssue   string   `json:"this_issue,omitempty"`
-	ThisProject string   `json:"this_project,omitempty"`
-	Projects    []string `json:"dispatch_projects,omitempty"`
-	ProjectsCut bool     `json:"dispatch_projects_not_all_read,omitempty"`
-	Earlier     []string `json:"earlier,omitempty"`
-	Items       []string `json:"items,omitempty"`
-	GitHub      []string `json:"github,omitempty"`
-	WebPages    []string `json:"web_pages,omitempty"`
+	Request     string         `json:"request"`
+	ThisIssue   string         `json:"this_issue,omitempty"`
+	ThisProject string         `json:"this_project,omitempty"`
+	Projects    []string       `json:"dispatch_projects,omitempty"`
+	ProjectsCut bool           `json:"dispatch_projects_not_all_read,omitempty"`
+	Named       []namedProject `json:"named_projects,omitempty"`
+	Earlier     []string       `json:"earlier,omitempty"`
+	Items       []string       `json:"items,omitempty"`
+	GitHub      []string       `json:"github,omitempty"`
+	WebPages    []string       `json:"web_pages,omitempty"`
 }
 
 func (a *answer) outsideState(things []githubThing, pages []string) outsideState {
@@ -549,9 +698,7 @@ func (a *answer) outsideState(things []githubThing, pages []string) outsideState
 		}
 		state.Projects = append(state.Projects, held)
 	}
-	for _, turn := range a.request.Earlier {
-		state.Earlier = append(state.Earlier, turn.Words)
-	}
+	state.Earlier = a.earlierWords()
 	for _, cited := range a.cites {
 		if !cited.outside && len(state.Items) < outsideItemsGiven {
 			state.Items = append(state.Items, fmt.Sprintf("[%s] %s", cited.ref, shortened(cited.text, outsideItemChars)))
@@ -574,7 +721,7 @@ func numbered(prefix string, words []string) map[string]string {
 func (a *answer) outsideQuestions(things []githubThing, pages []string, words []searchWords) map[string]agentloop.Question {
 	questions := map[string]agentloop.Question{}
 	if len(words) > 0 {
-		questions[askWebSearch] = noul("Does `request` need what the public web says, outside Dispatch and GitHub, such as the documentation or a release of a library, a product or a service, a standard, news, or another public fact? Answer no when it asks about the issues, projects, asks, documents, people, agents or work in Dispatch (`dispatch_projects` names the projects of Dispatch), or when `items` already answer it.")
+		questions[askWebSearch] = noul("Does `request` need what the public web says, outside Dispatch and GitHub, such as the documentation or a release of a library, a product or a service, a standard, news, or another public fact? Answer no when it asks about the issues, projects, asks, documents, people, agents or work in Dispatch, or when `items` already answer it.")
 	}
 	if len(words) > 1 {
 		questions[pickSearch] = a.searchWordsQuestion(words)
@@ -616,14 +763,22 @@ func (a *answer) readOutside(ctx context.Context) error {
 		return nil
 	}
 	things, pages, words := a.githubThings(), a.webPages(), a.searchWordsOffered()
-	if a.look.web && !a.webHeld {
+	if a.look.web && !a.webHeld || len(a.barred) > 0 {
 		words = nil
 	}
 	if len(things) == 0 && len(pages) == 0 && len(words) == 0 {
 		return nil
 	}
 	questions := a.outsideQuestions(things, pages, words)
-	state, err := json.Marshal(a.outsideState(things, pages))
+	var projects []projectRead
+	for _, offered := range words {
+		projects = append(projects, a.namedIn(offered.words)...)
+	}
+	projects = a.meantUnknown(projects)
+	a.askMeant(questions, projects)
+	given := a.outsideState(things, pages)
+	given.Named = namedProjects(projects)
+	state, err := json.Marshal(given)
 	if err != nil {
 		return err
 	}
@@ -641,6 +796,7 @@ func (a *answer) readOutside(ctx context.Context) error {
 		return fmt.Errorf("question: the decision model answered no %s", missed)
 	}
 	judged := decisions(found)
+	a.keepMeant(judged, projects)
 	named := false
 	if judged.yes(askGitHub) {
 		if thing, held := pickedOf(judged, pickGitHub, "g", things); held {
@@ -662,6 +818,9 @@ func (a *answer) readOutside(ctx context.Context) error {
 		search := words[0].words
 		if at := slices.IndexFunc(words, func(s searchWords) bool { return s.id == judged.pick(pickSearch) }); at >= 0 {
 			search = words[at].words
+		}
+		if !a.searchable(search) {
+			return nil
 		}
 		return a.searchWeb(ctx, search)
 	}

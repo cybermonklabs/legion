@@ -244,6 +244,7 @@ func TestAnOutsideReadTheServerDoesNotMakeIsSaidAndTheAnswerGoesOn(t *testing.T)
 	const words = "what does FERRY-7 say about winter, and what is the forecast"
 	run := ferryRun("[FERRY-7](1) has a winter timetable; the forecast could not be read.")
 	run.yes = map[string]bool{askWebSearch: true}
+	run.picks = map[string]string{meantPrefix + "FERRY": meantPublic}
 	run.unread = map[string]error{"web_search " + words: OutsideUnread{Reason: "this server has no web search", Unset: true}}
 	outcome := ask(t, run, words)
 	said := "Dispatch could not search the web for “" + words + "”, because this server has no web search. An administrator of Dispatch can set it up."
@@ -259,6 +260,7 @@ func TestAnOutsideReadTheServerDoesNotMakeIsSaidAndTheAnswerGoesOn(t *testing.T)
 
 	broken := ferryRun("unused")
 	broken.yes = map[string]bool{askWebSearch: true}
+	broken.picks = map[string]string{meantPrefix + "FERRY": meantPublic}
 	broken.unread = map[string]error{"web_search " + words: errors.New("the run's lease is lost")}
 	if _, err := Answer(t.Context(), broken, Request{Words: words, Now: time.Now()}); err == nil {
 		t.Fatal("an outside read that failed for another reason than a refusal let the answer go on")

@@ -9,58 +9,91 @@ import (
 	"testing"
 )
 
-// TestAWebQuestionThatNamesAProjectIsNotSearchedBeforeTheSecondQuestion: a question that the first
-// decision reads as one for the web, and whose words name a project that the person can read, sends
-// nothing to the web before the second question, which is given the projects of Dispatch, asks
-// whether it needs the web; and sends nothing at all when that question says no. At Fast, where no
-// call is left for that question, the answer says that it did not read the web. A question that
-// names no project searches the web at once, as a follow-up on an issue does.
-func TestAWebQuestionThatNamesAProjectIsNotSearchedBeforeTheSecondQuestion(t *testing.T) {
+// TestAWebSearchThatNamesAProjectGoesOutOnlyWhenThePersonMeansSomethingPublic: where the words that
+// would go to the web name a project that the person can read, one typed choice asks what the
+// request means by it, and code decides. A public thing of that name, or an order in so many words,
+// lets the search go out. The project, a request that does not say which, or no call left for the
+// choice sends nothing to the web: the answer comes from Dispatch and says below it why it did not
+// search the web and how to ask for it. Words that name no project search the web at once.
+func TestAWebSearchThatNamesAProjectGoesOutOnlyWhenThePersonMeansSomethingPublic(t *testing.T) {
 	const ferry = "what is the newest release of Ferry?"
+	const ordered = "search the web for Ferry"
 	const public = "what is the newest release of PostgreSQL?"
 	earlier := []Turn{{Words: ferryTurn, Answer: ferryAnswer}}
 	for _, c := range []struct {
-		name    string
-		words   string
-		earlier []Turn
-		level   string
-		yes     bool
-		asked   bool
-		search  string
+		name, words, level, meant string
+		records, follows          bool
+		asked, search, uncalled   bool
 	}{
-		{name: "a project's name, and the second question says no", words: ferry, level: levelStandard, asked: true},
-		{name: "a project's name, and the second question says yes", words: ferry, level: levelStandard, yes: true, asked: true, search: ferry},
-		{name: "a project's name in a follow-up on its issue", words: ferry, earlier: earlier, level: levelStandard, asked: true},
-		{name: "a project's name at Fast", words: ferry, level: levelFast},
-		{name: "control: a public product", words: public, level: levelStandard, search: public},
-		{name: "control: a public product in a follow-up on an issue", words: public, earlier: earlier, level: levelFast, search: public},
+		{name: "the project in Dispatch", words: ferry, level: levelStandard, meant: meantProject, asked: true},
+		{name: "the request does not say which", words: ferry, level: levelStandard, meant: meantUnsaid, asked: true},
+		{name: "something public of that name", words: ferry, level: levelStandard, meant: meantPublic, asked: true, search: true},
+		{name: "an order in so many words", words: ordered, level: levelStandard, meant: meantOrdered, asked: true, search: true},
+		{name: "the project, on the records' path", words: ferry, level: levelStandard, meant: meantProject, records: true, asked: true},
+		{name: "something public, on the records' path", words: ferry, level: levelStandard, meant: meantPublic, records: true, asked: true, search: true},
+		{name: "no call left at Fast", words: ferry, level: levelFast, uncalled: true},
+		{name: "control: a public product", words: public, level: levelStandard, search: true},
+		{name: "control: a public product in a follow-up on an issue", words: public, level: levelFast, follows: true, search: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			run := ferryRun(releaseWeb)
 			onLevel(run, c.level)
-			run.yes = map[string]bool{aspectGeneral: true, aspectWeb: true, askWebSearch: c.yes}
+			run.yes = map[string]bool{aspectGeneral: true, aspectWeb: true, aspectRecords: c.records}
+			run.picks = map[string]string{meantPrefix + "FERRY": c.meant}
 			run.outside = map[string]string{"web_search " + c.words: releaseResults}
-			issue := ""
-			if len(c.earlier) > 0 {
-				issue = "FERRY-7"
+			request := Request{Words: c.words, Level: c.level}
+			if c.follows {
+				request.Issue, request.Earlier = "FERRY-7", earlier
 			}
-			outcome := askOn(t, run, Request{Words: c.words, Issue: issue, Level: c.level, Earlier: c.earlier})
+			outcome := askOn(t, run, request)
 			var want []OutsideRead
-			if c.search != "" {
-				want = []OutsideRead{{Kind: OutsideWebSearch, Query: c.search}}
+			if c.search {
+				want = []OutsideRead{{Kind: OutsideWebSearch, Query: c.words}}
 			}
 			if !slices.Equal(run.went, want) {
 				t.Errorf("the outside reads were %+v, want %+v", run.went, want)
 			}
-			at := slices.IndexFunc(run.decided, func(asked []string) bool { return slices.Contains(asked, askWebSearch) })
+			at := slices.IndexFunc(run.decided, func(asked []string) bool { return slices.Contains(asked, meantPrefix+"FERRY") })
 			if asked := at >= 0; asked != c.asked {
-				t.Fatalf("the second question asked whether the question needs the web %t, want %t: %v", asked, c.asked, run.decided)
+				t.Fatalf("the choice of what the request means by the project's name was asked %t, want %t: %v", asked, c.asked, run.decided)
 			}
-			if c.asked && !strings.Contains(run.states[at], `"dispatch_projects":["FERRY: Ferry"]`) {
-				t.Errorf("the second question was not given the projects of Dispatch: %s", run.states[at])
+			if c.asked && !strings.Contains(run.states[at], `"named_projects":[{"key":"FERRY","name":"Ferry"}]`) {
+				t.Errorf("the choice was not given the project it asks of: %s", run.states[at])
 			}
-			if c.search == "" && !c.asked && !strings.Contains(outcome.Answer, "Dispatch did not "+doOutside) {
-				t.Errorf("no call was left for the second question, and the answer does not say that it did not read the web: %q", outcome.Answer)
+			deeper := ""
+			if c.uncalled {
+				deeper = "Fast"
+			}
+			if said := strings.Contains(outcome.Answer, barredNote([]string{"Ferry"}, deeper)); said == c.search {
+				t.Errorf("the answer says why it did not search the web %t, want %t: %q", said, !c.search, outcome.Answer)
+			}
+			if c.uncalled && strings.Contains(outcome.Answer, "Dispatch did not "+doOutside) {
+				t.Errorf("the answer also says that its level allowed no read of the web: %q", outcome.Answer)
+			}
+			if !c.search && (len(run.systems) == 0 || run.systems[0] == generalAloneRules) {
+				t.Errorf("the answer that did not search the web was written as general knowledge alone, not from Dispatch")
+			}
+		})
+	}
+	for _, meant := range []string{meantProject, meantPublic} {
+		t.Run("the second question's words name the project, and it means "+meant, func(t *testing.T) {
+			run := ferryRun(releaseWeb)
+			onLevel(run, levelStandard)
+			run.yes = map[string]bool{aspectRecords: true, askWebSearch: true}
+			run.picks = map[string]string{meantPrefix + "FERRY": meant}
+			run.outside = map[string]string{"web_search " + ferry: releaseResults}
+			outcome := askOn(t, run, Request{Words: ferry, Level: levelStandard})
+			if !slices.ContainsFunc(run.decided, func(asked []string) bool {
+				return slices.Contains(asked, askWebSearch) && slices.Contains(asked, meantPrefix+"FERRY")
+			}) {
+				t.Fatalf("the second question did not ask what the request means by the project's name beside whether it needs the web: %v", run.decided)
+			}
+			search := meant == meantPublic
+			if went := len(run.went) == 1 && run.went[0].Query == ferry; went != search {
+				t.Errorf("the outside reads were %+v, want a search %t", run.went, search)
+			}
+			if said := strings.Contains(outcome.Answer, barredNote([]string{"Ferry"}, "")); said == search {
+				t.Errorf("the answer says why it did not search the web %t, want %t: %q", said, !search, outcome.Answer)
 			}
 		})
 	}
