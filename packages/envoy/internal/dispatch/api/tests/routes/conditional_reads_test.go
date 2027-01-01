@@ -26,9 +26,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
+const openAPICacheControl = "max-age=300"
+
 var routeCacheControls = map[string]string{
 	"GET /api/v2/projects/{key}/controller":   "private, no-store",
-	"GET /api/v2/openapi":                     "max-age=300",
+	"GET /api/internal/openapi":               openAPICacheControl,
+	"GET /api/v2/openapi":                     openAPICacheControl,
 	"GET /api/v2/request-keys/{key}/received": "private, no-store",
 }
 
@@ -83,7 +86,7 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 	ownValidator := routesWithTheirOwnValidator[name]
 	for index, answer := range []*httptest.ResponseRecorder{plain, gzipped} {
 		wantCacheControl := cmp.Or(routeCacheControls[name], api.TaggedAnswerCacheControlForTest)
-		if name == "GET /api/v2/openapi" && answer.Header().Get(callerheadertest.Header) != "" {
+		if wantCacheControl == openAPICacheControl && answer.Header().Get(callerheadertest.Header) != "" {
 			wantCacheControl = api.TaggedAnswerCacheControlForTest
 		}
 		tag := answer.Header().Get("ETag")

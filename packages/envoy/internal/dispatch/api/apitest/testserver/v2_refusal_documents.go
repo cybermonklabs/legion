@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -82,7 +81,7 @@ func (refusal HeldV2Refusal) plain() ([]byte, error) {
 }
 
 func (refusal HeldV2Refusal) Holds(contract *TourContract, body []byte) error {
-	if apitest.OpenAPIAt(contract.Document, "paths", refusal.Pattern, strings.ToLower(refusal.Method)) == nil {
+	if apitest.OpenAPIAt(contract.At(refusal.Pattern).Document, "paths", refusal.Pattern, strings.ToLower(refusal.Method)) == nil {
 		return nil
 	}
 	header := http.Header{"Content-Type": {refusal.contentType}}
@@ -100,20 +99,7 @@ func (refusal HeldV2Refusal) Compare(other HeldV2Refusal) int {
 func takeHeldV2Refusals() (report string, failed bool) {
 	HeldV2Refusals.Lock()
 	defer HeldV2Refusals.Unlock()
-	public, internal := map[HeldV2Refusal]int{}, map[HeldV2Refusal]int{}
-	for refusal, count := range HeldV2Refusals.Bodies {
-		if strings.HasPrefix(refusal.Pattern, core.InternalPrefix+"/") {
-			internal[refusal] = count
-		} else {
-			public[refusal] = count
-		}
-	}
-	report, failed = HeldV2Report(public, loadTourContract)
-	if len(internal) > 0 {
-		said, refused := HeldV2Report(internal, func() (*TourContract, error) { return loadTourContractAt(api.OpenAPIInternalDocumentPath) })
-		report, failed = report+said, failed || refused
-	}
-	return report, failed
+	return HeldV2Report(HeldV2Refusals.Bodies, loadTourContract)
 }
 
 func HeldV2Report(bodies map[HeldV2Refusal]int, load func() (*TourContract, error)) (report string, failed bool) {

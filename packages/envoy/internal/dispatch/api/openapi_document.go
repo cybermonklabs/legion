@@ -132,7 +132,7 @@ func internalOpenAPIInfo() openapi31.Info {
 func openAPIDocumentFor(version core.ApiVersion, routes []core.ApiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	var codes []apicode.Code
 	if version == core.ApiV2 {
-		codes = apicode.All()
+		codes = slices.DeleteFunc(apicode.All(), apicode.Code.OnlyInternal)
 	}
 	emitter, spec, err := emitOpenAPIDocument(version, routes, openAPIInfo(version), codes)
 	if err != nil {

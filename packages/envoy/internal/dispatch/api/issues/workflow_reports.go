@@ -1192,12 +1192,16 @@ func (s *Server) replayRunReport(w http.ResponseWriter, r *http.Request, point c
 }
 
 func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point core.RunReportRecovery) {
+	s.readRunReportNaming(w, r, r.PathValue("receipt"), core.ErrReportMissing, point)
+}
+
+func (s *Server) readRunReportNaming(w http.ResponseWriter, r *http.Request, named string, missing error, point core.RunReportRecovery) {
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	target, err := core.RunReportTargetOf(r)
+	target, err := core.RunReportTargetNaming(r, named)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1228,7 +1232,7 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		receipt, err = workflowstore.ReadRunReport(ctx, pool, target.Issue, target.Run, target.Receipt)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = core.ErrReportMissing
+		err = missing
 	}
 	if err == nil {
 		if replay {

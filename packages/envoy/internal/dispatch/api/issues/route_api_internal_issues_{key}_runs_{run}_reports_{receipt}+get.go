@@ -1,0 +1,40 @@
+package issues
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/runs/{run}/reports/{receipt}", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyInternal,
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon, core.Worker}},
+		Sight:    core.SightPathForAPI, Read: core.ReadNoHistory,
+		Description: "Read one report of a run in its current state, by its receipt. " +
+			"The receipt latest is the run's newest accepted, returned or applied report if it has one, or its newest historical report. " +
+			"A run with no report answers latest with 404 RUN_HAS_NO_REPORT. A receipt that the run does not hold is 404 RUN_REPORT_NOT_FOUND. " +
+			"Only the issue's own proven daemon or the report's proven worker can read it. " +
+			"With Dispatch-Trees: 1, field_trees holds the display trees of the body.",
+		Handler: (&Server{Server: s}).getNamedOrLatestRunReport, Resource: "reports", Kind: core.KindItemForAPI, Key: "{run}/{receipt}",
+		Shape: core.RouteShape{Status: http.StatusOK, Response: core.RunReportRead{}}, NoCommand: "program-only:run-report",
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal,
+			runReportNoSessionRefusal, core.RunReportMissingRefusal,
+			{Condition: apicode.RunWithoutReport, Code: apicode.RunHasNoReport},
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
+		RefusalForm: core.RefusalProblem,
+	}
+})
+
+const latestReceipt = "latest"
+
+var errRunHasNoReport = core.Errorf(apicode.RunHasNoReport, "the run has no report")
+
+func (s *Server) getNamedOrLatestRunReport(w http.ResponseWriter, r *http.Request) {
+	receipt, missing := r.PathValue("receipt"), core.ErrReportMissing
+	if receipt == latestReceipt {
+		receipt, missing = "", errRunHasNoReport
+	}
+	s.readRunReportNaming(w, r, receipt, missing, core.RunReportRecovery{})
+}

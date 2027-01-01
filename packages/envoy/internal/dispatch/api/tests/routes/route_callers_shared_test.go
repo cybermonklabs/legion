@@ -33,6 +33,7 @@ var callerDaemonMounts = []string{
 }
 
 var callerIssuePlanMounts = []string{
+	"PUT /api/internal/issues/{key}/plan",
 	"PUT /api/v1/issues/{key}/plans/{id}",
 	"PUT /api/v2/issues/{key}/plans/{id}",
 }

@@ -974,8 +974,11 @@ func (s *Server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := core.V2Body[core.PlanRecordInput](r)
-	s.putIssuePlanFrom(w, r, body, func(stored workflowstore.Plan) bool {
+	s.putDecodedIssuePlan(w, r, r.PathValue("id"), core.V2Body[core.PlanRecordInput](r))
+}
+
+func (s *Server) putDecodedIssuePlan(w http.ResponseWriter, r *http.Request, planID string, body core.PlanRecordInput) {
+	s.putIssuePlanFrom(w, r, planID, body, func(stored workflowstore.Plan) bool {
 		if stored.Document != nil && stored.TaskForm() && slices.ContainsFunc(stored.Tasks, func(task workflowstore.PlanTask) bool {
 			return task.Text == ""
 		}) {

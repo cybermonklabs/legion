@@ -46,12 +46,15 @@ const issueKeyCensusFile = "../../testdata/issue_key_census.txt"
 
 const issueKeyPathType = "path"
 
+const internalPlanRoute = "PUT /api/internal/issues/{key}/plan"
+
 const issueKeyMarkRoute = http.MethodPatch + " /api/v2/me/marks/{kind}/{id}"
 
 var issueKeyPathAnswers = map[string]struct {
 	status int
 	code   string
 }{
+	internalPlanRoute: {http.StatusForbidden, "STEP_WRITER"},
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}":          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text":  {http.StatusNotFound, "ISSUE_NOT_FOUND"},
@@ -502,7 +505,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	var unclassified []string
 	for _, route := range api.ServerRoutesForTest(served) {
 		name := route.Method + " " + route.Pattern
-		if route.Method == http.MethodGet {
+		if route.Method == http.MethodGet || route.AtSecondAddress() {
 			continue
 		}
 		classify := func(typeName, path, field string) {
@@ -870,8 +873,7 @@ func issueKeyBodyRows() []issueKeyRow {
 	selected := func(fields map[string]any) func(map[string]any, string) {
 		return setting(map[string]any{"tasks": []any{apitest.WithFields(map[string]any{"id": "check", "role": "tester", "merges": false}, fields)}})
 	}
-	for _, version := range []string{"v1", "v2"} {
-		plans := "PUT /api/" + version + "/issues/{key}/plans/{id}"
+	for _, plans := range []string{"PUT /api/v1/issues/{key}/plans/{id}", "PUT /api/v2/issues/{key}/plans/{id}", internalPlanRoute} {
 		rows = append(rows,
 			refused(plans, "tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT", taskPlanBase, selected(map[string]any{"child_issue": "$"})),
 			refused(plans, "tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT", taskPlanBase, selected(map[string]any{"needs": []any{"dispatch://$"}})),
@@ -997,12 +999,16 @@ func foldTargetBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteFor
 	}
 }
 
-func taskPlanBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteForTest) (string, testserver.TourRequest) {
+func taskPlanBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
 	t.Helper()
 	issue := tour.Issue(t)
 	project := projectOfKey(t, issue.Key)
+	plan := uuid.NewString()
 	request := testserver.OutageByItsDaemon(t, tour, project, map[string]any{"source": "default", "generation": 1})
-	request.Path = map[string]string{"key": issue.Key, "id": uuid.NewString()}
+	if route.Method+" "+route.Pattern == internalPlanRoute {
+		request.Body = map[string]any{"id": plan, "source": "default", "generation": 1}
+	}
+	request.Path = map[string]string{"key": issue.Key, "id": plan}
 	return project, request
 }
 
