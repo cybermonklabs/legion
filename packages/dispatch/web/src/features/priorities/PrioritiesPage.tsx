@@ -1,3 +1,4 @@
+import { TabPanel, Tabs } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -18,7 +19,7 @@ import { armBarFor } from "../../components/narrow-bar";
 import { PageError } from "../../components/PageError";
 import { PageTitle } from "../../components/PageHeader";
 import { RefreshFailed } from "../../components/RefreshFailed";
-import { Tabs, tabButtonId } from "../../components/Tabs";
+import { TabRow } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import {
   addressWithParam,
@@ -43,7 +44,6 @@ const PrioritiesTable = lazy(() =>
 
 type PrioritiesTab = "order" | "none" | "backlog";
 const TAB_PARAM = "tab";
-const TABS_ID = "priorities";
 
 const NO_PRIORITY: IssueListing = { advances: "none", statuses: runningIssueStatuses };
 const BACKLOG: IssueListing = {
@@ -167,29 +167,23 @@ export function PrioritiesPage(): ReactNode {
   const body = priorities.data;
   const rows = body.items ?? [];
   const panel = (id: PrioritiesTab, content: ReactNode) => (
-    <div
-      aria-labelledby={tabButtonId(TABS_ID, id)}
-      className="mt-3"
-      hidden={tab !== id}
-      id={`${TABS_ID}-${id}-panel`}
-      role="tabpanel"
-    >
-      {tab === id ? content : null}
-    </div>
+    <TabPanel className="mt-3" value={id}>
+      {content}
+    </TabPanel>
   );
   return (
-    <section>
+    <Tabs
+      onValueChange={(next) =>
+        navigate(addressWithParam(address, TAB_PARAM, next), { replace: false })
+      }
+      value={tab}
+    >
       <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:flex-nowrap">
         <PageTitle className="md:shrink-0">Priorities</PageTitle>
         <div className="min-w-0 max-w-full">
-          <Tabs
-            activeTab={tab}
+          <TabRow
             ariaLabel="Priorities page"
             compact
-            idPrefix={TABS_ID}
-            onSelect={(next) =>
-              navigate(addressWithParam(address, TAB_PARAM, next), { replace: false })
-            }
             tabs={[
               { id: "order", label: TAB_LABELS.order, count: rows.length },
               { id: "none", label: TAB_LABELS.none, count: body.work_under_no_priority.count },
@@ -254,6 +248,6 @@ export function PrioritiesPage(): ReactNode {
           stateKey="k"
         />
       )}
-    </section>
+    </Tabs>
   );
 }

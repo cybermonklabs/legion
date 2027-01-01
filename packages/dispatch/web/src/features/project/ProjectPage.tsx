@@ -1,4 +1,4 @@
-import { MD_CLEARANCE_FOR_28, ToolbarButton } from "@legion/design/ui";
+import { MD_CLEARANCE_FOR_28, TabPanel, Tabs, ToolbarButton } from "@legion/design/ui";
 import { type AnyUseQueryOptions, useQuery } from "@tanstack/react-query";
 import {
   lazy,
@@ -29,7 +29,7 @@ import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
-import { type TabDefinition, Tabs, tabButtonId } from "../../components/Tabs";
+import { type TabDefinition, TabRow, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
@@ -116,31 +116,28 @@ function ProjectIssues({
   };
   if (listed?.view === view) counts[view] = listed.count;
   return (
-    <>
-      <Tabs
-        activeTab={view}
+    <Tabs
+      onValueChange={(next) => {
+        const pressed = document.getElementById(tabButtonId(TABLE_TABS, next));
+        if (pressed !== null) armAcceptedPress(pressed);
+        if (next === "done") {
+          navigate(buildDoneIssuesPath(project));
+          return;
+        }
+        onOpen();
+        navigate(buildProjectPath({ kind: "issues", project }));
+      }}
+      value={view}
+    >
+      <TabRow
         ariaLabel="Issues"
-        idPrefix={TABLE_TABS}
-        onSelect={(next) => {
-          const pressed = document.getElementById(tabButtonId(TABLE_TABS, next));
-          if (pressed !== null) armAcceptedPress(pressed);
-          if (next === "done") {
-            navigate(buildDoneIssuesPath(project));
-            return;
-          }
-          onOpen();
-          navigate(buildProjectPath({ kind: "issues", project }));
-        }}
+        tabProps={(id) => ({ id: tabButtonId(TABLE_TABS, id) })}
         tabs={[
           { count: counts.open, id: "open", label: "Open" },
           { count: counts.done, id: "done", label: "Done" },
         ]}
       />
-      <div
-        aria-labelledby={tabButtonId(TABLE_TABS, view)}
-        id={`${TABLE_TABS}-${view}-panel`}
-        role="tabpanel"
-      >
+      <TabPanel value={view}>
         <Suspense fallback={<LoadingIssues view={view} />}>
           <IssuesTable
             empty={view === "done" ? "This project has no done issues." : undefined}
@@ -152,8 +149,8 @@ function ProjectIssues({
             onNotReadable={onNotReadable}
           />
         </Suspense>
-      </div>
-    </>
+      </TabPanel>
+    </Tabs>
   );
 }
 
@@ -352,7 +349,7 @@ function ProjectPageContent(): ReactNode {
   };
 
   return (
-    <section>
+    <Tabs onValueChange={selectTab} value={activeTab}>
       <RefreshFailed className="mb-3" reads={[projectsRead, sourcesRead]} what="this project" />
       <header
         className={`flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 ${MD_CLEARANCE_FOR_28}`}
@@ -375,12 +372,10 @@ function ProjectPageContent(): ReactNode {
         <BlockedOnYou className="shrink-0 md:order-last" count={blockedOnYou} />
         <div aria-hidden className="basis-full md:hidden" />
         <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1" ref={navigation}>
-          <Tabs
-            activeTab={activeTab}
+          <TabRow
             ariaLabel="Project"
             compact
-            idPrefix="project"
-            onSelect={selectTab}
+            tabProps={(id) => ({ id: tabButtonId("project", id) })}
             tabs={hasSource ? [architectureTab, ...tabs] : tabs}
           />
           {sourcesRead.kind === "loading" ? (
@@ -428,68 +423,33 @@ function ProjectPageContent(): ReactNode {
           </div>
         ) : null}
       </header>
-      {hasSource ? (
-        <div
-          aria-hidden={activeTab !== "architecture"}
-          aria-labelledby="project-architecture-tab"
-          className="mt-3"
-          hidden={activeTab !== "architecture"}
-          id="project-architecture-panel"
-          role="tabpanel"
-        >
-          {activeTab === "architecture" ? <ArchitecturePage project={route.project} /> : null}
-        </div>
-      ) : null}
-      <div
-        aria-hidden={activeTab !== "issues"}
-        aria-labelledby="project-issues-tab"
-        className="mt-3"
-        hidden={activeTab !== "issues"}
-        id="project-issues-panel"
-        role="tabpanel"
-      >
-        {activeTab === "issues" ? (
-          shownView === "list" ? (
-            <ProjectIssues
-              onNotReadable={onNotReadable}
-              onOpen={() => setIssueView("list")}
-              project={route.project}
-              view={issuesView}
-            />
-          ) : (
-            <IssueBoard
-              key={route.project}
-              lanes={lanes}
-              openedBy={boardPress}
-              project={route.project}
-              showEdges={showEdges}
-            />
-          )
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "documents"}
-        aria-labelledby="project-documents-tab"
-        hidden={activeTab !== "documents"}
-        id="project-documents-panel"
-        role="tabpanel"
-      >
-        {activeTab === "documents" ? (
-          <DocumentList key={route.project} project={route.project} />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "access"}
-        aria-labelledby="project-access-tab"
-        className="mt-3"
-        hidden={activeTab !== "access"}
-        id="project-access-panel"
-        role="tabpanel"
-      >
-        {activeTab === "access" ? (
-          <LateAccessPanel key={route.project} project={route.project} />
-        ) : null}
-      </div>
-    </section>
+      <TabPanel className="mt-3" value="architecture">
+        <ArchitecturePage project={route.project} />
+      </TabPanel>
+      <TabPanel className="mt-3" id="project-issues-panel" value="issues">
+        {shownView === "list" ? (
+          <ProjectIssues
+            onNotReadable={onNotReadable}
+            onOpen={() => setIssueView("list")}
+            project={route.project}
+            view={issuesView}
+          />
+        ) : (
+          <IssueBoard
+            key={route.project}
+            lanes={lanes}
+            openedBy={boardPress}
+            project={route.project}
+            showEdges={showEdges}
+          />
+        )}
+      </TabPanel>
+      <TabPanel id="project-documents-panel" value="documents">
+        <DocumentList key={route.project} project={route.project} />
+      </TabPanel>
+      <TabPanel className="mt-3" value="access">
+        <LateAccessPanel key={route.project} project={route.project} />
+      </TabPanel>
+    </Tabs>
   );
 }

@@ -68,8 +68,7 @@ func (f namedPersonFixture) writtenRows(t *testing.T) map[string]string {
 			coalesce((select jsonb_agg(to_jsonb(c) order by c.id)::text from comments c), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(m) order by m.id)::text from messages m), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(u) order by u.login, u.thread_id)::text from user_threads u), '[]'),
-			coalesce((select jsonb_agg(to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
-				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] order by e.id)::text from events e), '[]')
+			coalesce((select jsonb_agg(to_jsonb(e) order by e.id)::text from events e), '[]')
 	`).Scan(&issues, &artifacts, &asks, &comments, &messages, &threads, &events); err != nil {
 		t.Fatalf("read named-person writes: %v", err)
 	}
