@@ -27,6 +27,11 @@ const (
 	windowReadinessSweepLease    = "merge-window-github-readiness-sweep"
 	windowReadinessSweepInterval = 5 * time.Minute
 	windowReadinessSweepTimeout  = 6*time.Minute + 30*time.Second
+	// windowReadinessSweepPullTime is how much longer a readiness read may run for each open pull
+	// request of its repository (readinessSweepTimeout). Reads of 2027-01-01 took about 0.37 s of
+	// wall time for each open pull request under the share (legion's first read: 710 in 4m20s) and
+	// about 0.06 s more for the confirming read; 0.5 s leaves twice that.
+	windowReadinessSweepPullTime = 500 * time.Millisecond
 	windowReadinessSweepShare    = 18 * time.Second
 	windowReadinessEventShare    = 6 * time.Second
 	windowReadinessCheckBatch    = 20
@@ -102,19 +107,36 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 		}
 		cost := windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare}
 		start := r.clock.Now()
+		bound := r.readinessSweepTimeout(ctx, full)
 		readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
-		readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, full), windowReadinessSweepTimeout)
+		readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, full), bound)
 		err = errors.Join(r.readMergedReviewChecks(readCtx, repo, &cost), r.sweepGitHubReadinessRepository(readCtx, repo, &cost))
 		cancel()
 		r.logger.Info("dispatch: merge window readiness census", "repo", full, "complete", err == nil,
 			"subjects", cost.readinessSubjects, "candidates", cost.readinessCandidates, "rules_reads", cost.readinessRuleReads,
-			"github_time", cost.github+cost.readinessRuleTime, "wall", r.clock.Now().Sub(start), "error", err)
+			"github_time", cost.github+cost.readinessRuleTime, "wall", r.clock.Now().Sub(start), "bound", bound, "error", err)
 		r.logUnread(&cost)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", full, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// readinessSweepTimeout bounds one repository's readiness read: windowReadinessSweepTimeout, and
+// windowReadinessSweepPullTime more for each open pull request Dispatch holds of the repository.
+// Under its GitHub share (windowReadinessSweepShare) a read takes wall time in proportion to its
+// pull requests, and one that never ends inside its bound never records a completion, so the window
+// gives way on the whole repository: each read of theorem-labs/agent-infra's 1,110 open pull
+// requests ended at a fixed 6m30s on 2027-01-01 (INFRA-8862). A read ends as soon as it is done;
+// the bound only stops one that is stuck. Where the count cannot be read, the fixed bound applies.
+func (r *WindowReconcile) readinessSweepTimeout(ctx context.Context, repo string) time.Duration {
+	var open int64
+	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_heads where lower(repo) = lower($1) and state = 'open'`,
+		repo).Scan(&open); err != nil {
+		return windowReadinessSweepTimeout
+	}
+	return windowReadinessSweepTimeout + time.Duration(open)*windowReadinessSweepPullTime
 }
 
 func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, repo windowRepo, cost *windowPassCost) error {
@@ -178,28 +200,47 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		}
 		candidates = candidates[:0]
 	}
+	membershipConfirmed := true
 	if census.multiplePages {
 		identity := `number state headRefOid baseRefName`
 		if len(scope.taskSubjects) != 0 {
 			identity += " " + windowReadinessPullIDs
 		}
-		confirmed, err := r.readReadinessCensus(ctx, scope, cost, identity, func(pulls []windowGitHubPull, _ time.Time) error {
-			for _, p := range pulls {
-				head := scope.censusHead(p)
-				if head.head == "" || head.baseRef == "" {
-					return fmt.Errorf("the readiness census did not answer the head and target branch of #%d", p.Number)
+		// A pull request that opens or closes during the confirming read moves its open count, and
+		// then only the confirming read runs again: the full read stays (INFRA-8862).
+		var confirmed windowReadinessCensus
+		for confirmation := 1; ; confirmation++ {
+			candidates = candidates[:0]
+			confirmed, err = r.readReadinessCensus(ctx, scope, cost, identity, func(pulls []windowGitHubPull, _ time.Time) error {
+				for _, p := range pulls {
+					head := scope.censusHead(p)
+					if head.head == "" || head.baseRef == "" {
+						return fmt.Errorf("the readiness census did not answer the head and target branch of #%d", p.Number)
+					}
+					if census.heads[p.Number] != head || uncovered[p.Number] != nil {
+						candidates = append(candidates, p.Number)
+					}
 				}
-				if census.heads[p.Number] != head || uncovered[p.Number] != nil {
-					candidates = append(candidates, p.Number)
-				}
+				return nil
+			})
+			if err != nil {
+				return err
 			}
-			return nil
-		})
-		if err != nil {
-			return err
+			if !confirmed.countChanged || confirmation == windowReadinessConfirmations {
+				break
+			}
 		}
 		if confirmed.countChanged {
-			return fmt.Errorf("%w: open pull request membership changed during confirmation", errReadinessIncomplete)
+			// Pull requests opened or closed during every confirming read, and a list whose count moves
+			// can miss one. A number only the full read names is read on its own below, as one only the
+			// confirming read names is already; the first completion makes unread each open pull request
+			// this read did not read at all.
+			membershipConfirmed = false
+			for number := range census.heads {
+				if _, listed := confirmed.heads[number]; !listed && uncovered[number] == nil {
+					uncovered[number] = fmt.Errorf("the open pull requests changed during each confirming read, and only the full read named #%d", number)
+				}
+			}
 		}
 		for _, number := range slices.Sorted(maps.Keys(uncovered)) {
 			if _, listed := confirmed.heads[number]; !listed {
@@ -216,7 +257,14 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 			}
 		}
 	}
-	if err := readinessCoverageError(uncovered); err != nil {
+	if !membershipConfirmed || len(uncovered) != 0 {
+		// The first completion keeps the facts read now and makes unread those of each uncovered
+		// pull request, or, where the open pull requests were not confirmed, of each open pull request
+		// this read did not read.
+		var numbers []int
+		if membershipConfirmed {
+			numbers = slices.Sorted(maps.Keys(uncovered))
+		}
 		_, stampErr := r.pool.Exec(ctx, `
 			with covered as (
 				update merge_window_repositories set github_readiness_complete_at = $2
@@ -227,10 +275,17 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 					|| jsonb_build_object('review', '', 'conflict', 'UNKNOWN', 'head_checks', null, 'merge_checks', null),
 				github_readiness_invalidated_at = clock_timestamp()
 			from covered
-			where f.repo = covered.repo and f.number = any($3::int[]) and f.github_readiness is not null
-				and coalesce((f.github_readiness->>'read_at')::timestamptz < $2, true)`,
-			repo.full, queue.started, slices.Sorted(maps.Keys(uncovered)))
-		return errors.Join(err, stampErr)
+			where f.repo = covered.repo and f.github_readiness is not null
+				and coalesce((f.github_readiness->>'read_at')::timestamptz < $2, true)
+				and case when $3::int[] is null
+					then exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')
+					else f.number = any($3::int[]) end`,
+			repo.full, queue.started, numbers)
+		var membership error
+		if !membershipConfirmed {
+			membership = fmt.Errorf("%w: open pull request membership changed during each of %d confirming reads", errReadinessIncomplete, windowReadinessConfirmations)
+		}
+		return errors.Join(membership, readinessCoverageError(uncovered), stampErr)
 	}
 	tag, err := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2
 		where repo = $1 and (github_readiness_complete_at is null or github_readiness_complete_at < $2)`,
