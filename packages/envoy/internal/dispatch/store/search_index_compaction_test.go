@@ -51,9 +51,9 @@ func oweAJoin(t *testing.T, s *Store, from int) SearchIndexLevels {
 	return levels
 }
 
-func takeStepLease(t *testing.T, tx pgx.Tx) (took bool) {
+func takeLease(t *testing.T, tx pgx.Tx, lease string) (took bool) {
 	t.Helper()
-	took, err := duty.TryTransactionLease(testwait.Context(t), tx, searchIndexCompactionLease)
+	took, err := duty.TryTransactionLease(testwait.Context(t), tx, lease)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestAStepThatFindsAnotherProcesssStepJoinsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !takeStepLease(t, other) {
+	if !takeLease(t, other, searchIndexCompactionLease) {
 		t.Fatal("another process's step did not get the free lease")
 	}
 	if step, err := s.CompactSearchIndex(ctx, compactedIndex); !errors.Is(err, ErrSearchIndexStepHeld) {
@@ -401,7 +401,7 @@ func requireNotes(t *testing.T, s *Store, when string, want ...string) {
 
 // A write-out puts the memory of the indexes into segments and then clears the notes of the rows
 // that were saved before it was due. The note of a later save stays, also one of a save that was open
-// then. Where another process's step holds the lease, nothing is written and every note stays.
+// then. Where another process writes out and holds the lease, nothing is written and every note stays.
 //
 // Negative control: a write-out that clears the notes before it writes leaves none beside the held
 // lease.
@@ -436,14 +436,14 @@ func TestAWriteOutClearsOnlyTheNotesOfTheRowsThatItWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !takeStepLease(t, other) {
-		t.Fatal("another process's step did not get the free lease")
+	if !takeLease(t, other, searchIndexWriteOutLease) {
+		t.Fatal("another process's write-out did not get the free lease")
 	}
 	before := compactionLevels(t, s)
 	if err := s.WriteOutSearchIndexes(ctx, due); !errors.Is(err, ErrSearchIndexStepHeld) {
-		t.Fatalf("the write-out beside a step answered %v, want %v", err, ErrSearchIndexStepHeld)
+		t.Fatalf("the write-out beside another one answered %v, want %v", err, ErrSearchIndexStepHeld)
 	}
-	requireNotes(t, s, "beside a step", "first", "third")
+	requireNotes(t, s, "beside another write-out", "first", "third")
 	if err := other.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -458,6 +458,221 @@ func TestAWriteOutClearsOnlyTheNotesOfTheRowsThatItWrote(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireNotes(t, s, "once the open save has ended", "second", "third")
+}
+
+// dueNotes reads the notes once as many of them as want can be cleared.
+func dueNotes(t *testing.T, s *Store, want int) (due SearchItemsUnwritten) {
+	t.Helper()
+	testwait.Eventually(t, "the saves to be older than every open transaction", func() bool {
+		var err error
+		if due, err = s.SearchItemsUnwritten(testwait.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+		return due.Rows == want
+	})
+	return due
+}
+
+// While pg_repack rebuilds search_items, a write-out writes nothing out and leaves every note, because the
+// rows saved meanwhile stand in the memory of the new indexes. The next one after it does its work. The
+// rebuild shows by pg_repack's trigger together with its lock. The trigger alone, which a rebuild that was
+// stopped leaves behind, holds no note back, and neither does the lock alone, which a VACUUM takes.
+//
+// Negative controls: a write-out that does not look clears the note beside the rebuild; one that looks for
+// the trigger alone, or for the lock alone, leaves the note in that row.
+func TestAWriteOutLeavesTheNotesWhileSearchItemsIsRebuilt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		trigger, locked bool
+		want            error
+	}{
+		{"a rebuild", true, true, ErrSearchItemsRebuilt},
+		{"the trigger that a stopped rebuild left", true, false, nil},
+		{"the lock of a VACUUM", false, true, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := openTestStore(t)
+			if row.trigger {
+				if _, err := s.Pool.Exec(ctx, `
+					create function repack_trigger() returns trigger language plpgsql as $$ begin return null; end $$;
+					create trigger repack_trigger after insert or update or delete on search_items for each row execute function repack_trigger()`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rebuild, err := connectForTest(t, ctx, s).Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.locked {
+				if _, err := rebuild.Exec(ctx, `lock table search_items in share update exclusive mode`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seedSearchItemsExec(t, s, "a message", savedMessage, "saved")
+			before := compactionLevels(t, s)
+			if err := s.WriteOutSearchIndexes(ctx, dueNotes(t, s, 1)); !errors.Is(err, row.want) {
+				t.Fatalf("beside %s the write-out answers %v, want %v", row.name, err, row.want)
+			}
+			if row.want != nil {
+				requireNotes(t, s, "beside "+row.name, "saved")
+				if after := compactionLevels(t, s); !slices.Equal(after.Levels, before.Levels) {
+					t.Errorf("beside %s the write-out moved the segments from %v to %v, want no move", row.name, before.Levels, after.Levels)
+				}
+				if err := rebuild.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.WriteOutSearchIndexes(ctx, dueNotes(t, s, 1)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireNotes(t, s, "after the write-out")
+			if after := compactionLevels(t, s); after.Levels[0] != before.Levels[0]+1 {
+				t.Errorf("the write-out moved the segments from %v to %v, want one more", before.Levels, after.Levels)
+			}
+		})
+	}
+}
+
+// A REINDEX CONCURRENTLY of an index ends well beside a write-out that meets it. It holds the lock that the
+// write-out's change of the option needs, and near its end it waits for the snapshot of each older
+// transaction. So the write-out gives up after a moment and leaves the notes, and one after the rebuild
+// clears them.
+//
+// Negative control: where the write-out waits for that lock as long as a step does, PostgreSQL ends the
+// rebuild or the write-out with "deadlock detected".
+func TestAWriteOutLetsAConcurrentReindexEnd(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	is := func(condition string, args ...any) (is bool) {
+		t.Helper()
+		if err := s.Pool.QueryRow(ctx, `select `+condition, args...).Scan(&is); err != nil {
+			t.Fatal(err)
+		}
+		return is
+	}
+	seedSearchItemsExec(t, s, "a message", savedMessage, "before")
+	due := dueNotes(t, s, 1)
+	writer, err := connectForTest(t, ctx, s).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Exec(ctx, savedMessage, "open"); err != nil {
+		t.Fatal(err)
+	}
+	pid, rebuilt := runBeside(t, s, 0, `reindex index concurrently `+compactedIndex)
+	testwait.Eventually(t, "the rebuild to hold the index and wait for the open save", func() bool {
+		return is(`exists (select from pg_locks where pid = $1 and relation = $2::text::regclass and granted and mode = 'ShareUpdateExclusiveLock')
+			and exists (select from pg_locks where pid = $1 and locktype = 'virtualxid' and not granted)`, int64(pid), compactedIndex)
+	})
+	wrote := make(chan error, 1)
+	go func() { wrote <- s.WriteOutSearchIndexes(ctx, due) }()
+	testwait.Eventually(t, "the write-out to wait for the rebuild's lock, or to have given up", func() bool {
+		return len(wrote) == 1 || is(`exists (select from pg_stat_activity where datname = current_database() and application_name = $1 and wait_event_type = 'Lock')`, SearchIndexWriteOutApplicationName)
+	})
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the write-out to end", wrote); !errors.Is(err, ErrSearchIndexStepBusy) {
+		t.Errorf("beside the rebuild the write-out answers %v, want %v", err, ErrSearchIndexStepBusy)
+	}
+	testwait.Receive(t, "the rebuild to end", rebuilt)
+	if !is(`bool_and(indisvalid) from pg_index where indrelid = 'search_items'::regclass`) {
+		t.Error("the rebuild left an invalid index")
+	}
+	requireNotes(t, s, "after the rebuild", "before", "open")
+	if err := s.WriteOutSearchIndexes(ctx, dueNotes(t, s, 2)); err != nil {
+		t.Fatal(err)
+	}
+	requireNotes(t, s, "after the next write-out")
+}
+
+// A write-out clears a great number of notes in portions, each in a transaction of its own, so a save of
+// an item waits for one portion at most. It clears all that are due and leaves a later note.
+//
+// Negative control: a clearing of all due notes in one statement deletes 12,000 at once.
+func TestAWriteOutClearsTheNotesInPortions(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	const notes = 2*searchItemsClearedAtOnce + 2000
+	if _, err := s.Pool.Exec(ctx, `
+		create table portions (transaction xid8, notes int);
+		create function note_portion() returns trigger language plpgsql as $$
+		begin insert into portions select pg_current_xact_id(), count(*) from gone; return null; end $$;
+		create trigger portion after delete on search_items_unwritten referencing old table as gone
+		  for each statement execute function note_portion();
+		insert into search_items_unwritten select 'message', 'note ' || n, '3' from generate_series(1, `+fmt.Sprint(notes)+`) n;
+		insert into search_items_unwritten values ('message', 'later', '9000000000000000000')`); err != nil {
+		t.Fatal(err)
+	}
+	unwritten, err := s.SearchItemsUnwritten(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteOutSearchIndexes(ctx, unwritten); err != nil {
+		t.Fatal(err)
+	}
+	requireNotes(t, s, "after the write-out", "later")
+	var most, cleared, transactions int
+	if err := s.Pool.QueryRow(ctx, `select max(notes), sum(notes), count(distinct transaction) from portions where notes > 0`).Scan(&most, &cleared, &transactions); err != nil {
+		t.Fatal(err)
+	}
+	if most != searchItemsClearedAtOnce || cleared != notes || transactions != 3 {
+		t.Errorf("the write-out cleared %d notes in %d transactions, at most %d in one; want %d in 3, at most %d", cleared, transactions, most, notes, searchItemsClearedAtOnce)
+	}
+}
+
+// searchIndexDefinitions reads what an index build or a change of an option would change of the nine bm25
+// indexes: the file, the row version and the options of each.
+func searchIndexDefinitions(t *testing.T, s *Store) (definitions string) {
+	t.Helper()
+	if err := s.Pool.QueryRow(testwait.Context(t), `
+		select string_agg(format('%s %s %s %s %s', c.relname, c.oid, c.relfilenode, c.reloptions, c.xmin), E'\n' order by c.relname)
+		  from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
+		 where i.indrelid = 'search_items'::regclass and a.amname = 'bm25'`).Scan(&definitions); err != nil {
+		t.Fatal(err)
+	}
+	return definitions
+}
+
+// A write-out adds one segment to an index that owes a join and joins nothing, by any value of the option,
+// and leaves the definition of every index as it was, down to the version of its row in pg_class: so no
+// session reads one again. The segment stands and is found, also by a session that begins later.
+//
+// Negative controls: a write-out without the option joins, and one that commits leaves the option on.
+func TestAWriteOutJoinsNothingAndLeavesEveryIndexAsItWas(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	before := oweAJoin(t, s, 0)
+	for n, option := range []string{"", "inline", "manual"} {
+		if option != "" {
+			seedSearchItemsExec(t, s, "the option "+option, `alter index `+compactedIndex+` set (compaction = '`+option+`')`)
+		}
+		seedSearchItemsExec(t, s, "a message", savedMessage, fmt.Sprintf("message-%d", n))
+		definitions := searchIndexDefinitions(t, s)
+		unwritten, err := s.SearchItemsUnwritten(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WriteOutSearchIndexes(ctx, unwritten); err != nil {
+			t.Fatal(err)
+		}
+		before.Levels[0]++
+		if after := compactionLevels(t, s); !slices.Equal(after.Levels, before.Levels) {
+			t.Errorf("with the option %q the write-out leaves the segments %v, want %v", option, after.Levels, before.Levels)
+		}
+		if after := searchIndexDefinitions(t, s); after != definitions {
+			t.Errorf("with the option %q the write-out leaves the indexes\n%s\nwant them as they were\n%s", option, after, definitions)
+		}
+	}
+	if results, err := s.BuildSearchIndexes(ctx); err != nil || len(results) != 0 {
+		t.Errorf("the index builder answers %v, %v after the write-outs, want no build", results, err)
+	}
 }
 
 // TestAWriteOutGoesOnPastAnIndexThatFails writes out twice while one index fails. The other indexes

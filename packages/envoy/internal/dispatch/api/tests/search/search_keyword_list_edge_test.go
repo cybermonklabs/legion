@@ -390,10 +390,10 @@ func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	worker := search.NewSearchIndexCompactionForTest(clock.Real(), database)
+	worker := search.NewSearchIndexWriteOutForTest(clock.Real(), database)
 	pass := func() {
 		t.Helper()
-		if !search.SearchIndexCompactionRunForTest(worker, ctx) {
+		if !search.SearchIndexWriteOutRunForTest(worker, ctx) {
 			t.Error("a pass of the worker failed")
 		}
 	}
