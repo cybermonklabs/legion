@@ -569,7 +569,7 @@ func awaitNativeClaimUnlock(t *testing.T, ctx context.Context, contender *os.Fil
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("the stopped native listener kept its launch lock: %v; processes with the lock file open: %s", ctx.Err(), processesWithFileOpen(t, contender))
+			t.Fatalf("the stopped native listener kept its launch lock: %v; processes with the lock file open: %s", ctx.Err(), signalProcessesWithFileOpen(t, contender, 0))
 		case <-ticker.C:
 		}
 	}
@@ -578,7 +578,7 @@ func awaitNativeClaimUnlock(t *testing.T, ctx context.Context, contender *os.Fil
 	}
 }
 
-func processesWithFileOpen(t *testing.T, file *os.File) string {
+func signalProcessesWithFileOpen(t *testing.T, file *os.File, signal syscall.Signal) string {
 	t.Helper()
 	want, err := file.Stat()
 	if err != nil {
@@ -591,12 +591,19 @@ func processesWithFileOpen(t *testing.T, file *os.File) string {
 	var holders []string
 	for _, path := range opened {
 		process, _, _ := strings.Cut(strings.TrimPrefix(path, "/proc/"), "/")
-		if info, err := os.Stat(path); err != nil || !os.SameFile(want, info) || process == strconv.Itoa(os.Getpid()) {
+		pid, err := strconv.Atoi(process)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(path); err != nil || !os.SameFile(want, info) || pid == os.Getpid() {
 			continue
 		}
 		command, _ := os.ReadFile("/proc/" + process + "/cmdline")
 		status, _ := os.ReadFile("/proc/" + process + "/status")
 		holders = append(holders, fmt.Sprintf("%s: %q, %.200q", path, bytes.ReplaceAll(command, []byte{0}, []byte{' '}), status))
+		if err := syscall.Kill(pid, signal); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("signal %v to process %d: %v", signal, pid, err)
+		}
 	}
 	if len(holders) == 0 {
 		return fmt.Sprintf("none of %d readable descriptors", len(opened))

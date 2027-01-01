@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -123,6 +124,7 @@ func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer claim.Close()
+		t.Logf("ended after the stop, as the worker shim does, with the launch lock open: %s", signalProcessesWithFileOpen(t, claim, syscall.SIGKILL))
 		awaitNativeClaimUnlock(t, ctx, claim)
 		thread := readNativeBridgeMarker(t, filepath.Join(f.claims, "1", "thread-1.json"))
 		resumed := runtime.SpawnSpec{Generation: 2, Issue: "INFRA-4045", Repository: repository,
