@@ -1399,7 +1399,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         );
         if (!ended) {
           if (input.login !== undefined) {
-            keepRun({ facts: card.facts, id: made.id, login: input.login, place, typed });
+            keepRun({ earlier, facts: card.facts, id: made.id, login: input.login, place, typed });
           }
           stopLost();
         }
@@ -1418,6 +1418,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         if (input.login !== undefined) {
           keepRun({
             draft: draftNow.current,
+            earlier,
             facts: card.facts,
             id: made.id,
             login: input.login,
