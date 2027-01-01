@@ -14,12 +14,12 @@ import {
 } from "./api";
 import { openMarginCard } from "./editor";
 import { asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-threads";
-import { viewportAt } from "./issue-page";
+import { marginShell, openDetails, viewportAt } from "./issue-page";
 import { expect, type Locator, type Page, test } from "./test";
 import { comment } from "./tree-arrivals";
 import { asUser } from "./users";
 
-type Kind = "activity" | "conversation" | "dashboard" | "spec" | "threads";
+type Kind = "conversation" | "dashboard" | "spec" | "threads";
 
 function at(key: string, kind: Kind, record?: string, more = ""): string {
   const path =
@@ -65,10 +65,27 @@ async function pathOf(page: Page): Promise<string> {
   return new URL(page.url()).pathname;
 }
 
-async function scrollsSideways(page: Page): Promise<boolean> {
+async function sidewaysFrom(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const root = document.scrollingElement ?? document.documentElement;
-    return root.scrollWidth > root.clientWidth + 1;
+    const limit = root.clientWidth + 1;
+    if (root.scrollWidth <= limit) return [];
+    const past = (element: Element | null) =>
+      element !== null && element.getBoundingClientRect().right > limit;
+    const starts = [...document.querySelectorAll("body *")].filter(
+      (element) => past(element) && !past(element.parentElement)
+    );
+    return [
+      `scrollWidth ${root.scrollWidth} over ${root.clientWidth}`,
+      ...starts.slice(0, 6).map((element) => {
+        const box = element.getBoundingClientRect();
+        const names = [...element.attributes]
+          .filter(({ name }) => name === "id" || name.startsWith("data-"))
+          .map(({ name, value }) => `${name}=${value.slice(0, 40)}`)
+          .join(" ");
+        return `${element.tagName.toLowerCase()} ${names} right ${Math.round(box.right)} width ${Math.round(box.width)}`;
+      }),
+    ];
   });
 }
 
@@ -127,7 +144,7 @@ for (const width of [1280, 390]) {
     await expect(row(page, ask.id)).toBeVisible();
     await expect(row(page, replyRowId(mine.id))).toBeVisible();
     await expect(row(page, replyRowId(note.id))).toBeVisible();
-    expect(await scrollsSideways(page), `the list at ${width} px scrolls sideways`).toBe(false);
+    expect(await sidewaysFrom(page), `the list at ${width} px scrolls sideways`).toEqual([]);
 
     await page.goto(at(key, "dashboard"));
     await expect(page.getByRole("tabpanel", { name: "Dashboard" })).toBeVisible();
@@ -139,9 +156,7 @@ for (const width of [1280, 390]) {
     await row(page, replyRowId(mine.id)).locator("time").first().click();
     await expect.poll(() => pathOf(page)).toBe(`/issues/${key}/threads/${mine.id}`);
     await expect(pane(page).getByText("Its own clock, one per mirror.")).toBeVisible();
-    expect(await scrollsSideways(page), `an open thread at ${width} px scrolls sideways`).toBe(
-      false
-    );
+    expect(await sidewaysFrom(page), `an open thread at ${width} px scrolls sideways`).toEqual([]);
     await expectCount(page, width, 1);
   });
 }
@@ -196,7 +211,10 @@ test("on the new page /threads, /threads/<id> and the address of a message open 
     [agents.id, "Which window does the replay read?"],
   ] as const) {
     await page.goto(at(here.key, "threads", id));
-    await expect(pane(page).getByText(words).first(), `/threads/${id}`).toBeVisible();
+    await expect(
+      pane(page).getByText(words, { exact: true }).first(),
+      `/threads/${id}`
+    ).toBeVisible();
   }
   await page.goto(at(here.key, "threads", reply.id));
   await expect.poll(() => pathOf(page)).toBe(`/issues/${here.key}/threads/${root.id}`);
@@ -254,11 +272,13 @@ test("on the new page an agent's note stands under All and a thread between agen
     { body: "Three reads, one per kind.", in_reply_to: agents.id },
     asSession()
   );
-  await createMessage(
+  const daemon = await createMessage(
     key,
     { body: "Planning started." },
     { actor: { id: "legion-daemon:CORE", kind: "session" }, as: "agent" }
   );
+  await createMessage(key, { body: "Thank you.", in_reply_to: daemon.id });
+  await createComment(key, { body: "Status: the plan is written." }, asSession());
   await page.setViewportSize(viewportAt(1440));
 
   await page.goto(at(key, "threads"));
@@ -281,9 +301,11 @@ test("on the new page an agent's note stands under All and a thread between agen
     await expect(treeTab(page).getByText(words), words).toHaveCount(0);
   }
 
-  await page.goto(at(key, "activity"));
-  const history = page.getByTestId("desktop-margin-shell").locator("[data-history-item]");
-  await expect(history.filter({ hasText: "Planning started." })).not.toHaveCount(0);
+  await openDetails(page);
+  const history = marginShell(page).locator("[data-history-item]");
+  for (const words of ["Planning started.", "Status: the plan is written."]) {
+    await expect(history.filter({ hasText: words }).first(), words).toBeVisible();
+  }
   for (const words of [
     "The planner reads the spec before it writes the plan.",
     "Which reads does the list send?",

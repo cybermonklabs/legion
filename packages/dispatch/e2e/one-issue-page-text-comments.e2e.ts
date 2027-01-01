@@ -164,6 +164,13 @@ async function expectRefused(within: Locator, words: string): Promise<void> {
   await expect(form(within).getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
 }
 
+function caretAtEnd(field: Locator): Promise<boolean> {
+  return field.evaluate((input) => {
+    const area = input as HTMLTextAreaElement;
+    return area.selectionStart === area.value.length && area.selectionEnd === area.value.length;
+  });
+}
+
 async function followTheThird(page: Page): Promise<void> {
   await documentEditor(page).getByRole("link", { exact: true, name: THIRD }).click();
   await expect.poll(() => new URL(page.url()).hash).toBe("#b-r3");
@@ -282,7 +289,8 @@ test("on the new page late comments leave a closed Details closed, with the refu
     });
     await expect(detailsControl(page)).toHaveAttribute("aria-expanded", "false");
     await expect(marginShell(page)).toBeHidden();
-    await openDetails(page);
+    await detailsControl(page).click();
+    await expect(marginShell(page), "Details is not open").toBeVisible();
     await expectRefused(card(marginShell(page), seeded.text), words);
   } finally {
     gate.resolve();
@@ -460,7 +468,7 @@ test("on the new page a margin reply stays focused when its commented paragraph 
     await expect(documentEditor(page)).not.toContainText(SIBLING);
   });
   await expect(field).toBeFocused();
-  await expect(field).toHaveAttribute("data-test-kept-draft", "");
+  await expect.poll(() => caretAtEnd(field)).toBe(true);
   await page.keyboard.type(" Still typing.");
   await expect(field).toHaveValue(`${first}${rest} Still typing.`);
 });
