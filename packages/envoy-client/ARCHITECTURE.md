@@ -413,7 +413,7 @@ The first file has the 23 early starts and the 13 after the 12 minutes of looks,
 Their judge goes by the calls, the answers, the host's words, the clock and that service.
 Of the state of the library it sees one thing: whether the mail of the role goes on (`mail.held` and `isStaying`), which has to be so where the host last heard `held`.
 Clients that break one rule each (`broken-clients.ts` beside it) show that the judge finds what it is for.
-Where a wish may end in two ways and the library has one of them, a client of the other way shows that the judge takes both.
+Where the rules leave a choice, as with 5 or 10 seconds for a claim without an answer, a client that chooses otherwise than the library shows that the judge takes both.
 They end the program with the same `endTimes` and `hasEnded` as `NativeMail`.
 `LEGION_TEST_ROLE_DEPTH=3` plays the orders of three events, which take minutes.
 After each event the judge asks what the host has been promised (`checks.ts` beside it): a claim for each role that it wants, a `read` after each loss, the name of a new holder, and one word where a role stands still.
@@ -560,6 +560,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   The claim names the epoch of that `read`, also an older one than the newest, and also where the `read` shows the session's own lease as handed back.
   So a claim that arrives late takes the role from nobody who came after that `read`.
   After `no_lease`, which gives no epoch, a soft claim goes first, since one by force without an epoch takes the role from whoever has it when it arrives.
+  It goes before a `read` for the host's question too, but not where it goes again or on a new connection.
   `no_lease` is also the answer about a holder whom the session may not see, and then the refusal of the soft claim has no name.
   Only that refusal brings a claim by force without an epoch, one, and at once, also where the next soft claim has a pause.
   Where that one cannot go at once, or its answer is lost, the wish begins again with the `read`, and each further round waits for the growing pauses of a claim after a loss.
@@ -571,6 +572,8 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   Where it names this session and process, the host hears `held`, and the claim that follows is a soft one.
   Where it names another process of this session, the host hears `pending`, and the claims go on softly.
   Such a claim that has no answer does not go again by force: a `read` goes, and where it finds nobody the claim after it is a soft one.
+  The wish stays one by force all the same: where a later `read` answers `no_lease`, the refusal without a name brings one claim by force again.
+  Where that `read` gives an epoch, such a refusal ends the wish, since the holder took the role after it.
   So is the claim after a `read` that names somebody with an older epoch while the session holds the role.
   A host that wants to take the role from its holder names the epoch that `holder` gave it.
 
@@ -594,11 +597,14 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 - Of the host's open wish, `lost` is the end only where another session keeps the role: its lease is `live`, not handed back and not that of the program's last session, or it has refused a soft claim and has not handed the role back.
   It is also the end where nobody has said who has the role for 5 seconds after a `superseded`.
-  A claim of this process that has no definite answer can still win, so the wish stays open until a `read` or a claim is answered that went out at least 5 seconds after it.
+  A claim of this process that has no definite answer holds the wish open until a `read` or a claim is answered that went out at least 5 seconds after it.
   Each such claim counts: soft or by force, and also from before the host's last word, the last connection or the last change of rights.
+  It counts too where a `read` has shown a hold that only it can have won: that settles it for `release` and for the end of the program, but it has no answer of its own.
   The service can have stored a claim that it answered with `unavailable`, but after that answer nothing of it can come, so there a call that went out later is enough.
   When the answer comes does not count, since a slow one can be older than a claim that came to the service after its call.
   While the wish is held open this way no claim goes, and one `read` goes at the end of those 5 seconds.
+  Where that `read` says that nobody has the role, a refusal that was held back does not end the wish, also where it came while the `read` was out: one soft claim goes, and its answer decides.
+  Only where it came while the `read` was out and the host has heard `lost` since its last word is the wish over, and no claim goes.
   The host hears no name of a new holder either, since any `lost` would end its wish, but for the `lost` of a hold that it has: that one names the holder and ends no wish.
   For the same reason a `lost` of an earlier word gets no new name while the host asks for the role.
   Where that `read` names this process with an epoch that is over, the library gives that epoch back and claims softly: the service knows no later holder any more.
@@ -713,6 +719,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   It waits 10 seconds for them at most, less where the program ends sooner, and not at all where the rights refuse the role.
   Behind a `read` or a claim without an answer it waits 5 seconds at most, and behind a pause that was named for another call not at all.
   On a new connection the release waits up to 5 seconds for their answers, since one that overtakes them has the same effect.
+  While a release has no answer, a later release of the host gives the receipts no new 10 seconds.
 
 - A role that the host wants again before a release can have reached the service stays held, with no release at all.
   Else it would be free for a moment, and its messages would come again.
