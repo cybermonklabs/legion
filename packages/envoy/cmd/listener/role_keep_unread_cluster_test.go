@@ -823,62 +823,85 @@ func TestOnThreeServersWhatLiesBetweenTwoBlocksGoesOutAtOnce(t *testing.T) {
 
 func TestOnThreeServersAClaimWhileTheWalkStandsBetweenTwoBlocksRepeatsNothing(t *testing.T) {
 	t.Parallel()
-	h := startHub(t)
-	h.makeRoomForFiveBlocks(t)
-	h.listen(t, h.cluster.URLs()[hubWhole])
-	h.keep(t, hubNone, "before")
-	h.rollTo(t, "2.blk")
-	h.keep(t, hubServed, "inside-0")
-	h.rollTo(t, "3.blk")
-	h.keep(t, hubServed, "between-0")
-	h.keep(t, hubServed, "between-1")
-	h.rollTo(t, "4.blk")
-	writeCursor(t, h.direct, hubServed, bus.KeptRoleCursor{Kept: h.at[hubServed]["between-0"]}, 0)
-	h.keep(t, hubServed, "inside-1")
-	h.rollTo(t, "5.blk")
-	h.keep(t, hubServed, "behind")
-	h.hold(t, hubServed)
-	h.spoil(t, "2.blk", "4.blk")
-	h.lead(t, hubSpoiled)
-	h.requireLeaderReads(t, hubServed, "between-0", true)
-	ctx, l := testwait.Context(t), h.listeners[0]
-	walks := &l.cfg.roleKeepDrains.walks
-	end, leader, err := l.cfg.client.NewestKeptPosition(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	walk := walks.begin(0, end, leader)
-	walkTo := func(until uint64) {
-		t.Helper()
-		for walk.through < until {
-			stored, err := nextReadableKept(ctx, l.cfg, leader, walk.through+1, end.Sequence)
+	for _, row := range []struct {
+		name   string
+		behind bool
+	}{
+		{name: "the walk stands between the blocks"},
+		{name: "the newest walk began behind both blocks", behind: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			h.makeRoomForFiveBlocks(t)
+			h.listen(t, h.cluster.URLs()[hubWhole])
+			h.keep(t, hubNone, "before")
+			h.rollTo(t, "2.blk")
+			h.keep(t, hubServed, "inside-0")
+			h.rollTo(t, "3.blk")
+			h.keep(t, hubServed, "between-0")
+			h.keep(t, hubServed, "between-1")
+			h.rollTo(t, "4.blk")
+			writeCursor(t, h.direct, hubServed, bus.KeptRoleCursor{Kept: h.at[hubServed]["between-0"]}, 0)
+			h.keep(t, hubServed, "inside-1")
+			h.rollTo(t, "5.blk")
+			h.keep(t, hubServed, "behind")
+			h.hold(t, hubServed)
+			h.spoil(t, "2.blk", "4.blk")
+			h.lead(t, hubSpoiled)
+			h.requireLeaderReads(t, hubServed, "between-0", true)
+			ctx, l := testwait.Context(t), h.listeners[0]
+			walks := &l.cfg.roleKeepDrains.walks
+			end, leader, err := l.cfg.client.NewestKeptPosition(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			walks.found(walk, stored)
-		}
-	}
-	walkTo(h.at[hubServed]["between-0"])
+			walk := walks.begin(0, end, leader)
+			walkTo := func(until uint64) {
+				t.Helper()
+				for walk.through < until {
+					stored, err := nextReadableKept(ctx, l.cfg, leader, walk.through+1, end.Sequence)
+					if err != nil {
+						t.Fatal(err)
+					}
+					walks.found(walk, stored)
+				}
+			}
+			walkTo(h.at[hubServed]["between-0"])
+			drain := func() error {
+				claimed, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				return drainKeptRole(claimed, l.cfg, hubServed, l.cfg.now)
+			}
 
-	claimed, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	if err := drainKeptRole(claimed, l.cfg, hubServed, l.cfg.now); err == nil {
-		t.Error("the claim's drain ended with no error while the walk stands between the blocks, want it to wait for the walk")
-	}
-	h.requireHanded(t, "while the walk stands between the blocks", hubServed)
-	if stored, err := h.direct.ReadKeptRoleCursor(ctx, hubServed); !errors.Is(err, bus.ErrUnreadableSubject) {
-		t.Errorf("while the walk stands between the blocks the role's record is %+v at %d (%v), want no new one", stored.Cursor, stored.Sequence, err)
-	}
+			if row.behind {
+				walks.finish(walk)
+				walk = walks.begin(h.at[hubServed]["behind"], end, leader)
+				walkTo(end.Sequence)
+				walks.finish(walk)
+				if err := drain(); err != nil {
+					t.Errorf("the claim's drain ended with %v, want it to read by itself what no walk has read", err)
+				}
+			} else {
+				if err := drain(); err == nil {
+					t.Error("the claim's drain ended with no error while the walk stands between the blocks, want it to wait for the walk")
+				}
+				h.requireHanded(t, "while the walk stands between the blocks", hubServed)
+				if stored, err := h.direct.ReadKeptRoleCursor(ctx, hubServed); !errors.Is(err, bus.ErrUnreadableSubject) {
+					t.Errorf("while the walk stands between the blocks the role's record is %+v at %d (%v), want no new one", stored.Cursor, stored.Sequence, err)
+				}
+				walkTo(end.Sequence)
+				walks.finish(walk)
+				h.sweepAll(t)
+			}
+			h.requireHanded(t, "once all behind the first block is read", hubServed, "behind")
+			h.requireLines(t, "once all behind the first block is read", keptCursorGapLine, hubServed, 1)
 
-	walkTo(end.Sequence)
-	walks.finish(walk)
-	h.sweepAll(t)
-	h.requireHanded(t, "once the walk is over", hubServed, "behind")
-	h.requireLines(t, "once the walk is over", keptCursorGapLine, hubServed, 1)
-
-	h.lead(t, hubWhole)
-	h.sweepAll(t)
-	h.sweepAll(t)
-	h.requireHanded(t, "once the leader can read both", hubServed, "behind", "between-1", "inside-1")
-	h.requireNoGap(t, "once the leader can read both", hubServed)
+			h.lead(t, hubWhole)
+			h.sweepAll(t)
+			h.sweepAll(t)
+			h.requireHanded(t, "once the leader can read both", hubServed, "behind", "between-1", "inside-1")
+			h.requireNoGap(t, "once the leader can read both", hubServed)
+		})
+	}
 }
