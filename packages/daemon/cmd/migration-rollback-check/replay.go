@@ -329,10 +329,11 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 
 // newColumnSubtests returns, sorted and without repeats, the name that go test gives a subtest named
 // for each column of added (rewrite in go/src/testing/match.go), unless that name stays in the run: it
-// holds /, or it or its part before a # is the first element below a test of an untouched subtest's
-// name, or a line of the untouched run that go tool test2json split holds it. A previous daemon test,
-// such as 49.0.0's TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement, runs a subtest for
-// each column of a table, and for a new column that subtest has no untouched result to compare.
+// holds /, or it or its nonempty part before a # is the first element below a test of an untouched
+// subtest's name, or an element, from a / to the next /, white space or non-printing rune, of a line
+// of the untouched run that go tool test2json split. A previous daemon test, such as 49.0.0's
+// TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement, runs a subtest for each column of a
+// table, and for a new column that subtest has no untouched result to compare.
 func newColumnSubtests(baseline replaySuite, added []string) []string {
 	untouched := map[string]bool{}
 	var long []string
@@ -346,18 +347,20 @@ func newColumnSubtests(baseline replaySuite, added []string) []string {
 	for _, pkg := range baseline.packages {
 		long = append(long, pkg.long...)
 	}
+	for _, line := range long {
+		for _, element := range strings.Split(line, "/")[1:] {
+			if end := strings.IndexFunc(element, func(r rune) bool { return unicode.IsSpace(r) || !strconv.IsPrint(r) }); end >= 0 {
+				element = element[:end]
+			}
+			untouched[element] = true
+		}
+	}
 	var names []string
 	for _, column := range added {
 		name := rewriteSubtestName(column)
-		prefixes := []string{name}
+		kept := strings.Contains(name, "/") || untouched[name]
 		for i, r := range name {
-			if r == '#' {
-				prefixes = append(prefixes, name[:i])
-			}
-		}
-		kept := strings.Contains(name, "/")
-		for _, prefix := range prefixes {
-			kept = kept || untouched[prefix] || slices.ContainsFunc(long, func(line string) bool { return strings.Contains(line, prefix) })
+			kept = kept || r == '#' && i > 0 && untouched[name[:i]]
 		}
 		if !kept {
 			names = append(names, name)
