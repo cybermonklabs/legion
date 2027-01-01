@@ -84,6 +84,7 @@ export const CONTROL_ROWS = [
   "icons-solid",
   "icons-signs",
   "icons-marks",
+  "icons-places",
   "icons-bar",
   "choices",
   "radios",
