@@ -16,9 +16,7 @@
     "answer": {
       "at": "2026-11-15T00:39:12.871263Z",
       "id": "b4",
-      "selected": [
-        "lorem ipsum dol"
-      ],
+      "selected": ["lorem ipsum dol"],
       "text": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet l",
       "user": "alice@example.com"
     },
@@ -93,9 +91,7 @@
     ],
     "revision": 2,
     "state": "answered",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "urgency": "high"
   }
 }

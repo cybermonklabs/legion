@@ -53,9 +53,7 @@
     "answer": {
       "id": "answer-one",
       "user": "alice@example.com",
-      "selected": [
-        "Gradual"
-      ],
+      "selected": ["Gradual"],
       "text": "Use the gradual rollout and notify session:session-review and role:acme-reviewer.",
       "at": "2026-12-01T10:00:00Z",
       "act": {
@@ -63,10 +61,7 @@
         "session_proven": true,
         "token_id": "33333333-3333-4333-8333-333333333333",
         "token_name": "review-agent",
-        "scopes": [
-          "person",
-          "approve"
-        ],
+        "scopes": ["person", "approve"],
         "agent": "command-bar",
         "run": "run-example"
       }

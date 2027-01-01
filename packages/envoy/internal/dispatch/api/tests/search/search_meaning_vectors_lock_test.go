@@ -4,15 +4,14 @@ package search_test
 
 import (
 	"context"
-	"errors"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -216,8 +215,9 @@ func TestASearchWalksNoGraphAConcurrentReindexSwapsInAfterItsRead(t *testing.T) 
 }
 
 // TestASearchHoldsUpAMigrationOfTheQueueAndNoWrite holds a search before its walk. A write of
-// embedding_queue, as the embedder's and an edit's, must then take its table lock, and a migration's
-// exclusive lock must wait for the search on embedding_queue as on embeddings, and no longer.
+// embedding_queue, as the embedder's and the search upkeep's, must then take its table lock, and a
+// migration's exclusive lock must wait for the search on embedding_queue as on embeddings, and no
+// longer.
 func TestASearchHoldsUpAMigrationOfTheQueueAndNoWrite(t *testing.T) {
 	t.Parallel()
 	const project = "VQLK"
@@ -238,9 +238,8 @@ func TestASearchHoldsUpAMigrationOfTheQueueAndNoWrite(t *testing.T) {
 		if err := lock(table, "row exclusive", "200ms"); err != nil {
 			t.Errorf("a write's lock of %s beside the held search: %v", table, err)
 		}
-		var refused *pgconn.PgError
-		if err := lock(table, "access exclusive", "200ms"); !errors.As(err, &refused) || refused.Code != "55P03" {
-			t.Errorf("a migration's lock of %s beside the held search: %v, want it to wait past its bound (55P03)", table, err)
+		if err := lock(table, "access exclusive", "200ms"); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			t.Errorf("a migration's lock of %s beside the held search: %v, want it to wait past its bound (%s)", table, err, pgerrcode.LockNotAvailable)
 		}
 	}
 	held.release()

@@ -5,24 +5,14 @@
     "check_artifact_id": "70000000-0000-4000-8000-000000000001",
     "repo": "acme/widgets",
     "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "pull_requests": [
-      42
-    ],
-    "checks": [
-      "b-unit"
-    ],
+    "pull_requests": [42],
+    "checks": ["b-unit"],
     "check": "b-unit",
     "check_version": 3,
     "state": "no",
     "reason": "pass_and_fail",
-    "roles": [
-      "tester",
-      "reviewer"
-    ],
-    "results": [
-      "80000000-0000-4000-8000-000000000001",
-      "80000000-0000-4000-8000-000000000002"
-    ],
+    "roles": ["tester", "reviewer"],
+    "results": ["80000000-0000-4000-8000-000000000001", "80000000-0000-4000-8000-000000000002"],
     "result_sources": [
       {
         "project": "ACME",

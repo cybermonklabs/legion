@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  The outbox runs ordinary rows when either wall time or the daemon's clock reaches their due time.
+  A daemon clock set ahead no longer delays an architect's start or a status write until wall time
+  catches up. Resume, late launch, idle pod release and boot cleanup stamp their rows with the
+  daemon time at which they became due. Workflow obligation deadlines still use the daemon's clock alone.
+time: 2026-12-31T12:09:17Z
+custom:
+    Issue: outbox-daemon-clock
