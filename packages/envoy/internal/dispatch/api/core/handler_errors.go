@@ -233,11 +233,12 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 
 // DependencyRefusal returns refusal, the answer to a request that err kept a dependency from serving, once warn has logged
 // the failure. warn is nil at a site that logs none. Where err is the request's own client leaving (store.EndedByClient),
-// nothing is logged and err is returned with refusal: the client is sent the same answer, and the request's line says 499
-// (accesslog.ClosedByClient).
-func DependencyRefusal(ctx context.Context, err error, refusal *apicode.Refused, warn func()) error {
+// nothing is logged and refusal carries err as its Cause: the client is sent the same answer, and the request's line says
+// 499 (accesslog.ClosedByClient).
+func DependencyRefusal(ctx context.Context, err error, refusal *apicode.Refused, warn func()) *apicode.Refused {
 	if store.EndedByClient(ctx, err) {
-		return fmt.Errorf("%w: %w", refusal, err)
+		refusal.Cause = err
+		return refusal
 	}
 	if warn != nil {
 		warn()

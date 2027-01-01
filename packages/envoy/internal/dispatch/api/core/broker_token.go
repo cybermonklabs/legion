@@ -319,17 +319,17 @@ func notedSession(session string, credential *model.Credential) string {
 	return session
 }
 
-func (s *Server) BrokerTokenRefusal(r *http.Request, err error) error {
+func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refused, bool) {
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):
-		return Errorf(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live")
+		return Errorf(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live"), true
 	case errors.Is(err, ciphertoken.ErrKeyMismatch):
-		return Errorf(apicode.BrokerTokenKeyMismatch, "the DPoP proof's key is not the key this access token is bound to")
+		return Errorf(apicode.BrokerTokenKeyMismatch, "the DPoP proof's key is not the key this access token is bound to"), true
 	case errors.Is(err, ciphertoken.ErrProofInvalid), errors.Is(err, ciphertoken.ErrNotPresented):
-		return Errorf(apicode.BrokerTokenProofInvalid, "the DPoP proof did not verify")
+		return Errorf(apicode.BrokerTokenProofInvalid, "the DPoP proof did not verify"), true
 	case errors.Is(err, ciphertoken.ErrNotASession):
 		return Errorf(apicode.BrokerTokenNotASession,
-			"this access token is not a session's credential: the secrets broker names no session for it")
+			"this access token is not a session's credential: the secrets broker names no session for it"), true
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
 		refusal := Errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
@@ -339,13 +339,13 @@ func (s *Server) BrokerTokenRefusal(r *http.Request, err error) error {
 		return DependencyRefusal(r.Context(), err, refusal, func() {
 			s.Log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
 				RefusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
-		})
+		}), true
 	}
-	return nil
+	return nil, false
 }
 
 func (s *Server) VerifyRefusal(r *http.Request, err error) error {
-	if refusal := s.BrokerTokenRefusal(r, err); refusal != nil {
+	if refusal, refused := s.BrokerTokenRefusal(r, err); refused {
 		return refusal
 	}
 	if errors.Is(err, ciphertoken.ErrRateLimited) {

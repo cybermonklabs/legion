@@ -26,7 +26,7 @@ import (
 const DefaultCredentialCheck = time.Second
 
 func (s *Server) SocketCheckRefusal(r *http.Request, ended error) error {
-	if refusal := s.BrokerTokenRefusal(r, ended); refusal != nil {
+	if refusal, refused := s.BrokerTokenRefusal(r, ended); refused {
 		return refusal
 	}
 	return ended
