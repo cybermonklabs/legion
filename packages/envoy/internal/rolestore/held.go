@@ -11,7 +11,6 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -54,9 +53,9 @@ func (h *heldLeases) end() {
 // copy. A server that cannot open a block sends the watch nothing of the leases in it, so a lease that the leader
 // lists and the watch did not bring is read by itself. The watch does not say who wrote a value or a removal, so
 // each new one is read once by itself, which also repairs it, and so is a lease that this process has seen and that
-// is not listed. A role whose lease is spoiled, or older than the one that was seen, has a value that nobody can
-// decode, so that it does not hide the others. A leader that does not return a lease that it lists is no such case:
-// nobody knows how many it leaves out. After any other error the next call reads only what this one could not.
+// is not listed. A role whose lease is spoiled, or older than the one that was seen, or that the leader lists and
+// cannot read, has a value that nobody can decode, so that it does not hide the others. After any other error the
+// next call reads only what this one could not.
 func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	if h.watcher.Err() != nil || h.watcher.NeedsRead() {
 		if err := h.watcher.Rewatch(ctx, h.bucket.conn); err != nil {
@@ -116,7 +115,7 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 		}
 		reads.Go(func() error {
 			switch record, err := h.bucket.Read(ctx, key); {
-			case nobodyKnows(err) && !errors.Is(err, bus.ErrUnreadableSubject):
+			case nobodyKnows(err):
 				add(key, nil)
 			case err != nil:
 				return err

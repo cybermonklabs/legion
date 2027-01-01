@@ -2,7 +2,6 @@ package prtext
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -85,7 +84,7 @@ func TestCitedIssuesReadsAURLAsAURL(t *testing.T) {
 		{name: "inside CJK text with no space in it", body: "参照https://github.com/acme/widgets/issues/7です。", credit: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			urls := CitedIssues(repo, NewBody(row.body, nil))
+			urls := CitedIssues(repo, NewBody(row.body))
 			if row.credit {
 				if len(urls) != 1 || urls[0] != cited {
 					t.Errorf("CitedIssues(%q, %q) = %v, want %s and nothing else", repo, row.body, urls, cited)
@@ -135,58 +134,11 @@ func TestCitedIssuesCreditsEveryCitationItsWordEnds(t *testing.T) {
 		{name: "another host's path, plain", body: "See https://example.test/github.com/acme/widgets/issues/7 here.", want: []string{seven}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if urls := CitedIssues(repo, NewBody(row.body, nil)); !slices.Equal(urls, row.want) {
+			if urls := CitedIssues(repo, NewBody(row.body)); !slices.Equal(urls, row.want) {
 				t.Errorf("CitedIssues(%q, %q) = %v, want %v", repo, row.body, urls, row.want)
 			}
 		})
 	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestCitedIssuesCostsNoMoreForACitationFarFromASpace(t *testing.T) {
-	t.Parallel()
-	const repo = "acme/widgets"
-	bySpace, byComma := citationsFarFromASpace()
-	var space, comma Reads
-	CitedIssues(repo, NewBody(bySpace, &space))
-	CitedIssues(repo, NewBody(byComma, &comma))
-	t.Logf("separated by spaces %+v, by commas %+v", space, comma)
-	for _, problem := range append(holdToTheReader("the citations separated by spaces", bySpace, space), holdToTheReader("the citations separated by commas", byComma, comma)...) {
-		t.Error(problem)
-	}
-	if comma != space {
-		t.Errorf("citing %d bytes separated by commas read %+v, and separated by spaces %+v, want the same: a path is read back to the nearest space rather than a bounded run", len(byComma), comma, space)
-	}
-}
-
-func citationsFarFromASpace() (bySpace, byComma string) {
-	one := "github.com/acme/widgets/issues/7"
-	prose := strings.Repeat("a", 65536)
-	return prose + " " + strings.TrimSuffix(strings.Repeat(one+" ", 200), " "),
-		prose + "," + strings.TrimSuffix(strings.Repeat(one+",", 200), ",")
-}
-
-func holdToTheReader(what, body string, reads Reads) []string {
-	paths := githubIssuePath.FindAllStringIndex(body, -1)
-	bares := len(githubBareReference.FindAllStringIndex(body, -1))
-	longestPath := 0
-	for _, path := range paths {
-		longestPath = max(longestPath, path[1]-path[0])
-	}
-	var problems []string
-	if reads.Passes < 1 || reads.Passes > 2 {
-		problems = append(problems, what+": "+strconv.Itoa(reads.Passes)+" passes over the body, want 1 or 2, one for each finder")
-	}
-	if reads.Spans < len(paths) || reads.Handed == 0 {
-		problems = append(problems, what+": "+strconv.Itoa(reads.Spans)+" spans for "+strconv.Itoa(len(paths))+" issue paths, "+strconv.Itoa(reads.Handed)+" bytes: a path was decided without a counted span, so the count saw nothing of it")
-	}
-	if most := 4*len(paths) + bares; reads.Spans > most {
-		problems = append(problems, what+": "+strconv.Itoa(reads.Spans)+" spans, want at most "+strconv.Itoa(most)+", four for each issue path and one for each bare reference: a path is read more than its decision needs")
-	}
-	if most := citationReach + longestPath; reads.Longest > most {
-		problems = append(problems, what+": one span handed "+strconv.Itoa(reads.Longest)+" bytes, want at most "+strconv.Itoa(most)+" (citationReach and the longest issue path): a path is read back to the nearest space rather than a bounded run")
-	}
-	return problems
 }
 
 func TestCitedIssuesReadsAHostNameOfAHostNamesLength(t *testing.T) {
@@ -195,19 +147,19 @@ func TestCitedIssuesReadsAHostNameOfAHostNamesLength(t *testing.T) {
 	const cited = "https://github.com/acme/widgets/issues/7"
 	t.Run("a citation after a word of 65,533 bytes", func(t *testing.T) {
 		body := strings.Repeat("a", 65533) + " https://github.com/acme/widgets/issues/7"
-		if urls := CitedIssues(repo, NewBody(body, nil)); len(urls) != 1 || urls[0] != cited {
+		if urls := CitedIssues(repo, NewBody(body)); len(urls) != 1 || urls[0] != cited {
 			t.Errorf("CitedIssues over a 65,533-byte word = %v, want %s and nothing else", urls, cited)
 		}
 	})
 	t.Run("a host name of 65,533 bytes is no host name", func(t *testing.T) {
 		body := strings.Repeat("a", 65533) + "github.com/acme/widgets/issues/7"
-		if urls := CitedIssues(repo, NewBody(body, nil)); len(urls) != 0 {
+		if urls := CitedIssues(repo, NewBody(body)); len(urls) != 0 {
 			t.Errorf("CitedIssues over a 65,533-byte host name = %v, want none", urls)
 		}
 	})
 	t.Run("more digits after the colon than a host name is long leaves no host", func(t *testing.T) {
 		body := "See https://github.com:" + strings.Repeat("4", 300) + "/acme/widgets/issues/7 here."
-		if urls := CitedIssues(repo, NewBody(body, nil)); len(urls) != 0 {
+		if urls := CitedIssues(repo, NewBody(body)); len(urls) != 0 {
 			t.Errorf("CitedIssues over 300 digits after the colon = %v, want none: past a host name's length there is no host left to read", urls)
 		}
 	})

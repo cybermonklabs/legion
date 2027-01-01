@@ -101,16 +101,7 @@ func requireDeliveredFrom(t *testing.T, got, want, stored []uint64, what string)
 	}
 }
 
-type forcedSpy struct {
-	hooks *testnats.Hooks
-	mark  int
-}
-
-func (r *forcedRig) spy() *forcedSpy {
-	return &forcedSpy{hooks: r.Hooks, mark: r.Hooks.Mark()}
-}
-
-func (s *forcedSpy) settled(t *testing.T, publishers ...*natsgo.Conn) (creates []string, updates int) {
+func (r *forcedRig) requestsAfter(t *testing.T, mark int, publishers ...*natsgo.Conn) (creates []string, updates int) {
 	t.Helper()
 	for _, conn := range publishers {
 		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
@@ -118,7 +109,7 @@ func (s *forcedSpy) settled(t *testing.T, publishers ...*natsgo.Conn) (creates [
 		}
 	}
 	sent := testnats.Where("sent by a client", func(e testnats.Event) bool { return e.Kind == "Client" })
-	for _, event := range s.hooks.Events(testnats.ClientPublish, testnats.After(s.mark), sent) {
+	for _, event := range r.Hooks.Events(testnats.ClientPublish, testnats.After(mark), sent) {
 		tokens := strings.Split(event.Subject, ".")
 		switch {
 		case len(tokens) >= 6 && tokens[2] == "CONSUMER" && tokens[3] == "CREATE" && tokens[4] == Stream:
@@ -432,7 +423,7 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	if _, err := js.AddConsumer(Stream, filler(filled+1)); !errors.As(err, &api) || api.ErrorCode != natsgo.ErrorCode(jetstream.JSErrCodeMaximumConsumersLimit) {
 		t.Fatalf("control: a create on the full cap answered %v, want the server's maximum consumers refusal", err)
 	}
-	spy := r.spy()
+	mark := r.Hooks.Mark()
 
 	restarted := r.restartWithAPullWaiting(t, s.id, s.start)
 	got := deliveredAfter(t, s.pulledAt, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) {
@@ -464,7 +455,7 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	}); err != nil {
 		t.Fatalf("the filter change at a full cap: %v", err)
 	}
-	if _, updates := spy.settled(t, r.owner.Connection(), r.consumers.client.Connection()); updates != 0 {
+	if _, updates := r.requestsAfter(t, mark, r.owner.Connection(), r.consumers.client.Connection()); updates != 0 {
 		t.Fatalf("%d stream updates were sent at a full cap, want none", updates)
 	}
 }

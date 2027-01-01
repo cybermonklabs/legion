@@ -221,7 +221,7 @@ It ends with the first pass after that.
 Two calls are about no single role.
 `successors` gets its answer whatever the records say.
 `holders` lists the roles of the groups that this service serves and of a group that moves away from it, and hears `unavailable` while one of the two records is missing.
-Each page of `holders` names in `unreadable` every role of these whose lease the service cannot decode: that role can have a holder, so a reader keeps what it last knew of it and never takes it for free.
+Each page of `holders` names in `unreadable` every role of these whose lease the service cannot read or decode: that role can have a holder, so a reader keeps what it last knew of it and never takes it for free.
 With more than 100 of them, `holders` hears `unavailable`.
 
 Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores, and the service only copies such a record: over a spoiled value, and from one of its two buckets into the other.

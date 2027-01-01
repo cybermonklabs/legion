@@ -3054,10 +3054,10 @@ Each program builds the line with `eventline.NewDurableAck` from the delivery's 
   The event intake also acknowledges, without decoding it, each message its durable's filters deliver that it does not handle, GitHub's job messages among them.
   The legion intake (`legion.Intake.deliver`) answers through `HeldMessage`: a message released after `stateMaxHolds` hand-backs with its read still owed is acknowledged with `HeldMessage.GiveUp`, which writes `give_up`, and a message whose hold a write of the project's Legion setting ended, superseded by that write, with `HeldMessage.Ack`, which writes `ack`.
   The CI intake (`CIIntake`), on each of its lanes' durables (`dispatch-ci` on `ENVOY_CI_COPIES`, `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS` and `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS`), writes each line only where the client sent the answer.
-  Each of its hand-backs, with a delay or without, of a held message or not, writes `nak`.
+  Each of its hand-backs, with a delay or without, writes `nak`.
   An acknowledgement of a message the intake will never apply, one parked `poison` or `undecodable`, refused for its subject or refused as a receipt it cannot place, writes `give_up` and no `ack`, since no replay takes it (`ciAckOutcome`).
-  Every other acknowledgement writes `ack`: of a message applied, of one parked `no_handler`, which a later build's handler replays, or `lock_conflict`, which the intake's replay applies later, of a copy refused as a duplicate of one applied or so parked, and a held message's.
-  The apply path skips a copy of a message the intake holds, so that copy gets no answer and no line; a copy in a fetched batch that the intake hands back whole, at the stop, a watch failure or an epoch change, is handed back before that check and so writes `nak` (`handBack`).
+  Every other acknowledgement writes `ack`: of a message applied, of one parked `no_handler`, which a later build's handler replays, or `lock_conflict`, which the intake's replay applies later, and of a copy refused as a duplicate of one applied or so parked.
+  Each copy in a fetched batch that the intake hands back whole, at the stop, a watch failure or an epoch change, writes `nak` (`handBack`).
   A message whose metadata does not parse gets no answer and so no line.
 
 - The daemon, on its `legion-go-<project>-*` durables (`internal/intake`), naming each by the consumer that the message's metadata gives: `ackMessage` writes `ack`, `nakResolve` writes `nak`, and `termMessage`, whose every caller is a give-up, writes `give_up`, each only where the client sent the answer.

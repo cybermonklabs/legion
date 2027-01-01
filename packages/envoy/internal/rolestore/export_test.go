@@ -29,3 +29,9 @@ func AtLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) 
 func ChangeGroupAt(ctx context.Context, conn *nats.Conn, now func() time.Time, key string, change GroupChange) (GroupWrite, error) {
 	return groupWriter{conn, now}.change(ctx, key, change)
 }
+
+// Follow copies the leases as Open does, and has seen none yet.
+func Follow(ctx context.Context, leases *Bucket) (all func(context.Context) (map[string][]byte, error), end func(), err error) {
+	held, err := follow(ctx, leases, NewSeen(time.Now), slog.Default())
+	return held.All, held.end, err
+}

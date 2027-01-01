@@ -24,7 +24,7 @@ run() {
     echo '</testsuite></testsuites>'
   } > "$work/test.xml"
   if [ "$shard" != none ]; then
-    [ "$shard" = 0 ] || label=${target}_shard_$((shard + 1))
+    label=${target}_shard_$((shard + 1))
     variables=("GO_TEST_SHARD_TESTS=$work/shard-$shard" "GO_TEST_DECLARED_TESTS=$work/declared"
       "TEST_SHARD_INDEX=$shard" TEST_TOTAL_SHARDS=2)
   fi
@@ -49,6 +49,8 @@ run "a whole run" 0 "all 3 required cases passed" none "$whole" --
 run "a shard" 0 "all 2 required cases passed" 0 "$first TestStore" --
 run "a shard that skips other tests" 0 "all 2 required cases passed" 0 "$first" -- -test.skip "$store"
 run "the next shard that skips other tests" 0 "all 1 required cases passed" 1 "TestBravo" -- -test.skip "$store"
+
+run "a first shard under the name of the whole test" 2 "target label does not name shard 1" 0 "$first TestStore" "TEST_TARGET=$target" --
 
 run "a skipped test in the report" 1 "unexpected: ['TestStore']" 0 "$first TestStore" -- -test.skip "$store"
 run "a shard whose report lacks a test it does not skip" 1 "missing: ['TestCharlie']" 0 "TestAlpha TestAlpha/one_case" -- -test.skip "$store"

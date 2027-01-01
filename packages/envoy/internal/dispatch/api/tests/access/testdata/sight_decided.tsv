@@ -73,6 +73,8 @@ agent	GET /api/v1/issues/{key}/comments	[].deliveries[].target
 agent	GET /api/v1/issues/{key}/comments	[].mentions[].session_id
 agent	GET /api/v1/issues/{key}/comments	[].mentions[].target
 agent	GET /api/v1/issues/{key}/comments	[].resolved_by.id
+agent	GET /api/v1/issues/{key}/comments	threads[].comment.author.id
+agent	GET /api/v1/issues/{key}/comments	threads[].comment.deleted_by.id
 agent	GET /api/v1/issues/{key}/comments	threads[].comment.deliveries[].target
 agent	GET /api/v1/issues/{key}/comments	threads[].comment.mentions[].session_id
 agent	GET /api/v1/issues/{key}/comments	threads[].comment.mentions[].target

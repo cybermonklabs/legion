@@ -105,6 +105,10 @@ jobs:
     environment:
       name: build-service
       deployment: false
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
     env:
       LEGION_PLAN_RESULT: ${{ needs.prepare-packages.result }}
       LEGION_PART_RESULT: ${{ needs.package-part.result }}
@@ -114,8 +118,7 @@ jobs:
       LEGION_PACKAGE_TESTS: ${{ github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required') || '' }}
       LEGION_REPORT_SUFFIX: ${{ inputs.selection == 'larger' && '-larger' || '' }}
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
-      # Empty: this job neither restores nor saves a repository cache, so Bazel would keep each archive
-      # it downloads for no reader, beside the repository unpacked from it.
+      # This job never saves the download cache, so storing archives wastes disk.
       BAZEL_REPOSITORY_CACHE: ''
     defaults: &package_defaults
       run:
@@ -137,7 +140,7 @@ jobs:
             if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
             if [[ ${LEGION_ONE_JOB:-} == true && -z ${LEGION_PACKAGE_PARTS:-} ]]; then plan=skipped; fi
             if [[ ${LEGION_PLAN_RESULT:-} != "$plan" || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
-              echo '::error::The plan or a required test job did not finish successfully. To retry, re-run all jobs.'
+              echo '::error::The plan or a required job failed. Fix test failures or rerun all jobs after a runner error.'
               exit 1
             fi
           fi
@@ -595,9 +598,8 @@ jobs:
         # A pull request that changes a checker runs the base's and then its own, each within the limit below.
         timeout-minutes: 22
         env:
-          # Beside Build and test it shares the runner's CPUs: it took 160 to 232 s in trials where the
-          # same check took 123 to 140 s alone. A checker of the comparison base that predates this
-          # variable keeps its own 360 s.
+          # Sharing CPUs with Build and test took 160–232 s versus 123–140 s alone.
+          # Older comparison-base checkers use their own 360 s limit.
           LEGION_INVENTORY_TIME_LIMIT: '600'
           # Each Bazel server of this inventory gets its own output base (inventory-bazel below).
           LEGION_INVENTORY_OWN_OUTPUT_BASES: 'true'
@@ -833,7 +835,7 @@ jobs:
             elif [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then
               cp "$selected" "$BEP_DIR/required-targets.txt"
               if [[ $LEGION_PLAN_RESULT != success || $LEGION_PART_RESULT != success ]]; then
-                echo '::error::The package selection or a required test part did not succeed. To retry, re-run all jobs.'
+                echo '::error::The selection or a required part failed. Fix test failures or rerun all jobs after a runner error.'
                 exit 1
               fi
               if ! python3 -I "$router" check > "$RUNNER_TEMP/checked-parts"; then
@@ -1067,6 +1069,11 @@ jobs:
           elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
+
+      - name: Check earlier attempts of this run for failed tests
+        if: always() && steps.package-check.outcome != 'failure' && hashFiles('.github/actions/earlier-attempts/action.yml')
+        timeout-minutes: 10
+        uses: ./.github/actions/earlier-attempts
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: *report
