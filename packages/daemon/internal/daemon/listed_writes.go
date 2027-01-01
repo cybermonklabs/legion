@@ -534,15 +534,21 @@ func eventsOfPageAfter(page dispatch.EventPage, after int64) (dispatch.EventPage
 // takenPastGap returns those of a root's missed events that the issue worker can take where the log lacks an event before
 // them. A stop from above leaves the record before that event, where the daemon's own todo cannot be taken: a close with
 // proof may lie there. It reports false where such a todo comes last, and the listing then decides as if no stop came.
-func takenPastGap(missed []intake.TaskMissedEvent) ([]intake.TaskMissedEvent, bool) {
+func (w *workflowRuntime) takenPastGap(ctx context.Context, read eventPageRead, root record.Issue, missed []intake.TaskMissedEvent) ([]intake.TaskMissedEvent, bool, error) {
 	var events []intake.TaskMissedEvent
 	fromAbove, ownTodo := false, false
 	for _, event := range missed {
-		life := event.Lifecycle
+		life, passes := event.Lifecycle, false
+		if life != nil {
+			var err error
+			if passes, err = w.todoPassesGap(ctx, read, root, rootLogUnread(root), life.Change, life.Issue); err != nil {
+				return nil, false, err
+			}
+		}
 		switch {
 		case life == nil:
 			fromAbove, ownTodo = true, false
-		case life.Change.Parked, life.Change.RemovedLabel, personsTodo(life.Change, life.Issue):
+		case life.Change.Parked, life.Change.RemovedLabel, passes:
 			fromAbove, ownTodo = false, false
 		case fromAbove:
 			ownTodo = ownTodo || life.Change.OwnTodo
@@ -550,7 +556,7 @@ func takenPastGap(missed []intake.TaskMissedEvent) ([]intake.TaskMissedEvent, bo
 		}
 		events = append(events, event)
 	}
-	return events, !ownTodo
+	return events, !ownTodo, nil
 }
 
 func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read eventPageRead, recorded record.Issue, listed intake.DispatchIssue) ([]intake.IssueHint, error) {
@@ -570,7 +576,10 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
 			return nil, err
 		}
 		var takes bool
-		if missed, takes = takenPastGap(missed); !takes {
+		if missed, takes, err = w.takenPastGap(ctx, read, recorded, missed); err != nil {
+			return nil, err
+		}
+		if !takes {
 			return nil, unread
 		}
 	}
