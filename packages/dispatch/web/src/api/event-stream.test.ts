@@ -11,7 +11,7 @@ function decodeAll(pieces: readonly string[]): StreamEvent[] {
   return events;
 }
 
-const rewritePath = "/api/v2/asks/a/rewrites/stream";
+const rewritePath = "/api/v2/asks/a/rewrite";
 const goingPath = "/api/v2/going-requests/r1/stream";
 
 const draftFrames =
@@ -89,7 +89,7 @@ test("an end event resolves the read with end, after every event before it reach
     "2"
   );
   held.give(draftFrames.slice(0, 30));
-  held.give(draftFrames.slice(30) + 'event: draft\ndata: {"body":"too late"}\n\n');
+  held.give(`${draftFrames.slice(30)}event: draft\ndata: {"body":"too late"}\n\n`);
   expect(await read).toBe("end");
   expect(seen).toEqual(expectedDraft);
   expect(readStream).toHaveBeenCalledWith(rewritePath, expect.any(AbortSignal), "2");
