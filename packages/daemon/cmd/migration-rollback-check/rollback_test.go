@@ -3296,10 +3296,16 @@ func unresolvedName(c, function string) string {
 // which such a column would already make ambiguous. A query passes where PostgreSQL cannot see the
 // table's columns from the name: a subquery's projection of another table's columns, a WITH query
 // named like the table, a subquery in FROM beside the table, a JOIN's ON clause that cannot see the
-// table, and a MERGE's INSERT arm, which cannot see its target.
+// table, and a MERGE's INSERT arm, which cannot see its target. A CREATE TABLE IF NOT EXISTS of the
+// table creates nothing, so a column added after it is new. After a CREATE TABLE IF NOT EXISTS of a
+// table that the previous release's migrations do not create, the check cannot tell whether the table
+// existed, so its columns count as new. A temporary table goes to pg_temp and does not take the
+// table's name; an ALTER TABLE without a schema counts as the table's, although PostgreSQL then alters
+// the temporary table.
 func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T) {
 	const issueKey = "alter table issues add column issue_key text;"
 	const plpgsqlMark = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	const issuesTable = "create table issues (key text primary key, title text); "
 	for _, tc := range []struct{ name, function, column, want string }{
 		{"a PL/pgSQL parameter", plpgsqlMark, issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
 		{"a PL/pgSQL DECLARE variable", "create function probe_mark() returns void language plpgsql as $$ declare issue_key text := 'LEGION-1'; begin update issues set title = title where key = issue_key; end $$;",
@@ -3386,6 +3392,18 @@ func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T
 			"alter table issues rename to probe_interim; alter table probe_interim add column issue_key text; alter table probe_interim rename to issues;", sameName("public.issues.issue_key", "probe_mark(text)")},
 		{"control: ADD COLUMN IF NOT EXISTS of a column that the table already has", "create table probe_items (key text, issue_key text); create function probe_open() returns bigint language sql as $$ select count(*) from probe_items where issue_key = 'x' $$;",
 			"alter table probe_items add column if not exists issue_key text;", ""},
+		{"a column added after CREATE TABLE IF NOT EXISTS of the table, which the previous release creates", issuesTable + plpgsqlMark,
+			"create table if not exists issues (key text primary key, title text); " + issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a column added after CREATE TABLE IF NOT EXISTS of the table, which the previous release's migrations do not create", plpgsqlMark,
+			"create table if not exists issues (key text primary key, title text); " + issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a column added to the table by its schema's name after a temporary table of its name", issuesTable + plpgsqlMark,
+			"create temp table issues (n integer); alter table public.issues add column issue_key text;", sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a column added without a schema after a temporary table of the table's name, which the check counts as the table's", issuesTable + plpgsqlMark,
+			"create temp table issues (n integer); " + issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"control: CREATE TABLE IF NOT EXISTS, with a column of the function's name, of a table that the previous release creates", issuesTable + plpgsqlMark,
+			"create table if not exists issues (key text primary key, title text, issue_key text); alter table issues add column note text;", ""},
+		{"control: a temporary table of the table's name, with a column of the function's name", issuesTable + plpgsqlMark,
+			"create temp table issues (issue_key text); alter table public.issues add column note text;", ""},
 		{"control: an SQL-standard body, which PostgreSQL resolves when it creates the function", "create function probe_count(issue_key text) returns bigint language sql begin atomic select count(*) from issues where key = issue_key; end;", issueKey, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
