@@ -764,9 +764,7 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 	}
 	keep := func(a *answer) (T, error) {
 		publishRefused, refusal := refusals.heardAtTheEnd()
-		if refusal != nil {
-			return none, refusal
-		}
+		_ = refusal
 		if publishRefused {
 			return none, fmt.Errorf("%w: the server refused a publish of the call, and no flush after it was answered within the caller's budget", errNoDefiniteAnswer)
 		}
