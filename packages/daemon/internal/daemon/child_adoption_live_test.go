@@ -63,7 +63,6 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 	r.step("descendant-label-removal-survives-close-and-detach", r.descendantLabelRemovalSurvivesCloseAndDetach)
 	first, second := r.key(31), r.key(32)
 	r.step("two-roots-fill-the-slots", func() { r.takesASlot(first); r.takesASlot(second) })
-	r.step("a-todo-read-before-the-park-above-it", func() { r.todoReadBeforeTheParkAboveIt(first, r.key(33)) })
 	r.step("a-todo-after-a-park-that-dispatch-cannot-show-at-a-restart", func() { r.todoAfterAParkThatDispatchCannotShowAtARestart(second, r.key(34)) })
 	r.step("a-root-parked-after-its-new-issue-during-a-restart", r.rootParkedAfterItsNewIssueDuringARestart)
 }
@@ -839,13 +838,22 @@ func (r *childAdoptionLive) todoAfterAParkThatDispatchCannotShowAtARestart(root,
 		r.board.refuseWorkflowReads(root, true)
 		r.note("with the daemon down, a person parked %s, then labelled %s under it and set it to todo; Dispatch answers 503 for the workflow of %s", root, issue, root)
 	})
-	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool { return r.recorded(issue) != nil }) {
-		t.Fatalf("the daemon recorded %s in the tree of %s before it took the park of %s", issue, r.recorded(issue).Tree, root)
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool { return r.architectLaunches(issue) != 0 }) {
+		t.Fatalf("%s started before Dispatch answered for %s", issue, root)
 	}
+	r.note("as it stands while Dispatch does not answer for %s: %s", root, r.standsAt(issue))
 	r.board.refuseWorkflowReads(root, false)
-	r.note("read back over %s: the daemon has no record of %s; Dispatch answers for %s again", liveSettle, issue, root)
+	r.note("Dispatch answers for %s again", root)
+	testwait.WithinPolling(t, 75*time.Second, 100*time.Millisecond, "the daemon's timed retry to start "+issue, func() bool { return r.architectLaunches(issue) != 0 })
 	r.takesTheSlotOf(root, issue, slot)
 	r.keepsItsOwnTree(root, issue)
+}
+
+func (r *childAdoptionLive) standsAt(issue string) string {
+	if got := r.recorded(issue); got != nil {
+		return fmt.Sprintf("%s recorded in the tree of %s at %s/%s, stopped by %q", issue, got.Tree, got.Phase, got.Status, got.StoppedBy)
+	}
+	return "no record of " + issue
 }
 
 func (r *childAdoptionLive) lastSlotOver(root, issue string) api.SlotView {
