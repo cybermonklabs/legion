@@ -35,6 +35,24 @@ const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
 const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
 const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
 const replayIndexManifest = ".rollback-indexes.json"
+const replayRecordManifest = ".rollback-record-proofs.json"
+
+type recordProof struct {
+	Version    int
+	Migration  string
+	FileSHA256 string
+	Previous   string
+}
+
+type schemaObject struct{ kind, name, definition string }
+
+var readSchema = func(context.Context, *pg.MigrationTx) ([]schemaObject, error) { return nil, nil }
+
+func proveRecord(ctx context.Context, out io.Writer, pool *pg.Pool, proof recordProof, sql string) error {
+	return nil
+}
+
+func (suite replaySuite) proved(out io.Writer, proofs []recordProof) error { return nil }
 
 func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error {
 	dsn := os.Getenv(replayDSN)

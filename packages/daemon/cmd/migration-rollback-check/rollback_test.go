@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,9 +21,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 func TestRollbackColumnReads(t *testing.T) {
@@ -2259,7 +2264,9 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 }
 
 // TestTheShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
-// names from the migrations this commit embeds: its path and SHA-256 are the record's.
+// names from the migrations this commit embeds: its path and SHA-256 are the record's. Each record
+// takes exactly one of the two forms: the taskway record lists the previous releases its audit read,
+// and the task fence record lists none and leaves the proof to the PostgreSQL replay.
 func TestTheShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -2268,6 +2275,7 @@ func TestTheShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 	if len(acceptedMigrations) == 0 {
 		t.Fatal("no compiled-in record, want the record of 20261230032324_taskway_runs_and_turn_ends")
 	}
+	replayProved := map[int]bool{20261230032324: false, 20261231224941: true}
 	for _, record := range acceptedMigrations {
 		i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
 		if i < 0 {
@@ -2279,6 +2287,12 @@ func TestTheShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 		}
 		if sum := fileSum(all[i].SQL); sum != record.fileSHA256 {
 			t.Errorf("record %d holds SHA-256 %s, want %s, the SHA-256 of %s at this commit", record.version, record.fileSHA256, sum, all[i].Name)
+		}
+		if err := record.malformed(); err != nil {
+			t.Error(err)
+		}
+		if want, known := replayProved[record.version]; known && record.replayProvesNoSchemaChange != want {
+			t.Errorf("record %d sets replayProvesNoSchemaChange %t, want %t", record.version, record.replayProvesNoSchemaChange, want)
 		}
 	}
 }
@@ -2347,14 +2361,13 @@ func TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce(t *testing.T) {
 	}
 }
 
-// The commits of the releases the task fence record's audit read: legion-v47.4.0, legion-v47.5.0, the
-// newest published Legion release on 2027-01-01, and legion-v48.0.0, whose tag then named the next one.
-var taskFenceAuditedReleases = []string{"64bb9e74b18d6e52b5e54c3374b09b44f3a76cf4", "d140d9d61d699fd7f801128eda33e4a1bdd046e8", "37919afe5d8bc2f142ae78a543e264f6226e3494"}
-
 // TestTheShippedTaskFenceRecordAcceptsItsTwoFindingsOnce runs check on a candidate that adds the task
-// fence migration as this commit embeds it. With no record, both of its statements refuse and print
-// their findings. The shipped record names that file, its SHA-256, the three audited releases and the two
-// findings, and with it as the record of the previous commit the check accepts each finding once.
+// fence migration as this commit embeds it, against two previous commits that no record names. With
+// no record, both of its statements refuse and print their findings. The shipped record names that
+// file, its SHA-256 and the two findings, lists no previous release and sets
+// replayProvesNoSchemaChange. With it, the check against each previous commit accepts each finding
+// once and then refuses, since only the PostgreSQL replay can prove that the migration changes nothing
+// in the schema of that release. With -replay, the check goes on to the replay.
 func TestTheShippedTaskFenceRecordAcceptsItsTwoFindingsOnce(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -2373,7 +2386,7 @@ func TestTheShippedTaskFenceRecordAcceptsItsTwoFindingsOnce(t *testing.T) {
 	if shipped >= 0 {
 		record = acceptedMigrations[shipped]
 	}
-	gitRepository(t, claimsReader, map[string]string{taskFencePath: sql})
+	gitRepository(t, claimsReader, nil, map[string]string{taskFencePath: sql})
 
 	useRecords(t)
 	err = check(io.Discard, "HEAD~1", "HEAD", false)
@@ -2389,20 +2402,28 @@ func TestTheShippedTaskFenceRecordAcceptsItsTwoFindingsOnce(t *testing.T) {
 	if record.path != taskFencePath || record.fileSHA256 != fileSum(sql) {
 		t.Errorf("record names %s at SHA-256 %s, want %s at %s", record.path, record.fileSHA256, taskFencePath, fileSum(sql))
 	}
-	if !slices.Equal(record.previous, taskFenceAuditedReleases) {
-		t.Errorf("record previous = %q, want %q", record.previous, taskFenceAuditedReleases)
+	if len(record.previous) != 0 || !record.replayProvesNoSchemaChange {
+		t.Errorf("record lists previous commits %q and sets replayProvesNoSchemaChange %t, want no previous commit and true", record.previous, record.replayProvesNoSchemaChange)
 	}
 	if want := []string{taskFenceSetFinding, taskFenceDoFinding}; !slices.Equal(record.findings, want) {
 		t.Errorf("record findings = %q, want %q", record.findings, want)
 	}
-	record.previous = []string{commitAt(t, "HEAD~1")}
 	useRecords(t, record)
-	var out strings.Builder
-	if err := check(&out, "HEAD~1", "HEAD", false); err != nil {
-		t.Errorf("check with the shipped record = %v, want it to accept both statements", err)
+	for _, previous := range []string{"HEAD~2", "HEAD~1"} {
+		var out strings.Builder
+		err := check(&out, previous, "HEAD", false)
+		want := "record 20261231224941 requires PostgreSQL replay to prove that migration " + taskFencePath +
+			" changes nothing in the schema of previous release " + commitAt(t, previous)
+		if err == nil || err.Error() != want {
+			t.Errorf("check against %s with the shipped record = %v, want only the refusal %q", previous, err, want)
+		}
+		if got := strings.Count(out.String(), "\naccepted by record: "+record.reason+"\n"); got != 2 {
+			t.Errorf("accepted findings against %s = %d, want 2: the SET and the DO block, each once; output %q", previous, got, out.String())
+		}
 	}
-	if got := strings.Count(out.String(), "\naccepted by record: "+record.reason+"\n"); got != 2 {
-		t.Errorf("accepted findings = %d, want 2: the SET and the DO block, each once; output %q", got, out.String())
+	t.Setenv("LEGION_TEST_PG_DSN", "")
+	if err, want := check(io.Discard, "HEAD~2", "HEAD", true), "rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN"; err == nil || err.Error() != want {
+		t.Errorf("check -replay with the shipped record = %v, want only the replay's own refusal %q", err, want)
 	}
 }
 
@@ -2441,7 +2462,7 @@ func TestTheRecordsCheckFailsOnlyWhenAReleaseOfMainLacksARecordsFile(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepository(t, tc.files)
-			useRecords(t, probeRecord(probeSQL))
+			useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD")))
 			err := checkRecords(io.Discard, "HEAD", tc.release)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("checkRecords = %v, want %q", err, tc.want)
@@ -3287,5 +3308,472 @@ func TestTheReplayRunsForACandidateWhoseOnlyNewMigrationIsAnAcceptedCheck(t *tes
 	t.Setenv("LEGION_TEST_PG_DSN", "")
 	if err, want := check(io.Discard, "HEAD~1", "HEAD", true), "rollback replay requires an isolated PostgreSQL server"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check -replay = %v, want it to reach the replay, which stops with %q", err, want)
+	}
+}
+
+// replayProvedProbeRecord is a record of the probe in the second form: it lists no previous commit and
+// leaves to the PostgreSQL replay the proof that the probe changes nothing in the previous schema.
+func replayProvedProbeRecord(sql string) acceptedMigration {
+	record := probeRecord(sql)
+	record.replayProvesNoSchemaChange = true
+	return record
+}
+
+// TestARecordThatTheReplayProvesAcceptsItsFindingsAgainstAnyPreviousCommit runs check without -replay
+// on a candidate that adds the recorded probe, against two previous commits, under a record that lists
+// no previous commit and sets replayProvesNoSchemaChange. Against each, the check prints both findings
+// as accepted by the record and refuses with the one refusal that asks for the replay, which names the
+// migration and that commit. With -replay, the check has no refusal of its own and goes on to the
+// replay. A file with one changed byte still refuses as it does with no record.
+func TestARecordThatTheReplayProvesAcceptsItsFindingsAgainstAnyPreviousCommit(t *testing.T) {
+	gitRepository(t, claimsReader, nil, map[string]string{recordedProbe: probeSQL})
+	useRecords(t, replayProvedProbeRecord(probeSQL))
+	for _, previous := range []string{"HEAD~2", "HEAD~1"} {
+		var out strings.Builder
+		err := check(&out, previous, "HEAD", false)
+		want := "record 20990101000000 requires PostgreSQL replay to prove that migration " + recordedProbe +
+			" changes nothing in the schema of previous release " + commitAt(t, previous)
+		if err == nil || err.Error() != want {
+			t.Errorf("check against %s = %v, want only the refusal %q", previous, err, want)
+		}
+		for _, accepted := range acceptedProbeRefusals {
+			if !accepted.MatchString(out.String()) {
+				t.Errorf("output against %s = %q, want a match for %q", previous, out.String(), accepted)
+			}
+		}
+	}
+	t.Setenv("LEGION_TEST_PG_DSN", "")
+	if err, want := check(io.Discard, "HEAD~2", "HEAD", true), "rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN"; err == nil || err.Error() != want {
+		t.Errorf("check -replay = %v, want only the replay's own refusal %q", err, want)
+	}
+
+	changed := strings.Replace(probeSQL, ";\n", "; ", 1)
+	gitRepository(t, claimsReader, map[string]string{recordedProbe: changed})
+	var out strings.Builder
+	err := check(&out, "HEAD~1", "HEAD", false)
+	assertProbeRefused(t, out.String(), err)
+	if err != nil && strings.Contains(err.Error(), "requires PostgreSQL replay to prove") {
+		t.Errorf("check of a changed file = %v, want no refusal that asks for the replay: the record does not match", err)
+	}
+}
+
+// TestARecordWithBothFormsOrNeitherIsRefused runs check and the records check under a record that
+// lists previous commits and also sets replayProvesNoSchemaChange, and under one that does neither. A
+// record takes exactly one of the two forms, so each such record accepts nothing and fails both checks.
+func TestARecordWithBothFormsOrNeitherIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record func(previous string) acceptedMigration
+		want   string
+	}{
+		{"both forms", func(previous string) acceptedMigration {
+			record := probeRecord(probeSQL, previous)
+			record.replayProvesNoSchemaChange = true
+			return record
+		}, "record 20990101000000 of " + recordedProbe + " lists previous commits and also sets replayProvesNoSchemaChange: a record takes exactly one of the two forms"},
+		{"neither form", func(string) acceptedMigration { return probeRecord(probeSQL) },
+			"record 20990101000000 of " + recordedProbe + " lists no previous commit and does not set replayProvesNoSchemaChange: a record takes exactly one of the two forms"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
+			useRecords(t, tc.record(commitAt(t, "HEAD~1")))
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", false)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want the refusal %q", err, tc.want)
+			}
+			assertProbeRefused(t, out.String(), err)
+			for _, release := range []bool{false, true} {
+				if err := checkRecords(io.Discard, "HEAD", release); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("checkRecords with release %t = %v, want the refusal %q", release, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// TestTheReplayRequiresTheRecordProofOfEachCandidateMigratedTemplate reads candidate-migrated runs in
+// which each package's template printed testdb's migrated-template line, and the applier printed the
+// record's proof line for some of them. The replay passes only when each template proved the record
+// against the previous release of the check, and says so; it refuses a run with a template that
+// printed no proof, with a proof against another previous release, or with no template at all. The
+// proof line is the applier's, not a line of the test that printed it.
+func TestTheReplayRequiresTheRecordProofOfEachCandidateMigratedTemplate(t *testing.T) {
+	t.Parallel()
+	const store = "github.com/sjawhar/legion/daemon/internal/store"
+	const record = "github.com/sjawhar/legion/daemon/internal/record"
+	const other = "89abcdef0123456789abcdef0123456789abcdef"
+	proof := recordProof{Version: 20990101000000, Migration: filepath.Base(recordedProbe), FileSHA256: fileSum(probeSQL), Previous: unnamedRelease}
+	proved := func(commit string) string {
+		return "record 20990101000000: its migration changed nothing in the schema of previous release " + commit + " (42 objects read)"
+	}
+	event := func(pkg, name, action, output string) string {
+		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(line) + "\n"
+	}
+	run := func(proofs map[string]string, templates bool) string {
+		var stream strings.Builder
+		for _, pkg := range []string{store, record} {
+			if line := proofs[pkg]; line != "" {
+				stream.WriteString(event(pkg, "TestOldRead", "output", line+"\n"))
+			}
+			if templates {
+				stream.WriteString(event(pkg, "TestOldRead", "output", "testdb: migrated template legion_"+pkg[strings.LastIndexByte(pkg, '/')+1:]+"_test in 1.2s\n"))
+			}
+			stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
+			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
+			stream.WriteString(event(pkg, "", "pass", ""))
+		}
+		return stream.String()
+	}
+	refusal := func(proved, templates int) string {
+		return fmt.Sprintf("record 20990101000000: the replay proved on %d of %d candidate-migrated templates that migration %s changes nothing in the schema of previous release %s",
+			proved, templates, filepath.Base(recordedProbe), unnamedRelease)
+	}
+	for _, tc := range []struct {
+		name      string
+		proofs    map[string]string
+		templates bool
+		want      string
+	}{
+		{"each template proved the record", map[string]string{store: proved(unnamedRelease), record: proved(unnamedRelease)}, true, ""},
+		{"one template printed no proof", map[string]string{store: proved(unnamedRelease)}, true, refusal(1, 2)},
+		{"one proof names another previous release", map[string]string{store: proved(unnamedRelease), record: proved(other)}, true, refusal(1, 2)},
+		{"no template", nil, false, refusal(0, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			suite, err := readReplayOutput(io.Discard, strings.NewReader(run(tc.proofs, tc.templates)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, test := range suite.cases {
+				for _, line := range test.lines {
+					if strings.HasPrefix(line, "record 20990101000000: ") {
+						t.Errorf("%s holds the applier's proof line %q as a line of its own", key, line)
+					}
+				}
+			}
+			var out strings.Builder
+			err = suite.proved(&out, []recordProof{proof})
+			if tc.want == "" {
+				want := "record 20990101000000: each of 2 candidate-migrated templates proved that migration " + filepath.Base(recordedProbe) +
+					" changes nothing in the schema of previous release " + unnamedRelease + "\n"
+				if err != nil || out.String() != want {
+					t.Errorf("proved = %v with output %q, want nil and %q", err, out.String(), want)
+				}
+				return
+			}
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("proved = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// unnamedRelease stands for the commit of a previous release that no record names.
+const unnamedRelease = "0123456789abcdef0123456789abcdef01234567"
+
+const taskFenceVersion = 20261231224941
+
+func shippedTaskFenceRecord(t *testing.T) acceptedMigration {
+	t.Helper()
+	i := slices.IndexFunc(acceptedMigrations, func(r acceptedMigration) bool { return r.version == taskFenceVersion })
+	if i < 0 {
+		t.Fatal("no compiled-in record of 20261231224941_task_fence_triggers")
+	}
+	return acceptedMigrations[i]
+}
+
+func proofAgainstUnnamedRelease(record acceptedMigration) recordProof {
+	return recordProof{Version: record.version, Migration: filepath.Base(record.path), FileSHA256: record.fileSHA256, Previous: unnamedRelease}
+}
+
+// previousReleaseDatabase creates a database at the schema of a release that the task fence migration
+// is new to, with the 12 fence triggers and legion_tree_fence: each migration this commit embeds below
+// 20261231224941, applied as the replay's applier applies migrations. Then it runs each of extra.
+func previousReleaseDatabase(t *testing.T, extra ...string) string {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	below := slices.DeleteFunc(all, func(m migrations.Migration) bool { return m.Version >= taskFenceVersion })
+	dsn := testdb.PlainDatabase(t, "rollback_check_previous")
+	ctx := context.Background()
+	pool, err := pg.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Migrate(ctx, below); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, dsn, extra...)
+	return dsn
+}
+
+func execAll(t *testing.T, dsn string, statements ...string) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	for _, sql := range statements {
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+}
+
+func queryText(t *testing.T, dsn, sql string) string {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var text string
+	if err := conn.QueryRow(ctx, sql).Scan(&text); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return text
+}
+
+// candidateMigrations writes, as replayMigrations writes the candidate's, each migration this commit
+// embeds up to version and each file of extra into a directory, with no index check and the record
+// proofs.
+func candidateMigrations(t *testing.T, version int, extra map[string]string, proofs ...recordProof) string {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	files := maps.Clone(extra)
+	if files == nil {
+		files = map[string]string{}
+	}
+	for _, m := range all {
+		if m.Version <= version {
+			files[m.Name] = m.SQL
+		}
+	}
+	manifest, err := json.Marshal(append([]recordProof{}, proofs...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files[replayIndexManifest] = "[]"
+	files[replayRecordManifest] = string(manifest)
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// TestTheReplayProvesTheShippedTaskFenceRecordOnAPreviousReleaseThatHasItsTriggers runs the replay's
+// applier, as the previous release's test template calls it, on a database at the schema of a release
+// that no record names and that has the 12 fence triggers and legion_tree_fence. The candidate adds the
+// task fence migration and one more migration, which makes a table. The applier applies the task fence
+// migration alone, finds the schema unchanged and prints that for the record and the previous release;
+// then it applies both candidate migrations.
+func TestTheReplayProvesTheShippedTaskFenceRecordOnAPreviousReleaseThatHasItsTriggers(t *testing.T) {
+	record := shippedTaskFenceRecord(t)
+	dsn := previousReleaseDatabase(t)
+	dir := candidateMigrations(t, record.version, map[string]string{"20990101000000_probe_note.up.sql": "create table probe_note (note text);\n"},
+		proofAgainstUnnamedRelease(record))
+	t.Setenv(replayDSN, dsn)
+	t.Setenv("LEGION_ROLLBACK_EXPECTED", "2")
+	var out strings.Builder
+	if err := applyReplayMigrations(context.Background(), &out, dir); err != nil {
+		t.Fatalf("applyReplayMigrations = %v, want the record proved and both migrations applied", err)
+	}
+	want := regexp.MustCompile(`\Arecord 20261231224941: its migration changed nothing in the schema of previous release ` + unnamedRelease +
+		` \([1-9][0-9]* objects read\)\n` + regexp.QuoteMeta(replayMarker) + `2\n\z`)
+	if !want.MatchString(out.String()) {
+		t.Errorf("output = %q, want a match for %q", out.String(), want)
+	}
+	if got := queryText(t, dsn, "select count(*)::text from schema_version where version in (20261231224941, 20990101000000)"); got != "2" {
+		t.Errorf("recorded candidate versions = %s, want 2", got)
+	}
+}
+
+// TestTheReplayRefusesTheShippedTaskFenceRecordOnAPreviousReleaseThatLacksATrigger runs the applier on
+// a database at the schema of a previous release without one of the 12 fence triggers, as a release
+// whose way back dropped it would be. The task fence migration would make that trigger again, so the
+// applier refuses the record, names the previous release and that trigger alone, and applies no
+// migration: the trigger is still missing and the version unrecorded.
+func TestTheReplayRefusesTheShippedTaskFenceRecordOnAPreviousReleaseThatLacksATrigger(t *testing.T) {
+	record := shippedTaskFenceRecord(t)
+	dsn := previousReleaseDatabase(t, "drop trigger task_take_requests_tree_fence on task_take_requests")
+	dir := candidateMigrations(t, record.version, nil, proofAgainstUnnamedRelease(record))
+	t.Setenv(replayDSN, dsn)
+	t.Setenv("LEGION_ROLLBACK_EXPECTED", "1")
+	var out strings.Builder
+	err := applyReplayMigrations(context.Background(), &out, dir)
+	want := "record 20261231224941 does not accept migration 20261231224941_task_fence_triggers.up.sql: it changed the schema of previous release " +
+		unnamedRelease + ":\n  added trigger public.task_take_requests.task_take_requests_tree_fence"
+	if err == nil || err.Error() != want {
+		t.Errorf("applyReplayMigrations = %v, want %q", err, want)
+	}
+	if out.Len() != 0 {
+		t.Errorf("output = %q, want none: no proof and no migration", out.String())
+	}
+	if got := queryText(t, dsn, "select count(*)::text from pg_trigger where tgname = 'task_take_requests_tree_fence'"); got != "0" {
+		t.Errorf("task_take_requests_tree_fence triggers after the refusal = %s, want 0", got)
+	}
+	if got := queryText(t, dsn, "select count(*)::text from schema_version where version = 20261231224941"); got != "0" {
+		t.Errorf("recorded 20261231224941 after the refusal = %s, want 0", got)
+	}
+}
+
+const fenceFixture = `create function legion_tree_fence() returns trigger language plpgsql as $$ begin return null; end $$;
+create table probe (issue text);
+create trigger probe_tree_fence after insert or update or delete on probe for each row execute function legion_tree_fence('issue', 'issue');
+`
+
+// makeMissingFence makes the fence trigger of fenceFixture where it is missing, as the task fence
+// migration does for its 12 triggers.
+const makeMissingFence = `do $$
+begin
+  if not exists (select from pg_trigger where tgrelid = 'probe'::regclass and tgname = 'probe_tree_fence') then
+    create trigger probe_tree_fence after insert or update or delete on probe for each row execute function legion_tree_fence('issue', 'issue');
+  end if;
+end $$;
+`
+
+// TestTheRecordProofNamesEachObjectAMigrationChanges runs the replay's record proof on a database with
+// a fence function and a table it fences, once for each probe migration. A DO block that makes only a
+// missing trigger, where none is missing, changes nothing, and the proof says so. One that also
+// replaces the fence function's body, with each trigger left as it was, or also creates an unrelated
+// table or function, changes the schema: the proof refuses and names the previous release and each
+// object it changed. Each proof rolls back, so the next reads the same schema.
+func TestTheRecordProofNamesEachObjectAMigrationChanges(t *testing.T) {
+	t.Parallel()
+	dsn := testdb.PlainDatabase(t, "rollback_check_proof")
+	execAll(t, dsn, fenceFixture)
+	ctx := context.Background()
+	pool, err := pg.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	body := func() string {
+		return queryText(t, dsn, "select prosrc from pg_proc where proname = 'legion_tree_fence'")
+	}
+	original := body()
+	for _, tc := range []struct{ name, sql, want string }{
+		{"a DO block that makes only a missing trigger", makeMissingFence, ""},
+		{"a DO block that also replaces the fence function's body", makeMissingFence + `do $$
+begin
+  execute 'create or replace function legion_tree_fence() returns trigger language plpgsql as $f$ begin raise exception ''fenced''; end $f$';
+end $$;
+`, "  changed function public.legion_tree_fence()"},
+		{"a DO block that also creates an unrelated table", makeMissingFence + "do $$ begin create table probe_extra (note text); end $$;\n",
+			"  added relation public.probe_extra"},
+		{"a DO block that also creates an unrelated function", makeMissingFence + "do $$ begin create function probe_extra() returns integer language sql as 'select 1'; end $$;\n",
+			"  added function public.probe_extra()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proof := recordProof{Version: 20990101000000, Migration: filepath.Base(recordedProbe), FileSHA256: fileSum(tc.sql), Previous: unnamedRelease}
+			var out strings.Builder
+			err := proveRecord(ctx, &out, pool, proof, tc.sql)
+			if tc.want == "" {
+				want := "record 20990101000000: its migration changed nothing in the schema of previous release " + unnamedRelease + " ("
+				if err != nil || !strings.HasPrefix(out.String(), want) {
+					t.Errorf("proveRecord = %v with output %q, want nil and %q", err, out.String(), want)
+				}
+			} else {
+				prefix := "record 20990101000000 does not accept migration " + filepath.Base(recordedProbe) + ": it changed the schema of previous release " + unnamedRelease + ":\n"
+				if err == nil || !strings.HasPrefix(err.Error(), prefix) || !slices.Contains(strings.Split(err.Error(), "\n"), tc.want) {
+					t.Errorf("proveRecord = %v, want %q and the line %q", err, prefix, tc.want)
+				}
+				if err != nil && strings.Contains(err.Error(), "trigger") {
+					t.Errorf("proveRecord = %v, want no trigger named: each stays as it was", err)
+				}
+				if out.Len() != 0 {
+					t.Errorf("output = %q, want none", out.String())
+				}
+			}
+			if got := body(); got != original {
+				t.Errorf("legion_tree_fence body after the proof = %q, want %q: the proof rolls back", got, original)
+			}
+			if got := queryText(t, dsn, "select count(*)::text from pg_class where relname = 'probe_extra'"); got != "0" {
+				t.Errorf("probe_extra relations after the proof = %s, want 0", got)
+			}
+			if got := queryText(t, dsn, "select count(*)::text from pg_proc where proname = 'probe_extra'"); got != "0" {
+				t.Errorf("probe_extra functions after the proof = %s, want 0", got)
+			}
+		})
+	}
+}
+
+// TestAReplayThatCannotReadThePreviousTemplateDoesNotAcceptTheRecord runs the replay's applier where the
+// record proof cannot read the previous release's template: the replay wrote no record proofs, the
+// template database does not exist, or the schema read fails, through a test seam in place of the
+// catalog query. Each time the applier returns the error, prints no proof and applies no migration.
+func TestAReplayThatCannotReadThePreviousTemplateDoesNotAcceptTheRecord(t *testing.T) {
+	record := shippedTaskFenceRecord(t)
+	proof := proofAgainstUnnamedRelease(record)
+	server := testdb.ServerDSN(t)
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) (dsn, dir string)
+		want  string
+	}{
+		{"no record proofs", func(t *testing.T) (string, string) {
+			dir := candidateMigrations(t, record.version, nil, proof)
+			if err := os.Remove(filepath.Join(dir, replayRecordManifest)); err != nil {
+				t.Fatal(err)
+			}
+			return testdb.PlainDatabase(t, "rollback_check_unread"), dir
+		}, "read record proofs for rollback replay: "},
+		{"a template database that does not exist", func(t *testing.T) (string, string) {
+			name, err := testdb.RandomName("rollback_check_absent")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dsn, err := testdb.DatabaseURL(server, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return dsn, candidateMigrations(t, record.version, nil, proof)
+		}, "open rollback test template: "},
+		{"a schema read that fails", func(t *testing.T) (string, string) {
+			shipped := readSchema
+			t.Cleanup(func() { readSchema = shipped })
+			readSchema = func(context.Context, *pg.MigrationTx) ([]schemaObject, error) {
+				return nil, errors.New("probe: the catalog query failed")
+			}
+			return testdb.PlainDatabase(t, "rollback_check_unread"), candidateMigrations(t, record.version, nil, proof)
+		}, "record 20261231224941 does not accept migration 20261231224941_task_fence_triggers.up.sql: the replay could not prove that it changes nothing in the schema of previous release " +
+			unnamedRelease + ": read the schema before the migration: probe: the catalog query failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dsn, dir := tc.setup(t)
+			t.Setenv(replayDSN, dsn)
+			t.Setenv("LEGION_ROLLBACK_EXPECTED", "1")
+			var out strings.Builder
+			err := applyReplayMigrations(context.Background(), &out, dir)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("applyReplayMigrations = %v, want %q", err, tc.want)
+			}
+			if out.Len() != 0 {
+				t.Errorf("output = %q, want none: no proof and no migration", out.String())
+			}
+			if tc.name != "a template database that does not exist" {
+				if got := queryText(t, dsn, "select (pg_catalog.to_regclass('schema_version') is null)::text"); got != "true" {
+					t.Errorf("schema_version absent = %s, want true: the applier applied no migration", got)
+				}
+			}
+		})
 	}
 }

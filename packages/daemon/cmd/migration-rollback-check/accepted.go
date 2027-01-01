@@ -27,13 +27,16 @@ import (
 // what the reviewer checked of this: the check of each later release assumes it, and reads no
 // migration that its previous release has.
 type acceptedMigration struct {
-	version    int
-	path       string
-	fileSHA256 string
-	previous   []string
-	findings   []string
-	reason     string
+	version                    int
+	path                       string
+	fileSHA256                 string
+	previous                   []string
+	replayProvesNoSchemaChange bool
+	findings                   []string
+	reason                     string
 }
+
+func (record acceptedMigration) malformed() error { return nil }
 
 var acceptedMigrations = []acceptedMigration{{
 	version:    20261230032324,

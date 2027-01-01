@@ -31,13 +31,17 @@ go_binary(
 
 go_test(
     name = "migration-rollback-check_test",
-    size = "small",
+    size = "medium",
     srcs = ["rollback_test.go"],
     embed = [":migration-rollback-check_lib"],
+    services = ["postgres"],
     tools = ["go_stdlib"],  # keep
     deps = [
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/testpg/testdb",
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
