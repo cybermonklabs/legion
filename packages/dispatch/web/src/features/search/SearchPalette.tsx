@@ -89,6 +89,7 @@ import {
 import { signedInLogin } from "../writes/write-store";
 import { AskHitStatus } from "./AskHitStatus";
 import { BarBox, BoxFoot } from "./BarBox";
+import { CONTINUE_OPTION_ID, useContinueRow } from "./continue-row";
 import { NEW_ISSUE_GROUP_ID, NEW_ISSUE_OPTION_ID, useNewIssueOffer } from "./NewIssueOffer";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
 import { reportOpenedHit } from "./opened-hits";
@@ -121,6 +122,7 @@ const emptyProjects: Project[] = [];
 const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
+const CONTINUE_GROUP_ID = "search-group-continue";
 const RECENT_GROUP_ID = "search-group-recent";
 const RESULTS_ID = "search-results";
 const ALL_HITS_ID = "search-option-all-hits";
@@ -197,6 +199,7 @@ function rowPath(row: PageRow): string {
 
 const STEP_DOING: Readonly<Record<string, string>> = {
   [ASK_OPTION_ID]: "to ask",
+  [CONTINUE_OPTION_ID]: "to continue",
   [DO_OPTION_ID]: "to plan the change",
   [NEW_ISSUE_OPTION_ID]: "to file it",
 };
@@ -872,6 +875,7 @@ function PaletteDialog({
             kind: "project",
             project,
           }));
+  const continueRow = useContinueRow(searchText === "" && listed, login);
   const recentRows: RecentRow[] =
     searchText === ""
       ? recents.map((item) => ({ id: `search-option-recent-${item.path}`, item, kind: "recent" }))
@@ -920,6 +924,15 @@ function PaletteDialog({
   const fileAfterHit =
     fileBelow !== undefined && !leadMarked && hitGroups.length > 0 ? [fileBelow] : [];
   const commandSections: readonly CommandSection[] = [
+    {
+      bare: true,
+      id: CONTINUE_GROUP_ID,
+      label: "Continue",
+      options:
+        continueRow === undefined
+          ? []
+          : [{ hint: null, label: continueRow.label, row: continueRow }],
+    },
     {
       id: RECENT_GROUP_ID,
       label: "Recent",
