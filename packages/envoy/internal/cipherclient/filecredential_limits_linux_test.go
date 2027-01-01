@@ -41,7 +41,7 @@ func TestADispatchCredentialFileReadIsBounded(t *testing.T) {
 		}
 		done := make(chan result, 1)
 		go func() {
-			text, err := readDispatchCredentialFile(DispatchTokenFileVar, row.path)
+			text, err := readDispatchCredentialFile(dispatchTokenFileVar, row.path)
 			done <- result{text, err}
 		}()
 		select {
