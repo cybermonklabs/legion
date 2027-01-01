@@ -1,3 +1,4 @@
+load("@envoy_release_platforms//:platforms.bzl", "PLATFORMS")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
@@ -12,6 +13,7 @@ all_files()
         "packages/envoy",
         "--",
         "env",
+        "CGO_ENABLED=1",
         "GOCACHE=$${TEST_TMPDIR}/go-cache",
         "GOLANGCI_LINT_CACHE=$${TEST_TMPDIR}/golangci-lint",
         "GOMODCACHE=$${TEST_TMPDIR}/go-mod",
@@ -37,32 +39,16 @@ all_files()
     ],
 ) for name, environment, arguments, data in [
     (
-        "subject_order_test",
-        [],
-        ["./..."],
-        [],
-    ),
-    (
-        "subject_order_arm64_test",
-        ["GOARCH=arm64"],
-        ["./..."],
-        [],
-    ),
-    (
-        "subject_order_darwin_test",
-        ["GOOS=darwin"],
-        ["./..."],
-        [],
-    ),
-    (
-        "subject_order_darwin_arm64_test",
+        "subject_order%s_test" % ("" if platform == "linux/amd64" else "_" + platform.replace("/", "_")),
         [
-            "GOARCH=arm64",
-            "GOOS=darwin",
+            "GOOS=%s" % platform.split("/")[0],
+            "GOARCH=%s" % platform.split("/")[1],
         ],
         ["./..."],
         [],
-    ),
+    )
+    for platform in PLATFORMS
+] + [
     (
         "subject_order_windows_test",
         ["GOOS=windows"],

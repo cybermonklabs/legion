@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Dispatch follows no redirect when it calls the secrets broker. Before, where the broker's address
+  redirected to a page that answered 200, such as a proxy's sign-in page, Dispatch reported a machine
+  login as revoked though the broker had revoked nothing, and it could send its account token to the
+  other address. Dispatch now answers the revoke with an error.
+  `DISPATCH_AGENT_SECRETS_URL` must name the address at which the broker itself answers: an address
+  that redirects, for example from http to https, no longer works.
+time: 2026-12-31T19:50:00Z
+custom:
+    Issue: INFRA-9351

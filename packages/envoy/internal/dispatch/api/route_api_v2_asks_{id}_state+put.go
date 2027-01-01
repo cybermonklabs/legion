@@ -27,7 +27,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), " +
 			"and any other ask by any caller. " +
 			"state: declined declines it, which needs the person scope: the reason stands beside the words " +
-			"Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. A block ask's block " +
+			"Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. " +
+			"A decline's expected_edited_at, where the body sends it, is the edited_at of the wording declined, as GET " +
+			"/api/v2/asks/{id} reads it, or null for one never edited: an open ask that has moved past it is 409 " +
+			"ASK_EDITED and stays open, a decline that leaves it out declines the wording the ask holds, and a repeat of " +
+			"the person's own decline is not compared with it. A block ask's block " +
 			"records the state too. A body equal to the ask's present state and fields, from the caller who set them, " +
 			"answers 200 and writes nothing; any other first answer to an answered ask, and a resolve, a retraction or a " +
 			"decline of one, is 409 ASK_ANSWERED, and a resolved ask 409 ASK_RESOLVED. An approve-only token (the secrets broker's " +
@@ -60,7 +64,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
 		Authorities: []core.AuthorityRuleForAPI{askAnsweredAuthority, askDeclinedAuthority},
-		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
+		ApproveOnly: true, ApproveStates: []string{"answered"}, ApproveApprovalAsks: true,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
@@ -81,6 +86,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.SpecFormBrokenRefusal,
 			apicode.Refusal{Condition: apicode.ApprovalAnswerWithoutApproveScope, Code: apicode.OAuthScopeRequired},
 		)...),
-		RefusalForm: core.RefusalProblem,
 	}
 })

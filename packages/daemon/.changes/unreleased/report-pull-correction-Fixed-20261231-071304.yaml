@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The trusted Codex Legion tool receives the Envoy listener URL (`ENVOY_URL`) and Legion project (`LEGION_PROJECT`) so its saved-report sender can tell the architect when a report waits for its pull request.
+time: 2026-12-31T07:13:04Z
+custom:
+  Issue: report-pull-correction

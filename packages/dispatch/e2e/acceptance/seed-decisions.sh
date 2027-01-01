@@ -106,7 +106,7 @@ seed_wait_block() {
 seed_issue() {
   jq -cn --arg p "$seed_project" --arg t "$3" --rawfile s "$4" --argjson a "$(seed_actor)" \
     '{project: $p, title: $t, spec: $s, actor: $a}' >"$seed_dir/issue.json"
-  seed_request agent POST /api/v1/issues "@$seed_dir/issue.json"
+  seed_request agent POST /api/v2/issues "@$seed_dir/issue.json"
   seed_want 201 "create the issue \"$3\""
   seed_field "create the issue \"$3\"" .key
   seed_record "$1" "$seed_value"

@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -250,7 +250,7 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps core.D
 		t.Fatalf("read the plan: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return docs.QueueReview(b, deps.Events, artifact, 1, "approved", docs.ReviewKindPlanReview,
+		return new(docs.Ledger).QueueReview(b, deps.Events, artifact, 1, "approved", docs.ReviewKindPlanReview,
 			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil, nil, func(model.ArtifactReview, model.Event) {})
 	}); err != nil {
 		t.Fatalf("record the plan review of the file: %v", err)
@@ -276,7 +276,7 @@ func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
 	}
 	counted := func(want int, after string) {
 		t.Helper()
-		if sample, line := apitest.CounterSampleLine(t, registry, dispatchapi.UnguardedReplacementsMetricForTest), fmt.Sprintf("%s %d", dispatchapi.UnguardedReplacementsMetricForTest, want); sample != line {
+		if sample, line := apitest.CounterSampleLine(t, registry, documents.UnguardedReplacementsMetricForTest), fmt.Sprintf("%s %d", documents.UnguardedReplacementsMetricForTest, want); sample != line {
 			t.Errorf("after %s the counter reads %q, want %q", after, sample, line)
 		}
 	}

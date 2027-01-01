@@ -57,7 +57,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	ID:                  &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 	HidesRow:            core.MissingRowV1,
 	ApproveOnly:         true,
-	ApproveState:        "answered",
 	ApproveApprovalAsks: true,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.AskMentionResponse{}, Request: askroutes.AnswerAskInput{},

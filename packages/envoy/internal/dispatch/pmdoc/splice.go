@@ -3,6 +3,8 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 )
 
 func (d ValidDocument) Splice(r Range, with *Node) (*Node, error) {
@@ -48,20 +50,20 @@ func (d ValidDocument) SpliceCut(r Range, with *Node) (*Node, CutRows, error) {
 		return nil, cut, err
 	}
 	if r.From == r.To {
-		out, err := insertAt(doc, r.From, with, &cut)
+		out, err := d.insertAt(r.From, with, &cut)
 		return out, cut, err
 	}
-	selection, err := selectRange(doc, r)
+	selection, err := d.selectRange(r)
 	if err != nil {
 		return nil, cut, err
 	}
-	if out, ok, err := spliceInlineSelection(doc, selection, r, with); err != nil || ok {
+	if out, ok, err := d.spliceInlineSelection(selection, r, with); err != nil || ok {
 		return out, cut, err
 	}
-	if out, ok, err := joinAcrossBoundary(doc, selection, r, with, &cut); err != nil || ok {
+	if out, ok, err := d.joinAcrossBoundary(selection, r, with, &cut); err != nil || ok {
 		return out, cut, err
 	}
-	out, err := ascend(doc, selection, r, with, &cut)
+	out, err := d.ascend(selection, r, with, &cut)
 	return out, cut, err
 }
 
@@ -90,15 +92,14 @@ func (d ValidDocument) InsertAt(boundary Boundary, with *Node) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("InsertAt")
 	}
-	out := cloneNode(d.doc)
-	holder := nodeAtPath(out, boundary.path)
+	holder := nodeAtPath(d.doc, boundary.path)
 	children := make([]*Node, 0, len(holder.Children)+len(with.Children))
 	children = append(children, holder.Children[:boundary.Index]...)
 	for _, child := range with.Children {
 		children = append(children, cloneNode(child))
 	}
-	holder.Children = append(children, holder.Children[boundary.Index:]...)
-	if err := validateTransformed(out, d.doc); err != nil {
+	out, _ := pathCopyHolding(d.doc, boundary.path, append(children, holder.Children[boundary.Index:]...))
+	if err := d.validateChangedTransform(out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -116,15 +117,18 @@ func (d ValidDocument) boundary(method string, target Range, after, list bool) (
 	if d.doc == nil {
 		return Boundary{}, wantsDocument(method)
 	}
-	index, start, end, err := childBlock(d.doc, 0, target)
-	if err != nil {
-		return Boundary{}, err
+	starts := d.blockStarts()
+	index := sort.SearchInts(starts[1:], target.To)
+	if index == len(d.doc.Children) || target.From < starts[index] {
+		return Boundary{}, ErrTargetNotFound
 	}
+	start, end := starts[index], starts[index+1]
 	boundary := besideChild(nil, index, start, end, after)
 	var holder []int
 	path := []int{index}
 	for node, from, to := d.doc.Children[index], start, end; !isOpaqueNodeType(node.Type); {
 		content := Range{From: from + 1, To: to - 1}
+		var err error
 		if index, start, end, err = childBlock(node, content.From, target); err != nil {
 			if list && isList(node) {
 				boundary, holder = insideList(node, content, after), path
@@ -190,10 +194,10 @@ type listAnchorFound struct {
 	end   int
 }
 
-func listAnchor(doc *Node, target Range) (listAnchorFound, bool) {
+func (d ValidDocument) listAnchor(target Range) (listAnchorFound, bool) {
 	var found listAnchorFound
 	ok := false
-	walk(doc, func(node *Node, path []int, pos, stop int) bool {
+	d.near(target)(func(node *Node, path []int, pos, stop int) bool {
 		if target.From < pos || target.To > stop {
 			return true
 		}
@@ -222,22 +226,9 @@ func (d ValidDocument) BlockIndexes(target Range) (first, last int, err error) {
 	if d.doc == nil {
 		return 0, 0, wantsDocument("BlockIndexes")
 	}
-	first, last = -1, -1
-	position := 0
-	for index, block := range d.doc.Children {
-		end := position + nodeSize(block)
-		if first < 0 && target.From >= position && target.From <= end {
-			first = index
-		}
-		if last < 0 && target.To >= position && target.To <= end {
-			last = index
-		}
-		if first >= 0 && last >= 0 {
-			break
-		}
-		position = end
-	}
-	if first < 0 || last < 0 {
+	ends := d.blockStarts()[1:]
+	first, last = sort.SearchInts(ends, target.From), sort.SearchInts(ends, target.To)
+	if min(target.From, target.To) < 0 || max(first, last) == len(ends) {
 		return 0, 0, ErrTargetNotFound
 	}
 	return first, last, nil
@@ -251,7 +242,7 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 
 	var tablePath []int
 	rowIndex := -1
-	walk(doc, func(node *Node, path []int, pos, end int) bool {
+	d.near(target)(func(node *Node, path []int, pos, end int) bool {
 		if (node.Type != "table_header_row" && node.Type != "table_row") ||
 			target.From < pos+1 || target.To > end-1 || len(path) == 0 {
 			return true
@@ -278,18 +269,16 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	*budget = trial
 	alignTableRows(rows, table.Children[0])
 
-	out := cloneNode(doc)
-	outTable := nodeAtPath(out, tablePath)
 	index := rowIndex
 	if after {
 		index++
 	}
-	children := make([]*Node, 0, len(outTable.Children)+len(rows))
-	children = append(children, outTable.Children[:index]...)
+	children := make([]*Node, 0, len(table.Children)+len(rows))
+	children = append(children, table.Children[:index]...)
 	children = append(children, rows...)
-	children = append(children, outTable.Children[index:]...)
-	outTable.Children = children
-	if err := out.Validate(); err != nil {
+	children = append(children, table.Children[index:]...)
+	out, _ := pathCopyHolding(doc, tablePath, children)
+	if err := d.validateChanged(out); err != nil {
 		return nil, true, err
 	}
 	if err := refuseUncreatableFragment(rows, func() *Node { return doc }); err != nil {
@@ -313,10 +302,15 @@ type insertionBoundary struct {
 	index int
 }
 
-func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
+func (d ValidDocument) insertAt(pos int, with *Node, rows *CutRows) (*Node, error) {
+	doc := d.doc
 	var inline *nodeLocation
 	var boundaries []insertionBoundary
-	walk(doc, func(node *Node, path []int, start, end int) bool {
+	starts := d.blockStarts()
+	if index := sort.SearchInts(starts, pos); index < len(starts) && starts[index] == pos {
+		boundaries = append(boundaries, insertionBoundary{index: index})
+	}
+	d.near(Range{From: pos, To: pos})(func(node *Node, path []int, start, end int) bool {
 		if pos < start || pos > end {
 			return true
 		}
@@ -334,12 +328,11 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 	})
 	if inline != nil {
 		if inlineDocument(with) {
-			out := cloneNode(doc)
-			block := nodeAtPath(out, inline.path)
+			out, block := pathCopy(doc, inline.path)
 			if err := spliceInline(block, Range{From: pos, To: pos}, inline.pos, with.Children[0].Children); err != nil {
 				return nil, err
 			}
-			if err := out.Validate(); err != nil {
+			if err := d.validateChanged(out); err != nil {
 				return nil, err
 			}
 			return out, nil
@@ -349,7 +342,7 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 			last:       *inline,
 			parentPath: append([]int(nil), inline.path[:len(inline.path)-1]...),
 		}
-		return ascend(doc, selection, Range{From: pos, To: pos}, with, rows)
+		return d.ascend(selection, Range{From: pos, To: pos}, with, rows)
 	}
 
 	for index := len(boundaries) - 1; index >= 0; index-- {
@@ -359,16 +352,15 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 		if !fits {
 			continue
 		}
-		candidate := cloneNode(parent)
-		children := make([]*Node, 0, len(candidate.Children)+len(replacement))
-		children = append(children, candidate.Children[:boundary.index]...)
+		children := make([]*Node, 0, len(parent.Children)+len(replacement))
+		children = append(children, parent.Children[:boundary.index]...)
 		children = append(children, replacement...)
-		children = append(children, candidate.Children[boundary.index:]...)
-		candidate.Children = children
-		if err := candidate.Validate(); err != nil {
+		children = append(children, parent.Children[boundary.index:]...)
+		candidate := copyHolding(parent, children)
+		if err := d.validateCandidate(boundary.path, candidate); err != nil {
 			continue
 		}
-		return replaceFittedContent(doc, boundary.path, candidate)
+		return d.replaceFittedContent(boundary.path, candidate)
 	}
 	return nil, fmt.Errorf("%w: %w", ErrSchema, ErrReplacementDoesNotFit)
 }
@@ -394,10 +386,10 @@ type spliceSelection struct {
 	parentPath []int
 }
 
-func selectRange(doc *Node, r Range) (spliceSelection, error) {
+func (d ValidDocument) selectRange(r Range) (spliceSelection, error) {
 	var textblocks []nodeLocation
 	var inline *nodeLocation
-	walk(doc, func(node *Node, path []int, pos, end int) bool {
+	d.near(r)(func(node *Node, path []int, pos, end int) bool {
 		if !isTextblock(node.Type) || r.From >= end-1 || r.To <= pos+1 {
 			return true
 		}
@@ -419,30 +411,29 @@ func selectRange(doc *Node, r Range) (spliceSelection, error) {
 	return spliceSelection{first: first, last: last, inline: inline, parentPath: parentPath}, nil
 }
 
-func spliceInlineSelection(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, bool, error) {
+func (d ValidDocument) spliceInlineSelection(selection spliceSelection, r Range, with *Node) (*Node, bool, error) {
 	if selection.inline == nil || !inlineDocument(with) {
 		return nil, false, nil
 	}
-	out := cloneNode(doc)
-	block := nodeAtPath(out, selection.inline.path)
+	out, block := pathCopy(d.doc, selection.inline.path)
 	if err := spliceInline(block, r, selection.inline.pos, with.Children[0].Children); err != nil {
 		return nil, false, err
 	}
-	if err := out.Validate(); err != nil {
+	if err := d.validateChanged(out); err != nil {
 		return nil, false, err
 	}
 	return out, true, nil
 }
 
-func ascend(doc *Node, selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, error) {
-	openingItem := enclosingListItem(doc, selection.first.path)
+func (d ValidDocument) ascend(selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, error) {
+	openingItem := enclosingListItem(d.doc, selection.first.path)
 	for path := selection.parentPath; ; path = path[:len(path)-1] {
-		candidate, cut, ok, err := fitContent(nodeAtPath(doc, path), selection, path, r, with, openingItem)
+		candidate, cut, ok, err := d.fitContent(nodeAtPath(d.doc, path), selection, path, r, with, openingItem)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
-			out, err := replaceFittedContent(doc, path, candidate)
+			out, err := d.replaceFittedContent(path, candidate)
 			if err == nil {
 				*rows = cut
 			}
@@ -466,7 +457,7 @@ func sliceBoundaries(parent *Node, selection spliceSelection, path []int, r Rang
 	return before, after, nil
 }
 
-func fitContent(parent *Node, selection spliceSelection, path []int, r Range, with, openingItem *Node) (*Node, CutRows, bool, error) {
+func (d ValidDocument) fitContent(parent *Node, selection spliceSelection, path []int, r Range, with, openingItem *Node) (*Node, CutRows, bool, error) {
 	var cut CutRows
 	before, after, err := sliceBoundaries(parent, selection, path, r, &cut)
 	if err != nil {
@@ -480,15 +471,21 @@ func fitContent(parent *Node, selection spliceSelection, path []int, r Range, wi
 	if !fits {
 		return nil, CutRows{}, false, nil
 	}
-	candidate := cloneNode(parent)
-	candidate.Children = combineFragments(before, replacement, after)
+	candidate := copyHolding(parent, combineFragments(before, replacement, after))
 	if candidate.Type == "doc" && len(candidate.Children) == 0 {
 		candidate.Children = []*Node{{Type: "paragraph"}}
 	}
-	if err := candidate.Validate(); err != nil {
+	if err := d.validateCandidate(path, candidate); err != nil {
 		return nil, CutRows{}, false, nil
 	}
 	return candidate, cut, true, nil
+}
+
+func (d ValidDocument) validateCandidate(path []int, candidate *Node) error {
+	if len(path) == 0 {
+		return d.validateChanged(candidate)
+	}
+	return candidate.Validate()
 }
 
 func combineFragments(before *Node, replacement []*Node, after *Node) []*Node {
@@ -503,13 +500,13 @@ func combineFragments(before *Node, replacement []*Node, after *Node) []*Node {
 	return children
 }
 
-func replaceFittedContent(doc *Node, path []int, candidate *Node) (*Node, error) {
+func (d ValidDocument) replaceFittedContent(path []int, candidate *Node) (*Node, error) {
 	if len(path) == 0 {
 		return candidate, nil
 	}
-	out := cloneNode(doc)
-	replaceNodeAtPath(out, path, candidate)
-	if err := out.Validate(); err != nil {
+	out, parent := pathCopy(d.doc, path[:len(path)-1])
+	parent.Children[path[len(path)-1]] = candidate
+	if err := d.validateChanged(out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -571,12 +568,7 @@ func enclosingListItem(doc *Node, path []int) *Node {
 	return nil
 }
 
-func replaceNodeAtPath(root *Node, path []int, replacement *Node) {
-	parent := nodeAtPath(root, path[:len(path)-1])
-	parent.Children[path[len(path)-1]] = replacement
-}
-
-func joinAcrossBoundary(doc *Node, selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, bool, error) {
+func (d ValidDocument) joinAcrossBoundary(selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, bool, error) {
 	if !inlineDocument(with) || samePath(selection.first.path, selection.last.path) {
 		return nil, false, nil
 	}
@@ -585,11 +577,11 @@ func joinAcrossBoundary(doc *Node, selection spliceSelection, r Range, with *Nod
 	if len(leftPath) == 0 || len(rightPath) == 0 {
 		return nil, false, nil
 	}
-	mergedTextblock, ok, err := buildMergedTextblock(doc, selection, r, with)
+	mergedTextblock, ok, err := buildMergedTextblock(d.doc, selection, r, with)
 	if err != nil || !ok {
 		return nil, ok, err
 	}
-	return joinSiblingsAtBoundary(doc, selection.parentPath, leftPath, rightPath, mergedTextblock, rows)
+	return d.joinSiblingsAtBoundary(selection.parentPath, leftPath, rightPath, mergedTextblock, rows)
 }
 
 func buildMergedTextblock(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, bool, error) {
@@ -606,17 +598,16 @@ func buildMergedTextblock(doc *Node, selection spliceSelection, r Range, with *N
 	if err != nil {
 		return nil, false, err
 	}
-	merged := cloneNode(left)
-	merged.Children = nil
+	merged := copyHolding(left, nil)
 	appendInline(&merged.Children, prefix)
 	appendInline(&merged.Children, with.Children[0].Children)
 	appendInline(&merged.Children, suffix)
 	return merged, true, nil
 }
 
-func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, mergedTextblock *Node, rows *CutRows) (*Node, bool, error) {
+func (d ValidDocument) joinSiblingsAtBoundary(parentPath, leftPath, rightPath []int, mergedTextblock *Node, rows *CutRows) (*Node, bool, error) {
 	var cut CutRows
-	parent := nodeAtPath(doc, parentPath)
+	parent := nodeAtPath(d.doc, parentPath)
 	leftIndex, rightIndex := leftPath[0], rightPath[0]
 	merged, ok := closeOpenSide(parent.Children[leftIndex], leftPath[1:], mergedTextblock, &cut)
 	if !ok {
@@ -626,18 +617,16 @@ func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, me
 	if holdsEmptyTypedBlock(closeRemainder) {
 		return nil, false, fmt.Errorf("%w: %w", ErrSchema, ErrJoinEmptiesTypedBlock)
 	}
-	out := cloneNode(doc)
-	outParent := nodeAtPath(out, parentPath)
-	children := append([]*Node{}, outParent.Children[:leftIndex]...)
+	children := append([]*Node{}, parent.Children[:leftIndex]...)
 	children = append(children, merged)
 	if closeRemainder != nil {
 		children = append(children, closeRemainder)
 	}
-	children = append(children, outParent.Children[rightIndex+1:]...)
-	outParent.Children = children
+	children = append(children, parent.Children[rightIndex+1:]...)
+	out, outParent := pathCopyHolding(d.doc, parentPath, children)
 	keepRow(&cut.start, parent, outParent)
 	keepRow(&cut.end, parent, outParent)
-	if err := out.Validate(); err != nil {
+	if err := d.validateChanged(out); err != nil {
 		return nil, false, err
 	}
 	*rows = cut
@@ -666,9 +655,7 @@ func closeOpenSide(node *Node, path []int, replacement *Node, rows *CutRows) (*N
 	if !ok {
 		return nil, false
 	}
-	out := cloneNode(node)
-	out.Children = out.Children[:index]
-	out.Children = append(out.Children, child)
+	out := copyHolding(node, append(slices.Clone(node.Children[:index]), child))
 	keepRow(&rows.start, node, out)
 	return out, true
 }
@@ -681,15 +668,11 @@ func closeSideRemainder(node *Node, path []int, rows *CutRows) *Node {
 	if index >= len(node.Children) {
 		return nil
 	}
-	child := closeSideRemainder(node.Children[index], path[1:], rows)
-	out := cloneNode(node)
-	out.Children = out.Children[:0]
-	if child != nil {
-		out.Children = append(out.Children, child)
+	var children []*Node
+	if child := closeSideRemainder(node.Children[index], path[1:], rows); child != nil {
+		children = append(children, child)
 	}
-	for _, sibling := range node.Children[index+1:] {
-		out.Children = append(out.Children, cloneNode(sibling))
-	}
+	out := copyHolding(node, append(children, node.Children[index+1:]...))
 	if out = normalizeCut(out, node, rows); out != nil {
 		keepRow(&rows.end, node, out)
 	}
@@ -705,24 +688,21 @@ func beforeRange(node *Node, path []int, textblockStart, cut int, rows *CutRows)
 		if err != nil || len(children) == 0 {
 			return nil, err
 		}
-		out := cloneNode(node)
-		out.Children = children
-		return out, nil
+		return copyHolding(node, children), nil
 	}
 	index := path[0]
-	out := cloneNode(node)
-	out.Children = out.Children[:index]
 	child, err := beforeRange(node.Children[index], path[1:], textblockStart, cut, rows)
 	if err != nil {
 		return nil, err
 	}
+	children := slices.Clone(node.Children[:index])
 	if child != nil {
-		out.Children = append(out.Children, child)
+		children = append(children, child)
 	}
-	if len(out.Children) == 0 {
+	if len(children) == 0 {
 		return nil, nil
 	}
-	out = normalizeCut(out, node, rows)
+	out := normalizeCut(copyHolding(node, children), node, rows)
 	keepRow(&rows.start, node, out)
 	return out, nil
 }
@@ -736,24 +716,22 @@ func afterRange(node *Node, path []int, textblockStart, cut int, rows *CutRows) 
 		if err != nil || len(children) == 0 {
 			return nil, err
 		}
-		out := cloneNode(node)
-		out.Children = children
-		return out, nil
+		return copyHolding(node, children), nil
 	}
 	index := path[0]
-	out := cloneNode(node)
-	out.Children = out.Children[index+1:]
 	child, err := afterRange(node.Children[index], path[1:], textblockStart, cut, rows)
 	if err != nil {
 		return nil, err
 	}
+	var children []*Node
 	if child != nil {
-		out.Children = append([]*Node{child}, out.Children...)
+		children = append(children, child)
 	}
-	if len(out.Children) == 0 {
+	children = append(children, node.Children[index+1:]...)
+	if len(children) == 0 {
 		return nil, nil
 	}
-	out = normalizeCut(out, node, rows)
+	out := normalizeCut(copyHolding(node, children), node, rows)
 	keepRow(&rows.end, node, out)
 	return out, nil
 }
@@ -974,10 +952,14 @@ func spliceInline(block *Node, r Range, blockStart int, replacement []*Node) err
 	return nil
 }
 
+// Clone copies n and all that stands under it, with its marks and block ids.
+func (n *Node) Clone() *Node { return cloneNode(n) }
+
 func cloneNode(node *Node) *Node {
 	if node == nil {
 		return nil
 	}
+	countTreeWork(1)
 	out := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Text: node.Text, Marks: cloneMarks(node.Marks)}
 	for _, child := range node.Children {
 		out.Children = append(out.Children, cloneNode(child))

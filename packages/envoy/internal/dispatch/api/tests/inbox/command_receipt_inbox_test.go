@@ -42,9 +42,9 @@ func TestLiveViewCommandReceiptIsNoInboxRow(t *testing.T) {
 	t.Parallel()
 	handler, root := acceptedSendAnswered(t, "/model claude-sonnet", "Model: claude-sonnet", "ran")
 	for _, state := range []string{"unread", "inbox"} {
-		page := apitest.GetMyReplies(t, handler, "alice", "?kind=reply,agent&state="+state)
-		if apitest.ListsThread(page, root) {
-			t.Errorf("state=%s: the live view's /model command receipt %s is an Inbox row: total=%d", state, root, page.Total)
+		page := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=reply,agent&state="+state)
+		if apitest.ListsThreadV2(page, root) {
+			t.Errorf("state=%s: the live view's /model command receipt %s is an Inbox row: total=%d", state, root, apitest.ThreadsTotalV2(t, page))
 		}
 	}
 }
@@ -53,9 +53,9 @@ func TestAcceptedSendAnswerIsAnInboxRow(t *testing.T) {
 	t.Parallel()
 	handler, root := acceptedSendAnswered(t, "Why are you flooded?", "Because of the fan-out.", "")
 	for _, state := range []string{"unread", "inbox"} {
-		page := apitest.GetMyReplies(t, handler, "alice", "?kind=reply,agent&state="+state)
-		if !apitest.ListsThread(page, root) {
-			t.Errorf("state=%s: the accepted Send's answer %s is not an Inbox row: total=%d", state, root, page.Total)
+		page := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=reply,agent&state="+state)
+		if !apitest.ListsThreadV2(page, root) {
+			t.Errorf("state=%s: the accepted Send's answer %s is not an Inbox row: total=%d", state, root, apitest.ThreadsTotalV2(t, page))
 		}
 	}
 }

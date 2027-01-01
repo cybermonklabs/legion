@@ -49,9 +49,9 @@ import {
   putAgentState,
   replyToMessageDelivery,
 } from "./api";
-import { openAskRecipients } from "./ask-card";
+import { openCardRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
-import { CONTROL_HEIGHT } from "./design-audits";
+import { CONTROL_HEIGHT, designFindings } from "./design-audits";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -952,13 +952,15 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
     "the h key"
   ).toBeFocused();
-  const readingMore = view.getByRole("button", { exact: true, name: "More" });
-  await expect(readingMore).toHaveAttribute("aria-expanded", "true");
+  const readingMore = readingViewOf(page, ledger.id).locator(
+    "[data-ask-card-head] [data-ask-more]"
+  );
+  await expect(readingMore, "the card head draws Snooze itself: h opens no More").toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
   await page.keyboard.press("Escape");
-  await expect(readingMore, "Escape closes More and returns focus to its trigger").toBeFocused();
-  await expect(readingMore).toHaveAttribute("aria-expanded", "false");
-  await page.keyboard.press("Escape");
-  await expect(ask).toBeFocused();
+  await expect(ask, "Escape on the head's closed Snooze goes back to the row").toBeFocused();
   await page.keyboard.press("y");
   await expect
     .poll(async () => (await copied()).join(" "), { message: "the y key" })
@@ -2126,7 +2128,6 @@ async function openSeededDrawer(page: Page, phone: boolean) {
   const chips = page
     .getByRole("dialog", { name: "Filter" })
     .getByRole("button", { name: REMOVE_CHIP });
-  const lineChips = control(controlRow(peek), CONTROL.chip);
   const drawerTrigger = control(controlRow(peek), CONTROL.panelTrigger);
   const rowOf = (id: string) => peek.locator(`[data-inbox-row="${id}"]`);
   const idsOf = (match: (row: ViewRow) => boolean) =>
@@ -2188,7 +2189,6 @@ async function openSeededDrawer(page: Page, phone: boolean) {
     copied,
     drawerTrigger,
     idsOf,
-    lineChips,
     listed,
     peek,
     rowOf,
@@ -2346,8 +2346,10 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
 test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone", async ({
   page,
 }, testInfo) => {
-  const { bar, drawerTrigger, lineChips, listed, peek, rowOf, search, seeded } =
-    await openSeededDrawer(page, isPhoneProject(testInfo));
+  const { bar, chips, drawerTrigger, listed, peek, rowOf, search, seeded } = await openSeededDrawer(
+    page,
+    isPhoneProject(testInfo)
+  );
   await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
   await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
   await shutDisplay(peek);
@@ -2436,8 +2438,8 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
   await page.setViewportSize({ height: 900, width: 720 });
   await expect(
     control(controlRow(peek), CONTROL.displayMenu),
-    "View in the bar's line"
-  ).toBeVisible();
+    "View in More where the drawer is 720 px wide"
+  ).toHaveCount(0);
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -2447,8 +2449,17 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
     await displayChoice(menu, section, value).click();
   }
   await shutDisplay(peek);
-  await controlRow(peek).getByRole("button", { exact: true, name: "Clear filters" }).click();
-  await expect(lineChips, "Clear filters left a narrowing on").toHaveCount(0);
+  await openFilterPanel(page, peek);
+  await expect(chips, "the narrowing Clear filters is to take off").toHaveText([/Type: Question/]);
+  await closeControlPanel(peek);
+  await more.click();
+  await page
+    .getByRole("menu", { name: "More" })
+    .getByRole("menuitem", { exact: true, name: "Clear filters" })
+    .click();
+  await openFilterPanel(page, peek);
+  await expect(chips, "Clear filters left a narrowing on").toHaveCount(0);
+  await closeControlPanel(peek);
   await expect(drawerTrigger, "Clear filters left a narrowing on").toHaveAccessibleName("Filter");
   await expect(search, "Clear filters took the words").toHaveValue("rule");
   await expect(blocked, "Clear filters took Blocked on you off").toHaveAttribute(
@@ -3975,12 +3986,12 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     await page.goto("/");
     await expect(inboxRow(page, ask.id)).toBeVisible();
     const card = await askCard(page, ask.id);
-    const heading = (await openAskRecipients(card)).getByRole("heading", {
+    const reaches = (await openCardRecipients(card)).getByRole("button", {
       name: /^(?:Reaches|Recipients)\b/u,
     });
-    await expect(heading).toBeVisible();
+    await expect(reaches).toBeVisible();
     await expect.poll(() => held.length).toBeGreaterThan(0);
-    const whileOut = (await heading.textContent()) ?? "";
+    const whileOut = (await reaches.textContent()) ?? "";
     wrong.push(
       ...[whileOut]
         .filter((label) => /^Reaches \d/u.test(label))
@@ -3991,7 +4002,7 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     );
     holding = false;
     for (const route of held.splice(0)) await route.continue();
-    await expect(heading).toHaveText(/^Reaches 3\b/u);
+    await expect(reaches).toHaveText(/^Reaches 3\b/u);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
@@ -5115,6 +5126,33 @@ test("with the agent list refused, the project List's header filters keep each c
 
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
+
+  // SLOW(>=2s): an issue seeded, then the project page loaded twice, and a panel of filters opened on each.
+  test("at 1440 a press on a control of the open Issues filter panel, or of the panel of the filters its bar has no room for, lands on that control and on no neighbour", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "Unclaimed issue" });
+    await page.goto("/projects/CORE/issues");
+    const panel = await openFilterPanel(page);
+    for (const name of ["Unread", "Unclaimed"]) {
+      await panel.getByRole("button", { exact: true, name }).click();
+    }
+    await expect(panel.getByRole("button", { name: REMOVE_CHIP })).toHaveCount(2);
+    expect
+      .soft(await designFindings(page, '[role="dialog"][aria-label="Filter"]', "presses"))
+      .toEqual([]);
+
+    const labels = Array.from({ length: 6 }, (_, index) => `label=customer-request-${index}`);
+    await page.goto(`/projects/CORE/issues?${labels.join("&")}`);
+    await page.getByRole("button", { name: MORE_CHIPS }).click();
+    const rest = page.getByRole("dialog", { name: MORE_CHIPS });
+    await expect(rest.getByRole("button", { name: REMOVE_CHIP }).nth(1)).toBeVisible();
+    expect
+      .soft(await designFindings(page, '[role="dialog"][aria-label$=" more filters"]', "presses"))
+      .toEqual([]);
+  });
 
   // SLOW(>=2s): a View menu opened by touch, each of its rows measured and one tapped.
   test("at 390 px each choice of a View menu is 44 px high with a 16 px mark, and a tap at its far end chooses it", async ({

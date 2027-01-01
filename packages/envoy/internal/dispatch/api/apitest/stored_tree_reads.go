@@ -40,7 +40,7 @@ func RequireAnsweredTree(t *testing.T, response *httptest.ResponseRecorder, tree
 	if !held {
 		t.Fatalf("the answer carries no %s:\n\t%s", treePath, response.Body.String())
 	}
-	want := SameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
+	want := SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil))
 	if !bytes.Equal(got, want) {
 		t.Errorf("%s is\n\t%s\nwant ReadForDisplay's tree of %q\n\t%s", treePath, got, text, want)
 	}

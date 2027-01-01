@@ -42,7 +42,7 @@ func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
 	database := storetest.Open(t)
 	service, _, _ := tracedTaskProgressService(t, database)
 	waits := make(chan loopWait, 1024)
-	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
+	service.taskProgressTest = &taskProgressTest{taskProgressSeams: taskProgressSeams{waiting: recordWaits(service, waits)}}
 	loop := runTaskProgressLoop(t, service)
 	loop.awaitRounds(t, 1, "the loop to end its boot round")
 	const turns = 3

@@ -14,6 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/asks/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/asks/{id}"),
+		Judge: &core.JudgeAdmission{Queries: []string{""}},
 		Description: "Read one ask, as the lists of asks answer it, with the block position of its anchor. " + core.AskRowText +
 			" Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's " +
 			"answer and replies also reach, and route_holder the session that route reaches now, live or one that has " +
@@ -21,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the role's holder; each is null when absent, route_holder also when nobody holds the route or the Envoy " +
 			"listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
-			(&server{Server: s}).askRoutes().GetV2(w, r, core.V2Query[askroutes.AskReadV2Query](r))
+			(&server{Server: s}).askRoutes().GetV2(w, r, core.V2Query[askroutes.AskReadV2Query](r), !core.JudgeCalls(r.Context()))
 		},
 		Resource: "asks", Kind: core.KindItemForAPI, Key: "{id}",
 		Query:       askroutes.AskReadV2Query{},
@@ -29,6 +30,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:         v2AskIDs(),
 		Authorities: []core.AuthorityRuleForAPI{core.AskMarkAuthority},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.ActingSessionMismatchRefusal},
-		RefusalForm: core.RefusalProblem,
 	}
 })

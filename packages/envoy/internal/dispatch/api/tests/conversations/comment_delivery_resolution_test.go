@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -242,18 +243,18 @@ func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 	resolved := api.ServerResolveDeliveryTargetForTest(served,
 		context.Background(), model.Route{Kind: "role", ID: "reviewer"}, "steer",
 	)
-	if api.DeliveryTargetResolveErrorForTest(&resolved) != "" {
-		t.Fatalf("a role whose holder is unresponsive: refused %q, want it delivered and stored for that holder", api.DeliveryTargetResolveErrorForTest(&resolved))
+	if conversations.DeliveryTargetResolveErrorForTest(&resolved) != "" {
+		t.Fatalf("a role whose holder is unresponsive: refused %q, want it delivered and stored for that holder", conversations.DeliveryTargetResolveErrorForTest(&resolved))
 	}
-	if api.DeliveryTargetSessionIDForTest(&resolved) != "s1" || api.DeliveryTargetTitleForTest(&resolved) != "reviewer" {
-		t.Fatalf("resolved %q (%q), want the unresponsive holder s1", api.DeliveryTargetSessionIDForTest(&resolved), api.DeliveryTargetTitleForTest(&resolved))
+	if conversations.DeliveryTargetSessionIDForTest(&resolved) != "s1" || conversations.DeliveryTargetTitleForTest(&resolved) != "reviewer" {
+		t.Fatalf("resolved %q (%q), want the unresponsive holder s1", conversations.DeliveryTargetSessionIDForTest(&resolved), conversations.DeliveryTargetTitleForTest(&resolved))
 	}
 
 	gone := api.ServerResolveDeliveryTargetForTest(served,
 		context.Background(), model.Route{Kind: "session", ID: "s2"}, "steer",
 	)
-	if api.DeliveryTargetSessionIDForTest(&gone) != "s2" || api.DeliveryTargetResolveErrorForTest(&gone) != contracts.NoLiveSession+" s2" {
-		t.Fatalf("a session the registry calls gone resolved %q with %q, want it refused as no live session", api.DeliveryTargetSessionIDForTest(&gone), api.DeliveryTargetResolveErrorForTest(&gone))
+	if conversations.DeliveryTargetSessionIDForTest(&gone) != "s2" || conversations.DeliveryTargetResolveErrorForTest(&gone) != contracts.NoLiveSession+" s2" {
+		t.Fatalf("a session the registry calls gone resolved %q with %q, want it refused as no live session", conversations.DeliveryTargetSessionIDForTest(&gone), conversations.DeliveryTargetResolveErrorForTest(&gone))
 	}
 }
 
@@ -388,7 +389,7 @@ func TestStrandedAttemptResentDuringAListenerOutageKeepsThePinAndAcceptsTheReply
 	}
 
 	registryUnavailable.Store(false)
-	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2,
 		"target": "session:s1", "body": "It reached me before the outage.",
 	})
@@ -460,7 +461,7 @@ func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *t
 		t.Fatalf("attempt 1 receipts = %q, want the creation receipt and the one %q the outage settle owes", receipts, row)
 	}
 
-	original := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	original := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1,
 		"target": "role:reviewer", "body": "It reached me before the outage.",
 	})
@@ -468,7 +469,7 @@ func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *t
 		t.Fatalf("the original holder's reply after the outage: status=%d body=%s", original.Code, original.Body.String())
 	}
 	first := apitest.DecodeBody[apitest.MentionedCommentRead](t, original)
-	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1,
 		"target": "role:reviewer", "body": "I hold the role now.",
 	})

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An event that Dispatch wrote to an agent itself, and later hands over for the agent's role, no
+  longer reaches the agent twice when the event is hours old. The listener takes the first copy as
+  delivered where the agent's reader starts at or before it, and stores the second copy otherwise.
+time: 2026-12-28T08:32:00Z
+custom:
+  Issue: INFRA-9913

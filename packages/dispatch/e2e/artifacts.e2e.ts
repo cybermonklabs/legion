@@ -31,13 +31,14 @@ import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } fr
 import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { focusThePage } from "./issue-page-g";
+import { openView, viewButton, viewPanel, viewRow } from "./issue-views";
 import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { navigateInApp, pasteFile } from "./sends";
-import { expandedState } from "./settled";
+import { expandedState, settledValue } from "./settled";
 import {
   expect,
   type Locator,
@@ -47,8 +48,10 @@ import {
   type TestInfo,
   test,
 } from "./test";
+import { touchDrag } from "./touch";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
+import { asUser } from "./users";
 
 async function diagramFile(testInfo: TestInfo): Promise<string> {
   const path = testInfo.outputPath("diagram.png");
@@ -115,7 +118,7 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
 
   page.on("filechooser", () => {});
   await page.goto(`/issues/${issue.key}`);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(documentEditor(page)).toContainText("The original document.");
   await expect.poll(sockets).toBe(1);
   await openArtifacts(page, testInfo.project.name === "iphone");
@@ -207,7 +210,7 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
   const notes = page.getByTestId("artifact-notes-md");
   await expect(notes).toContainText("notes.md");
   await expect(notes.getByRole("button", { name: /make primary/i })).toHaveCount(0);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(documentEditor(page)).toContainText("The original document.");
 
   await createComment(issue.key, {
@@ -777,8 +780,9 @@ test.describe("with touch on, as on a phone", () => {
     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const tabs = tablist.getByRole("tab");
-    await expect(tablist.getByRole("tab", { exact: true, name: "Plan" })).toBeVisible();
+    await expect(viewButton(page, "Plan")).toBeVisible();
     await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+    await expect(viewRow(page).getByRole("button", { exact: true, name: "Steps" })).toHaveCount(0);
     const tabNames = await tabs.allTextContents();
     const wholeInTablist = (tab: Locator) =>
       expect
@@ -898,6 +902,171 @@ test("a window the reader narrows moves a focused Upload into More and hands the
   await expect.poll(width).toBeLessThan(640);
   await expect(upload).toHaveCount(0);
   await expect(more).toBeFocused();
+});
+
+// SLOW(>=2s): an issue page loads, then the window is resized and the bar is drawn at its width.
+test("a window the reader widens takes More away and hands its focus, or the one in its open menu, to the first action it held", async ({
+  page,
+}) => {
+  await createProject({ key: "WIDER", name: "Window widening" });
+  const issue = await createIssue({ project: "WIDER", title: "A menu the window empties" });
+  await page.addInitScript(() => {
+    localStorage.setItem("dispatch.issue.page:alice", "tabs");
+    localStorage.setItem("dispatch.shell.sidebar:alice", "shown");
+    localStorage.setItem("dispatch.shell.margin:alice", "shown");
+    localStorage.setItem("dispatch.shell.margin-width:alice", "384");
+  });
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await page.goto(`/issues/${issue.key}/artifacts`);
+  const row = page.locator('[data-control="control-row"]').filter({
+    has: page.getByLabel("Filter artifacts", { exact: true }),
+  });
+  const more = row.getByRole("button", { exact: true, name: "More" });
+  const newDocument = row.getByRole("button", { exact: true, name: "New document" });
+  await more.focus();
+  await page.setViewportSize({ height: 900, width: 1600 });
+  await expect(more).toHaveCount(0);
+  await expect(newDocument).toBeFocused();
+
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await expect(more).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByRole("menuitem", { name: "Upload" })).toBeFocused();
+  await page.setViewportSize({ height: 900, width: 1600 });
+  await expect(more).toHaveCount(0);
+  await expect(newDocument).toBeFocused();
+});
+
+// SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
+test("Space held on New document in More writes no space in the title that the press opens @webkit @firefox", async ({
+  page,
+}) => {
+  await createProject({ key: "HELD", name: "A held key" });
+  const issue = await createIssue({ project: "HELD", title: "A document to name" });
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await page.goto(`/issues/${issue.key}/artifacts`);
+  await page.getByRole("button", { exact: true, name: "More" }).click();
+  await expect(page.getByRole("menuitem", { name: "New document" })).toBeFocused();
+  const title = page
+    .getByRole("form", { name: "New document" })
+    .getByRole("textbox", { exact: true, name: "Title" });
+
+  await page.keyboard.down("Space");
+  await expect(title).toBeFocused();
+  await page.keyboard.down("Space");
+  await page.keyboard.down("Space");
+  await page.keyboard.up("Space");
+  await page.keyboard.type("Test plan");
+  await expect(title).toHaveValue("Test plan");
+});
+
+// SLOW(>=2s): it seeds an issue with 30 documents and loads its Artifacts tab.
+test("More opens on its last item with ArrowUp, Tab leaves it for the control after More, and the open menu stays in the window while the page scrolls More away @webkit @firefox", async ({
+  page,
+}) => {
+  await createProject({ key: "FAR", name: "A long list" });
+  const issue = await createIssue({ project: "FAR", title: "Many documents" });
+  for (let number = 1; number <= 30; number += 1) {
+    await createIssueArtifact(issue.key, { content: "", name: `notes-${number}.md` });
+  }
+  await page.setViewportSize({ height: 600, width: 1280 });
+  await page.goto(`/issues/${issue.key}/artifacts`);
+  await expect(page.getByRole("link", { name: /notes-1\.md/ })).toBeAttached();
+  const more = page.getByRole("button", { exact: true, name: "More" });
+  const menu = page.getByRole("menu", { exact: true, name: "More" });
+  const items = menu.getByRole("menuitem");
+  await more.focus();
+  await page.keyboard.press("Tab");
+  const after = await page.evaluateHandle(() => document.activeElement);
+  await page.keyboard.press("Shift+Tab");
+  await expect(more, "SETUP: Shift+Tab comes back to More").toBeFocused();
+
+  await page.keyboard.press("ArrowUp");
+  await expect(items.last()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(menu).toHaveCount(0);
+  await expect
+    .poll(
+      () => after.evaluate((control) => control === document.activeElement),
+      "Tab in the menu goes to the control after More"
+    )
+    .toBe(true);
+
+  await more.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(menu).toHaveCount(0);
+  await expect(more).toBeFocused();
+
+  await more.click();
+  await expect(items.first()).toBeFocused();
+  const { x, y } = await menu.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return { x: box.left - 40, y: box.bottom };
+  });
+  await page.mouse.move(x, y);
+  await expect(async () => {
+    await page.mouse.wheel(0, 600);
+    await expect(more).not.toBeInViewport({ timeout: 1000 });
+  }).toPass();
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await expect(items.first()).toBeFocused();
+
+  const inView = page.getByRole("link", { name: /notes-\d+\.md/ }).and(page.locator(":visible"));
+  const at = await inView.evaluateAll((links) => {
+    const boxes = links.map((link) => link.getBoundingClientRect());
+    return boxes.findIndex(({ bottom, top }) => top > 100 && bottom < window.innerHeight - 100);
+  });
+  expect(at, "SETUP: a document's link stands whole in the window").toBeGreaterThanOrEqual(0);
+  const note = inView.nth(at);
+  const name = await note.innerText();
+  const address = await note.evaluate((link: HTMLAnchorElement) => link.href);
+  await note.click();
+  await expect(menu).toHaveCount(0);
+  await expect(page, `the press opens ${name}, with More scrolled away`).toHaveURL(address);
+});
+
+// SLOW(>=2s): it seeds an issue with 30 documents and loads its Artifacts tab.
+test("by touch, a swipe shuts a More that the page has scrolled away, gives it the focus, and leaves the page where the swipe took it", async ({
+  browser,
+}) => {
+  await createProject({ key: "FAR", name: "A long list" });
+  const issue = await createIssue({ project: "FAR", title: "Many documents" });
+  for (let number = 1; number <= 30; number += 1) {
+    await createIssueArtifact(issue.key, { content: "", name: `notes-${number}.md` });
+  }
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/artifacts`);
+    await expect(page.getByRole("link", { name: /notes-1\.md/ })).toBeAttached();
+    const more = page.getByRole("button", { exact: true, name: "More" });
+    const menu = page.getByRole("menu", { exact: true, name: "More" });
+    await more.click();
+    await expect(menu.getByRole("menuitem").first()).toBeFocused();
+    await page.mouse.move(195, 700);
+    await expect(async () => {
+      await page.mouse.wheel(0, 900);
+      await expect(more).not.toBeInViewport({ timeout: 1000 });
+    }).toPass();
+    const scrolled = () => page.evaluate(() => window.scrollY);
+    const before = await settledValue("the page's place before the swipe", scrolled);
+
+    await touchDrag(page, { x: 195, y: 700 }, { x: 195, y: 500 }, 0);
+    await expect(menu).toHaveCount(0);
+    await expect(more).toBeFocused();
+    expect(await settledValue("the page's place after the swipe", scrolled)).toBeGreaterThan(
+      before
+    );
+  } finally {
+    await alice.close();
+  }
 });
 
 // SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
@@ -1152,7 +1321,7 @@ test("the Spec version picker fetches its history only on open and as it scrolls
   });
   const traffic = watchApiRequests(page);
   await page.goto(`/issues/${issue.key}/spec`);
-  const picker = page.getByTestId("issue-tabs").getByLabel("Version", { exact: true });
+  const picker = viewRow(page).getByLabel("Version", { exact: true });
   await expectQueriesSettled(page, traffic, () => expect(picker).toBeVisible());
   expect(pages).toEqual([]);
   const firstRead = page.waitForResponse(
@@ -1182,9 +1351,9 @@ test("the Spec version picker fetches its history only on open and as it scrolls
   expect(pages).toEqual(["0", "50"]);
   await older.click();
   await expect(page).toHaveURL(/\?v=3$/u);
-  await expect(page.getByRole("tabpanel")).toContainText("Revised draft text.");
+  await expect(viewPanel(page, "Spec")).toContainText("Revised draft text.");
   await expect(
-    page.getByTestId("issue-tabs").getByRole("button", {
+    viewRow(page).getByRole("button", {
       name: "Version Version 3 — Draft 3",
     })
   ).toBeVisible();
@@ -1335,9 +1504,7 @@ test("an edit typed while the socket was down survives a text refetch the server
   await sleep(250);
   await expect(documentEditor(page)).toBeVisible();
   await expect(documentEditor(page)).toContainText("offline edit");
-  await expect(page.getByRole("button", { name: "Rebuild from the latest version" })).toHaveCount(
-    0
-  );
+  await expect(page.getByRole("button", { name: "Rebuild this document" })).toHaveCount(0);
   await expect(page.getByText("This document could not load")).toHaveCount(0);
 
   await page.unroute(textRoute);

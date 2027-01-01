@@ -71,6 +71,17 @@ func Members(line string) [][2]string {
 	return textMembers(line)
 }
 
+// EditFields returns the members of line that a document edit adds to it (accesslog.Edit).
+func EditFields(line string) map[string]string {
+	fields := make(map[string]string)
+	for _, member := range Members(line) {
+		if strings.HasPrefix(member[0], "edit_") {
+			fields[member[0]] = member[1]
+		}
+	}
+	return fields
+}
+
 func memberText(raw json.RawMessage) string {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
