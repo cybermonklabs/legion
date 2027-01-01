@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -208,6 +209,7 @@ func openBeforeArms(t *testing.T) *store.Store {
 		config.ConnConfig.RuntimeParams["enable_seqscan"] = "off"
 		config.ConnConfig.RuntimeParams["enable_sort"] = "off"
 	})
+	refstest.EmptyMessageTables(t, database)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	return database
 }

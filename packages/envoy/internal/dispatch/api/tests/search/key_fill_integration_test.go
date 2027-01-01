@@ -314,7 +314,8 @@ func keyFillsFirstWait(t *testing.T, database *store.Store, fake *clocktest.Fake
 		}
 	})
 	var marks, blocks, finished int64
-	if err := database.Pool.QueryRow(t.Context(), `select count(started_at), coalesce(sum(next_block), 0)::bigint, count(done_at) from key_fills`).
+	if err := database.Pool.QueryRow(t.Context(), `select count(started_at), coalesce(sum(next_block), 0)::bigint, count(done_at) from key_fills
+		where table_name <> all($1)`, append(store.StepsOfMessages(), "moved_post_writers")).
 		Scan(&marks, &blocks, &finished); err != nil {
 		t.Fatal(err)
 	}
