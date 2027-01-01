@@ -5,7 +5,8 @@ body: |-
   last write. `apply` gives `envoy_fanout` an identity in its metadata and keeps it, as it does for
   `envoy_private_projects`. It then makes sixteen readers of `ENVOY_NOTIFICATIONS` by name, `fanout-log-<slice>` and
   `fanout-oldlog-<slice>`, and leaves that stream's configuration as it is; on a hub without the
-  stream it makes none of them, says so and still ends with 0. `check` compares them too. No program
+  stream it makes none of them, says so and still ends with 0. `check` compares them too. A run
+  with `--stores` leaves these sixteen readers alone. No program
   of this release uses the stores or the readers. Each server needs about 18 GiB more room for
   `envoy_fanout`: see `fileStore` in `envoy-infra topology list --json`. That listing gains the key
   `readers`: for each stream that the table does not declare and on which `apply` makes readers, its

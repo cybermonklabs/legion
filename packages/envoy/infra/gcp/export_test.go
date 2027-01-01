@@ -79,7 +79,7 @@ func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey stri
 // protected subject, with the seeded listener declared at listenerPath, for the test of how it
 // names the hub's own listener's user and the session user.
 func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error {
-	return refuseProtectedSubjects(auth, &listenerUser{path: listenerPath})
+	return auth.RefuseProtectedSubjects(listenerPath)
 }
 
 // AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
