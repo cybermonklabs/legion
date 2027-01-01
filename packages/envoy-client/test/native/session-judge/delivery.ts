@@ -55,7 +55,8 @@ export function deliveryFacts(
       faults.push(
         "follows: a gap says that they slept, and no page of the recovery has brought it"
       );
-    if (saysSlept && !host.isAsked && ![...slept.gaps.values()].includes("told"))
+    const isTold = slept.early.has(name) || [...slept.gaps.values()].includes("told");
+    if (saysSlept && !host.isAsked && !isTold)
       faults.push("follows: a gap says that they slept, and the host was not asked for its list");
     const word = slept.gaps.get(name);
     if (!saysSlept && (word === "has to" || word === "if given"))
