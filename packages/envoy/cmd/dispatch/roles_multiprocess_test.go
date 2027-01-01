@@ -503,8 +503,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobNATSAccess, unitTests: []string{"TestReadyzNamesARefusedRoleReply"}},
 	{job: jobEmbeddingQueue, wait: 5 * time.Second, check: workerAloneSQL(`select exists (
 		select from embeddings where kind = 'issue' and id = 'ACME-1' and embedding is not null and model <> '' and embedded_at is not null)`)},
-	{job: jobKeyFill, wait: 5 * time.Second, seed: (*workerAloneRig).seedKeyFill, check: workerAloneSQL(
-		`select count(*) > 0 and bool_and(done_at is not null) from key_fills`)},
+	{job: jobKeyFill, wait: 5 * time.Second, seed: (*workerAloneRig).seedKeyFill, check: (*workerAloneRig).zzKeyFill},
 	{job: jobSessionTuples, wait: 5 * time.Second, seed: (*workerAloneRig).seedSessionTuples, check: workerAloneSQL(
 		`select not exists (select from session_tuple_marks)`)},
 	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
