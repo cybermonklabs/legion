@@ -259,6 +259,14 @@ The four share one module, which pins their dependency versions, and one image; 
   Of those that the former reader had in its own mailbox as well it can be more, above all while the service answers none of its receipts.
   What the former reader handles in another mailbox after that sign-in does not count: from then on two sessions run that follow one topic.
   `former_handled` goes out once the session's own place has reached it.
+- After a loss of the session records or of the mailboxes, nobody knows any more how far a replaced session or its reader had come.
+  So the first write of the session's record under the new stores notes the newest number of the mailboxes as `maybe_up_to`, also where the record is gone and the service takes the session's list back out of the log.
+  Whoever reads the mailbox of a replaced session gets each copy up to there with `maybe`, and later ones with `no`.
+  Mail that arrives after the loss and before that write says `maybe` too.
+  Where the new mailbox refuses the copies of the replaced session, fan-out marks that session as behind, its place goes on without them, and that write does not wait for them.
+  They come later with higher numbers and say `no`, although somebody can have handled them before the loss.
+  A session's own copy still says `no` while no other session has read its mailbox.
+  A session that moves over from the relay has no entry in the log, so its record gets no such note.
 
 - A copy for a session that a host has named as replaced is mail for the caller, proved or not, since fan-out puts such a copy there only for a handover.
   What an event says of that session goes out only once a call has followed its handovers to the caller, and the same holds for its mention keys.
