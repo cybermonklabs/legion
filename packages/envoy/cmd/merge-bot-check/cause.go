@@ -64,7 +64,7 @@ func parseCauseMembers(value string) ([]causeMember, error) {
 }
 
 type causeRecord struct {
-	Actions      *mergebot.StagingConfig `json:"actions,omitempty"`
+	Actions      *stagingConfig          `json:"actions,omitempty"`
 	Run          workflowRun             `json:"run"`
 	Changes      []mergebot.MemberChange `json:"changes"`
 	Cancelled    bool                    `json:"cancelled"`
@@ -143,7 +143,7 @@ func collectCause(ctx context.Context, c *apiClient, o options, record *causeRec
 	if err != nil {
 		return err
 	}
-	reads := mergebotgithub.New(client).WithStagingConfig(*o.actions).ForStaging(nil)
+	reads := mergebotgithub.New(client).ForStaging(nil)
 	failures, err := reads.FailedTargets(ctx, o.repo, mergebot.GroupRun{
 		ID: o.run, Attempt: o.attempt, HeadSHA: staging.SHA, BaseSHA: staging.BaseSHA, Completed: true, Conclusion: run.Conclusion,
 	})

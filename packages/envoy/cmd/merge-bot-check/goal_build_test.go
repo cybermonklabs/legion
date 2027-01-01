@@ -183,7 +183,7 @@ func goalBoundaryCommit(from time.Time) goalCommit {
 func goalReport(r *goalRecord) string {
 	actions := r.Actions
 	if actions == nil {
-		actions = &mergebot.StagingConfig{Workflow: "ci.yaml", SingleJob: "ci", VerdictJob: "ci-ok", BuildStep: "Build and test"}
+		actions = &stagingConfig{Workflow: "ci.yaml", SingleJob: "ci", VerdictJob: "ci-ok", BuildStep: "Build and test"}
 	}
 	out := checkGoal(r, options{actions: actions})
 	lines := slices.Clone(out.summary)

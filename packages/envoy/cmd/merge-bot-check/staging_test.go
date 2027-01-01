@@ -12,13 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-func fixtureActions(t *testing.T) *mergebot.StagingConfig {
+func fixtureActions(t *testing.T) *stagingConfig {
 	t.Helper()
-	actions := readFixture[mergebot.StagingConfig](t, "staging", "actions")
+	actions := readFixture[stagingConfig](t, "staging", "actions")
 	return &actions
 }
 

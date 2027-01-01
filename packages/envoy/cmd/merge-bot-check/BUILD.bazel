@@ -41,6 +41,7 @@ go_library(
         "required_set_workflow.go",
         "scratch_repository.go",
         "staging.go",
+        "staging_config.go",
         "staging_window.go",
         "strict.go",
         "untouched.go",

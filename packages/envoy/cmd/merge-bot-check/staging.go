@@ -157,7 +157,7 @@ func checkBotActor(out *result, subject string, actor *runActor, want runActor) 
 
 const cacheArtifact = "bazel-bep-"
 
-func stagingCIIndex(jobs []job, actions mergebot.StagingConfig) int {
+func stagingCIIndex(jobs []job, actions stagingConfig) int {
 	runJobs := make([]mergebot.RunJob, len(jobs))
 	for index, entry := range jobs {
 		runJobs[index] = mergebot.RunJob{
@@ -168,7 +168,7 @@ func stagingCIIndex(jobs []job, actions mergebot.StagingConfig) int {
 	return actions.StagingCIIndex(runJobs)
 }
 
-func runVerdictJob(jobs []job, actions mergebot.StagingConfig) (string, bool) {
+func runVerdictJob(jobs []job, actions stagingConfig) (string, bool) {
 	if stagingCIIndex(jobs, actions) >= 0 {
 		return actions.SingleJob, true
 	}
@@ -180,14 +180,14 @@ func runVerdictJob(jobs []job, actions mergebot.StagingConfig) (string, bool) {
 	return "", false
 }
 
-func singleJobLayout(actions mergebot.StagingConfig) string {
+func singleJobLayout(actions stagingConfig) string {
 	if len(actions.SkippedJobs) == 0 {
 		return actions.SingleJob
 	}
 	return fmt.Sprintf("%s alone or with %s skipped on its head", actions.SingleJob, strings.Join(actions.SkippedJobs, " and "))
 }
 
-func wrongStagingJob(name, forbid string, actions mergebot.StagingConfig) bool {
+func wrongStagingJob(name, forbid string, actions stagingConfig) bool {
 	if forbid != "" && name == forbid {
 		return true
 	}

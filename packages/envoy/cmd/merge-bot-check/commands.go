@@ -9,8 +9,6 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 type options struct {
@@ -31,7 +29,7 @@ type options struct {
 	before                                                               string
 	beforeTaken                                                          string
 	rollbackStarted                                                      string
-	actions                                                              *mergebot.StagingConfig
+	actions                                                              *stagingConfig
 	buildStep, mainRecordWorkflow                                        string
 	mainCacheWorkflow, mainCacheJob                                      string
 	forbidJob                                                            string
@@ -95,7 +93,7 @@ func actionsConfigFlag(fs *flag.FlagSet, o *options) {
 	})
 }
 
-func actionsForReplay(recorded, supplied *mergebot.StagingConfig) (*mergebot.StagingConfig, error) {
+func actionsForReplay(recorded, supplied *stagingConfig) (*stagingConfig, error) {
 	if recorded != nil && supplied != nil && !reflect.DeepEqual(recorded, supplied) {
 		return recorded, fmt.Errorf("--actions-config differs from the recorded Actions settings")
 	}
@@ -120,7 +118,7 @@ func isWorkflowFilename(name string) bool {
 		(strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml"))
 }
 
-func actionsEvidence(actions *mergebot.StagingConfig) error {
+func actionsEvidence(actions *stagingConfig) error {
 	switch {
 	case actions == nil:
 		return fmt.Errorf("no Actions settings for this evidence; supply --actions-config")

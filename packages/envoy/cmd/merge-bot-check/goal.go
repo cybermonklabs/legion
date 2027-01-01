@@ -405,7 +405,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if len(push.BaseRuns) != 0 {
 				land.BaseEvidence, err = c.readRecordedBase(ctx, o.repo, landing.staging.BaseSHA, r.Actions.Workflow, push.BaseRuns,
 					func(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
-						return c.goalBaseFailures(ctx, repo, run, *r.Actions)
+						return c.goalBaseFailures(ctx, repo, run)
 					})
 				if err != nil {
 					return err
@@ -430,7 +430,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			}
 			land.Publications = make([]recordPublication, len(publications))
 			copy(land.Publications, publications)
-			_, err = selectRecordedMain(ctx, o.repo, r.MainRecordWorkflow, land.MergedAt, land.Publications, func(ctx context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
+			_, err = selectRecordedMain(ctx, o.repo, land.MergedAt, land.Publications, func(ctx context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
 				b, ok := recordBytes[p.ID]
 				var err error
 				if !ok {
@@ -567,7 +567,7 @@ func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]reco
 	return publications, err
 }
 
-func goalRunVerdict(e runEvidence, actions mergebot.StagingConfig) (string, *job, error) {
+func goalRunVerdict(e runEvidence, actions stagingConfig) (string, *job, error) {
 	if e.Run.Path != workflowPath(actions.Workflow) {
 		return "", nil, fmt.Errorf("run %d has workflow path %q, need %s", e.Run.ID, e.Run.Path, workflowPath(actions.Workflow))
 	}
@@ -607,7 +607,7 @@ func goalRunVerdict(e runEvidence, actions mergebot.StagingConfig) (string, *job
 	return name, ci, nil
 }
 
-func knownFailedCI(e runEvidence, actions mergebot.StagingConfig) bool {
+func knownFailedCI(e runEvidence, actions stagingConfig) bool {
 	if e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
 		return false
 	}
@@ -800,7 +800,7 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 	return file, nil
 }
 
-func (c *apiClient) evidence(ctx context.Context, repo string, run int64, actions mergebot.StagingConfig, branch, mainCacheWorkflow, mainCacheJob string, staging stagingRead) (runEvidence, error) {
+func (c *apiClient) evidence(ctx context.Context, repo string, run int64, actions stagingConfig, branch, mainCacheWorkflow, mainCacheJob string, staging stagingRead) (runEvidence, error) {
 	var e runEvidence
 	var latest workflowRun
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run), &latest); err != nil {
@@ -887,7 +887,7 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, action
 	return e, nil
 }
 
-func selectRecordedMain(ctx context.Context, repo, workflow string, at time.Time, records []recordPublication, load func(context.Context, mergebotgithub.RecordPublication) ([]byte, error)) (mergebotgithub.MainRecord, error) {
+func selectRecordedMain(ctx context.Context, repo string, at time.Time, records []recordPublication, load func(context.Context, mergebotgithub.RecordPublication) ([]byte, error)) (mergebotgithub.MainRecord, error) {
 	publications := make([]mergebotgithub.RecordPublication, len(records))
 	for i, r := range records {
 		publications[i] = r.Publication
@@ -902,7 +902,7 @@ func selectRecordedMain(ctx context.Context, repo, workflow string, at time.Time
 			return nil, fmt.Errorf("artifact %d has no recorded bytes", p.ID)
 		}
 	}
-	return mergebotgithub.SelectMainRecord(ctx, repo, workflow, publications, at, load)
+	return mergebotgithub.SelectMainRecord(ctx, repo, publications, at, load)
 }
 
 func goalCheckRepeats(numbers []int, search string, out *result) {

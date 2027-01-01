@@ -50,7 +50,7 @@ func untouchedCommand() subcommand {
 }
 
 type untouchedRecord struct {
-	Actions            *mergebot.StagingConfig    `json:"actions,omitempty"`
+	Actions            *stagingConfig             `json:"actions,omitempty"`
 	Repo               string                     `json:"repo"`
 	Run                int64                      `json:"run"`
 	RunFacts           *workflowRun               `json:"run_facts,omitempty"`
@@ -193,7 +193,7 @@ func diffChange(dir, base, head string) (groupChange, error) {
 	return change, nil
 }
 
-func untouchedRun(r *untouchedRecord, actions mergebot.StagingConfig) error {
+func untouchedRun(r *untouchedRecord, actions stagingConfig) error {
 	run := r.RunFacts
 	if run.ID != r.Run || run.Attempt != 1 || run.Path != workflowPath(actions.Workflow) {
 		return fmt.Errorf("run %d needs attempt 1 of %s, recorded run %d attempt %d of %q", r.Run, workflowPath(actions.Workflow), run.ID, run.Attempt, run.Path)
@@ -208,7 +208,7 @@ func untouchedRun(r *untouchedRecord, actions mergebot.StagingConfig) error {
 	return nil
 }
 
-func untouchedJobs(r *untouchedRecord, actions mergebot.StagingConfig) ([]delivery.FetchedJob, error) {
+func untouchedJobs(r *untouchedRecord, actions stagingConfig) ([]delivery.FetchedJob, error) {
 	if actions.VerdictJob == "" {
 		return nil, errors.New("untouched needs verdictJob from --actions-config")
 	}
@@ -271,7 +271,7 @@ func checkUntouched(r *untouchedRecord, o options) result {
 		out.unread("run %d records no artifact listing", r.Run)
 		return out
 	}
-	failures, err := mergebotgithub.RunFailuresOf(jobs, r.Staging, *actions, func() (map[string]bool, error) {
+	failures, err := mergebotgithub.RunFailuresOf(jobs, r.Staging, func() (map[string]bool, error) {
 		names := make(map[string]bool, len(r.Artifacts))
 		for _, name := range r.Artifacts {
 			names[name] = true

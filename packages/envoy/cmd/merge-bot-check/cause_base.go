@@ -72,7 +72,7 @@ func filesForRecordedBase(refs []mergebot.BaseRun, raw []archivedBaseFile) ([]me
 	return files, nil
 }
 
-func (c *apiClient) goalBaseFailures(ctx context.Context, repo string, run mergebot.GroupRun, actions mergebot.StagingConfig) (mergebot.RunFailures, error) {
+func (c *apiClient) goalBaseFailures(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	jobs, err := pageList[runJob](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d/jobs", repo, run.ID, run.Attempt), "jobs")
 	if err != nil {
 		return mergebot.RunFailures{}, err
@@ -82,7 +82,7 @@ func (c *apiClient) goalBaseFailures(ctx context.Context, repo string, run merge
 		fetched[i] = job.fetched()
 	}
 	var byName map[string]artifact
-	return mergebotgithub.RunFailuresOf(fetched, true, actions, func() (map[string]bool, error) {
+	return mergebotgithub.RunFailuresOf(fetched, true, func() (map[string]bool, error) {
 		artifacts, err := c.artifacts(ctx, repo, run.ID)
 		if err != nil {
 			return nil, err
@@ -125,7 +125,7 @@ type goalBaseLeg struct {
 	mismatch map[string]bool
 }
 
-func goalReplayedBase(e runEvidence, refs []mergebot.BaseRun, archives []archivedBaseFile, actions mergebot.StagingConfig) (map[int64]goalBaseLeg, error) {
+func goalReplayedBase(e runEvidence, refs []mergebot.BaseRun, archives []archivedBaseFile, actions stagingConfig) (map[int64]goalBaseLeg, error) {
 	base, err := filesForRecordedBase(refs, archives)
 	if err != nil {
 		return nil, err

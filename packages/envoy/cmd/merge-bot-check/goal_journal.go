@@ -282,7 +282,7 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 		goalCheckBaseEvidence(r, land, who, bases, out)
 		return
 	}
-	record, err := selectRecordedMain(context.Background(), r.Repo, r.MainRecordWorkflow, land.MergedAt, land.Publications, nil)
+	record, err := selectRecordedMain(context.Background(), r.Repo, land.MergedAt, land.Publications, nil)
 	if err != nil {
 		out.unread("landed commit %s record: %v", land.Commit, err)
 		return
@@ -327,7 +327,7 @@ func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []
 	}
 	var record mergebotgithub.MainRecord
 	if goalNeedsMainRecord(legs) {
-		record, err = selectRecordedMain(context.Background(), r.Repo, r.MainRecordWorkflow, land.MergedAt, land.Publications, nil)
+		record, err = selectRecordedMain(context.Background(), r.Repo, land.MergedAt, land.Publications, nil)
 		if err != nil {
 			out.unread("landed commit %s record: %v", land.Commit, err)
 		}

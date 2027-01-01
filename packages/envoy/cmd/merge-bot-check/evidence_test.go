@@ -256,7 +256,7 @@ func TestGoalPassesOverTheVerdictJob(t *testing.T) {
 	}))
 	defer server.Close()
 	c := apiClient{http: server.Client(), github: server.URL}
-	actions := mergebot.StagingConfig{Workflow: "group-tests.yml", VerdictJob: "decide group", SingleJob: "single runner"}
+	actions := stagingConfig{Workflow: "group-tests.yml", VerdictJob: "decide group", SingleJob: "single runner"}
 	evidence, err := c.evidence(t.Context(), "acme/widgets", 1, actions, "main", "", "", stagingRead{})
 	if err != nil || len(evidence.FailedTargets) != 1 || evidence.FailedTargets["20"] == nil ||
 		len(downloaded) != 1 || !strings.Contains(downloaded[0], "/20/zip") {

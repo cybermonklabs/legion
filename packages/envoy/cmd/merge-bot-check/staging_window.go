@@ -20,17 +20,17 @@ import (
 )
 
 type stagingWindowRecord struct {
-	Actions        *mergebot.StagingConfig `json:"actions,omitempty"`
-	BuildStep      string                  `json:"build_step,omitempty"`
-	Repo           string                  `json:"repo"`
-	Bot            *runActor               `json:"bot,omitempty"`
-	RefPrefix      string                  `json:"ref_prefix"`
-	Since          time.Time               `json:"since"`
-	Until          time.Time               `json:"until"`
-	ActivityReadTo *time.Time              `json:"activity_read_to"`
-	Pushes         []windowPush            `json:"pushes"`
-	Journal        []stagingRead           `json:"journal"`
-	SharedCache    string                  `json:"shared_cache,omitempty"`
+	Actions        *stagingConfig `json:"actions,omitempty"`
+	BuildStep      string         `json:"build_step,omitempty"`
+	Repo           string         `json:"repo"`
+	Bot            *runActor      `json:"bot,omitempty"`
+	RefPrefix      string         `json:"ref_prefix"`
+	Since          time.Time      `json:"since"`
+	Until          time.Time      `json:"until"`
+	ActivityReadTo *time.Time     `json:"activity_read_to"`
+	Pushes         []windowPush   `json:"pushes"`
+	Journal        []stagingRead  `json:"journal"`
+	SharedCache    string         `json:"shared_cache,omitempty"`
 }
 
 type windowPush struct {
@@ -143,7 +143,7 @@ func readWindowActivity(ctx context.Context, c *apiClient, w *stagingWindowRecor
 	return nil
 }
 
-func (c *apiClient) windowRuns(ctx context.Context, repo string, actions mergebot.StagingConfig, p windowPush) ([]windowRun, *int, error) {
+func (c *apiClient) windowRuns(ctx context.Context, repo string, actions stagingConfig, p windowPush) ([]windowRun, *int, error) {
 	read, err := c.readListPages(ctx, listRead{source: "the runs at the push of " + p.branch(), key: "workflow_runs"},
 		fmt.Sprintf("/repos/%s/actions/runs?branch=%s&head_sha=%s", repo, url.QueryEscape(p.branch()), url.QueryEscape(p.After)))
 	if err != nil {
@@ -272,7 +272,7 @@ type windowJournalPush struct {
 
 func stamp(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 
-func stagingWindowStep(actions *mergebot.StagingConfig, recorded, supplied string) (string, error) {
+func stagingWindowStep(actions *stagingConfig, recorded, supplied string) (string, error) {
 	if err := actionsEvidence(actions); err != nil {
 		return "", err
 	}
@@ -399,7 +399,7 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 	return out
 }
 
-func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runActor, workflow string, actions mergebot.StagingConfig, buildStep string, required bool) int {
+func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runActor, workflow string, actions stagingConfig, buildStep string, required bool) int {
 	subject := fmt.Sprintf("push of %s at %s", p.branch(), stamp(p.Timestamp))
 	switch {
 	case p.Runs == nil:
@@ -434,7 +434,7 @@ func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runAct
 	return n
 }
 
-func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush, bot runActor, workflow string, actions mergebot.StagingConfig, buildStep string, required bool) {
+func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush, bot runActor, workflow string, actions stagingConfig, buildStep string, required bool) {
 	id, s := r.Run.ID, at.staging
 	expected, whose := p.After, "the pushed commit"
 	lost, evidence := false, false
