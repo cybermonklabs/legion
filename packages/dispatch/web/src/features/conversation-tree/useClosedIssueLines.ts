@@ -1,14 +1,33 @@
 import { useEffect, useMemo, useRef } from "react";
 
-import { type ClosedIssuePage, closedIssueTurns } from "./closed-issue-turns";
 import { refusedByClosing } from "./refused-by-closing";
 import { holdsNoWords, type Line, unsaved } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 import type { ConversationTreeRead } from "./useConversationTree";
-import type { TreeLines } from "./useTreeLines";
+import { NEW_POST_PAUSE_MS, type TreeLines } from "./useTreeLines";
+
+const TURN_MS = 500;
+
+async function inTurn(issueKey: string, send: () => void): Promise<void> {
+  const { locks } = navigator;
+  if (!locks) {
+    send();
+    return;
+  }
+  await locks.request(`dispatch.tree-lines:${issueKey}`, async () => {
+    send();
+    const turn = Promise.withResolvers<void>();
+    setTimeout(turn.resolve, TURN_MS);
+    await turn.promise;
+  });
+}
 
 function isWaiting(line: Line, sending: ReadonlySet<string>): boolean {
   return unsaved(line) && !holdsNoWords(line) && !sending.has(line.key);
+}
+
+function isBeingTyped({ typedAt }: Line): boolean {
+  return typedAt !== undefined && Date.now() - typedAt < NEW_POST_PAUSE_MS;
 }
 
 function asShown(line: Line, { live, sending }: TreeLines): Line {
@@ -25,20 +44,26 @@ export function useClosedIssueLines(
   isClosed: boolean,
   { first, loading }: Pick<ConversationTreeRead, "first" | "loading">
 ): TreeLines {
-  const { leave, live, store } = kept;
+  const { leave, lines, sending } = kept;
   const isRead = !loading && first !== undefined;
-  const opened = useRef({ at: 0, key: live });
-  if (opened.current.key !== live) opened.current = { at: Date.now(), key: live };
-  const now: ClosedIssuePage = { isClosed, isRead, leave, opened: opened.current };
-  const page = useRef(now);
-  page.current = now;
-  const turns = useRef<ReturnType<typeof closedIssueTurns>>(undefined);
+  const sent = useRef<{ readonly isClosed: boolean; readonly keys: Set<string> }>(undefined);
   useEffect(() => {
-    const made = closedIssueTurns(issueKey, store, page);
-    turns.current = made;
-    return made.end;
-  }, [issueKey, store]);
-  useEffect(() => turns.current?.look());
+    if (!isRead) return;
+    if (sent.current?.isClosed !== isClosed) sent.current = { isClosed, keys: new Set() };
+    const { keys } = sent.current;
+    const due = lines.filter(
+      (line) =>
+        !keys.has(line.key) &&
+        isWaiting(line, sending) &&
+        !isBeingTyped(line) &&
+        (isClosed ? line.failed === undefined : refusedByClosing(line))
+    );
+    if (due.length === 0) return;
+    for (const { key } of due) keys.add(key);
+    void inTurn(issueKey, () => {
+      for (const { key } of due) leave(key);
+    });
+  }, [isClosed, isRead, issueKey, leave, lines, sending]);
 
   return useMemo(
     () => (isClosed ? { ...kept, lines: kept.lines.map((line) => asShown(line, kept)) } : kept),

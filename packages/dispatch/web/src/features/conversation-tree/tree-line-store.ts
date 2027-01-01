@@ -98,7 +98,6 @@ export interface LinesShown {
 export interface TreeLineStore {
   readonly snapshot: () => LinesShown;
   readonly subscribe: (listener: () => void) => () => void;
-  readonly sync: () => void;
   readonly attach: (page: { readonly current: LinesPage }) => () => void;
   readonly treeRead: (readAt: number) => void;
   readonly open: (line: Line) => void;
@@ -1151,7 +1150,9 @@ function createStore(login: string, issueKey: string): HeldStore {
         remove(key);
         return;
       }
-      if (mayGoAgain(line)) patch(key, { refused: undefined });
+      if (mayGoAgain(line)) {
+        patch(key, { refused: undefined });
+      }
       save(key);
     },
     login,
@@ -1180,7 +1181,6 @@ function createStore(login: string, issueKey: string): HeldStore {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    sync,
     treeRead,
     type: (key, text) => {
       writeOn(key, { text });
