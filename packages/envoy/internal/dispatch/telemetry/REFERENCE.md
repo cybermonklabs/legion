@@ -4355,17 +4355,21 @@ A reader adds a record of an authoritative read it already sends as main sends i
 
 What this part holds, and what waits for later parts:
 
-- It keeps each `workflow_job` and `workflow_run` delivery under its GUID and its run attempt (`events.ci_job_deliveries`, `events.ci_run_deliveries`), from this migration on. A delivery stored before it is in `events.ci_jobs` or `events.ci_runs` alone.
-- No login may insert a record yet. The part that makes the readers' logins grants each INSERT on `events.authoritative_reads` and SELECT on its own `events.delivery_coverage_<login>`, and pins `insert_allow_materialized_columns = 0 CONST` on each: with that setting at 1 a login can name `login` in its insert and record a read as another reader's.
+- It keeps each `workflow_job` and `workflow_run` delivery under its GUID and its run attempt (`events.ci_job_deliveries`, `events.ci_run_deliveries`), from this migration on. A delivery stored before it is in `events.ci_jobs` or `events.ci_runs` alone. Neither table expires a row.
+- No login may insert a record yet. The part that makes the readers' logins grants each INSERT on `events.authoritative_reads` and SELECT on its own `events.delivery_coverage_<login>`.
 - Nothing repairs a hole. An object a record lists and the store lacks is shown (`events.delivery_absent_objects`), not stored; reading a missed delivery from GitHub's delivery log waits for the listener's redelivery work, and so does `retained_from`, the oldest delivery that log still lists.
-- The readers' scopes (`events.delivery_reader_scopes`) are written in the migration; a later migration replaces the view to change one.
+- The readers' scopes (`events.delivery_reader_scopes`) are written in the migration from the store reads of each reader's plan row; a later migration replaces the view to change one.
 
-A consumer trusts the store only inside `[origin, reconciled_through)` of a repository's `workflow_run` row, and only for an attempt whose `workflow_job` row is covered. For any other interval or attempt it makes its own read, as main does, and may record it. No row for a repository or an attempt means no coverage, not an empty one.
-What a row certifies, by kind:
+Each view but the scopes takes the repository (`repository`, in any case) and the time to read from (`since`, `DateTime64(3, 'UTC')`), and reads the records of that repository whose read started at or after `since`: read `events.delivery_coverage_spend_loader(repository = 'owner/name', since = '…')`.
+A read costs what the records and the store's rows from `since` on cost, not the repository's whole history: the records sort by repository and the day the read started.
+Pass the earliest time whose windows or attempts you need.
 
-- `workflow_run`: which runs were created in each window, including that a workflow had none. Not the newest attempt or current status of any run: a rerun keeps the run's `created_at`, and GitHub can send no delivery for it.
-- `workflow_job`: the job set of that completed attempt. Not that no newer attempt exists. A rerun of failed jobs copies each passed job into the new attempt under a new job id, and GitHub sends no delivery for a copy, so only a recorded jobs listing of that attempt finds the copies.
-- Every other kind: nothing; no recorded read covers it.
+A consumer trusts the store only inside `[origin, reconciled_through)` of a repository's `workflow_run` row, and only for an attempt whose `workflow_job` row is covered. For any other interval or attempt it makes its own read, as main does, and may record it. No row for an attempt means no coverage, not an empty one.
+What a row certifies (`certifies`), by kind:
+
+- `workflow_run` (`created runs`): which runs were created in each window, including that a workflow had none. Not the newest attempt or current status of any run: a rerun keeps the run's `created_at`, and GitHub can send no delivery for it.
+- `workflow_job` (`job set`): the job set of that completed attempt. Not that no newer attempt exists. A rerun of failed jobs copies each passed job into the new attempt under a new job id, and GitHub sends no delivery for a copy, so only a recorded jobs listing of that attempt finds the copies.
+- Every other kind (`nothing`): no recorded read covers it.
 
 ### events.ci_job_deliveries
 
@@ -4378,15 +4382,16 @@ Each `workflow_run` delivery, one row per GUID, as `events.ci_job_deliveries` ke
 
 ### events.authoritative_reads
 
-One row per completed authoritative read a reader sends: the whole runs listing of a `created` range (`workflow_run`), or the whole jobs listing of one run attempt (`workflow_job`). A read that a refused page ended is recorded as it ended, or not at all; the checks cover nothing with it. Read it with `FINAL`: the same `read_id` recorded again by the same login is one row.
+One row per authoritative read a reader sends: the whole runs listing of a `created` range (`workflow_run`), or the whole jobs listing of one run attempt (`workflow_job`). A read that a refused page ended is recorded as it ended, or not at all; the checks cover nothing with it. Read it with `FINAL`: the same read (`read_id` and `started_at`) recorded again by the same login is one row. Rows sort by repository and the day the read started, and no row expires.
+`login` and `recorded_at` are the store's: an insert that names either is refused (`ILLEGAL_COLUMN`, 44), and where the setting `insert_allow_materialized_columns = 1` lets it name them, the constraints refuse a `login` other than the inserting user, a `recorded_at` more than a minute ahead of the store's clock and a `repository` not in lower case (`VIOLATED_CONSTRAINT`, 469). So no login records a read as another's.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `repository` | `String` | `owner/name`, in lower case. |
 | `kind` | `LowCardinality(String)` | `workflow_run` or `workflow_job`. |
 | `read_id` | `String` | The reader's id of the read. |
-| `login` | `LowCardinality(String)` | `MATERIALIZED currentUser()`: the login that inserted the row. An insert that names it is refused. |
-| `request` | `String` | The request as sent, for a person reading the record. |
+| `login` | `LowCardinality(String)` | `MATERIALIZED currentUser()`: the login that inserted the row. |
+| `request` | `String` | The URL of the listing's first page, without its `page` parameter: `https://api.github.com/repos/owner/name/actions/runs?created=<from>..<to>&per_page=<n>` (`exclude_pull_requests` may be added), or `https://api.github.com/repos/owner/name/actions/runs/<run_id>/attempts/<run_attempt>/jobs?per_page=<n>`, with `<from>` and `<to>` as `YYYY-MM-DDTHH:MM:SSZ`. |
 | `created_from`, `created_to` | `Nullable(DateTime('UTC'))` | The `created` range sent, both ends included (`workflow_run`). |
 | `run_id`, `run_attempt` | `UInt64`, `UInt32` | The attempt listed (`workflow_job`); 0 for a runs listing. |
 | `attempt_status` | `LowCardinality(String)` | The attempt's status as the reader knew it when it read (`workflow_job`): `completed` alone can cover. |
@@ -4397,18 +4402,20 @@ One row per completed authoritative read a reader sends: the whole runs listing 
 | `objects` | `Array(Tuple(page UInt32, id UInt64, run_attempt UInt32, status String, conclusion String, created_at Nullable(DateTime('UTC'))))` | Each run or job returned, with the page it was on, its attempt, status and conclusion, and a run's `created_at`. |
 | `recorded_at` | `DateTime64(3, 'UTC')` | `MATERIALIZED now64(3, 'UTC')`: the store's clock at the insert. |
 
-### events.delivery_reader_scopes
+### events.delivery_reader_scopes and events.delivery_reader_kinds
 
-The repositories and kinds each reader's records count for and its view holds: `login`, `repository` (`owner/name`, `owner/*` for each repository of an owner, or `*`) and `kind`. `*` stands with the kinds no recorded read covers. A record whose login, repository and kind match no row is `out of scope` and advances nothing.
+`events.delivery_reader_scopes` holds the repositories and kinds each reader's records count for and its view holds: `login`, `repository` (`owner/name`, `owner/*` for each repository of an owner, or `*`) and `kind`. `*` stands with the kinds no recorded read covers. A record whose login, repository and kind match no row is `out of scope` and advances nothing.
+`events.delivery_reader_kinds(repository)` is each `login` and `kind` whose scope names the repository: the one match the checks and the readers' views read.
 
 ### events.authoritative_read_checks
 
-Each record, read with `FINAL`, with `page_count`, `object_count`, `objects`, the first check it fails as `reason`, and `complete` (`reason = ''`). The checks, in order:
+Each record of the repository from `since`, read with `FINAL`, with its columns, `in_scope`, `lists_objects` (in scope, of a known kind, and its `request` is the listing its columns name), the first check it fails as `reason`, and `complete` (`reason = ''`). No check builds an array from a number the record gives, so a wrong `total_count` is a reason, not an error. The checks, in order:
 
 | `reason` | The record |
 | --- | --- |
 | `out of scope` | Its login, repository and kind match no row of `events.delivery_reader_scopes`. |
 | `unknown kind` | Is of neither `workflow_run` nor `workflow_job`. |
+| `other request` | Its `request` is not the listing its columns name: another host, path, repository, run or attempt, a parameter the listing form above does not have (such as `status`, `branch`, `event`, or a workflow's own runs), a parameter twice, or a `created` or `per_page` that differs from the record's. |
 | `refused page` | Has a page whose status is not 200. |
 | `no total count` | Has no `total_count`, or `per_page` 0. |
 | `missing pages` | Does not hold pages 1 to N exactly once each, N = max(1, ceil(`total_count` / `per_page`)). |
@@ -4416,43 +4423,43 @@ Each record, read with `FINAL`, with `page_count`, `object_count`, `objects`, th
 | `duplicate identities` | Lists an id twice, as when a page repeats an object where GitHub's listing moved under the read. |
 | `short record` | Lists fewer or more objects than `total_count`, or 1,000 runs or more: GitHub's runs listing stops at 1,000 for a `created` filter, so the reader splits such a range. |
 | `page sizes` | Has a page other than the last that is not full, or a page whose `objects` count differs from the objects listed on it. |
-| `open interval` | Started after it was recorded or after it finished. For `workflow_run`: lacks either end of its range, its range ends less than 5 minutes before the read started, or lists a run created outside the range. For `workflow_job`: its attempt is not `completed`, or it lists a job that is not `completed` or is of another attempt. |
+| `open interval` | Started after it finished, or finished after it was recorded. For `workflow_run`: lacks either end of its range, its range is reversed or ends less than 5 minutes before the read started, it names an attempt, or it lists a run created outside the range, with no `created_at` or at attempt 0. For `workflow_job`: it names a range, its attempt is not `completed`, or it lists a job that is not `completed` or is of another attempt. |
 
 A `total_count` of 0 from pages that all answered 200 is complete: the range or the attempt had none.
 
 ### events.delivery_record_objects
 
-Each object a complete record lists: `repository`, `kind`, `login`, `read_id`, `finished_at`, `run_id`, `run_attempt`, `job_id` (0 for a run), `listed_status`, `listed_conclusion`, `created_at`, `window_start` (the run's 15-minute window), `listed_rank` and `stored_rank`, the highest action the store holds for it where consumers read it: `events.ci_runs` by run attempt, `events.ci_jobs` by job attempt. Both ranks are on the store's scale, runs `requested` 1, `in_progress` 2, `completed` 3, and jobs `queued` 1, `waiting` 2, `in_progress` 3, `completed` 4; a listed status that is none of these ranks 1. `stored_rank` is 0 where the store holds none.
+Each object GitHub listed on a page answered 200 of each record that lists objects, complete or not: `repository`, `kind`, `login`, `read_id`, `complete`, `started_at`, `run_id`, `run_attempt`, `job_id` (0 for a run), `listed_status`, `listed_conclusion`, `created_at`, `window_start` (the run's 15-minute window), `listed_rank`, and what the store holds for it where consumers read it: `stored` (`events.ci_runs` holds that run attempt, or `events.ci_jobs` that job of that attempt), `stored_rank` (the highest action there, 0 where none) and `run_stored` (for a run, `events.ci_runs` holds it at any attempt; for a job, as `stored`).
+Both ranks are on the store's scale, runs `requested` 1, `in_progress` 2, `completed` 3, and jobs `queued` 1, `waiting` 2, `in_progress` 3, `completed` 4; a listed status that is none of these ranks 1.
 
 ### events.delivery_absent_objects
 
-Each object of `events.delivery_record_objects` whose `stored_rank` is below its `listed_rank`, once per (`repository`, `kind`, `run_id`, `run_attempt`, `job_id`) however many records or deliveries name it: `highest_listed_rank`, `lowest_stored_rank`, `reason` (`no delivery`, or `behind the record` where the store holds an earlier action), the newest record's `newest_listed_status`, `newest_listed_conclusion`, `newest_login`, `newest_read_id` and `newest_finished_at`, the run's `run_window_start`, and `records`, how many records list it.
+Each object of `events.delivery_record_objects` whose `stored_rank` is below its `listed_rank`, once per (`repository`, `kind`, `run_id`, `run_attempt`, `job_id`) however many records or deliveries name it: `reason` (`no delivery` where the store holds no row of it, `behind the record` where it holds an earlier action), `highest_listed_rank`, `store_rank`, the newest record's `newest_listed_status`, `newest_listed_conclusion`, `newest_login`, `newest_read_id` and `newest_started_at`, the run's `run_window_start`, and `records`, how many records list it.
 
 ### events.delivery_windows
 
-Each 15-minute UTC window of each repository, from the first window an in-scope `workflow_run` record touches up to the last closed one: `repository`, `window_start`, `window_end`, `matched` and `reason`.
-A window is matched where a complete record's range holds the whole window and the store holds each run that record lists in it, at its listed status or a later one; a window in which the record lists no run is matched too.
-Otherwise `reason` is `absent objects` (a complete record covers it and a run it lists there is absent), the reason of the newest in-scope record whose range overlaps it (`short record`, `refused page`, and the others above), or `no record yet`.
+Each 15-minute UTC window of the repository from the first window at or after `since` that an in-scope `workflow_run` record touches, up to the last closed one: `repository`, `window_start`, `window_end`, `matched` and `reason`.
+A window is matched where a complete record's range holds the whole window, and the store holds, at some attempt, each run that any record of `events.delivery_record_objects` lists as created in it, whoever recorded it and whether it is complete or not; a window in which no record lists a run is matched too.
+Otherwise `reason` is the first that applies: `absent objects` (a complete record covers it and a run listed there is absent), the reason of the newest in-scope record whose range overlaps it (`short record`, `refused page`, and the others above), `partly covered` (a complete record holds a part of it alone), `absent objects`, or `no record yet`.
 
 ### events.delivery_coverage
 
-The coverage, one row per fact, with `row` saying which. Its columns are `repository`, `kind`, `row`, `origin`, `reconciled_through`, `window_start`, `window_end`, `run_id`, `run_attempt`, `covered`, `reason` and `certifies`, which says what the row proves (see above).
+The coverage of the repository from `since`, one row per fact, with `row` saying which. Its columns are `repository`, `kind`, `row`, `origin`, `reconciled_through`, `window_start`, `window_end`, `run_id`, `run_attempt`, `covered`, `reason` and `certifies` (`created runs`, `job set` or `nothing`, see above).
 
-- `reconciled` (`workflow_run`, one per repository): `origin`, the start of the first matched window, and `reconciled_through`, the end of the unbroken run of matched windows from `origin`; both null and `reason` `no matched window` where none matched. A matched window after a hole does not move `reconciled_through` past the hole.
-- `hole` (`workflow_run`): each unmatched window from `reconciled_through` on, or from the first window where none matched, with its `window_start`, `window_end` and `reason`. A later complete record that a reader sends anyway fills a hole, and `reconciled_through` moves to the end of the new unbroken run.
-- `attempt` (`workflow_job`): each run attempt an in-scope record names, `covered` where a complete record lists its whole job set and the store holds each job at `completed`; otherwise `reason` is `absent objects` or the newest record's reason.
+- `reconciled` (`workflow_run`, always one): `origin`, the start of the first matched window, and `reconciled_through`, the end of the unbroken run of matched windows from `origin`; both null and `reason` `no matched window` where none matched. A matched window after a hole does not move `reconciled_through` past the hole.
+- `hole` (`workflow_run`): each unmatched window from `reconciled_through` on, or from the first window where none matched, with its `window_start`, `window_end` and `reason`. A later complete record that a reader sends anyway fills a hole once each run listed in it is stored, and `reconciled_through` moves to the end of the new unbroken run.
+- `attempt` (`workflow_job`): each run attempt an in-scope record names, `covered` where a complete record lists its job set, no record lists a job of it the store lacks or holds at an earlier status, and `events.ci_runs` holds the attempt `completed`; otherwise `reason` is `absent objects`, `attempt not stored as completed`, or the newest record's reason.
 
 ### events.delivery_coverage_by_login and events.delivery_coverage_&lt;login&gt;
 
-`events.delivery_coverage_by_login` is `events.delivery_coverage` with `login`: each row whose kind and repository the login's scope names, and one row (`row` `scope`, `repository` the scope's pattern) per row of its scope, which says what the store certifies for that kind. Each reader has a view of its own rows alone, which runs as its definer: `events.delivery_coverage_spend_loader`, `_ci_lane_alert`, `_deploy_state`, `_trial_measure`, `_review_dates`, `_renovate`, `_memory_experiment`, `_board_audit` and `_ctx_context_dispatch`, with the columns of `events.delivery_coverage`.
+`events.delivery_coverage_by_login(login, repository, since)` is each row of `events.delivery_coverage` whose kind the login's scope names for the repository, and one row (`row` `scope`) per such kind, whose `certifies` says what the store can certify for it. Each reader has a view of its own rows alone, which runs as its definer and takes `repository` and `since`: `events.delivery_coverage_spend_loader`, `_ci_lane_alert`, `_deploy_state`, `_trial_measure`, `_review_dates`, `_renovate`, `_memory_experiment`, `_board_audit` and `_ctx_context_dispatch`, with the columns of `events.delivery_coverage`.
 `legion_dispatch_reader` reads every table and view of the ledger; `legion_reader` reads none of them.
 
-A repository's coverage, as a reader reads it:
+A repository's coverage from a day back, as a reader reads it:
 
 ```sql
-SELECT row, origin, reconciled_through, window_start, window_end, run_id, run_attempt, covered, reason, certifies
-FROM events.delivery_coverage_spend_loader
-WHERE repository = 'owner/name' OR row = 'scope'
+SELECT kind, row, origin, reconciled_through, window_start, window_end, run_id, run_attempt, covered, reason, certifies
+FROM events.delivery_coverage_spend_loader(repository = 'owner/name', since = now64(3, 'UTC') - INTERVAL 1 DAY)
 ORDER BY kind, row, window_start, run_id, run_attempt
 ```
 

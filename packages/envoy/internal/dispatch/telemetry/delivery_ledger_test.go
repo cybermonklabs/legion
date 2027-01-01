@@ -1,9 +1,10 @@
 package telemetry_test
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -15,21 +16,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
+const deliveryLedgerMigration = "schema/20270101020528_delivery_ledger.up.sql"
+
 // deliveryLedgerObjects are the tables and views of the delivery ledger migration,
-// 20270101020528_delivery_ledger. legion_dispatch_reader reads each; legion_reader reads none, and
-// each reader's own view (delivery_coverage_<login>) is granted to its login by the part that
-// makes the readers' logins.
+// 20270101020528_delivery_ledger, less its two materialized views; TestTheDeliveryLedgerSendsNoRequest
+// checks the list against the file. legion_dispatch_reader reads each; legion_reader reads none, and
+// each reader's own view (delivery_coverage_<login>) is granted to its login by the part that makes
+// the readers' logins.
 var deliveryLedgerObjects = []string{"ci_job_deliveries", "ci_run_deliveries", "authoritative_reads", "delivery_reader_scopes",
-	"authoritative_read_checks", "delivery_record_objects", "delivery_absent_objects", "delivery_windows", "delivery_coverage",
-	"delivery_coverage_by_login", "delivery_coverage_spend_loader", "delivery_coverage_ci_lane_alert", "delivery_coverage_deploy_state",
-	"delivery_coverage_trial_measure", "delivery_coverage_review_dates", "delivery_coverage_renovate", "delivery_coverage_memory_experiment",
-	"delivery_coverage_board_audit", "delivery_coverage_ctx_context_dispatch"}
+	"delivery_reader_kinds", "authoritative_read_checks", "delivery_record_objects", "delivery_absent_objects", "delivery_windows",
+	"delivery_coverage", "delivery_coverage_by_login", "delivery_coverage_spend_loader", "delivery_coverage_ci_lane_alert",
+	"delivery_coverage_deploy_state", "delivery_coverage_trial_measure", "delivery_coverage_review_dates", "delivery_coverage_renovate",
+	"delivery_coverage_memory_experiment", "delivery_coverage_board_audit", "delivery_coverage_ctx_context_dispatch"}
 
 // ledgerLogins are the readers the tests record reads as: users named as the readers' logins
 // are, each with INSERT on events.authoritative_reads alone.
 var ledgerLogins = []string{"spend_loader", "renovate", "trial_measure", "ci_lane_alert"}
 
-const illegalColumn = 44
+const (
+	illegalColumn      = 44
+	violatedConstraint = 469
+)
 
 func ledgerLogin(name string) telemetry.Login {
 	return telemetry.Login{User: name, Password: "ledger"}
@@ -40,24 +47,26 @@ func ledgerStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
 	for _, name := range ledgerLogins {
-		ledgerUser(t, store, name, "", "GRANT INSERT ON events.authoritative_reads TO "+name)
+		ledgerUser(t, store, name, "GRANT INSERT ON events.authoritative_reads TO "+name)
 	}
 	return store
 }
 
-// ledgerUser makes the user name with settings and grants, and drops it when the test ends.
-func ledgerUser(t *testing.T, store *telemetrytest.Store, name, settings string, grants ...string) {
+// ledgerUser makes the user name with grants, and drops it when the test ends. The drop has a
+// context of its own: Go cancels t.Context() before the cleanup functions run.
+func ledgerUser(t *testing.T, store *telemetrytest.Store, name string, grants ...string) {
 	t.Helper()
 	admin := store.Client(telemetrytest.Admin)
-	statements := append([]string{"DROP USER IF EXISTS " + name,
-		"CREATE USER " + name + " IDENTIFIED WITH sha256_password BY 'ledger'" + settings}, grants...)
+	statements := append([]string{"DROP USER IF EXISTS " + name, "CREATE USER " + name + " IDENTIFIED WITH sha256_password BY 'ledger'"}, grants...)
 	for _, statement := range statements {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
 	t.Cleanup(func() {
-		if err := admin.Exec(t.Context(), "DROP USER IF EXISTS "+name); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := admin.Exec(ctx, "DROP USER IF EXISTS "+name); err != nil {
 			t.Errorf("drop the user %s: %v", name, err)
 		}
 	})
@@ -69,8 +78,18 @@ func ledgerBase() time.Time {
 	return time.Now().UTC().Truncate(24 * time.Hour).Add(-15 * time.Hour)
 }
 
+// ledgerSince is the time each test reads the ledger from: before each read it records.
+func ledgerSince() time.Time {
+	return ledgerBase().Add(-time.Hour)
+}
+
 func chTime(at time.Time) string {
 	return at.UTC().Format(time.DateTime)
+}
+
+// ledgerArgs are the arguments of a ledger view for repository, read from since.
+func ledgerArgs(repository string, since time.Time) string {
+	return "(repository = '" + repository + "', since = '" + chTime(since) + "')"
 }
 
 type ledgerPage struct {
@@ -88,6 +107,7 @@ type ledgerObject struct {
 
 type ledgerRecord struct {
 	repository, kind, readID string
+	request                  string    // "" for the listing the other fields name
 	from, to                 time.Time // zero for none
 	runID                    uint64
 	runAttempt               int
@@ -107,10 +127,10 @@ func ledgerJob(id uint64, attempt int, conclusion string) ledgerObject {
 }
 
 // runsRead is a whole runs listing of the runs created in [from, to], as GitHub answers it in pages
-// of 100, read an hour after to.
+// of 100, read 10 minutes after to.
 func runsRead(repository, readID string, from, to time.Time, runs ...ledgerObject) ledgerRecord {
 	record := ledgerRecord{repository: repository, kind: "workflow_run", readID: readID, from: from, to: to, perPage: 100,
-		total: len(runs), started: to.Add(time.Hour), finished: to.Add(time.Hour + time.Second), objects: runs}
+		total: len(runs), started: to.Add(10 * time.Minute), finished: to.Add(10*time.Minute + time.Second), objects: runs}
 	record.paginate()
 	return record
 }
@@ -136,6 +156,16 @@ func (r *ledgerRecord) paginate() {
 	}
 }
 
+// listing is the URL of the listing the record's fields name, as a reader records it: the first
+// page's URL without its page parameter.
+func (r ledgerRecord) listing() string {
+	if r.kind == "workflow_job" {
+		return fmt.Sprintf("https://api.github.com/repos/%s/actions/runs/%d/attempts/%d/jobs?per_page=%d", r.repository, r.runID, r.runAttempt, r.perPage)
+	}
+	const iso = "2006-01-02T15:04:05Z"
+	return fmt.Sprintf("https://api.github.com/repos/%s/actions/runs?created=%s..%s&per_page=%d", r.repository, r.from.UTC().Format(iso), r.to.UTC().Format(iso), r.perPage)
+}
+
 func nullable(value int) string {
 	if value < 0 {
 		return "NULL"
@@ -159,9 +189,14 @@ func (r ledgerRecord) values() string {
 	for index, object := range r.objects {
 		objects[index] = fmt.Sprintf("(%d, %d, %d, '%s', '%s', %s)", object.page, object.id, object.attempt, object.status, object.conclusion, nullableTime(object.created))
 	}
-	return fmt.Sprintf("('%s', '%s', '%s', 'GET %s %s', %s, %s, %d, %d, '%s', %d, %s, '%s', '%s', [%s], [%s])",
-		r.repository, r.kind, r.readID, r.kind, r.repository, nullableTime(r.from), nullableTime(r.to), r.runID, r.runAttempt,
-		r.attemptStatus, r.perPage, nullable(r.total), chTime(r.started), chTime(r.finished), strings.Join(pages, ", "), strings.Join(objects, ", "))
+	request := r.request
+	if request == "" {
+		request = r.listing()
+	}
+	return fmt.Sprintf("('%s', '%s', '%s', '%s', %s, %s, %d, %d, '%s', %d, %s, '%s', '%s', [%s], [%s])",
+		r.repository, r.kind, r.readID, request, nullableTime(r.from), nullableTime(r.to), r.runID, r.runAttempt,
+		r.attemptStatus, r.perPage, nullable(r.total), r.started.UTC().Format(time.DateTime+".000"), r.finished.UTC().Format(time.DateTime+".000"),
+		strings.Join(pages, ", "), strings.Join(objects, ", "))
 }
 
 const recordColumns = "repository, kind, read_id, request, created_from, created_to, run_id, run_attempt, attempt_status, per_page, total_count, started_at, finished_at, pages, objects"
@@ -177,6 +212,12 @@ func record(t *testing.T, store *telemetrytest.Store, login string, records ...l
 	if err := store.Client(ledgerLogin(login)).Exec(t.Context(), insert); err != nil {
 		t.Fatalf("%s records %d reads: %v", login, len(records), err)
 	}
+}
+
+// recordNaming is the insert of read with column named as value, as login sends it with settings.
+func recordNaming(read ledgerRecord, settings, column, value string) string {
+	return "INSERT INTO events.authoritative_reads (" + recordColumns + ", " + column + ")" + settings + " VALUES " +
+		strings.TrimSuffix(read.values(), ")") + ", " + value + ")"
 }
 
 func ledgerRunDelivery(t *testing.T, repository string, runID uint64, attempt int, action string, created time.Time, delivery int) telemetrytest.Publish {
@@ -215,18 +256,31 @@ func ledgerGUID(delivery int) string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012d", delivery)
 }
 
-// runCoverage is a repository's workflow_run coverage rows as a reader reads them: the reconciled
-// row (origin, reconciled_through, reason) and each hole before until (start, reason).
+// runCoverage is a repository's workflow_run coverage rows from ledgerSince as a reader reads them:
+// the reconciled row (origin, reconciled_through, reason) and each hole before until (start, reason).
 func runCoverage(t *testing.T, store *telemetrytest.Store, repository string, until time.Time) string {
 	t.Helper()
-	return store.Query(t, telemetrytest.DispatchRows, "SELECT row, origin, reconciled_through, window_start, reason FROM events.delivery_coverage "+
-		"WHERE repository = '"+repository+"' AND kind = 'workflow_run' AND (row = 'reconciled' OR window_start < '"+chTime(until)+"') ORDER BY row, window_start")
+	return runCoverageFrom(t, store, repository, ledgerSince(), until)
+}
+
+func runCoverageFrom(t *testing.T, store *telemetrytest.Store, repository string, since, until time.Time) string {
+	t.Helper()
+	return store.Query(t, telemetrytest.DispatchRows, "SELECT row, origin, reconciled_through, window_start, reason FROM events.delivery_coverage"+
+		ledgerArgs(repository, since)+" WHERE kind = 'workflow_run' AND (row = 'reconciled' OR window_start < '"+chTime(until)+"') ORDER BY row, window_start")
+}
+
+// attemptCoverage is a repository's workflow_job coverage rows: run, attempt, covered, reason and
+// what the row certifies.
+func attemptCoverage(t *testing.T, store *telemetrytest.Store, repository string) string {
+	t.Helper()
+	return store.Query(t, telemetrytest.DispatchRows, "SELECT run_id, run_attempt, covered, reason, certifies FROM events.delivery_coverage"+
+		ledgerArgs(repository, ledgerSince())+" WHERE kind = 'workflow_job' ORDER BY run_id, run_attempt")
 }
 
 func absentObjects(t *testing.T, store *telemetrytest.Store, repository string) string {
 	t.Helper()
-	return store.Query(t, telemetrytest.DispatchRows, "SELECT kind, run_id, run_attempt, job_id, reason, records FROM events.delivery_absent_objects "+
-		"WHERE repository = '"+repository+"' ORDER BY kind, run_id, run_attempt, job_id")
+	return store.Query(t, telemetrytest.DispatchRows, "SELECT kind, run_id, run_attempt, job_id, reason, records FROM events.delivery_absent_objects"+
+		ledgerArgs(repository, ledgerSince())+" ORDER BY kind, run_id, run_attempt, job_id")
 }
 
 func reconciled(origin, through time.Time) string {
@@ -240,10 +294,14 @@ func hole(start time.Time, reason string) string {
 	return "hole\t\\N\t\\N\t" + chTime(start) + "\t" + reason
 }
 
+func ledgerLines(lines ...string) string {
+	return strings.Join(lines, "\n")
+}
+
 // Every workflow_job and workflow_run delivery the listener sends, through events.bus_in as the
-// reader inserts it, is a row of its own by GUID: two deliveries of one job attempt with different
-// conclusions both stay, and the same GUID delivered twice is one row. Control: events.ci_jobs,
-// which keeps one row per job attempt, holds one of the two; events.ci_runs one row per attempt.
+// reader inserts it, is a row of its own by GUID: three deliveries of one job attempt with
+// different GUIDs all stay, and the same GUID delivered twice is one row. Control: events.ci_jobs,
+// which keeps one row per job attempt, holds one of the three; events.ci_runs one row per attempt.
 func TestTheLedgerKeepsEveryDeliveryOfAJobAndARun(t *testing.T) {
 	store := migratedStore(t)
 	const repository = "cybermonklabs/ledger-deliveries"
@@ -251,6 +309,7 @@ func TestTheLedgerKeepsEveryDeliveryOfAJobAndARun(t *testing.T) {
 	insertBusIn(t, store,
 		ledgerJobDelivery(t, repository, 91, 1, 911, "failure", 9111),
 		ledgerJobDelivery(t, repository, 91, 1, 911, "cancelled", 9112),
+		ledgerJobDelivery(t, repository, 91, 1, 911, "success", 9113),
 		ledgerJobDelivery(t, repository, 91, 1, 911, "failure", 9111),
 		ledgerRunDelivery(t, repository, 91, 1, "requested", created, 9101),
 		ledgerRunDelivery(t, repository, 91, 1, "in_progress", created, 9102),
@@ -258,15 +317,16 @@ func TestTheLedgerKeepsEveryDeliveryOfAJobAndARun(t *testing.T) {
 		ledgerRunDelivery(t, repository, 91, 2, "completed", created, 9104))
 	jobs := store.Query(t, telemetrytest.DispatchRows, "SELECT run_attempt, job_id, delivery_id, conclusion FROM events.ci_job_deliveries FINAL "+
 		"WHERE repository = '"+repository+"' ORDER BY delivery_id")
-	if want := fmt.Sprintf("1\t911\t%s\tfailure\n1\t911\t%s\tcancelled", ledgerGUID(9111), ledgerGUID(9112)); jobs != want {
-		t.Errorf("events.ci_job_deliveries holds\n%s\nwant both conclusions of job 911, each GUID once:\n%s", jobs, want)
+	want := ledgerLines("1\t911\t"+ledgerGUID(9111)+"\tfailure", "1\t911\t"+ledgerGUID(9112)+"\tcancelled", "1\t911\t"+ledgerGUID(9113)+"\tsuccess")
+	if jobs != want {
+		t.Errorf("events.ci_job_deliveries holds\n%s\nwant each of job 911's three GUIDs once:\n%s", jobs, want)
 	}
 	if kept := count(t, store, "SELECT count() FROM events.ci_jobs FINAL WHERE repository = '"+repository+"'"); kept != 1 {
-		t.Errorf("control: events.ci_jobs holds %d rows of job 911's attempt, want 1, the row the ledger's table keeps beside the other", kept)
+		t.Errorf("control: events.ci_jobs holds %d rows of job 911's attempt, want 1, the row the ledger's table keeps beside the others", kept)
 	}
 	runs := store.Query(t, telemetrytest.DispatchRows, "SELECT run_attempt, action, delivery_id FROM events.ci_run_deliveries FINAL "+
 		"WHERE repository = '"+repository+"' ORDER BY delivery_id")
-	want := fmt.Sprintf("1\trequested\t%s\n1\tin_progress\t%s\n1\tcompleted\t%s\n2\tcompleted\t%s", ledgerGUID(9101), ledgerGUID(9102), ledgerGUID(9103), ledgerGUID(9104))
+	want = ledgerLines("1\trequested\t"+ledgerGUID(9101), "1\tin_progress\t"+ledgerGUID(9102), "1\tcompleted\t"+ledgerGUID(9103), "2\tcompleted\t"+ledgerGUID(9104))
 	if runs != want {
 		t.Errorf("events.ci_run_deliveries holds\n%s\nwant each delivery of each attempt:\n%s", runs, want)
 	}
@@ -275,13 +335,14 @@ func TestTheLedgerKeepsEveryDeliveryOfAJobAndARun(t *testing.T) {
 	}
 }
 
-// A record covers nothing unless it is complete: every page answered 200 and numbered 1 to N for
-// its total_count, one total on every page, no identity twice, as many objects as total_count and
-// fewer than 1,000 runs, full pages but the last, a closed interval, and a login, repository and kind
-// in the reader's scope. Each record below fails one check and names it; the first two pass.
+// A record covers nothing unless it is complete: in the login's scope, of a known kind, its request
+// the listing its columns name, every page answered 200 and numbered 1 to N for its total_count,
+// one total on every page, no identity twice, as many objects as total_count and fewer than 1,000
+// runs, full pages but the last, and a closed interval. Each record below fails one check; the
+// first two pass. A total_count far past any page count is a reason, not an error.
 func TestARecordIsCompleteOnlyWhenEveryCheckPasses(t *testing.T) {
 	store := ledgerStore(t)
-	const repository = "cybermonklabs/ledger-checks"
+	const repository, outside = "cybermonklabs/ledger-checks", "outside-owner/ledger-checks"
 	base := ledgerBase()
 	from, to := base, base.Add(time.Hour-time.Second)
 	runs := func(n int, first uint64) []ledgerObject {
@@ -291,54 +352,91 @@ func TestARecordIsCompleteOnlyWhenEveryCheckPasses(t *testing.T) {
 		}
 		return objects
 	}
-	complete := runsRead(repository, "a-complete", from, to, runs(150, 1000)...)
-	empty := runsRead(repository, "b-empty", from, to)
-	short := runsRead(repository, "c-short", from, to, runs(2, 2000)...)
-	short.total, short.pages[0].total = 3, 3
-	thousand := runsRead(repository, "d-thousand", from, to, runs(1000, 3000)...)
-	refused := runsRead(repository, "e-refused-page", from, to, runs(150, 4000)...)
-	refused.pages[1].status = 403
-	missing := runsRead(repository, "f-missing-page", from, to, runs(150, 5000)...)
-	missing.pages, missing.objects = missing.pages[:1], missing.objects[:100]
-	repeated := runsRead(repository, "g-repeated-page", from, to, runs(150, 6000)...)
-	repeated.objects[149].id = repeated.objects[99].id // page 2 repeats the last run of page 1 where GitHub's last run was
-	totals := runsRead(repository, "h-inconsistent-totals", from, to, runs(150, 7000)...)
-	totals.pages[1].total = 151
-	open := runsRead(repository, "i-open-interval", from, to, runs(2, 8000)...)
-	open.started = to.Add(time.Minute) // the range's end is less than 5 minutes before the read
-	outside := runsRead(repository, "j-created-outside-the-range", from, to, runs(2, 9000)...)
-	outside.objects[1].created = to.Add(time.Second)
-	attempt := jobsRead(repository, "k-attempt-not-completed", 91, 1, ledgerJob(91001, 1, "success"))
-	attempt.attemptStatus = "in_progress"
-	kind := runsRead(repository, "l-unknown-kind", from, to)
-	kind.kind = "pull_request"
-	sizes := runsRead(repository, "m-page-sizes", from, to, runs(150, 10000)...)
-	sizes.objects[10].page = 2
-	record(t, store, "spend_loader", complete, empty, short, thousand, refused, missing, repeated, totals, open, outside, attempt, kind, sizes)
-	record(t, store, "renovate", runsRead(repository, "n-another-readers-scope", from, to))
-	record(t, store, "spend_loader", runsRead("outside-owner/ledger-checks", "o-another-owner", from, to))
+	read := func(readID string, n int, change func(*ledgerRecord)) ledgerRecord {
+		record := runsRead(repository, readID, from, to, runs(n, uint64(1000*(len(readID)+int(readID[0]))))...)
+		if change != nil {
+			change(&record)
+		}
+		return record
+	}
+	jobs := func(readID string, change func(*ledgerRecord)) ledgerRecord {
+		record := jobsRead(repository, readID, 91, 1, ledgerJob(91001, 1, "success"))
+		change(&record)
+		return record
+	}
+	cases := []struct {
+		record ledgerRecord
+		want   string
+	}{
+		{read("complete", 150, nil), ""},
+		{read("empty", 0, nil), ""},
+		{read("filtered", 2, func(r *ledgerRecord) { r.request = r.listing() + "&status=completed" }), "other request"},
+		{read("one-workflow", 2, func(r *ledgerRecord) {
+			r.request = strings.Replace(r.listing(), "/actions/runs?", "/actions/workflows/7/runs?", 1)
+		}), "other request"},
+		{read("another-range", 2, func(r *ledgerRecord) { r.request = strings.Replace(r.listing(), to.Format("15:04:05"), "23:59:59", 1) }), "other request"},
+		{read("no-range-end", 2, func(r *ledgerRecord) { r.to = time.Time{} }), "other request"},
+		{read("refused-page", 150, func(r *ledgerRecord) { r.pages[1].status = 403 }), "refused page"},
+		{read("no-total", 2, func(r *ledgerRecord) { r.total, r.pages[0].total = -1, -1 }), "no total count"},
+		{read("missing-page", 150, func(r *ledgerRecord) { r.pages, r.objects = r.pages[:1], r.objects[:100] }), "missing pages"},
+		{read("huge-total", 0, func(r *ledgerRecord) { r.total, r.pages[0].total = 50_000_000_100, 50_000_000_100 }), "missing pages"},
+		{read("inconsistent-totals", 150, func(r *ledgerRecord) { r.pages[1].total = 151 }), "inconsistent totals"},
+		// page 2 repeats the last run of page 1 where GitHub's last run was
+		{read("repeated-page", 150, func(r *ledgerRecord) { r.objects[149].id = r.objects[99].id }), "duplicate identities"},
+		{read("short", 2, func(r *ledgerRecord) { r.total, r.pages[0].total = 3, 3 }), "short record"},
+		{read("thousand", 1000, nil), "short record"},
+		{read("moved-object", 150, func(r *ledgerRecord) { r.objects[10].page = 2 }), "page sizes"},
+		{read("page-not-full", 150, func(r *ledgerRecord) {
+			r.objects[99].page = 2
+			r.pages[0].objects, r.pages[1].objects = 99, 51
+		}), "page sizes"},
+		{read("started-after-finished", 2, func(r *ledgerRecord) { r.started = r.finished.Add(time.Second) }), "open interval"},
+		{read("finished-after-recorded", 2, func(r *ledgerRecord) {
+			r.started, r.finished = time.Now().Add(time.Hour), time.Now().Add(time.Hour+time.Second)
+		}), "open interval"},
+		{read("read-too-soon", 2, func(r *ledgerRecord) { r.started = to.Add(time.Minute) }), "open interval"},
+		{read("reversed-range", 2, func(r *ledgerRecord) { r.from, r.to = to, from }), "open interval"},
+		{read("created-outside-the-range", 2, func(r *ledgerRecord) { r.objects[1].created = to.Add(time.Second) }), "open interval"},
+		{read("run-at-attempt-0", 2, func(r *ledgerRecord) { r.objects[1].attempt = 0 }), "open interval"},
+		{jobs("jobs-attempt-not-completed", func(r *ledgerRecord) { r.attemptStatus = "in_progress" }), "open interval"},
+		{jobs("jobs-of-another-attempt", func(r *ledgerRecord) { r.objects[0].attempt = 2 }), "open interval"},
+		{jobs("jobs-not-completed", func(r *ledgerRecord) { r.objects[0].status = "in_progress" }), "open interval"},
+		{read("unknown-kind", 0, func(r *ledgerRecord) { r.kind = "pull_request" }), "unknown kind"},
+	}
+	want := map[string]string{}
+	var records []ledgerRecord
+	for _, each := range cases {
+		records = append(records, each.record)
+		want[each.record.readID] = each.want
+	}
+	record(t, store, "spend_loader", records...)
+	record(t, store, "renovate", runsRead(repository, "another-readers-scope", from, to))
+	want["another-readers-scope"] = "out of scope"
+	record(t, store, "spend_loader", runsRead(outside, "another-owner", from, to))
 
-	got := store.Query(t, telemetrytest.DispatchRows, "SELECT read_id, reason, complete FROM events.authoritative_read_checks "+
-		"WHERE repository IN ('"+repository+"', 'outside-owner/ledger-checks') ORDER BY read_id")
-	want := strings.Join([]string{
-		"a-complete\t\t1",
-		"b-empty\t\t1",
-		"c-short\tshort record\t0",
-		"d-thousand\tshort record\t0",
-		"e-refused-page\trefused page\t0",
-		"f-missing-page\tmissing pages\t0",
-		"g-repeated-page\tduplicate identities\t0",
-		"h-inconsistent-totals\tinconsistent totals\t0",
-		"i-open-interval\topen interval\t0",
-		"j-created-outside-the-range\topen interval\t0",
-		"k-attempt-not-completed\topen interval\t0",
-		"l-unknown-kind\tunknown kind\t0",
-		"m-page-sizes\tpage sizes\t0",
-		"n-another-readers-scope\tout of scope\t0",
-		"o-another-owner\tout of scope\t0",
-	}, "\n")
-	if got != want {
-		t.Errorf("events.authoritative_read_checks:\n%s\nwant:\n%s", got, want)
+	got := map[string]string{}
+	for _, repository := range []string{repository, outside} {
+		for line := range strings.Lines(store.Query(t, telemetrytest.DispatchRows, "SELECT read_id, reason, complete FROM events.authoritative_read_checks"+
+			ledgerArgs(repository, ledgerSince()))) {
+			fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+			if len(fields) != 3 || (fields[1] == "") != (fields[2] == "1") {
+				t.Errorf("events.authoritative_read_checks row %q: want read_id, reason and complete = (reason = '')", line)
+				continue
+			}
+			got[fields[0]] = fields[1]
+		}
+	}
+	if got["another-owner"] != "out of scope" {
+		t.Errorf("spend_loader's record of %s reads %q, want out of scope", outside, got["another-owner"])
+	}
+	delete(got, "another-owner")
+	for readID, reason := range want {
+		if got[readID] != reason {
+			t.Errorf("record %s reads %q, want %q", readID, got[readID], reason)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("events.authoritative_read_checks holds %d records of %s, want %d: %v", len(got), repository, len(want), got)
 	}
 }
 
@@ -361,25 +459,28 @@ func TestReconciledThroughStopsAtTheFirstHole(t *testing.T) {
 		short,
 		runsRead(repository, "r3", at(45), at(60).Add(-time.Second)),
 		refused)
-	want := strings.Join([]string{hole(at(30), "short record"), hole(at(60), "refused page"), hole(at(75), "no record yet"), reconciled(at(0), at(30))}, "\n")
+	want := ledgerLines(hole(at(30), "short record"), hole(at(60), "refused page"), hole(at(75), "no record yet"), reconciled(at(0), at(30)))
 	if got := runCoverage(t, store, repository, at(90)); got != want {
 		t.Errorf("coverage with an interior short record:\n%s\nwant:\n%s", got, want)
 	}
-	if matched := store.Query(t, telemetrytest.DispatchRows, "SELECT matched FROM events.delivery_windows WHERE repository = '"+repository+"' AND window_start = '"+chTime(at(45))+"'"); matched != "1" {
+	if matched := store.Query(t, telemetrytest.DispatchRows, "SELECT matched FROM events.delivery_windows"+ledgerArgs(repository, ledgerSince())+
+		" WHERE window_start = '"+chTime(at(45))+"'"); matched != "1" {
 		t.Errorf("the window after the hole, which r3 covers, is matched %q, want 1: reconciled_through stays at the hole though a later window matched", matched)
 	}
 
 	insertBusIn(t, store, ledgerRunDelivery(t, repository, 502, 1, "completed", at(31), 5021), ledgerRunDelivery(t, repository, 503, 1, "completed", at(40), 5031))
 	record(t, store, "spend_loader", runsRead(repository, "r5-fills-the-hole", at(30), at(45).Add(-time.Second), ledgerRun(502, 1, at(31)), ledgerRun(503, 1, at(40))))
-	want = strings.Join([]string{hole(at(60), "refused page"), hole(at(75), "no record yet"), reconciled(at(0), at(60))}, "\n")
+	want = ledgerLines(hole(at(60), "refused page"), hole(at(75), "no record yet"), reconciled(at(0), at(60)))
 	if got := runCoverage(t, store, repository, at(90)); got != want {
 		t.Errorf("coverage once a complete record covers the hole:\n%s\nwant:\n%s", got, want)
 	}
 }
 
-// Lag and gap: a window whose complete record lists a run the store does not hold yet, or holds at
-// an earlier status, is a hole (absent objects) that shows the run, until the store holds it at the
-// listed status; a delivery the store then loses makes it a hole again, the lost run shown.
+// Lag and gap: a window whose complete record lists a run the store does not hold yet is a hole
+// (absent objects) that shows the run, until the store holds the run at some attempt. A window
+// certifies which runs were created, not their status: a run stored at an earlier status than the
+// record lists matches the window, and is shown behind the record until the store holds the listed
+// status. A delivery the store then loses makes the window a hole again, the lost run shown.
 func TestAWindowWithAnAbsentRunIsAHoleUntilTheStoreHoldsIt(t *testing.T) {
 	store := ledgerStore(t)
 	const repository = "cybermonklabs/ledger-lag"
@@ -387,7 +488,7 @@ func TestAWindowWithAnAbsentRunIsAHoleUntilTheStoreHoldsIt(t *testing.T) {
 	insertBusIn(t, store, ledgerRunDelivery(t, repository, 601, 1, "completed", base.Add(2*time.Minute), 6011))
 	record(t, store, "spend_loader", runsRead(repository, "r1", base, base.Add(15*time.Minute-time.Second),
 		ledgerRun(601, 1, base.Add(2*time.Minute)), ledgerRun(602, 1, base.Add(7*time.Minute))))
-	unmatched := strings.Join([]string{hole(base, "absent objects"), hole(base.Add(15*time.Minute), "no record yet"), reconciled(time.Time{}, time.Time{})}, "\n")
+	unmatched := ledgerLines(hole(base, "absent objects"), hole(base.Add(15*time.Minute), "no record yet"), reconciled(time.Time{}, time.Time{}))
 	until := base.Add(30 * time.Minute)
 	if got := runCoverage(t, store, repository, until); got != unmatched {
 		t.Errorf("coverage before run 602's delivery is stored (lag):\n%s\nwant:\n%s", got, unmatched)
@@ -396,16 +497,16 @@ func TestAWindowWithAnAbsentRunIsAHoleUntilTheStoreHoldsIt(t *testing.T) {
 		t.Errorf("absent objects before run 602's delivery:\n%s\nwant:\n%s", got, want)
 	}
 	insertBusIn(t, store, ledgerRunDelivery(t, repository, 602, 1, "requested", base.Add(7*time.Minute), 6021))
+	matched := ledgerLines(hole(base.Add(15*time.Minute), "no record yet"), reconciled(base, base.Add(15*time.Minute)))
+	if got := runCoverage(t, store, repository, until); got != matched {
+		t.Errorf("coverage with run 602 stored as requested:\n%s\nwant:\n%s", got, matched)
+	}
 	if got, want := absentObjects(t, store, repository), "workflow_run\t602\t1\t0\tbehind the record\t1"; got != want {
 		t.Errorf("absent objects with run 602 stored as requested, the record listing it completed:\n%s\nwant:\n%s", got, want)
 	}
 	insertBusIn(t, store, ledgerRunDelivery(t, repository, 602, 1, "completed", base.Add(7*time.Minute), 6022))
-	matched := strings.Join([]string{hole(base.Add(15*time.Minute), "no record yet"), reconciled(base, base.Add(15*time.Minute))}, "\n")
-	if got := runCoverage(t, store, repository, until); got != matched {
-		t.Errorf("coverage once run 602's delivery is stored:\n%s\nwant:\n%s", got, matched)
-	}
 	if got := absentObjects(t, store, repository); got != "" {
-		t.Errorf("absent objects once each listed run is stored: %q, want none", got)
+		t.Errorf("absent objects once each listed run is stored at its listed status: %q, want none", got)
 	}
 
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events.ci_runs DELETE WHERE repository = '"+repository+"' AND run_id = 601 SETTINGS mutations_sync = 2"); err != nil {
@@ -419,66 +520,157 @@ func TestAWindowWithAnAbsentRunIsAHoleUntilTheStoreHoldsIt(t *testing.T) {
 	}
 }
 
-// An attempt's job set is covered only by a complete jobs record of that attempt whose every job
-// the store holds. A rerun of a failed job copies each passed job into the new attempt under a new
-// id, and GitHub sends no delivery for a copy: the attempt stays uncovered, each copy shown absent,
-// found in the recorded jobs read alone. An attempt no record names has no row, and the runs window
-// certifies that the run was created, not its newest attempt: a later listing of attempt 3, which no
-// delivery stored, shows that attempt absent.
+// Records that disagree keep the hole: a window that one complete record covers is still a hole
+// where another record, of another reader or one a refused page ended, lists a run created in it
+// that the store holds at no attempt. Once the store holds each such run, the window is matched.
+func TestRecordsThatDisagreeKeepTheHole(t *testing.T) {
+	store := ledgerStore(t)
+	const repository = "cybermonklabs/ledger-disagree"
+	base := ledgerBase()
+	at := func(minutes int) time.Time { return base.Add(time.Duration(minutes) * time.Minute) }
+	insertBusIn(t, store, ledgerRunDelivery(t, repository, 1101, 1, "completed", at(1), 11011))
+	refused := runsRead(repository, "refused", at(15), at(30).Add(-time.Second), ledgerRun(1103, 1, at(20)))
+	refused.perPage, refused.total = 1, 2
+	refused.pages = []ledgerPage{{page: 1, status: 200, total: 2, objects: 1}, {page: 2, status: 403, total: -1, objects: 0}}
+	record(t, store, "spend_loader",
+		runsRead(repository, "first", at(0), at(15).Add(-time.Second), ledgerRun(1101, 1, at(1))),
+		runsRead(repository, "second-empty", at(15), at(30).Add(-time.Second)),
+		refused)
+	record(t, store, "trial_measure", runsRead(repository, "first-again", at(0), at(15).Add(-time.Second), ledgerRun(1101, 1, at(1)), ledgerRun(1102, 1, at(5))))
+	want := ledgerLines(hole(at(0), "absent objects"), hole(at(15), "absent objects"), hole(at(30), "no record yet"), reconciled(time.Time{}, time.Time{}))
+	if got := runCoverage(t, store, repository, at(45)); got != want {
+		t.Errorf("coverage where records disagree:\n%s\nwant:\n%s", got, want)
+	}
+	if got, want := absentObjects(t, store, repository), "workflow_run\t1102\t1\t0\tno delivery\t1\nworkflow_run\t1103\t1\t0\tno delivery\t1"; got != want {
+		t.Errorf("absent objects where records disagree:\n%s\nwant:\n%s", got, want)
+	}
+	insertBusIn(t, store, ledgerRunDelivery(t, repository, 1102, 1, "completed", at(5), 11021), ledgerRunDelivery(t, repository, 1103, 1, "completed", at(20), 11031))
+	want = ledgerLines(hole(at(30), "no record yet"), reconciled(at(0), at(30)))
+	if got := runCoverage(t, store, repository, at(45)); got != want {
+		t.Errorf("control: coverage once the store holds runs 1102 and 1103:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// An attempt's job set is covered only where a complete jobs record of that attempt lists it, no
+// record of the attempt lists a job the store lacks, and the store holds the run attempt completed.
+// Three deliveries of one job count as one job. A rerun of a failed job copies each passed job into
+// the new attempt under a new id, and GitHub sends no delivery for a copy: the attempt stays
+// uncovered, each copy shown absent, found in the recorded jobs read alone, and listed once however
+// many records name it. A record of another reader that lists one more job keeps the attempt
+// uncovered until the store holds it. An attempt no record names has no row, and the runs window
+// certifies that the run was created, not its newest attempt: a later listing of attempt 3, which
+// no delivery stored, leaves the window matched and shows that attempt absent.
 func TestAnAttemptsJobSetIsCoveredOnlyByItsOwnCompleteRecord(t *testing.T) {
 	store := ledgerStore(t)
 	const repository = "cybermonklabs/ledger-attempts"
 	base := ledgerBase()
 	insertBusIn(t, store,
 		ledgerRunDelivery(t, repository, 701, 1, "completed", base.Add(time.Minute), 7001),
-		ledgerJobDelivery(t, repository, 701, 1, 7011, "success", 7011),
+		ledgerRunDelivery(t, repository, 701, 2, "completed", base.Add(time.Minute), 7002),
+		ledgerJobDelivery(t, repository, 701, 1, 7011, "success", 70111),
+		ledgerJobDelivery(t, repository, 701, 1, 7011, "success", 70112),
+		ledgerJobDelivery(t, repository, 701, 1, 7011, "success", 70113),
 		ledgerJobDelivery(t, repository, 701, 1, 7012, "success", 7012),
 		ledgerJobDelivery(t, repository, 701, 1, 7013, "failure", 7013),
-		ledgerJobDelivery(t, repository, 701, 2, 7023, "success", 7023))
+		ledgerJobDelivery(t, repository, 701, 2, 7023, "success", 7023),
+		ledgerRunDelivery(t, repository, 702, 1, "in_progress", base.Add(2*time.Minute), 7200),
+		ledgerJobDelivery(t, repository, 702, 1, 7201, "success", 7201),
+		ledgerRunDelivery(t, repository, 703, 1, "completed", base.Add(3*time.Minute), 7300),
+		ledgerJobDelivery(t, repository, 703, 1, 7301, "success", 7301),
+		ledgerJobDelivery(t, repository, 703, 1, 7302, "success", 7302))
 	record(t, store, "trial_measure",
 		jobsRead(repository, "attempt-1", 701, 1, ledgerJob(7011, 1, "success"), ledgerJob(7012, 1, "success"), ledgerJob(7013, 1, "failure")),
-		jobsRead(repository, "attempt-2", 701, 2, ledgerJob(7021, 2, "success"), ledgerJob(7022, 2, "success"), ledgerJob(7023, 2, "success")))
-	attempts := store.Query(t, telemetrytest.DispatchRows, "SELECT run_attempt, covered, reason, certifies FROM events.delivery_coverage "+
-		"WHERE repository = '"+repository+"' AND kind = 'workflow_job' ORDER BY run_attempt")
-	want := "1\t1\t\tthe job set of this completed attempt, and not that no newer attempt exists\n" +
-		"2\t0\tabsent objects\tnothing: a consumer of this attempt makes its own read"
-	if attempts != want {
-		t.Errorf("attempt coverage of run 701:\n%s\nwant attempt 1 covered, attempt 2 not and attempt 3 absent:\n%s", attempts, want)
+		jobsRead(repository, "attempt-2", 701, 2, ledgerJob(7021, 2, "success"), ledgerJob(7022, 2, "success"), ledgerJob(7023, 2, "success")),
+		jobsRead(repository, "attempt-702", 702, 1, ledgerJob(7201, 1, "success")),
+		jobsRead(repository, "attempt-703", 703, 1, ledgerJob(7301, 1, "success"), ledgerJob(7302, 1, "success")))
+	record(t, store, "spend_loader",
+		jobsRead(repository, "attempt-2-again", 701, 2, ledgerJob(7021, 2, "success"), ledgerJob(7022, 2, "success"), ledgerJob(7023, 2, "success")),
+		jobsRead(repository, "attempt-703-more", 703, 1, ledgerJob(7301, 1, "success"), ledgerJob(7302, 1, "success"), ledgerJob(7303, 1, "success")))
+	want := ledgerLines("701\t1\t1\t\tjob set", "701\t2\t0\tabsent objects\tnothing", "702\t1\t0\tattempt not stored as completed\tnothing",
+		"703\t1\t0\tabsent objects\tnothing")
+	if got := attemptCoverage(t, store, repository); got != want {
+		t.Errorf("attempt coverage:\n%s\nwant attempt 1 of run 701 covered, the others not:\n%s", got, want)
 	}
-	if got, want := absentObjects(t, store, repository), "workflow_job\t701\t2\t7021\tno delivery\t1\nworkflow_job\t701\t2\t7022\tno delivery\t1"; got != want {
-		t.Errorf("absent objects of run 701:\n%s\nwant the two copies of attempt 2:\n%s", got, want)
+	want = ledgerLines("workflow_job\t701\t2\t7021\tno delivery\t2", "workflow_job\t701\t2\t7022\tno delivery\t2", "workflow_job\t703\t1\t7303\tno delivery\t1")
+	if got := absentObjects(t, store, repository); got != want {
+		t.Errorf("absent objects:\n%s\nwant the two copies of run 701's attempt 2, each once, and job 7303:\n%s", got, want)
+	}
+	insertBusIn(t, store, ledgerRunDelivery(t, repository, 702, 1, "completed", base.Add(2*time.Minute), 7202), ledgerJobDelivery(t, repository, 703, 1, 7303, "success", 7303))
+	want = ledgerLines("701\t1\t1\t\tjob set", "701\t2\t0\tabsent objects\tnothing", "702\t1\t1\t\tjob set", "703\t1\t1\t\tjob set")
+	if got := attemptCoverage(t, store, repository); got != want {
+		t.Errorf("control: attempt coverage once run 702's attempt is stored completed and job 7303 stored:\n%s\nwant:\n%s", got, want)
 	}
 
 	window := base.Add(15*time.Minute - time.Second)
-	record(t, store, "spend_loader", runsRead(repository, "runs-then", base, window, ledgerRun(701, 1, base.Add(time.Minute))))
-	certifies := store.Query(t, telemetrytest.DispatchRows, "SELECT certifies FROM events.delivery_coverage WHERE repository = '"+repository+"' AND row = 'reconciled'")
-	if !strings.Contains(certifies, "not the newest attempt or current status") {
-		t.Errorf("the workflow_run coverage certifies %q, want which runs were created and not the newest attempt", certifies)
+	runs := []ledgerObject{ledgerRun(701, 1, base.Add(time.Minute)), ledgerRun(702, 1, base.Add(2*time.Minute)), ledgerRun(703, 1, base.Add(3*time.Minute))}
+	record(t, store, "spend_loader", runsRead(repository, "runs-then", base, window, runs...))
+	certified := store.Query(t, telemetrytest.DispatchRows, "SELECT origin, reconciled_through, certifies FROM events.delivery_coverage"+ledgerArgs(repository, ledgerSince())+
+		" WHERE row = 'reconciled'")
+	if want := chTime(base) + "\t" + chTime(base.Add(15*time.Minute)) + "\tcreated runs"; certified != want {
+		t.Errorf("the workflow_run coverage reads %q, want %q", certified, want)
 	}
-	record(t, store, "spend_loader", runsRead(repository, "runs-later", base, window, ledgerRun(701, 3, base.Add(time.Minute))))
-	if matched := store.Query(t, telemetrytest.DispatchRows, "SELECT matched FROM events.delivery_windows WHERE repository = '"+repository+"' AND window_start = '"+chTime(base)+"'"); matched != "1" {
-		t.Errorf("the window in which run 701 was created is matched %q, want 1: the earlier record listed every run created in it", matched)
+	runs[0].attempt = 3
+	record(t, store, "spend_loader", runsRead(repository, "runs-later", base, window, runs...))
+	if matched := store.Query(t, telemetrytest.DispatchRows, "SELECT matched FROM events.delivery_windows"+ledgerArgs(repository, ledgerSince())+
+		" WHERE window_start = '"+chTime(base)+"'"); matched != "1" {
+		t.Errorf("the window in which run 701 was created is matched %q, want 1: the store holds each run created in it", matched)
 	}
-	if got, want := absentObjects(t, store, repository), "workflow_job\t701\t2\t7021\tno delivery\t1\nworkflow_job\t701\t2\t7022\tno delivery\t1\nworkflow_run\t701\t3\t0\tno delivery\t1"; got != want {
+	want = ledgerLines("workflow_job\t701\t2\t7021\tno delivery\t2", "workflow_job\t701\t2\t7022\tno delivery\t2", "workflow_run\t701\t3\t0\tno delivery\t1")
+	if got := absentObjects(t, store, repository); got != want {
 		t.Errorf("absent objects once a listing names attempt 3:\n%s\nwant attempt 3 of run 701 too:\n%s", got, want)
 	}
 }
 
-// A record is the inserting login's: login and recorded_at are the server's, an insert that names
-// either is refused, so no reader records a read as another's, and the same read recorded again is
-// one row. A record of a repository or kind outside the login's scope advances nothing, where the
-// same record in its scope covers the windows. The readers' logins get INSERT in a later part, which
-// must pin insert_allow_materialized_columns = 0 CONST: the control is a login without it, which
-// names another reader.
+// After 13 hours with no record, each window of the 13 hours is a hole (no record yet). The readers'
+// catch-up reads, as main sends them, overlap each other and the read before the stop; once they
+// are recorded, with each run they list stored, no hole is left and reconciled_through is the end of
+// the last one. A short record among them holds nothing back where a complete one covers the same
+// windows. Read from a later since, the coverage starts at since: the records and windows before it
+// are not read.
+func TestACatchUpAfterThirteenHoursDownFillsEachHole(t *testing.T) {
+	store := ledgerStore(t)
+	const repository = "cybermonklabs/ledger-catch-up"
+	base := ledgerBase()
+	at := func(hours int) time.Time { return base.Add(time.Duration(hours) * time.Hour) }
+	insertBusIn(t, store, ledgerRunDelivery(t, repository, 1001, 1, "completed", at(0).Add(10*time.Minute), 10011),
+		ledgerRunDelivery(t, repository, 1002, 1, "completed", at(6).Add(10*time.Minute), 10021),
+		ledgerRunDelivery(t, repository, 1003, 1, "completed", at(13).Add(10*time.Minute), 10031))
+	record(t, store, "spend_loader", runsRead(repository, "before", at(0), at(1).Add(-time.Second), ledgerRun(1001, 1, at(0).Add(10*time.Minute))))
+	if got := store.Query(t, telemetrytest.DispatchRows, "SELECT count(), min(window_start), uniqExact(reason) FROM events.delivery_coverage"+ledgerArgs(repository, ledgerSince())+
+		" WHERE row = 'hole' AND window_start < '"+chTime(at(14))+"'"); got != "52\t"+chTime(at(1))+"\t1" {
+		t.Errorf("the holes of the 13 hours with no record: %q, want 52 from %s, each no record yet", got, chTime(at(1)))
+	}
+	short := runsRead(repository, "catch-up-short", at(5), at(14).Add(-time.Second), ledgerRun(1002, 1, at(6).Add(10*time.Minute)))
+	short.total, short.pages[0].total = 2, 2
+	record(t, store, "spend_loader",
+		runsRead(repository, "catch-up-1", at(0), at(7).Add(-time.Second), ledgerRun(1001, 1, at(0).Add(10*time.Minute)), ledgerRun(1002, 1, at(6).Add(10*time.Minute))),
+		short,
+		runsRead(repository, "catch-up-2", at(6), at(14).Add(-time.Second), ledgerRun(1002, 1, at(6).Add(10*time.Minute)), ledgerRun(1003, 1, at(13).Add(10*time.Minute))))
+	want := ledgerLines(hole(at(14), "no record yet"), reconciled(at(0), at(14)))
+	if got := runCoverage(t, store, repository, at(14).Add(15*time.Minute)); got != want {
+		t.Errorf("coverage after the catch-up:\n%s\nwant:\n%s", got, want)
+	}
+	want = ledgerLines(hole(at(14), "no record yet"), reconciled(at(6), at(14)))
+	if got := runCoverageFrom(t, store, repository, at(6), at(14).Add(15*time.Minute)); got != want {
+		t.Errorf("coverage read from %s:\n%s\nwant:\n%s", chTime(at(6)), got, want)
+	}
+}
+
+// A record is the inserting login's: login and recorded_at are the server's, and an insert that
+// names either is refused. Where insert_allow_materialized_columns = 1 lets an insert name them, the
+// table's constraints refuse a login other than the inserting user, a recorded_at ahead of the
+// store's clock and a repository not in lower case, so no reader records a read as another's;
+// controls: the same inserts naming the login's own name and a past recorded_at are taken. The same
+// read recorded again is one row. A record of a repository or kind outside the login's scope
+// advances nothing, where the same record in its scope covers the windows.
 func TestARecordIsTheInsertingLoginsAndCountsOnlyInItsScope(t *testing.T) {
 	store := ledgerStore(t)
 	const repository, outside, inside = "cybermonklabs/ledger-logins", "cybermonklabs/ledger-scope", "cybermonklabs/ledger-scope-control"
 	base := ledgerBase()
 	read := runsRead(repository, "r1", base, base.Add(15*time.Minute-time.Second))
-	for _, column := range []string{"login", "recorded_at"} {
-		value := map[string]string{"login": "'renovate'", "recorded_at": "'" + chTime(base) + "'"}[column]
-		insert := "INSERT INTO events.authoritative_reads (" + recordColumns + ", " + column + ") VALUES " + strings.TrimSuffix(read.values(), ")") + ", " + value + ")"
-		if err := store.Client(ledgerLogin("spend_loader")).Exec(t.Context(), insert); !telemetry.IsCode(err, illegalColumn) {
+	spendLoader := store.Client(ledgerLogin("spend_loader"))
+	for column, value := range map[string]string{"login": "'renovate'", "recorded_at": "'" + chTime(base) + "'"} {
+		if err := spendLoader.Exec(t.Context(), recordNaming(read, "", column, value)); !telemetry.IsCode(err, illegalColumn) {
 			t.Errorf("spend_loader's insert that names %s = %v, want exception %d", column, err, illegalColumn)
 		}
 	}
@@ -488,131 +680,118 @@ func TestARecordIsTheInsertingLoginsAndCountsOnlyInItsScope(t *testing.T) {
 		t.Errorf("the read spend_loader recorded twice is %q, want one row of login spend_loader", got)
 	}
 
-	record(t, store, "renovate", runsRead(outside, "runs", base, base.Add(time.Hour-time.Second)),
-		jobsRead(outside, "jobs", 92, 1))
+	const allow = " SETTINGS insert_allow_materialized_columns = 1"
+	upper := runsRead("Cybermonklabs/Ledger-Logins", "upper-case", base, base.Add(15*time.Minute-time.Second))
+	for _, refused := range []struct{ name, insert string }{
+		{"naming the login renovate", recordNaming(runsRead(repository, "forged", base, base.Add(15*time.Minute-time.Second)), allow, "login", "'renovate'")},
+		{"naming a recorded_at a day ahead", recordNaming(runsRead(repository, "ahead", base, base.Add(15*time.Minute-time.Second)), allow, "recorded_at", "now64(3, 'UTC') + INTERVAL 1 DAY")},
+		{"of a repository not in lower case", "INSERT INTO events.authoritative_reads (" + recordColumns + ") VALUES " + upper.values()},
+	} {
+		if err := spendLoader.Exec(t.Context(), refused.insert); !telemetry.IsCode(err, violatedConstraint) {
+			t.Errorf("spend_loader's insert %s = %v, want exception %d", refused.name, err, violatedConstraint)
+		}
+	}
+	for _, taken := range []struct{ name, insert string }{
+		{"naming its own login", recordNaming(runsRead(repository, "own-login", base, base.Add(15*time.Minute-time.Second)), allow, "login", "'spend_loader'")},
+		{"naming a recorded_at an hour back", recordNaming(runsRead(repository, "past", base, base.Add(15*time.Minute-time.Second)), allow, "recorded_at", "now64(3, 'UTC') - INTERVAL 1 HOUR")},
+	} {
+		if err := spendLoader.Exec(t.Context(), taken.insert); err != nil {
+			t.Errorf("control: spend_loader's insert %s: %v", taken.name, err)
+		}
+	}
+	if got := store.Query(t, telemetrytest.DispatchRows, "SELECT read_id, login FROM events.authoritative_reads FINAL WHERE repository = '"+repository+"' ORDER BY read_id"); got != "own-login\tspend_loader\npast\tspend_loader\nr1\tspend_loader" {
+		t.Errorf("the records of %s are\n%s\nwant own-login, past and r1, each spend_loader's", repository, got)
+	}
+
+	record(t, store, "renovate", runsRead(outside, "runs", base, base.Add(time.Hour-time.Second)), jobsRead(outside, "jobs", 92, 1))
 	record(t, store, "spend_loader", runsRead(inside, "runs", base, base.Add(time.Hour-time.Second)))
-	if got := store.Query(t, telemetrytest.DispatchRows, "SELECT DISTINCT reason FROM events.authoritative_read_checks WHERE repository = '"+outside+"'"); got != "out of scope" {
+	if got := store.Query(t, telemetrytest.DispatchRows, "SELECT DISTINCT reason FROM events.authoritative_read_checks"+ledgerArgs(outside, ledgerSince())); got != "out of scope" {
 		t.Errorf("renovate's records of workflow runs and jobs read %q, want out of scope", got)
 	}
-	if rows := count(t, store, "SELECT count() FROM events.delivery_coverage WHERE repository = '"+outside+"'"); rows != 0 {
-		t.Errorf("renovate's records give %d coverage rows, want none", rows)
+	if got := store.Query(t, telemetrytest.DispatchRows, "SELECT row, reason FROM events.delivery_coverage"+ledgerArgs(outside, ledgerSince())); got != "reconciled\tno matched window" {
+		t.Errorf("renovate's records give the coverage %q, want no attempt row and no matched window", got)
 	}
-	if got := store.Query(t, telemetrytest.DispatchRows, "SELECT row, origin, reconciled_through FROM events.delivery_coverage WHERE repository = '"+inside+"' AND row = 'reconciled'"); got != "reconciled\t"+chTime(base)+"\t"+chTime(base.Add(time.Hour)) {
+	if got := store.Query(t, telemetrytest.DispatchRows, "SELECT row, origin, reconciled_through FROM events.delivery_coverage"+ledgerArgs(inside, ledgerSince())+
+		" WHERE row = 'reconciled'"); got != "reconciled\t"+chTime(base)+"\t"+chTime(base.Add(time.Hour)) {
 		t.Errorf("control: spend_loader's same record in its scope gives %q, want the hour reconciled", got)
 	}
-
-	ledgerUser(t, store, "ledger_pinned", " SETTINGS insert_allow_materialized_columns = 0 CONST", "GRANT INSERT ON events.authoritative_reads TO ledger_pinned")
-	forged := "INSERT INTO events.authoritative_reads (" + recordColumns + ", login) SETTINGS insert_allow_materialized_columns = 1 VALUES " +
-		strings.TrimSuffix(runsRead(repository, "forged", base, base.Add(15*time.Minute-time.Second)).values(), ")") + ", 'renovate')"
-	if err := store.Client(ledgerLogin("ledger_pinned")).Exec(t.Context(), forged); !telemetry.IsCode(err, constraintViolation) {
-		t.Errorf("a login pinned to insert_allow_materialized_columns = 0 naming renovate = %v, want exception %d", err, constraintViolation)
-	}
-	if err := store.Client(ledgerLogin("spend_loader")).Exec(t.Context(), forged); err != nil {
-		t.Fatalf("control: spend_loader, which no setting pins, naming renovate: %v", err)
-	}
-	if got := store.Query(t, telemetrytest.DispatchRows, "SELECT login FROM events.authoritative_reads FINAL WHERE repository = '"+repository+"' AND read_id = 'forged'"); got != "renovate" {
-		t.Errorf("control: the login spend_loader named is %q, want renovate, so the pin is what stops it", got)
-	}
 }
 
-type scopeRow struct{ repository, kind string }
-
-// inScope reports whether repository and kind are of scope, as the coverage views match them.
-func inScope(scope []scopeRow, repository, kind string) bool {
-	return slices.ContainsFunc(scope, func(row scopeRow) bool {
-		if row.kind != kind {
-			return false
-		}
-		if row.repository == "*" {
-			return true
-		}
-		if prefix, ok := strings.CutSuffix(row.repository, "*"); ok && strings.HasSuffix(prefix, "/") {
-			return strings.HasPrefix(repository, prefix)
-		}
-		return row.repository == repository
-	})
-}
-
-// Each reader's view holds the coverage rows of its scope's repositories and kinds alone, and one
-// scope row for each of its scope's rows, which says what the store certifies for that kind. A
-// login granted its own view alone reads it, as the view runs as its definer, and is refused the
-// coverage of every reader. Control: the coverage of every reader holds rows that renovate's scope
-// does not, so the scope check can fail.
+// Each reader's view holds, for a repository, the coverage rows of the kinds its scope names there
+// alone, and one scope row per such kind, which says what the store can certify for it. The scopes
+// are the store reads of each reader's plan row, written out here. A login granted its own view
+// alone reads it, as the view runs as its definer, and is refused the coverage of every reader.
 func TestEachReaderViewHoldsItsOwnScopeAlone(t *testing.T) {
 	store := ledgerStore(t)
-	const mine, lane = "cybermonklabs/ledger-views", "theorem-labs/agent-infra"
+	const mine, lane, sample, other = "cybermonklabs/ledger-views", "theorem-labs/agent-infra", "theorem-labs/ledger-sample", "other-owner/ledger-views"
 	base := ledgerBase()
 	insertBusIn(t, store, ledgerJobDelivery(t, mine, 801, 1, 8011, "success", 8011), ledgerJobDelivery(t, lane, 802, 1, 8021, "success", 8021))
 	record(t, store, "spend_loader", runsRead(mine, "runs", base, base.Add(time.Hour-time.Second)))
 	record(t, store, "trial_measure", jobsRead(mine, "jobs", 801, 1, ledgerJob(8011, 1, "success")))
 	record(t, store, "ci_lane_alert", jobsRead(lane, "jobs", 802, 1, ledgerJob(8021, 1, "success")))
 
-	scopes := map[string][]scopeRow{}
-	for line := range strings.Lines(store.Query(t, telemetrytest.DispatchRows, "SELECT login, repository, kind FROM events.delivery_reader_scopes ORDER BY ALL")) {
-		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
-		scopes[fields[0]] = append(scopes[fields[0]], scopeRow{fields[1], fields[2]})
+	githubKinds := "pull_request push repository repository_ruleset"
+	scopes := []struct{ login, repository, kinds string }{
+		{"spend_loader", sample, githubKinds + " workflow_job workflow_run"},
+		{"spend_loader", mine, githubKinds + " workflow_job workflow_run"},
+		{"spend_loader", other, githubKinds},
+		{"ci_lane_alert", lane, "check_run deployment_review workflow_job workflow_run"},
+		{"ci_lane_alert", sample, "check_run deployment_review"},
+		{"deploy_state", lane, "deployment_status workflow_job workflow_run"},
+		{"deploy_state", mine, "deployment_status"},
+		{"trial_measure", sample, "workflow_job workflow_run"},
+		{"trial_measure", mine, "workflow_job workflow_run"},
+		{"trial_measure", other, ""},
+		{"review_dates", mine, "issues"},
+		{"renovate", lane, "pull_request push release"},
+		{"memory_experiment", mine, "issue_comment pull_request pull_request_review"},
+		{"board_audit", other, "push"},
+		{"ctx_context_dispatch", sample, "issue_comment pull_request_review pull_request_review_comment"},
 	}
-	if logins := slices.Sorted(maps.Keys(scopes)); !slices.Equal(logins, []string{"board_audit", "ci_lane_alert", "ctx_context_dispatch", "deploy_state", "memory_experiment", "renovate", "review_dates", "spend_loader", "trial_measure"}) {
-		t.Fatalf("events.delivery_reader_scopes names the logins %v, want one per reader view", logins)
-	}
-	held := map[string]string{}
-	for login, scope := range scopes {
-		rows := store.Query(t, telemetrytest.DispatchRows, "SELECT row, repository, kind, run_id, certifies FROM events.delivery_coverage_"+login+
-			" WHERE row = 'scope' OR repository IN ('"+mine+"', '"+lane+"') ORDER BY ALL")
-		var scopeRows []scopeRow
-		var covered []string
-		for line := range strings.Lines(rows) {
-			fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
-			if fields[0] == "scope" {
-				scopeRows = append(scopeRows, scopeRow{fields[1], fields[2]})
-				if fields[2] != "workflow_run" && fields[2] != "workflow_job" && fields[4] != "no recorded read covers this kind, so the store certifies nothing for it" {
-					t.Errorf("%s's scope row of %s certifies %q, want nothing", login, fields[2], fields[4])
-				}
-				continue
+	certifies := map[string]string{"workflow_run": "created runs", "workflow_job": "job set"}
+	for _, scope := range scopes {
+		var kinds []string
+		for line := range strings.Lines(store.Query(t, telemetrytest.DispatchRows, "SELECT kind, certifies FROM events.delivery_coverage_"+scope.login+
+			ledgerArgs(scope.repository, ledgerSince())+" WHERE row = 'scope' ORDER BY kind")) {
+			kind, said, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+			kinds = append(kinds, kind)
+			if want := cmp.Or(certifies[kind], "nothing"); said != want {
+				t.Errorf("events.delivery_coverage_%s's scope row of %s in %s certifies %q, want %q", scope.login, kind, scope.repository, said, want)
 			}
-			if !inScope(scope, fields[1], fields[2]) {
-				t.Errorf("events.delivery_coverage_%s holds a %s row of %s, which its scope does not name", login, fields[2], fields[1])
-			}
-			covered = append(covered, fields[0]+" "+fields[1]+" "+fields[3])
 		}
-		slices.SortFunc(scopeRows, func(a, b scopeRow) int { return strings.Compare(a.repository+a.kind, b.repository+b.kind) })
-		slices.SortFunc(scope, func(a, b scopeRow) int { return strings.Compare(a.repository+a.kind, b.repository+b.kind) })
-		if !slices.Equal(scopeRows, scope) {
-			t.Errorf("events.delivery_coverage_%s's scope rows are %v, want its scope %v", login, scopeRows, scope)
+		if got := strings.Join(kinds, " "); got != scope.kinds {
+			t.Errorf("events.delivery_coverage_%s holds the kinds %q for %s, want %q", scope.login, got, scope.repository, scope.kinds)
 		}
-		slices.Sort(covered)
-		held[login] = strings.Join(slices.Compact(covered), ", ")
 	}
-	for login, want := range map[string]string{
-		"spend_loader":  "attempt " + mine + " 801, attempt " + lane + " 802, hole " + mine + " 0, reconciled " + mine + " 0",
-		"trial_measure": "attempt " + mine + " 801, attempt " + lane + " 802",
-		"ci_lane_alert": "attempt " + lane + " 802",
-		"deploy_state":  "attempt " + lane + " 802",
-		"renovate":      "",
+
+	held := func(login, repository string) string {
+		return strings.ReplaceAll(store.Query(t, telemetrytest.DispatchRows, "SELECT DISTINCT row, kind, run_id FROM events.delivery_coverage_"+login+
+			ledgerArgs(repository, ledgerSince())+" WHERE row != 'scope' ORDER BY ALL"), "\t", " ")
+	}
+	for _, view := range []struct{ login, repository, want string }{
+		{"spend_loader", mine, "attempt workflow_job 801\nhole workflow_run 0\nreconciled workflow_run 0"},
+		{"spend_loader", lane, "attempt workflow_job 802\nreconciled workflow_run 0"},
+		{"trial_measure", mine, "attempt workflow_job 801\nhole workflow_run 0\nreconciled workflow_run 0"},
+		{"ci_lane_alert", mine, ""},
+		{"ci_lane_alert", lane, "attempt workflow_job 802\nreconciled workflow_run 0"},
+		{"deploy_state", lane, "attempt workflow_job 802\nreconciled workflow_run 0"},
+		{"renovate", mine, ""},
+		{"renovate", lane, ""},
 	} {
-		if held[login] != want {
-			t.Errorf("events.delivery_coverage_%s holds %q of the test's repositories, want %q", login, held[login], want)
+		if got := held(view.login, view.repository); got != view.want {
+			t.Errorf("events.delivery_coverage_%s holds of %s\n%s\nwant:\n%s", view.login, view.repository, got, view.want)
 		}
 	}
-
-	everyone := store.Query(t, telemetrytest.DispatchRows, "SELECT DISTINCT repository, kind FROM events.delivery_coverage WHERE repository IN ('"+mine+"', '"+lane+"')")
-	outside := 0
-	for line := range strings.Lines(everyone) {
-		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
-		if !inScope(scopes["renovate"], fields[0], fields[1]) {
-			outside++
-		}
-	}
-	if outside == 0 {
-		t.Errorf("control: the coverage of every reader holds no row outside renovate's scope (%q), so the check above cannot fail", everyone)
+	if rows := count(t, store, "SELECT count() FROM events.delivery_coverage"+ledgerArgs(mine, ledgerSince())); rows == 0 {
+		t.Error("control: the coverage of every reader holds no row of the test's repository, so the views' empty answers above prove nothing")
 	}
 
-	ledgerUser(t, store, "ledger_view_probe", "", "GRANT SELECT ON events.delivery_coverage_renovate TO ledger_view_probe")
+	ledgerUser(t, store, "ledger_view_probe", "GRANT SELECT ON events.delivery_coverage_renovate TO ledger_view_probe")
 	probe := ledgerLogin("ledger_view_probe")
-	if got := store.Query(t, probe, "SELECT count() FROM events.delivery_coverage_renovate"); got != "3" {
+	if got := store.Query(t, probe, "SELECT count() FROM events.delivery_coverage_renovate"+ledgerArgs(mine, ledgerSince())); got != "3" {
 		t.Errorf("a login granted events.delivery_coverage_renovate alone reads %s rows of it, want renovate's 3 scope rows", got)
 	}
-	if _, err := store.Client(probe).Query(t.Context(), "SELECT count() FROM events.delivery_coverage"); !telemetry.IsCode(err, accessDenied) {
+	if _, err := store.Client(probe).Query(t.Context(), "SELECT count() FROM events.delivery_coverage"+ledgerArgs(mine, ledgerSince())); !telemetry.IsCode(err, accessDenied) {
 		t.Errorf("that login reading events.delivery_coverage = %v, want ACCESS_DENIED", err)
 	}
 }
@@ -621,6 +800,9 @@ func TestEachReaderViewHoldsItsOwnScopeAlone(t *testing.T) {
 // function or engine that reads a URL, an object store, a remote server, a database, a dictionary
 // or a program, and a refreshable view, which runs on a schedule.
 var requestSource = regexp.MustCompile(`(?i)\b(url|urlCluster|s3|s3Cluster|gcs|azureBlobStorage|azureBlobStorageCluster|hdfs|hdfsCluster|remote|remoteSecure|cluster|clusterAllReplicas|mysql|postgresql|mongodb|redis|jdbc|odbc|executable|dictionary|dictGet\w*|iceberg\w*|deltaLake\w*|hudi\w*)\s*\(|\bREFRESH\b`)
+
+// madeObject matches each table and view a migration makes, and names it.
+var madeObject = regexp.MustCompile(`(?m)^CREATE (?:TABLE IF NOT EXISTS|MATERIALIZED VIEW IF NOT EXISTS|OR REPLACE VIEW) events\.(\w+)`)
 
 // ledgerRequestSources names each of objects whose engine is none of the store's own or whose
 // definition can send a request, and each object it could not read, as UNKNOWN.
@@ -651,12 +833,13 @@ func ledgerRequestSources(t *testing.T, store *telemetrytest.Store, objects []st
 	return found
 }
 
-// usedTableFunctions reads each of views with the log comment, then answers the table functions
-// system.query_log records for those reads, and how many of the reads it records.
-func usedTableFunctions(t *testing.T, store *telemetrytest.Store, comment string, views []string) (string, int) {
+// usedTableFunctions reads each of views, with its arguments where it takes parameters, with the
+// log comment, then answers the table functions system.query_log records for those reads, and how
+// many of the reads it records.
+func usedTableFunctions(t *testing.T, store *telemetrytest.Store, comment string, views []string, arguments map[string]string) (string, int) {
 	t.Helper()
 	for _, view := range views {
-		if _, err := store.Client(telemetrytest.Admin).Query(t.Context(), "SELECT count() FROM events."+view+" SETTINGS log_comment = '"+comment+"'"); err != nil {
+		if _, err := store.Client(telemetrytest.Admin).Query(t.Context(), "SELECT count() FROM events."+view+arguments[view]+" SETTINGS log_comment = '"+comment+"'"); err != nil {
 			t.Errorf("read events.%s: %v", view, err)
 		}
 	}
@@ -674,19 +857,39 @@ func usedTableFunctions(t *testing.T, store *telemetrytest.Store, comment string
 // The ledger sends no GitHub request, nor any other: its tables are the store's own engine, no
 // definition of its tables and views names a table function, engine or dictionary that reaches
 // another host or runs a program, and none is refreshed on a schedule. Reading every view uses no
-// table function but values, the readers' scopes. Control: a view planted beside them that reads a
-// URL is named by the same check, and a view planted over a table function is seen in the reads.
+// table function but values, the readers' scopes. The objects checked are each object the
+// migration file makes. Controls: a view planted beside them that reads a URL is named by the same
+// check, an object the store lacks is UNKNOWN, and a view planted over a table function is seen in
+// the reads.
 func TestTheDeliveryLedgerSendsNoRequest(t *testing.T) {
 	store := migratedStore(t)
 	objects := slices.Concat(deliveryLedgerObjects, []string{"ci_job_deliveries_mv", "ci_run_deliveries_mv"})
+	text, err := telemetry.SchemaFiles.ReadFile(deliveryLedgerMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var made []string
+	for _, match := range madeObject.FindAllStringSubmatch(string(text), -1) {
+		made = append(made, match[1])
+	}
+	if len(made) == 0 {
+		t.Fatalf("UNKNOWN: found no CREATE statement in %s, so which objects it makes is not known", deliveryLedgerMigration)
+	}
+	if got, want := slices.Sorted(slices.Values(made)), slices.Sorted(slices.Values(objects)); !slices.Equal(got, want) {
+		t.Errorf("%s makes %v, and the test checks %v: each object it makes must be checked", deliveryLedgerMigration, got, want)
+	}
 	if found := ledgerRequestSources(t, store, objects); len(found) > 0 {
 		t.Errorf("the ledger's objects that could send a request: %v", found)
 	}
 	views := slices.DeleteFunc(slices.Clone(deliveryLedgerObjects), func(name string) bool {
 		return slices.Contains([]string{"ci_job_deliveries", "ci_run_deliveries", "authoritative_reads"}, name)
 	})
+	arguments, problems := sampleArguments(t, store)
+	for _, problem := range problems {
+		t.Error(problem)
+	}
 	comment := fmt.Sprintf("ledger-requests-%d", time.Now().UnixNano())
-	if functions, reads := usedTableFunctions(t, store, comment, views); functions != "['values']" || reads != len(views) {
+	if functions, reads := usedTableFunctions(t, store, comment, views, arguments); functions != "['values']" || reads != len(views) {
 		t.Errorf("the reads of the ledger's %d views used the table functions %s in %d logged reads, want ['values'] in %d", len(views), functions, reads, len(views))
 	}
 
@@ -699,8 +902,10 @@ func TestTheDeliveryLedgerSendsNoRequest(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
 		for _, view := range []string{"ledger_planted_request", "ledger_planted_function"} {
-			if err := admin.Exec(t.Context(), "DROP VIEW IF EXISTS events."+view); err != nil {
+			if err := admin.Exec(ctx, "DROP VIEW IF EXISTS events."+view); err != nil {
 				t.Errorf("drop events.%s: %v", view, err)
 			}
 		}
@@ -712,7 +917,7 @@ func TestTheDeliveryLedgerSendsNoRequest(t *testing.T) {
 		t.Errorf("control: the check names %v, not the object it could not read as UNKNOWN", found)
 	}
 	control := fmt.Sprintf("ledger-requests-control-%d", time.Now().UnixNano())
-	if functions, reads := usedTableFunctions(t, store, control, slices.Concat(views, []string{"ledger_planted_function"})); functions != "['numbers','values']" || reads != len(views)+1 {
+	if functions, reads := usedTableFunctions(t, store, control, slices.Concat(views, []string{"ledger_planted_function"}), arguments); functions != "['numbers','values']" || reads != len(views)+1 {
 		t.Errorf("control: the reads with a view over numbers() used %s in %d logged reads, want ['numbers','values'] in %d", functions, reads, len(views)+1)
 	}
 }
