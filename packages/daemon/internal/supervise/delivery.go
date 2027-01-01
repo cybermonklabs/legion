@@ -1609,7 +1609,7 @@ func (m *Machine) settle(ctx context.Context) error {
 	ended := m.endRetires != "" && p.ID == m.endRetires
 	if !turnOver && !ended {
 		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||
-			(m.claim.State != StateQueued && m.claim.State != StateFailed) {
+			(m.claim.State != StateQueued && !IsGone(m.claim.State)) {
 			return nil
 		}
 		holds, err := m.lookHolds(ctx, *p)
@@ -1621,7 +1621,7 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 	}
 	completed := turnOver && !ended && p.Ran && m.completedTask == p.ID &&
-		m.claim.State != StateFailed && !m.claim.answeredOpenRound()
+		!IsGone(m.claim.State) && !m.claim.answeredOpenRound()
 	if err := m.retirePendingWithCompletion(ctx, completed, turnOver && !ended); err != nil {
 		return err
 	}

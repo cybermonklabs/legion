@@ -4,8 +4,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // The sentences a claim's failure starts with when one of its failure budgets ran out: its launch failures, its
@@ -39,11 +37,11 @@ func SessionConflicted(failure string) bool {
 
 // restartCounts answers whether retry is the workflow's start of an architect whose claim failed for a cause no
 // failure budget counts: a root architect, which the workflow starts again wherever its root stands, or the owner of
-// an acceptance, which the workflow starts again there (RequestRetry.AfterFailure). Each such start counts toward
-// the claim's launch budget, as does each run of the same start again after its launch failed the claim: a failure
-// that stays then ends the claim once the starts spent the budget (restartFailureRanOut), and the outbox runs that
-// start no more, instead of starting it again forever. Ready keeps that count, as it does for every claim (ready),
-// so a failure after ready counts too, unless the run stayed up for launchFailureWindow (forgiveLaunchFailures). A
+// an acceptance, which the workflow starts again there (RequestRetry.AfterFailure). Each such start is a failed
+// launch of the hour, as is each run of the same start again after its launch failed the claim: once the hour holds
+// the launch failure limit, the start is held as an architect at the launch limit is, until the oldest of them is an
+// hour old, instead of starting again at once forever. The start charges no launch failure, so it tells the issue
+// nothing past the failure's own notice. A start that brings the architect to ready clears the hour, and a
 // re-admission starts the claim on a new budget.
 func (m *Machine) restartCounts(retry RequestRetry) bool { return RestartCounts(m.claim, retry) }
 
@@ -52,23 +50,6 @@ func (m *Machine) restartCounts(retry RequestRetry) bool { return RestartCounts(
 func RestartCounts(c Claim, retry RequestRetry) bool {
 	return retry.Row != 0 && !retry.OneAttemptLeft && retry.Readmission.Issue == "" && c.State == StateFailed &&
 		(c.treeRoot() || retry.AfterFailure) && !BudgetRanOut(c.Failure)
-}
-
-// restartFailureRanOut answers the failure an architect's claim ends with for why. Where why is a cause no failure
-// budget counts and the starts after such failures spent the claim's launch budget (restartCounts), the claim ends
-// as a launch refused past the limit does: its launch failures ran out. The workflow starts no claim again whose
-// failure ran out a budget. A root architect that owes a held refresh ends so too: the wait of an hour that lets
-// such an architect relaunch past the limit (launchExhausted) paces its relaunches, and nothing paces the
-// workflow's starts.
-func (m *Machine) restartFailureRanOut(why string) string {
-	if m.claim.Role != claim.RoleArchitect || BudgetRanOut(why) {
-		return why
-	}
-	m.forgiveLaunchFailures()
-	if !spentAt(m.claim.Budgets.LaunchFailures, m.deps.Limits.LaunchFailures) {
-		return why
-	}
-	return LaunchFailuresRanOut + ": " + why
 }
 
 // forgiveLaunchFailures starts a claim's count of launch failures over at a failure that ends a run that stayed up:

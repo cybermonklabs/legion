@@ -282,7 +282,7 @@ func (r *outbox) resumeAfterALateEnd(ctx context.Context, pauseID int64, c super
 
 func (r *outbox) pauseStopAnswered(ctx context.Context, row record.OutboxRow, held store.Pause, c supervise.Claim) error {
 	switch {
-	case c.State == supervise.StateFailed:
+	case supervise.IsGone(c.State):
 		return r.endPauseStop(ctx, row, c.Issue, held, c.Token, store.PauseStopFailed, "the claim has failed")
 	case c.State != supervise.StateQueued:
 		return wait.Until(r.now().UTC().Add(pauseStopWait),

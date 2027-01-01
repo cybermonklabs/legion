@@ -178,7 +178,7 @@ func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	}
 }
 
-func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *testing.T) {
+func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilExhausted(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.launch()
@@ -213,7 +213,7 @@ func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *test
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 
 	wantStale(register())
-	h.wantState(StateFailed)
+	h.wantState(StateExhausted)
 }
 
 func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t *testing.T) {

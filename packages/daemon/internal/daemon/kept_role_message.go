@@ -101,6 +101,8 @@ func (r *outbox) claimNotComing(ctx context.Context, view supervise.ClaimView) (
 	switch view.State {
 	case supervise.StateFailed:
 		return "failed to start", nil
+	case supervise.StateExhausted:
+		return "exhausted its retries", nil
 	case supervise.StateQueued:
 		over, err := r.overClaimsOf(ctx, view.Issue)
 		if err != nil {

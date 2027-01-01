@@ -343,6 +343,7 @@ var rebuildFields = map[string]string{
 	"evicted":               "kept: an evicted machine decides nothing, whatever its row reads",
 	"evictionWaiting":       "kept: the supervisor's pending eviction of this machine, which the row's rebuild does not settle",
 	"keptPlace":             "kept: the waiting launch position, independent of a claim write",
+	"countRestartAtLaunch":  "kept: a counted restart whose launch has not passed the hold check yet, which the row does not hold; the launch that passes the check records its failed launch of the hour and clears it, and the next retry clears it",
 	"view":                  "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":              "kept: true only inside a runtime call of the decision",
 	"seq":                   "kept: a timer armed before the rebuild stays fenced out by its sequence",
@@ -452,6 +453,7 @@ var rebuildFields = map[string]string{
 	"pauseOwed":             built + ": the pause's end that armed it asks again, and arms it again, until the end is written",
 	"cutShortEnd":           built + ": a daemon start holds no failed end of a start it cut short; the rebuilt machine reads the claim as the store holds it",
 	"stopRow":               "kept: the outbox row a stop's own decision read (Deps.StopRow), which ended() of that decision writes into the claim's stop mark and clears",
+	"endAsk":                "kept: the request the decision acts on, which ended() of that decision records as the claim's end cause; the decision's close drops it",
 }
 
 func fieldValue(v reflect.Value, i int) any {

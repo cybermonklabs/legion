@@ -326,7 +326,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		if run.Claim == nil || run.Claim.State != supervise.StateFailed {
+		if run.Claim == nil || !supervise.IsGone(run.Claim.State) {
 			continue
 		}
 		if restart, err := e.restartFailedOwner(ctx, tx, issue, false, supervise.BudgetRanOut(run.Claim.Failure), false); err != nil || restart != ownerRestarted {

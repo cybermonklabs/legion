@@ -235,7 +235,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Errorf("the Error line names oldSession %q (present %t), want %q", got, ok, session)
 		}
 
-		for h.state() != StateFailed {
+		for !IsGone(h.state()) {
 			h.dies()
 		}
 		h.advance(time.Hour)
@@ -274,7 +274,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Errorf("the Error line names oldSession %q (present %t), want it empty: %q replaced none", got, ok, session)
 		}
 
-		for h.state() != StateFailed {
+		for !IsGone(h.state()) {
 			h.dies()
 		}
 		h.advance(time.Hour)

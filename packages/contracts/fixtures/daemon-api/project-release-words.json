@@ -16,6 +16,7 @@
     "working",
     "idle",
     "failed",
+    "exhausted",
     "project_release",
     "unrecorded"
   ]

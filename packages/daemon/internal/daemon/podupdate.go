@@ -2391,14 +2391,14 @@ func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
 }
 
 func roundAsks(c supervise.Claim, round string, clock roundClock) bool {
-	return c.Session != "" && c.State != supervise.StateFailed &&
+	return c.Session != "" && !supervise.IsGone(c.State) &&
 		!c.LeftPodRound(round) && !c.PassedOverByRound()
 }
 
 func noticeClaims(group []supervise.Claim, round string) []supervise.Claim {
 	var of []supervise.Claim
 	for _, c := range postedClaims(group, round) {
-		if c.State != supervise.StateFailed {
+		if !supervise.IsGone(c.State) {
 			of = append(of, c)
 		}
 	}
