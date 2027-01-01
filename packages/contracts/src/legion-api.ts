@@ -108,6 +108,14 @@ export const LEGION_CLAIM_STATES = [
 
 export type LegionClaimState = (typeof LEGION_CLAIM_STATES)[number];
 
+const legionLauncherConnection = /* @__PURE__ */ lazySchema("legionLauncherConnection", () =>
+  z.object({
+    launcherId: nonEmptyString,
+    connectionId: nonEmptyString,
+    preparedAt: optionalTimestamp,
+  })
+);
+
 const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
   z.discriminatedUnion("runtime", [
     z.object({
@@ -115,6 +123,7 @@ const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
       claim: optionalNonEmptyString,
       incarnation: optionalNonEmptyString,
       outsideTask: optionalBoolean,
+      preparedOn: legionLauncherConnection.optional(),
       tmux: z
         .object({
           window: optionalNonEmptyString,
@@ -128,6 +137,7 @@ const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
       claim: optionalNonEmptyString,
       incarnation: optionalNonEmptyString,
       outsideTask: optionalBoolean,
+      preparedOn: legionLauncherConnection.optional(),
       sandbox: z
         .object({
           namespace: optionalNonEmptyString,
