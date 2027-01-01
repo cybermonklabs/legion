@@ -414,49 +414,6 @@ func TestThePlaceOfAQuoteInManyEqualParagraphsBuildsOneText(t *testing.T) {
 	}
 }
 
-func TestAPlaceOfOnePartTakesTheMarkedTextThatTouchesIt(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, text, quote string
-		part              bool
-		want, reads       string
-		beside            []string
-		isPart            bool
-	}{
-		{"parted", "own:A [blue]|x:x|y:[ sky].", "blue sky", false, "own:A [blue]|x:x|y: sky.", "blue", []string{" sky"}, true},
-		{"parted and changed", "own:A [azure]|x:x|y:[ sky].", "blue sky", false, "own:A [azure]|x:x|y: sky.", "azure", []string{" sky"}, true},
-		{"parted, the other part changed", "own:A [blue]|x:x|y:[ sea].", "blue sky", false, "own:A [blue]|x:x|y: sea.", "blue", []string{" sea"}, true},
-		{"a changed copy beside the changed original", "own:[azure sky]|x:x|y:[grey sky]", "blue sky", false, "own:[azure sky]|x:x|y:grey sky", "azure sky", []string{"grey sky"}, false},
-		{"together again", "own:A [azure]|y:[ sky].", "azure", true, "own:A [azure]|y:[ sky].", "azure  sky", nil, false},
-		{"together with no part recorded", "own:A [azure]|y:[ sky].", "azure", false, "own:A [azure]|y: sky.", "azure", []string{" sky"}, false},
-		{"still apart", "own:A [blue]|x:x|y:[ sky].", "blue", true, "own:A [blue]|x:x|y: sky.", "blue", []string{" sky"}, true},
-		{"the other part deleted", "own:A [blue]|x:x", "blue", true, "own:A [blue]|x:x", "blue", nil, true},
-		{"the other part deleted and this one changed", "own:A [azure]|x:x", "blue", true, "own:A [azure]|x:x", "azure", nil, true},
-		{"the quote deleted and the other part left", "x:x|y:[ sky].", "blue", true, "x:x|y:[ sky].", " sky", nil, true},
-		{"together in one paragraph", "own:A [blue sky].", "blue", true, "own:A [blue sky].", "blue sky", nil, false},
-		{"together and changed in one step", "own:A [azure]|y:[ sky].", "blue", true, "own:A [azure]|y:[ sky].", "azure  sky", nil, false},
-		{"a copy between the parts", "own:[blue]|y:[blue]|z:[sky]", "blue", true, "own:[blue]|y:blue|z:sky", "blue", []string{"sky"}, true},
-		{"the quote moved out while the other part came back", "own:[blue sky]|x:x|y:[blue]", "blue", true, "own:[blue sky]|x:x|y:blue", "blue sky", []string{"blue"}, true},
-		{"the same with no part recorded", "own:[blue sky]|x:x|y:[blue]", "blue", false, "own:[blue sky]|x:x|y:blue", "blue sky", nil, false},
-		{"together, and both parts hold the quote", "x:x|y:[pump]|z:[pump twice]", "pump", true, "x:x|y:[pump]|z:[pump twice]", "pump pump twice", nil, false},
-		{"together in the other order", "x:x|y:[pump twice]|z:[pump]", "pump", true, "x:x|y:[pump twice]|z:[pump]", "pump twice pump", nil, false},
-		{"together and changed, and both parts hold the quote", "x:x|y:[pumps]|z:[pump twice]", "pump", true, "x:x|y:[pumps]|z:[pump twice]", "pumps pump twice", nil, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			doc, find := placeLayout(row.text), PlaceRow{Mark: MarkRef{Type: "proofComment", ID: "c1"}, Quote: row.quote, BlockID: "own", QuoteIsPart: row.part}
-			place, found, err := NewPlaceFinder(NewQuoteFinder(doc), []PlaceRow{find}).Find(find)
-			if err != nil || !found {
-				t.Fatalf("find the place: %t, %v", found, err)
-			}
-			at := layoutOf(doc, func(position int, _ bool) bool { return place.Range.From <= position && position < place.Range.To })
-			if beside := quotesOf(place.Beside); at != row.want || place.Quote != row.reads || !slices.Equal(beside, row.beside) || place.IsPart != row.isPart {
-				t.Errorf("the place is %q, reads %q, beside it %q, one part %t; want %q, %q, %q, %t",
-					at, place.Quote, beside, place.IsPart, row.want, row.reads, row.beside, row.isPart)
-			}
-		})
-	}
-}
-
 func TestAPlaceStaysWhenTheMarkIsOffEachCopy(t *testing.T) {
 	t.Parallel()
 	var texts []string

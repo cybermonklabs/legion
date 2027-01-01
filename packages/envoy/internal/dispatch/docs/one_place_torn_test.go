@@ -21,6 +21,7 @@ const tornAccepted = "Intro. | A green. | Other. | Tail."
 
 type tornWrite func(*testing.T, *onePlaceDocument)
 
+// A step that wants no text is not settled: the accept follows its writes directly.
 type tornStep struct {
 	writes []tornWrite
 	want   onePlaceWant
@@ -53,6 +54,20 @@ func tearWords() tornWrite { return onPage(splitBlock(1, " sky"), writeParagraph
 
 func deleteBlockAt(at int) tornWrite { return onPage(cutBlock(at, new(*pmdoc.Node))) }
 
+func joinHalves(_ *testing.T, tree *pmdoc.Node) {
+	tree.Children[1].Children = append(copyOfNode(tree.Children[1]).Children, tree.Children[2].Children...)
+	tree.Children = append(copyOfNode(tree).Children[:2], tree.Children[3:]...)
+}
+
+func moveBackIntoTheList(_ *testing.T, tree *pmdoc.Node) {
+	list := copyOfNode(tree.Children[1])
+	item := copyOfNode(list.Children[0])
+	item.Children = []*pmdoc.Node{tree.Children[3]}
+	freshBlockID(item)
+	list.Children = append(list.Children, item)
+	tree.Children = append(copyOfNode(tree).Children[:1], append([]*pmdoc.Node{list}, tree.Children[4:]...)...)
+}
+
 func runTornRows(t *testing.T, rows []tornRow) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -70,6 +85,9 @@ func runTornRows(t *testing.T, rows []tornRow) {
 				t.Logf("step %d of %d", index+1, len(row.steps))
 				for _, write := range step.writes {
 					write(t, d)
+				}
+				if step.want.drawn == "" {
+					break
 				}
 				d.settle(t)
 				d.require(t, step.want)
@@ -92,10 +110,6 @@ func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
 	t.Parallel()
 	tear := tornStep{[]tornWrite{tearWords()}, tornApart}
 	joined := tornStep{[]tornWrite{deleteBlockAt(2)}, tornWhole}
-	joinHalves := func(_ *testing.T, tree *pmdoc.Node) {
-		tree.Children[1].Children = append(copyOfNode(tree.Children[1]).Children, tree.Children[2].Children...)
-		tree.Children = append(copyOfNode(tree).Children[:2], tree.Children[3:]...)
-	}
 	pasteWhole := func(t *testing.T, tree *pmdoc.Node) {
 		copyBlock(1, len(tree.Children), freshBlockID)(t, tree)
 		changeWords(len(tree.Children)-1, "blue", "blue sky")(t, tree)
@@ -171,14 +185,6 @@ func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
 
 func TestACommentOnTwoListItemsThatLeaveTheirListAndComeBack(t *testing.T) {
 	t.Parallel()
-	moveBack := func(_ *testing.T, tree *pmdoc.Node) {
-		list := copyOfNode(tree.Children[1])
-		item := copyOfNode(list.Children[0])
-		item.Children = []*pmdoc.Node{tree.Children[3]}
-		freshBlockID(item)
-		list.Children = append(list.Children, item)
-		tree.Children = append(copyOfNode(tree).Children[:1], append([]*pmdoc.Node{list}, tree.Children[4:]...)...)
-	}
 	inTwoLists := func(_ *testing.T, tree *pmdoc.Node) {
 		above, below := copyOfNode(tree.Children[1]), copyOfNode(tree.Children[1])
 		above.Children, below.Children = above.Children[:1], below.Children[1:]
@@ -198,7 +204,7 @@ func TestACommentOnTwoListItemsThatLeaveTheirListAndComeBack(t *testing.T) {
 			return onePlaceWant{drawn: "Intro. | [" + stays + "] | Between. | [" + left + "] | Tail.", quote: quote, names: "bullet_list"}
 		}
 		secondOut := tornStep{[]tornWrite{onPage(moveOutOfTheList(1))}, out(first, second, first)}
-		back := tornStep{[]tornWrite{onPage(moveBack)}, onePlaceWant{drawn: "Intro. | [" + first + "] | [" + second + "] | Tail.", quote: first + " " + second, names: "bullet_list"}}
+		back := tornStep{[]tornWrite{onPage(moveBackIntoTheList)}, onePlaceWant{drawn: "Intro. | [" + first + "] | [" + second + "] | Tail.", quote: first + " " + second, names: "bullet_list"}}
 		firstOutByUpload := tornStep{[]tornWrite{byUpload("- "+first+"\n- "+second+"\n", "- "+second+"\n\nBetween.\n\n"+first+"\n")},
 			onePlaceWant{drawn: "Intro. | " + second + " | Between. | " + first + " | Tail.", quote: first + " " + second}}
 		parted := tornStep{[]tornWrite{onPage(inTwoLists)}, out(first, second, first)}
@@ -217,14 +223,14 @@ func TestACommentOnTwoListItemsThatLeaveTheirListAndComeBack(t *testing.T) {
 					onePlaceWant{drawn: "Intro. | [" + first + "] | [" + second + "] | Between. | Tail.", quote: first + " " + second, names: "bullet_list"}}},
 				"Intro. | green | Between. | Tail."},
 			tornRow{first + ": the two change places in one step", markdown, "", []int{1, 2}, []tornStep{secondOut,
-				{[]tornWrite{onPage(moveBack, moveOutOfTheList(0))}, out(second, first, first)}}, ""},
+				{[]tornWrite{onPage(moveBackIntoTheList, moveOutOfTheList(0))}, out(second, first, first)}}, ""},
 			tornRow{first + ": the two change places in one step, then the first back", markdown, "", []int{1, 2}, []tornStep{secondOut,
-				{[]tornWrite{onPage(moveBack, moveOutOfTheList(0))}, out(second, first, first)},
-				{[]tornWrite{onPage(moveBack)}, onePlaceWant{drawn: "Intro. | [" + second + "] | [" + first + "] | Tail.", quote: second + " " + first, names: "bullet_list"}}},
+				{[]tornWrite{onPage(moveBackIntoTheList, moveOutOfTheList(0))}, out(second, first, first)},
+				{[]tornWrite{onPage(moveBackIntoTheList)}, onePlaceWant{drawn: "Intro. | [" + second + "] | [" + first + "] | Tail.", quote: second + " " + first, names: "bullet_list"}}},
 				"Intro. | green | Tail."},
 			tornRow{first + ": the first changed while the second is out", markdown, "", []int{1, 2}, []tornStep{secondOut,
 				{[]tornWrite{onPage(changeWords(1, first, changed))}, out(changed, second, first)},
-				{[]tornWrite{onPage(moveBack)}, onePlaceWant{drawn: "Intro. | [" + changed + "] | [" + second + "] | Tail.", quote: changed + " " + second, names: "bullet_list"}}},
+				{[]tornWrite{onPage(moveBackIntoTheList)}, onePlaceWant{drawn: "Intro. | [" + changed + "] | [" + second + "] | Tail.", quote: changed + " " + second, names: "bullet_list"}}},
 				"Intro. | green | Tail."},
 		)
 	}
@@ -289,5 +295,128 @@ func TestTornWordsAreWholeAgainAfterAWriteThatLeftTheirQuoteAlone(t *testing.T) 
 			whole.drawn = "Intro. | A [blue] | [ sky]. | Other. | End."
 			d.require(t, whole)
 		})
+	}
+}
+
+func TestAChangedPartOfTornWordsIsAPartOfThemStill(t *testing.T) {
+	t.Parallel()
+	tear := tornStep{[]tornWrite{tearWords()}, tornApart}
+	blue := func(words, between, later string) onePlaceWant {
+		return onePlaceWant{drawn: "Intro. | A [" + words + "]" + between + later + " | Other. | Tail.", quote: words, names: "block 1"}
+	}
+	const between, sky = " | Between.", " | [ sky]."
+	const three, items = "Intro.\n\nred blue sky\n\nTail.\n", "Intro.\n\n- Check pump\n- Check pump twice\n\nTail.\n"
+	pieces := tornStep{[]tornWrite{onPage(splitBlock(1, " sky"), splitBlock(1, " blue"), writeParagraph(2, "One."), writeParagraph(4, "Two."))},
+		onePlaceWant{drawn: "Intro. | [red] | One. | [ blue] | Two. | [ sky] | Tail.", quote: "red", names: "block 1"}}
+	lastIsTheFirst := []tornWrite{onPage(changeWords(5, "sky", "red")), deleteBlockAt(2)}
+	secondOut := tornStep{[]tornWrite{onPage(moveOutOfTheList(1))},
+		onePlaceWant{drawn: "Intro. | [Check pump] | Between. | [Check pump twice] | Tail.", quote: "Check pump", names: "bullet_list"}}
+	secondIsTheFirst := tornStep{[]tornWrite{onPage(deleteWords(3, " twice"))},
+		onePlaceWant{drawn: "Intro. | [Check pump] | Between. | [Check pump] | Tail.", quote: "Check pump", names: "bullet_list"}}
+	var moon, taken *pmdoc.Node
+	runTornRows(t, []tornRow{
+		{"the second half changed and the paragraph between deleted in one step", onePlaceText, "blue sky", nil, []tornStep{tear,
+			{[]tornWrite{onPage(changeWords(3, "sky", "sea")), deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [blue] | [ sea]. | Other. | Tail.", quote: "blue sea", names: "block 1"}}}, tornAccepted},
+		{"both halves changed and the paragraph between deleted in one step", onePlaceText, "blue sky", nil, []tornStep{tear,
+			{[]tornWrite{onPage(changeWords(3, "sky", "sea"), changeWords(1, "blue", "azure")), deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [azure] | [ sea]. | Other. | Tail.", quote: "azure sea", names: "block 1"}}}, tornAccepted},
+		{"a word typed behind the first half while the second is deleted", onePlaceText, "blue sky", nil, []tornStep{tear,
+			{[]tornWrite{onPage(cutBlock(3, &moon))}, blue("blue", between, "")},
+			{[]tornWrite{onPage(changeWords(1, "blue", "blue moon"))}, blue("blue moon", between, "")},
+			{[]tornWrite{onPage(putBlock(3, &moon))}, blue("blue moon", between, sky)},
+			{[]tornWrite{deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [blue moon] | [ sky]. | Other. | Tail.", quote: "blue moon sky", names: "block 1"}}}, tornAccepted},
+		{"a word typed behind the first half while the second is deleted, and taken back", onePlaceText, "blue sky", nil, []tornStep{tear,
+			{[]tornWrite{onPage(cutBlock(3, &taken))}, blue("blue", between, "")},
+			{[]tornWrite{onPage(changeWords(1, "blue", "blue moon"))}, blue("blue moon", between, "")},
+			{[]tornWrite{onPage(changeWords(1, "blue moon", "blue"))}, blue("blue", between, "")},
+			{[]tornWrite{onPage(putBlock(3, &taken))}, tornApart}, {[]tornWrite{deleteBlockAt(2)}, tornWhole}}, tornAccepted},
+		{"the later half torn again", three, "red blue sky", nil, []tornStep{
+			{[]tornWrite{onPage(splitBlock(1, " blue"), writeParagraph(2, "One."))}, onePlaceWant{drawn: "Intro. | [red] | One. | [ blue sky] | Tail.", quote: "red", names: "block 1"}},
+			{[]tornWrite{onPage(splitBlock(3, " sky"), writeParagraph(4, "Two."))}, pieces.want},
+			{[]tornWrite{deleteBlockAt(4), deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | [red] | [ blue] | [ sky] | Tail.", quote: "red blue sky", names: "block 1"}}}, "Intro. | green | Tail."},
+		{"the later half torn again, and its last piece is the quote", "Intro.\n\nblue sky blue\n\nTail.\n", "blue sky blue", nil, []tornStep{
+			{[]tornWrite{onPage(splitBlock(1, " sky"), writeParagraph(2, "One."))}, onePlaceWant{drawn: "Intro. | [blue] | One. | [ sky blue] | Tail.", quote: "blue", names: "block 1"}},
+			{[]tornWrite{onPage(splitBlock(3, " blue"), writeParagraph(4, "Two."))}, onePlaceWant{drawn: "Intro. | [blue] | One. | [ sky] | Two. | [ blue] | Tail.", quote: "blue", names: "block 1"}},
+			{[]tornWrite{deleteBlockAt(4), deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | [blue] | [ sky] | [ blue] | Tail.", quote: "blue sky blue", names: "block 1"}}}, "Intro. | green | Tail."},
+		{"the last of three pieces changed until it is the quote", three, "red blue sky", nil, []tornStep{pieces,
+			{lastIsTheFirst, onePlaceWant{drawn: "Intro. | [red] | [ blue] | Two. | [ red] | Tail.", quote: "red", names: "block 1"}},
+			{[]tornWrite{deleteBlockAt(3)}, onePlaceWant{drawn: "Intro. | [red] | [ blue] | [ red] | Tail.", quote: "red blue red", names: "block 1"}}}, "Intro. | green | Tail."},
+		{"the last of three pieces changed until it is the quote, and the accept before a settlement", three, "red blue sky", nil, []tornStep{pieces, {writes: lastIsTheFirst}}, ""},
+		{"the second item changed until it is the first, and the accept while it is out", items, "", []int{1, 2}, []tornStep{secondOut, secondIsTheFirst}, ""},
+		{"the second item changed until it is the first, and back", items, "", []int{1, 2}, []tornStep{secondOut, secondIsTheFirst,
+			{[]tornWrite{onPage(moveBackIntoTheList)}, onePlaceWant{drawn: "Intro. | [Check pump] | [Check pump] | Tail.", quote: "Check pump Check pump", names: "bullet_list"}}}, "Intro. | green | Tail."},
+	})
+}
+
+func TestAnEditedCopyIsNoPartOfTornWords(t *testing.T) {
+	t.Parallel()
+	tear := tornStep{[]tornWrite{tearWords()}, tornApart}
+	secondGone := tornStep{[]tornWrite{deleteBlockAt(3), deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [blue] | Other. | Tail.", quote: "blue"}}
+	copyWithTheSameID := []tornWrite{onPage(copyBlock(3, 2, sameBlockID), changeWords(2, "sky", "sea"))}
+	pasteFirstItem := func(_ *testing.T, tree *pmdoc.Node) {
+		pasted := copyOfNode(tree.Children[1].Children[0].Children[0])
+		freshBlockID(pasted)
+		tree.Children = append(tree.Children, pasted)
+	}
+	beside := func(drawn, quote, names string) onePlaceWant {
+		return onePlaceWant{drawn: "Intro. | " + drawn + " | Other. | Tail.", quote: quote, names: names}
+	}
+	runTornRows(t, []tornRow{
+		{"below the words, which were changed in the step that joined them", onePlaceText, "blue sky", nil, []tornStep{tear,
+			{[]tornWrite{onPage(changeWords(1, "blue", "azure")), deleteBlockAt(2), onPage(joinHalves)}, beside("A [azure sky].", "azure sky", "block 1")},
+			{[]tornWrite{onPage(copyBlock(1, 2, freshBlockID), changeWords(2, "azure", "grey"))}, beside("A [azure sky]. | A [grey sky].", "azure sky", "block 1")}}, ""},
+		{"below the words, which are whole again", onePlaceText, "blue sky", nil, []tornStep{tear, {[]tornWrite{deleteBlockAt(2)}, tornWhole},
+			{[]tornWrite{onPage(copyBlock(2, 3, freshBlockID), changeWords(3, "sky", "sea"))}, beside("A [blue] | [ sky]. | [ sea].", "blue sky", "block 1")}}, ""},
+		{"below the first half, and the second is deleted", onePlaceText, "blue sky", nil, []tornStep{tear, secondGone,
+			{[]tornWrite{onPage(copyBlock(1, 2, freshBlockID), changeWords(2, "blue", "grey"))}, beside("A [blue] | A [grey]", "blue", "block 1")}}, ""},
+		{"above the first half, and the second is deleted", onePlaceText, "blue sky", nil, []tornStep{tear, secondGone,
+			{[]tornWrite{onPage(copyBlock(1, 1, freshBlockID), changeWords(1, "blue", "grey"))}, beside("A [grey] | A [blue]", "blue", "block 2")}}, ""},
+		{"between the halves", onePlaceText, "blue sky", nil, []tornStep{tear,
+			{[]tornWrite{onPage(copyBlock(1, 2, freshBlockID), changeWords(2, "blue", "grey"))}, beside("A [blue] | A [grey] | Between. | [ sky].", "blue", "block 1")},
+			{[]tornWrite{deleteBlockAt(3)}, beside("A [blue] | A [grey] | [ sky].", "blue", "block 1")}}, ""},
+		{"between the halves, with the block id of the second", onePlaceText, "blue sky", nil, []tornStep{tear,
+			{copyWithTheSameID, beside("A [blue] | [ sea]. | Between. | [ sky].", "blue", "block 1")}}, ""},
+		{"between the halves, with the block id of the second, and the accept before a settlement", onePlaceText, "blue sky", nil, []tornStep{tear, {writes: copyWithTheSameID}}, ""},
+		{"white space that an agent leaves of the second half", onePlaceText, "blue sky", nil, []tornStep{tear,
+			{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "sky now."})}, beside("A [blue] | Between. | [ ]sky now.", "blue", "block 1")},
+			{[]tornWrite{deleteBlockAt(2)}, beside("A [blue] | [ ]sky now.", "blue", "block 1")}}, ""},
+		{"an exact copy of the quote loses its mark, though the second item holds its words", "Intro.\n\n- Check pump\n- Check pump twice\n\nTail.\n", "", []int{1, 2}, []tornStep{
+			{[]tornWrite{onPage(moveOutOfTheList(1))}, onePlaceWant{drawn: "Intro. | [Check pump] | Between. | [Check pump twice] | Tail.", quote: "Check pump", names: "bullet_list"}},
+			{[]tornWrite{onPage(pasteFirstItem)}, onePlaceWant{drawn: "Intro. | [Check pump] | Between. | [Check pump twice] | Tail. | Check pump", quote: "Check pump", names: "bullet_list"}}}, ""},
+	})
+}
+
+func TestAChangeOfTheRecordAloneIsToldInNoEvent(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceText(t, newOnePlaceService(t), onePlaceText)
+	for _, kind := range tornAnchors {
+		d.anchorOn(t, "blue sky", kind)
+	}
+	d.settle(t)
+	tearWords()(t, d)
+	d.settle(t)
+	refreshes := func() (told int) {
+		t.Helper()
+		if err := d.service.store.Pool.QueryRow(context.Background(), `select count(*) from events where type like '%.anchor_refreshed'`).Scan(&told); err != nil {
+			t.Fatalf("count the refreshes: %v", err)
+		}
+		return told
+	}
+	before := refreshes()
+	if before < len(tornAnchors) {
+		t.Fatalf("%d refreshes told that the words are torn, want one of each of the %d rows", before, len(tornAnchors))
+	}
+	onPage(changeWords(3, "sky", "sea"))(t, d)
+	d.settle(t)
+	if told := refreshes() - before; told != 0 {
+		t.Errorf("the change of the second half was told in %d events, want none", told)
+	}
+	for _, anchor := range d.anchors {
+		var words []string
+		if err := d.service.store.Pool.QueryRow(context.Background(), `select array(select jsonb_path_query(anchor, '$.torn_parts[*].words') #>> '{}') from `+anchor.table+` where id = $1`, anchor.id).Scan(&words); err != nil {
+			t.Fatalf("read the record of %s: %v", anchor.name, err)
+		}
+		if !slices.Equal(words, []string{"blue", "sea"}) {
+			t.Errorf("the record of %s holds %q, want blue and sea", anchor.name, words)
+		}
 	}
 }
