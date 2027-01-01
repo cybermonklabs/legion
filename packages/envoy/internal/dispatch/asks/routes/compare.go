@@ -16,7 +16,6 @@ import (
 )
 
 func (h *Routes) compare(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput) {
-	accesslog.NoteDryRun(r.Context())
 	verdict, err := h.verdict(r, owner, input, h.Clock.Now())
 	accesslog.NoteComparison(r.Context(), verdict.Waited.Attrs())
 	if errors.Is(err, compare.ErrStopped) {

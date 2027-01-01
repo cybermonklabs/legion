@@ -3,8 +3,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 go_library(
     name = "compare",
     srcs = [
+        "answered.go",
         "compare.go",
-        "read.go",
         "row.go",
         "run.go",
         "tie.go",
@@ -24,6 +24,8 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_x_sync//semaphore",
     ],
 )
 
@@ -33,9 +35,9 @@ go_test(
     srcs = [
         "main_test.go",
         "operators_counts_test.go",
-        "read_test.go",
         "run_test.go",
         "tie_test.go",
+        "verdict_test.go",
         "world_test.go",
     ],
     data = ["//docs/site:src/content/docs/dispatch/server/ask-comparison.md"],  # keep
@@ -54,6 +56,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//semaphore",
     ],
 )
 

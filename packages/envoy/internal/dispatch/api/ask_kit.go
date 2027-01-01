@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -77,15 +78,25 @@ func (s *server) listDocumentAsks(w http.ResponseWriter, r *http.Request) {
 	s.askRoutes().ListOfOwner(w, r, s.AskOwner(core.DocumentOwner(id)))
 }
 
+func createAskQuery(r *http.Request) askroutes.CreateAskQuery {
+	query := core.V2Query[askroutes.CreateAskQuery](r)
+	if query.DryRun {
+		accesslog.NoteDryRun(r.Context())
+	}
+	return query
+}
+
 func (s *server) openIssueAskV2(w http.ResponseWriter, r *http.Request) {
+	query := createAskQuery(r)
 	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		s.askRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskInput](r), core.V2Query[askroutes.CreateAskQuery](r))
+		s.askRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskInput](r), query)
 	}
 }
 
 func (s *server) openDocumentAskV2(w http.ResponseWriter, r *http.Request) {
+	query := createAskQuery(r)
 	if owner, ok := s.DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
-		s.askRoutes().CreateV2(w, r, s.AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r), core.V2Query[askroutes.CreateAskQuery](r))
+		s.askRoutes().CreateV2(w, r, s.AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r), query)
 	}
 }
 
