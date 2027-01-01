@@ -19,7 +19,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).putDocumentRead(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=document"),
+	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks"),
 	WriteClass:  core.ScopeSessionForAPI,
 	ID:          &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{

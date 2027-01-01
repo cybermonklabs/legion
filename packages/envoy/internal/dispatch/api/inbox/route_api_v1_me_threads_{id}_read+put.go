@@ -16,7 +16,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).putThreadRead(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=thread"),
+	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks"),
 	WriteClass:  core.ScopeSessionForAPI,
 	ID:          &core.IdRoute{Reason: "a thread id: the root of a conversation, and no read of the message it names"},
 	Shape:       core.RouteShape{Status: http.StatusNoContent, Request: threadReadInput{}},

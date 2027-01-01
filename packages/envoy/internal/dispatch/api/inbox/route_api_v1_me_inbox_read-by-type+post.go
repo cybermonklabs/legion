@@ -17,6 +17,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
 	WriteClass:  core.ScopeSessionForAPI,
+	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks"),
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: inboxReadResponse{}, Request: inboxTypedReadRequest{},
 	},

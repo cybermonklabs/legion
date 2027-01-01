@@ -35,7 +35,7 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 		{"a row that became a filter", http.MethodGet, "/api/v1/issues/" + key + "/artifacts/" + notes.Slug,
 			"/api/v2/issues/" + key + "/artifacts?slug=" + url.QueryEscape(notes.Slug)},
 		{"a row whose successor binds its path", http.MethodGet, "/api/v1/me/documents/" + notes.ID + "/read",
-			"/api/v2/me/marks/document/" + notes.ID},
+			"/api/v2/me/marks?kind=document&ids=" + notes.ID},
 		{"a list", http.MethodGet, "/api/v1/issues/" + key + "/asks?thread=1", "/api/v2/issues/" + key + "/asks"},
 		{"a form of a list that became a log", http.MethodGet, "/api/v1/issues/" + key + "/asks?thread=1&order=activity", "/api/v2/issues/" + key + "/ask-threads"},
 		{"the threads of the comments by their last activity", http.MethodGet, "/api/v1/issues/" + key + "/comments?order=activity", "/api/v2/issues/" + key + "/comment-threads"},

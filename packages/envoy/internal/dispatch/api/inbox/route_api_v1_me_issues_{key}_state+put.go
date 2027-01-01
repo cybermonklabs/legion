@@ -18,7 +18,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).putUserState(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=issue", "id={key}"),
+	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks"),
 	WriteClass:  core.ScopeSessionForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.UserIssueState{}, Request: userIssueStateInput{},
