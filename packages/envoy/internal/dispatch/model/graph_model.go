@@ -134,25 +134,6 @@ type GraphEdge struct {
 	SourceSeq      *int64        `json:"source_seq"`
 }
 
-// BlockLink is one link from a block of one document to a block of a document: its edge kind,
-// both block nodes, and when and in which version of its document the source block first held
-// it.
-type BlockLink struct {
-	Kind           string    `json:"kind"`
-	From           GraphNode `json:"from"`
-	To             GraphNode `json:"to"`
-	CreatedAt      time.Time `json:"created_at"`
-	CreatedVersion int       `json:"created_version"`
-}
-
-// BlockLinks is GET /api/v1/block-links: the two documents and the links from blocks of From to
-// blocks of To, newest first.
-type BlockLinks struct {
-	From  GraphNode   `json:"from"`
-	To    GraphNode   `json:"to"`
-	Links []BlockLink `json:"links"`
-}
-
 // DecisionKeep is one person's agreement with a decision: the decision's heading block, the sum
 // of its whole text when they pressed Keep, the version it then stood at, and who did when. The
 // sum, not the version, is what tells a kept decision from one waiting for review again: a
