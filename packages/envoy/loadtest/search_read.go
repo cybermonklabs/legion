@@ -92,14 +92,6 @@ func (r *searchRead) judge() {
 	if complete == "true" {
 		return
 	}
-	if r.Bytes != nil {
-		var upTo int64
-		for _, relation := range r.Relations {
-			if upTo += relation.Bytes; upTo > *r.Bytes+growth {
-				r.LeftOut = append(r.LeftOut, relation.Name)
-			}
-		}
-	}
 	switch {
 	case said && held > r.CacheBytes:
 	case said:
@@ -107,8 +99,16 @@ func (r *searchRead) judge() {
 	case r.Bytes == nil:
 		r.Refused = "its line gives neither " + searchReadCompleteField + " nor bytes"
 	case *r.Bytes < expected-growth:
-		r.Refused = fmt.Sprintf("it read %d bytes of the %d that its relations hold and effective_cache_size, %d bytes, has room for; not read whole: %s",
-			*r.Bytes, expected, r.CacheBytes, strings.Join(r.LeftOut, ", "))
+		r.Refused = fmt.Sprintf("it read %d bytes of the %d that its relations hold and effective_cache_size, %d bytes, has room for",
+			*r.Bytes, expected, r.CacheBytes)
+	}
+	if r.Bytes != nil && r.Refused == "" {
+		var upTo int64
+		for _, relation := range r.Relations {
+			if upTo += relation.Bytes; upTo > *r.Bytes+growth {
+				r.LeftOut = append(r.LeftOut, relation.Name)
+			}
+		}
 	}
 }
 
