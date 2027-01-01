@@ -290,6 +290,9 @@ func (l *lease) isFoundFree() bool {
 	if f.link != l.links || u.order > f.order || l.waitUntil(native.RoleCallVerbClaim).After(f.at) || l.placeUntil(f.order).After(f.at) {
 		return false
 	}
+	if t := l.claimOfWord(); t != nil && l.isGoneSince(t) && l.paced().After(f.at) {
+		return false
+	}
 	return !slices.ContainsFunc(l.tries, func(t leaseTry) bool { return t.order > f.order })
 }
 

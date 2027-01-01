@@ -22,6 +22,7 @@ _PROGRAMS_ENV = {"ENVOY_TEST_BINARIES": json.encode([
 # gazelle:build_tags gcpautomation
 # gazelle:build_tags hubkind
 # gazelle:build_tags natslive
+# gazelle:exclude accountgate_automation_test.go
 # gazelle:exclude clusteredhub_config_automation_test.go
 # gazelle:exclude clusteredhub_file_automation_test.go
 # gazelle:exclude clusteredhub_file_kind_test.go
@@ -473,6 +474,7 @@ exports_files(
 )
 
 _GCPAUTOMATION_SRCS = [
+    "accountgate_automation_test.go",
     "clusteredhub_config_automation_test.go",
     "clusteredhub_file_automation_test.go",
     "clusteredhub_first_deploy_automation_test.go",
@@ -521,6 +523,7 @@ _GCPAUTOMATION_DEPS = [
 ]
 
 _GCPAUTOMATION_PARTS = {
+    "gcp_gcpautomation_account_gate_test": "TestAccountGateReadersKeepTheJobThatMakesStoresFromStarting",
     "gcp_gcpautomation_closed_limit_test": "TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI",
     "gcp_gcpautomation_cut_off_deploy_test": "TestAccountGateCompareAfterADeployThatWasCutOff",
     "gcp_gcpautomation_first_deploy_test": "TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi",
