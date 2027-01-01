@@ -4,7 +4,7 @@
 # must fail: TestNoOtherGrantMaySubscribeTheAuditSubject
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -1149,7 +1149,7 @@
+@@ -1152,7 +1152,7 @@
  // project. The reader publishes nothing: the publish entry is there because nats-server reads an
  // empty allow list as every subject.
  func AuditRead() Permissions {

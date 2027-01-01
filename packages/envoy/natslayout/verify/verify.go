@@ -138,7 +138,7 @@ type reviewedRows struct {
 
 func readReviewed(step natslayout.Step) *reviewedRows {
 	return &reviewedRows{
-		families:        reviewed.Families(),
+		families:        reviewed.FamiliesAt(string(step)),
 		closed:          reviewed.ClosedCrossings(),
 		lanes:           reviewed.LegionLanes(),
 		routeExclusions: reviewed.RouteExclusions(),

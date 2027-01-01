@@ -4,7 +4,7 @@
 # must fail: TestAnUnknownStoreStopsTheNativeLayout/a-publish
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -264,9 +264,7 @@
+@@ -262,9 +262,7 @@
  			}
  		}
  	}
