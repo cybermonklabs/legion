@@ -311,6 +311,11 @@ SERVICES = {
             "//packages/envoy/internal/tests3/cmd/masterget",
         ],
     ),
+    "moto": struct(
+        label = "//bazel/moto:server",
+        env = {"AGENT_SECRETS_MOTO_URL": "http://127.0.0.1:$${@@//bazel/moto:server}"},
+        data = [],
+    ),
 }
 
 SANDBOX_EXITS = ["no-sandbox", "requires-network", "local"]
