@@ -667,7 +667,7 @@ fn is_same(
             if then.is_dir() && now.is_dir() && !is_listed {
                 (was.file, was.mode) == (is.file, is.mode)
             } else {
-                was == is || !then.is_dir() && was.may_hold(&is, now.nlink())
+                was == is // PLANT: the whole stamp, no read
             }
         }
         (Err(then), Err(now)) => then == now && says_what_is_there(*now),
