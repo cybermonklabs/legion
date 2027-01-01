@@ -11,19 +11,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/logtest"
-)
-
-const (
-	taskFormTask = "- [x] <!-- -->\n  # KEEP\n"
-	taskFormHead = taskFormTask + "\n"
 )
 
 type taskFormFixture struct{ name, text string }
@@ -52,10 +48,10 @@ func taskFormCutFixtures() []taskFormFixture {
 		taskFormFixture{"a *** line with words", "- [x] <!-- -->\n*** words\n"},
 		taskFormFixture{"a --- line with words", "- [x] <!-- -->\n--- words\n"},
 		taskFormFixture{"a ___ line with words", "- [x] <!-- -->\n___ words\n"},
-		taskFormFixture{"a definition of [x] after the task", taskFormHead + "[x]: /url\n"},
+		taskFormFixture{"a definition of [x] after the task", apitest.TaskFormHead + "[x]: /url\n"},
 		taskFormFixture{"a definition of [ ] after the task", "- [ ] <!-- -->\n  # KEEP\n\n[ ]: /url\n"},
-		taskFormFixture{"a table row wider than its header", taskFormHead + "  | H |\n  | - |\n  | a | EXTRA |\n"},
-		taskFormFixture{"the weighed element limit", taskFormHead + strings.Repeat("# a\n", pmdoc.MaxDocumentElements/4+1)},
+		taskFormFixture{"a table row wider than its header", apitest.TaskFormHead + "  | H |\n  | - |\n  | a | EXTRA |\n"},
+		taskFormFixture{"the weighed element limit", apitest.TaskFormHead + strings.Repeat("# a\n", pmdoc.MaxDocumentElements/4+1)},
 	)
 }
 
@@ -81,15 +77,15 @@ func TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut(t *testing.T) 
 			decided := map[string]int{}
 			for offset := 0; offset <= min(len(fixture.text), cutReach); offset++ {
 				cut := fixture.text[:offset]
-				drawing := api.DrawExcerptCommentsForTest(cut, *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: fixture.text}))
-				if len(api.ExcerptDrawingMissesForTest(&drawing)) > 0 {
-					t.Errorf("the cut at %d, %q, misses %v with its whole text at hand", offset, cut, api.ExcerptDrawingMissesForTest(&drawing))
+				drawing := graph.DrawExcerptCommentsForTest(cut, *graph.NewExcerptWholeForTest(graph.ExcerptWholeFieldsForTest{Text: fixture.text}))
+				if len(graph.ExcerptDrawingMissesForTest(&drawing)) > 0 {
+					t.Errorf("the cut at %d, %q, misses %v with its whole text at hand", offset, cut, graph.ExcerptDrawingMissesForTest(&drawing))
 				}
 				closed := map[int]bool{}
 				for _, place := range pmdoc.ReadTaskFormComments(cut).Comments {
 					closed[place.Start] = place.Closed
 				}
-				for _, start := range api.ExcerptDrawingHiddenForTest(&drawing) {
+				for _, start := range graph.ExcerptDrawingHiddenForTest(&drawing) {
 					if !form[start] {
 						t.Errorf("the cut at %d, %q, leaves out the comment at %d, which its whole text holds as no task's empty paragraph", offset, cut, start)
 					}
@@ -101,7 +97,7 @@ func TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut(t *testing.T) 
 				}
 			}
 			if len(fixture.text) <= cutReach {
-				if got := api.ExcerptDrawingHiddenOfForTest(api.DrawExcerptCommentsForTest(fixture.text, *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: fixture.text}))); !slices.Equal(got, wanted) {
+				if got := graph.ExcerptDrawingHiddenOfForTest(graph.DrawExcerptCommentsForTest(fixture.text, *graph.NewExcerptWholeForTest(graph.ExcerptWholeFieldsForTest{Text: fixture.text}))); !slices.Equal(got, wanted) {
 					t.Errorf("the whole text, cut nowhere, leaves out the comments at %v, want %v", got, wanted)
 				}
 			}
@@ -114,42 +110,42 @@ func TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText(t *testing.T
 	t.Parallel()
 	const cut = "- [x] <!-- -->"
 	words := "- [x] <!-- --> words\n  # KEEP\n"
-	stopped := taskFormHead + strings.Repeat("a\n", 70_000)
+	stopped := apitest.TaskFormHead + strings.Repeat("a\n", 70_000)
 	for _, row := range []struct {
 		name   string
-		whole  api.ExcerptWholeForTest
+		whole  graph.ExcerptWholeForTest
 		hidden []int
 		cause  string
 	}{
-		{"an item's head", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: taskFormTask}), []int{6}, ""},
-		{"a block's text with its sum", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: taskFormTask, Sum: refs.BlockTextSum(taskFormTask)}), []int{6}, ""},
-		{"a block's text with words after the comment", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: words, Sum: refs.BlockTextSum(words)}), nil, ""},
-		{"a block's text without its sum", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: taskFormTask, Sum: refs.BlockTextSum(words)}), nil, api.GraphExcerptMissNoProofForTest},
-		{"a text that does not hold the cut", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: "Other words.\n"}), nil, api.GraphExcerptMissNoProofForTest},
-		{"a cut that carries no proof", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Cause: api.GraphExcerptMissNoProofForTest}), nil, api.GraphExcerptMissNoProofForTest},
-		{"a source with no text", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Cause: api.GraphExcerptMissGoneForTest}), nil, api.GraphExcerptMissGoneForTest},
-		{"a whole text the guard stopped", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: stopped}), nil, api.GraphExcerptMissGuardForTest},
+		{"an item's head", *graph.NewExcerptWholeForTest(graph.ExcerptWholeFieldsForTest{Text: apitest.TaskFormTask}), []int{6}, ""},
+		{"a block's text with its sum", *graph.NewExcerptWholeForTest(graph.ExcerptWholeFieldsForTest{Text: apitest.TaskFormTask, Sum: refs.BlockTextSum(apitest.TaskFormTask)}), []int{6}, ""},
+		{"a block's text with words after the comment", *graph.NewExcerptWholeForTest(graph.ExcerptWholeFieldsForTest{Text: words, Sum: refs.BlockTextSum(words)}), nil, ""},
+		{"a block's text without its sum", *graph.NewExcerptWholeForTest(graph.ExcerptWholeFieldsForTest{Text: apitest.TaskFormTask, Sum: refs.BlockTextSum(words)}), nil, graph.GraphExcerptMissNoProofForTest},
+		{"a text that does not hold the cut", *graph.NewExcerptWholeForTest(graph.ExcerptWholeFieldsForTest{Text: "Other words.\n"}), nil, graph.GraphExcerptMissNoProofForTest},
+		{"a cut that carries no proof", *graph.NewExcerptWholeForTest(graph.ExcerptWholeFieldsForTest{Cause: graph.GraphExcerptMissNoProofForTest}), nil, graph.GraphExcerptMissNoProofForTest},
+		{"a source with no text", *graph.NewExcerptWholeForTest(graph.ExcerptWholeFieldsForTest{Cause: graph.GraphExcerptMissGoneForTest}), nil, graph.GraphExcerptMissGoneForTest},
+		{"a whole text the guard stopped", *graph.NewExcerptWholeForTest(graph.ExcerptWholeFieldsForTest{Text: stopped}), nil, graph.GraphExcerptMissGuardForTest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			drawing := api.DrawExcerptCommentsForTest(cut, row.whole)
-			if !slices.Equal(api.ExcerptDrawingHiddenForTest(&drawing), row.hidden) {
-				t.Errorf("the cut leaves out the comments at %v, want %v", api.ExcerptDrawingHiddenForTest(&drawing), row.hidden)
+			drawing := graph.DrawExcerptCommentsForTest(cut, row.whole)
+			if !slices.Equal(graph.ExcerptDrawingHiddenForTest(&drawing), row.hidden) {
+				t.Errorf("the cut leaves out the comments at %v, want %v", graph.ExcerptDrawingHiddenForTest(&drawing), row.hidden)
 			}
 			want := map[string]int{}
 			if row.cause != "" {
 				want[row.cause] = 1
 			}
-			if len(api.ExcerptDrawingMissesForTest(&drawing)) != len(want) || api.ExcerptDrawingMissesForTest(&drawing)[row.cause] != want[row.cause] {
-				t.Errorf("the cut misses %v, want %v", api.ExcerptDrawingMissesForTest(&drawing), want)
+			if len(graph.ExcerptDrawingMissesForTest(&drawing)) != len(want) || graph.ExcerptDrawingMissesForTest(&drawing)[row.cause] != want[row.cause] {
+				t.Errorf("the cut misses %v, want %v", graph.ExcerptDrawingMissesForTest(&drawing), want)
 			}
 		})
 	}
 	t.Run("the guard's text cut where its heading closes the task", func(t *testing.T) {
 		t.Parallel()
-		drawing := api.DrawExcerptCommentsForTest(taskFormTask, *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: stopped}))
-		if !slices.Equal(api.ExcerptDrawingHiddenForTest(&drawing), []int{6}) || len(api.ExcerptDrawingMissesForTest(&drawing)) != 0 {
-			t.Errorf("the cut leaves out %v and misses %v, want the comment at 6 left out on the cut", api.ExcerptDrawingHiddenForTest(&drawing), api.ExcerptDrawingMissesForTest(&drawing))
+		drawing := graph.DrawExcerptCommentsForTest(apitest.TaskFormTask, *graph.NewExcerptWholeForTest(graph.ExcerptWholeFieldsForTest{Text: stopped}))
+		if !slices.Equal(graph.ExcerptDrawingHiddenForTest(&drawing), []int{6}) || len(graph.ExcerptDrawingMissesForTest(&drawing)) != 0 {
+			t.Errorf("the cut leaves out %v and misses %v, want the comment at 6 left out on the cut", graph.ExcerptDrawingHiddenForTest(&drawing), graph.ExcerptDrawingMissesForTest(&drawing))
 		}
 	})
 }
@@ -161,14 +157,14 @@ func TestAnExcerptLogsOneEventAndOneMissEventForEachCause(t *testing.T) {
 		Node:    model.GraphNode{Kind: "block", ID: "example-document#b1"},
 		Excerpt: &model.GraphExcerpt{BlockID: "b1", Text: "- [x] <!-- -->\n- [ ] <!-- -->"},
 	}
-	drawing := api.DrawExcerptCommentsForTest(edge.Excerpt.Text, *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Cause: api.GraphExcerptMissNoProofForTest}))
-	if api.ExcerptDrawingCommentsForTest(&drawing) != 2 || len(api.ExcerptDrawingHiddenForTest(&drawing)) != 0 || api.ExcerptDrawingMissesForTest(&drawing)[api.GraphExcerptMissNoProofForTest] != 2 {
+	drawing := graph.DrawExcerptCommentsForTest(edge.Excerpt.Text, *graph.NewExcerptWholeForTest(graph.ExcerptWholeFieldsForTest{Cause: graph.GraphExcerptMissNoProofForTest}))
+	if graph.ExcerptDrawingCommentsForTest(&drawing) != 2 || len(graph.ExcerptDrawingHiddenForTest(&drawing)) != 0 || graph.ExcerptDrawingMissesForTest(&drawing)[graph.GraphExcerptMissNoProofForTest] != 2 {
 		t.Fatalf("the cut's drawing is %+v, want two comments, both missing for no proven whole text", drawing)
 	}
-	api.LogExcerptCommentsForTest(slog.New(records), edge, drawing)
+	graph.LogExcerptCommentsForTest(slog.New(records), edge, drawing)
 	events := excerptEventsOf(records.Records(), edge.Node.ID)
-	if events.excerpts != 1 || len(events.misses) != 1 || !slices.Equal(events.misses[api.GraphExcerptMissNoProofForTest], []int64{2}) {
-		t.Fatalf("the excerpt logged %+v, want one excerpt event and one miss event of %q naming two comments", events, api.GraphExcerptMissNoProofForTest)
+	if events.excerpts != 1 || len(events.misses) != 1 || !slices.Equal(events.misses[graph.GraphExcerptMissNoProofForTest], []int64{2}) {
+		t.Fatalf("the excerpt logged %+v, want one excerpt event and one miss event of %q naming two comments", events, graph.GraphExcerptMissNoProofForTest)
 	}
 }
 
@@ -183,15 +179,15 @@ func TestOnlyACutWithTheCommentOnItsLastLineAsksForAWholeText(t *testing.T) {
 		{"- [x] <!-- -->\n  # KE", true},
 		{"- [x] <!-- -->\r\n  # KE", true},
 		{"- [x] <!-- -->\n- [ ] <!-- -->", true},
-		{taskFormTask + "- [ ] <!-- -->", true},
-		{taskFormTask, false},
+		{apitest.TaskFormTask + "- [ ] <!-- -->", true},
+		{apitest.TaskFormTask, false},
 		{"- [x] <!-- -->\n\n", false},
 		{"- [x] <!-- -->\r\n  # KEEP\r\n", false},
-		{taskFormTask + "- [ ] <!-- -->\n  > K\n", false},
+		{apitest.TaskFormTask + "- [ ] <!-- -->\n  > K\n", false},
 		{"- [x] <!-- c -->", false},
 		{"words", false},
 	} {
-		if got := api.CommentEndsTheCutForTest(row.cut); got != row.want {
+		if got := graph.CommentEndsTheCutForTest(row.cut); got != row.want {
 			t.Errorf("commentEndsTheCut(%q) = %v, want %v", row.cut, got, row.want)
 		}
 	}
@@ -214,36 +210,14 @@ func excerptEventsOf(records []slog.Record, node string) excerptEvents {
 			continue
 		}
 		switch record.Message {
-		case api.GraphExcerptCommentEventForTest:
+		case graph.GraphExcerptCommentEventForTest:
 			events.excerpts++
-		case api.GraphExcerptMissEventForTest:
+		case graph.GraphExcerptMissEventForTest:
 			cause := attrs["cause"].String()
 			events.misses[cause] = append(events.misses[cause], attrs["comments"].Int64())
 		}
 	}
 	return events
-}
-
-type drawnNode struct {
-	Type    string         `json:"type"`
-	Attrs   map[string]any `json:"attrs"`
-	Content []drawnNode    `json:"content"`
-}
-
-func drawnTask(node drawnNode) (*drawnNode, bool) {
-	var task *drawnNode
-	html := node.Type == "html"
-	if _, boxed := node.Attrs["checked"].(bool); node.Type == "list_item" && boxed {
-		task = &node
-	}
-	for _, child := range node.Content {
-		held, holds := drawnTask(child)
-		if task == nil {
-			task = held
-		}
-		html = html || holds
-	}
-	return task, html
 }
 
 func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
@@ -252,7 +226,7 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{GraphExcerptLogs: slog.New(records)})
 	apitest.CreateReferenceAPIProject(t, handler, "BODY")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "BODY")
-	body := taskFormHead + "- [ ] <!-- -->\n  > STAY\n\n  `<!-- -->`"
+	body := apitest.TaskFormHead + "- [ ] <!-- -->\n  > STAY\n\n  `<!-- -->`"
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, body)
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
 	for _, source := range []struct{ kind, id string }{
@@ -276,8 +250,8 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 						target := "/api/v1/references?" + mode.query.Encode()
 						var answer struct {
 							Edges []struct {
-								Node    model.GraphNode               `json:"node"`
-								Excerpt *core.GraphExcerptReadForTest `json:"excerpt"`
+								Node    model.GraphNode                   `json:"node"`
+								Excerpt *graphkit.GraphExcerptReadForTest `json:"excerpt"`
 							} `json:"edges"`
 						}
 						response := apitest.TreesRequest(t, handler, target, true)
@@ -296,15 +270,15 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 						if mode.piece {
 							markdown = pmdoc.PieceMarkdown(markdown)
 						}
-						want := apitest.SameShape(t, pmdoc.DisplayJSON(markdown, pmdoc.DisplayBody))
+						want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(markdown, pmdoc.DisplayBody, nil))
 						if got := apitest.SameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
 							t.Fatalf("read %d: body tree is %s, want its unchanged drawing %s", read, got, want)
 						}
-						var tree drawnNode
+						var tree apitest.SnippetNode
 						if err := json.Unmarshal(excerpt.TextTree, &tree); err != nil {
 							t.Fatal(err)
 						}
-						task, html := drawnTask(tree)
+						task, html := apitest.DrawnTask(tree)
 						if html || task == nil || task.Attrs["checked"] != true || len(task.Content) != 2 || task.Content[0].Type != "paragraph" || len(task.Content[0].Content) != 0 || task.Content[1].Type != "heading" {
 							t.Fatalf("read %d: the body tree %s must keep the checked task and its heading, with an empty first paragraph and no HTML node", read, excerpt.TextTree)
 						}
@@ -319,7 +293,7 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 								attrs[attr.Key] = attr.Value
 								return true
 							})
-							if attrs["node"].String() == mode.node && event.Message == api.GraphExcerptCommentEventForTest {
+							if attrs["node"].String() == mode.node && event.Message == graph.GraphExcerptCommentEventForTest {
 								if attrs["node_kind"].String() != mode.kind || attrs["comments"].Int64() != 3 || attrs["hidden"].Int64() != 0 {
 									t.Fatalf("read %d logged %v, want node_kind=%s comments=3 hidden=0", read, attrs, mode.kind)
 								}

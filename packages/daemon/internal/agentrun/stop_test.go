@@ -295,7 +295,7 @@ func TestStopHoldsBackTheMessagesOfItsTurn(t *testing.T) {
 			if turn.Text() == "Shown." {
 				turn.Show()
 			}
-			return turn.Hold()
+			return turn.Hold().WithoutRow()
 		}
 		r.launch()
 		first := r.turn("m1", "Not shown.")
@@ -425,5 +425,60 @@ func TestNoTurnBeginsWhileAStopHasNoAnswer(t *testing.T) {
 		if ends := r.daemon.ends(); len(ends) < 3 || ends[1].Turn != first || ends[1].Reason != launcherwire.EndReasonStopped {
 			t.Fatalf("the daemon got the ends %+v, want the stopped turn %s second and a turn of a message after it", ends, first)
 		}
+	})
+}
+
+func TestMessageStoppedBeforeItsPromptGoesOutGetsALaterTurn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.host.stops = make(chan struct{})
+		release := sync.OnceFunc(func() { close(r.host.stops) })
+		defer release()
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				turn.Until(finish)
+			}
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		first := r.running()
+		stopped := r.stopTurn(first)
+		close(finish)
+		wantStop(t, stopped.next(), launcherwire.StopOutcomeStopped)
+
+		held := send(r, launcherwire.TurnRequest{
+			ID: uuid.NewString(), Conversation: r.opened, Message: "m2", Blocks: []acp.ContentBlock{acp.TextBlock("The next work.")},
+		}, launcherwire.DecodeTurnAnswer)
+		for r.running() == "" || r.running() == first || !promptWaits(t) {
+			runtime.Gosched()
+		}
+		second := r.running()
+		stopped = send(r, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: second}, launcherwire.DecodeStopAnswer)
+		for saved := false; !saved; runtime.Gosched() {
+			if kept, err := r.readJournal(); err == nil {
+				open, _ := kept.OpenTurn()
+				saved = open.ID == second && open.Stopped
+				if err := kept.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		release()
+		wantStop(t, stopped.next(), launcherwire.StopOutcomeStopped)
+		wantRefused(t, held.next(), launcherwire.RefusalStopped)
+		wantPrompts(t, r, "Do it.")
+
+		if answer, started := r.turn("m3", "And this.").next().(launcherwire.TurnStarted); !started || answer.Turn == second {
+			t.Fatalf("the message after the stop got %+v, want a turn of its own", answer)
+		}
+		pass(time.Second)
+		if answer, started := r.turn("m2", "The next work.").next().(launcherwire.TurnStarted); !started || answer.Turn == second {
+			t.Fatalf("the program never got the stopped message, and its repeat got %+v, want a new turn", answer)
+		}
+		wantPrompts(t, r, "Do it.", "And this.", "The next work.")
 	})
 }

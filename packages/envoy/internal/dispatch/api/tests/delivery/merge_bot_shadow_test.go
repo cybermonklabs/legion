@@ -14,15 +14,16 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -42,6 +43,8 @@ type shadowRecords struct {
 	outcomes []mergebot.Outcome
 	causes   []mergebot.RunCause
 	bases    map[string]string
+
+	githubFailure string
 }
 
 func (records shadowRecords) Seed(t *testing.T, database *store.Store) {
@@ -110,7 +113,7 @@ func (run shadowRun) item() map[string]any {
 	item := map[string]any{
 		"id": run.id, "run_attempt": max(run.attempt, 1), "head_sha": run.sha, "head_branch": run.branch,
 		"html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", shadowRepo, run.id),
-		"status":   "in_progress", "conclusion": nil, "event": event, "path": api.MergeBotShadowWorkflowForTest,
+		"status":   "in_progress", "conclusion": nil, "event": event, "path": apidelivery.MergeBotShadowWorkflowForTest,
 		"created_at": run.created.Format(time.RFC3339), "updated_at": run.created.Format(time.RFC3339),
 		"run_started_at": run.created.Format(time.RFC3339), "pull_requests": []any{},
 	}
@@ -123,7 +126,7 @@ func (run shadowRun) item() map[string]any {
 	return item
 }
 
-func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []shadowRun) (http.Handler, *store.Store) {
+func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []shadowRun, serving ...func(*testserver.TestServerOptions)) (http.Handler, *store.Store) {
 	t.Helper()
 	available := slices.Clone(groupRuns)
 	for _, run := range otherRuns {
@@ -142,6 +145,11 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 		_, _ = fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(apitest.PastTheRun).Format(time.RFC3339))
 	})
 	mux.HandleFunc("GET /repos/cybermonklabs/legion/actions/workflows/.github%2Fworkflows%2Fci.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
+		if records.githubFailure != "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = fmt.Fprintf(w, `{"message":%q}`, records.githubFailure)
+			return
+		}
 		query := r.URL.Query()
 		switch query.Get("event") {
 		case "merge_group", "push", "workflow_dispatch":
@@ -172,22 +180,26 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 		}
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) })
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+	options := testserver.TestServerOptions{
 		App:              &auth.AppConfig{ClientID: "Iv1.test", PEM: apitest.FixtureAppPEM(t)},
 		GithubAPIBase:    githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
 		MergeWindowRepos: []string{shadowRepo},
-	})
+	}
+	for _, serve := range serving {
+		serve(&options)
+	}
+	handler, database, _ := testserver.NewTestServer(t, options)
 	records.Seed(t, database)
 	return handler, database
 }
 
-func shadowOf(t *testing.T, handler http.Handler, login string) api.MergeBotShadowV2ForTest {
+func shadowOf(t *testing.T, handler http.Handler, login string) apidelivery.MergeBotShadowV2ForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/merge-bot/shadow = %d %s, want 200", response.Code, response.Body.String())
 	}
-	return apitest.DecodeStrict[api.MergeBotShadowV2ForTest](t, response)
+	return apitest.DecodeStrict[apidelivery.MergeBotShadowV2ForTest](t, response)
 }
 
 func shadowQueueRead(at time.Time, sha string, numbers ...int) mergebot.QueueRead {
@@ -202,7 +214,7 @@ func shadowOutcome(number int, kind string, at time.Time, run int64, test string
 	return mergebot.Outcome{Repo: shadowRepo, Number: number, Head: fmt.Sprintf("h%d", number), Kind: kind, At: at, Run: run, Test: test}
 }
 
-func shadowRunOf(t *testing.T, report api.MergeBotShadowV2ForTest, id int64) api.MergeBotShadowRunV2ForTest {
+func shadowRunOf(t *testing.T, report apidelivery.MergeBotShadowV2ForTest, id int64) apidelivery.MergeBotShadowRunV2ForTest {
 	t.Helper()
 	for _, run := range report.Runs {
 		if run.ID == id {
@@ -210,10 +222,10 @@ func shadowRunOf(t *testing.T, report api.MergeBotShadowV2ForTest, id int64) api
 		}
 	}
 	t.Fatalf("the report answers no run %d: %+v", id, report.Runs)
-	return api.MergeBotShadowRunV2ForTest{}
+	return apidelivery.MergeBotShadowRunV2ForTest{}
 }
 
-func memberNumbers(run api.MergeBotShadowRunV2ForTest) []int {
+func memberNumbers(run apidelivery.MergeBotShadowRunV2ForTest) []int {
 	if run.Members == nil {
 		return nil
 	}
@@ -333,11 +345,11 @@ func TestTheShadowOfADayWhoseEveryMembershipIsUnknownFailsIt(t *testing.T) {
 	for _, failure := range report.Failures {
 		kinds = append(kinds, failure.Kind)
 	}
-	if !slices.Equal(kinds, []string{api.ShadowMembershipsUnknownForTest}) ||
+	if !slices.Equal(kinds, []string{apidelivery.ShadowMembershipsUnknownForTest}) ||
 		!strings.Contains(report.Failures[0].Detail, "2 merge-group runs") {
 		t.Fatalf("failures %+v, want only unknown memberships", report.Failures)
 	}
-	if len(report.Diagnostics) != 2 || report.Diagnostics[0].Kind != api.ShadowGroupsNotTestedForTest || report.Diagnostics[1].Kind != api.ShadowNoKnownCauseForTest {
+	if len(report.Diagnostics) != 2 || report.Diagnostics[0].Kind != apidelivery.ShadowGroupsNotTestedForTest || report.Diagnostics[1].Kind != apidelivery.ShadowNoKnownCauseForTest {
 		t.Fatalf("coverage facts must remain separate diagnostics: %+v", report.Diagnostics)
 	}
 }
@@ -371,7 +383,7 @@ func TestTheShadowDayRequiresNamedMemberHeads(t *testing.T) {
 			}
 			want := []string{}
 			if !row.known {
-				want = append(want, api.ShadowMembershipsUnknownForTest)
+				want = append(want, apidelivery.ShadowMembershipsUnknownForTest)
 			}
 			kinds := []string{}
 			for _, failure := range report.Failures {
@@ -390,37 +402,37 @@ func TestTheShadowDayRequiresNamedMemberHeads(t *testing.T) {
 func TestTheShadowOfADayFailsForEachReasonItCannotStand(t *testing.T) {
 	t.Parallel()
 	after := shadowAt(30, 0)
-	groups := []api.MergeBotGroupV2ForTest{{Members: []api.MergeBotMemberV2ForTest{{Number: 1, Head: "h1"}}}}
-	good := *api.NewMergeBotShadowRunV2ForTest(api.MergeBotShadowRunV2FieldsForTest{MergeBotRunV2: api.MergeBotRunV2ForTest{Conclusion: new("failure")},
-		Members: []api.MergeBotShadowMemberV2ForTest{{Number: 1, Head: "h1"}}, BotVerdict: "lands",
-		Cause: &api.MergeBotShadowCauseV2ForTest{Known: true, Verdict: "lands"}})
+	groups := []apidelivery.MergeBotGroupV2ForTest{{Members: []apidelivery.MergeBotMemberV2ForTest{{Number: 1, Head: "h1"}}}}
+	good := *apidelivery.NewMergeBotShadowRunV2ForTest(apidelivery.MergeBotShadowRunV2FieldsForTest{MergeBotRunV2: apidelivery.MergeBotRunV2ForTest{Conclusion: new("failure")},
+		Members: []apidelivery.MergeBotShadowMemberV2ForTest{{Number: 1, Head: "h1"}}, BotVerdict: "lands",
+		Cause: &apidelivery.MergeBotShadowCauseV2ForTest{Known: true, Verdict: "lands"}})
 	unread := good
 	unread.Members, unread.BotVerdict = nil, "not_tested"
 	untested := good
 	untested.BotVerdict = "not_tested"
 	unexplained := good
-	unexplained.BotVerdict, unexplained.Cause = "unknown", &api.MergeBotShadowCauseV2ForTest{}
-	botRun := []api.MergeBotRunV2ForTest{{ID: 301, HeadBranch: api.MergeBotStagingBranchesForTest + "0193", CreatedAt: shadowAt(4, 0)}}
+	unexplained.BotVerdict, unexplained.Cause = "unknown", &apidelivery.MergeBotShadowCauseV2ForTest{}
+	botRun := []apidelivery.MergeBotRunV2ForTest{{ID: 301, HeadBranch: conflicts.GitHubStagingRefs + "0193", CreatedAt: shadowAt(4, 0)}}
 	for _, row := range []struct {
 		name        string
-		groups      []api.MergeBotGroupV2ForTest
-		runs        []api.MergeBotShadowRunV2ForTest
-		botRuns     []api.MergeBotRunV2ForTest
+		groups      []apidelivery.MergeBotGroupV2ForTest
+		runs        []apidelivery.MergeBotShadowRunV2ForTest
+		botRuns     []apidelivery.MergeBotRunV2ForTest
 		now         time.Time
 		want        []string
 		diagnostics []string
 	}{
-		{name: "a day that stands", groups: groups, runs: []api.MergeBotShadowRunV2ForTest{good}, now: after},
-		{name: "no group", runs: []api.MergeBotShadowRunV2ForTest{good}, now: after, want: []string{api.ShadowNoGroupForTest}},
-		{name: "no run", groups: groups, now: after, want: []string{api.ShadowNoRunForTest}, diagnostics: []string{api.ShadowNoKnownCauseForTest}},
-		{name: "no membership known", groups: groups, runs: []api.MergeBotShadowRunV2ForTest{unread}, now: after, want: []string{api.ShadowMembershipsUnknownForTest}, diagnostics: []string{api.ShadowGroupsNotTestedForTest}},
-		{name: "empty groups", groups: []api.MergeBotGroupV2ForTest{{}}, runs: []api.MergeBotShadowRunV2ForTest{untested}, now: after, want: []string{api.ShadowNoGroupForTest}, diagnostics: []string{api.ShadowGroupsNotTestedForTest}},
-		{name: "no tested proposal", groups: groups, runs: []api.MergeBotShadowRunV2ForTest{untested}, now: after, diagnostics: []string{api.ShadowGroupsNotTestedForTest}},
-		{name: "no known failed cause", groups: groups, runs: []api.MergeBotShadowRunV2ForTest{unexplained}, now: after, diagnostics: []string{api.ShadowGroupsNotTestedForTest, api.ShadowNoKnownCauseForTest}},
-		{name: "a CI run the bot started", groups: groups, runs: []api.MergeBotShadowRunV2ForTest{good}, botRuns: botRun, now: after, want: []string{api.ShadowBotRanCIForTest}},
-		{name: "a day not over", groups: groups, runs: []api.MergeBotShadowRunV2ForTest{good}, now: shadowAt(12, 0), want: []string{api.ShadowDayNotOverForTest}},
+		{name: "a day that stands", groups: groups, runs: []apidelivery.MergeBotShadowRunV2ForTest{good}, now: after},
+		{name: "no group", runs: []apidelivery.MergeBotShadowRunV2ForTest{good}, now: after, want: []string{apidelivery.ShadowNoGroupForTest}},
+		{name: "no run", groups: groups, now: after, want: []string{apidelivery.ShadowNoRunForTest}, diagnostics: []string{apidelivery.ShadowNoKnownCauseForTest}},
+		{name: "no membership known", groups: groups, runs: []apidelivery.MergeBotShadowRunV2ForTest{unread}, now: after, want: []string{apidelivery.ShadowMembershipsUnknownForTest}, diagnostics: []string{apidelivery.ShadowGroupsNotTestedForTest}},
+		{name: "empty groups", groups: []apidelivery.MergeBotGroupV2ForTest{{}}, runs: []apidelivery.MergeBotShadowRunV2ForTest{untested}, now: after, want: []string{apidelivery.ShadowNoGroupForTest}, diagnostics: []string{apidelivery.ShadowGroupsNotTestedForTest}},
+		{name: "no tested proposal", groups: groups, runs: []apidelivery.MergeBotShadowRunV2ForTest{untested}, now: after, diagnostics: []string{apidelivery.ShadowGroupsNotTestedForTest}},
+		{name: "no known failed cause", groups: groups, runs: []apidelivery.MergeBotShadowRunV2ForTest{unexplained}, now: after, diagnostics: []string{apidelivery.ShadowGroupsNotTestedForTest, apidelivery.ShadowNoKnownCauseForTest}},
+		{name: "a CI run the bot started", groups: groups, runs: []apidelivery.MergeBotShadowRunV2ForTest{good}, botRuns: botRun, now: after, want: []string{apidelivery.ShadowBotRanCIForTest}},
+		{name: "a day not over", groups: groups, runs: []apidelivery.MergeBotShadowRunV2ForTest{good}, now: shadowAt(12, 0), want: []string{apidelivery.ShadowDayNotOverForTest}},
 	} {
-		failures, diagnostics := api.ShadowDayStatusForTest(shadowRepo, shadowDay, shadowAt(23, 59), row.now, row.groups, row.runs, row.botRuns)
+		failures, diagnostics := apidelivery.ShadowDayStatusForTest(shadowRepo, shadowDay, shadowAt(23, 59), row.now, row.groups, row.runs, row.botRuns)
 		var kinds []string
 		for _, failure := range failures {
 			kinds = append(kinds, failure.Kind)
@@ -457,20 +469,20 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 		[]shadowRun{{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-22-base1", created: shadowAt(1, 0), conclusion: "success"}}, nil)
 	apitest.CreateTestProject(t, handler, "PUB", "PRIV")
 	apitest.SeedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
-	ranked := func(own deliveryrank.Base) *api.MergeBotRankedV2ForTest {
-		base := api.MergeBotRankBaseV2ForTest{Issue: own.Issue, Project: own.Project, Board: own.Board, CreatedAt: own.CreatedAt}
-		return &api.MergeBotRankedV2ForTest{Own: base, Effective: base}
+	ranked := func(own deliveryrank.Base) *apidelivery.MergeBotRankedV2ForTest {
+		base := apidelivery.MergeBotRankBaseV2ForTest{Issue: own.Issue, Project: own.Project, Board: own.Board, CreatedAt: own.CreatedAt}
+		return &apidelivery.MergeBotRankedV2ForTest{Own: base, Effective: base}
 	}
-	wholePrivate := api.MergeBotRankV2ForTest{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", ResolvedPriority: &priority, BoardRank: "a0", Ranked: ranked(privateOwn)}
-	wholePublic := api.MergeBotRankV2ForTest{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", ResolvedPriority: &priority, BoardRank: "a1", Ranked: ranked(publicOwn)}
+	wholePrivate := apidelivery.MergeBotRankV2ForTest{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", ResolvedPriority: &priority, BoardRank: "a0", Ranked: ranked(privateOwn)}
+	wholePublic := apidelivery.MergeBotRankV2ForTest{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", ResolvedPriority: &priority, BoardRank: "a1", Ranked: ranked(publicOwn)}
 
 	for _, row := range []struct {
 		login   string
-		private api.MergeBotRankV2ForTest
+		private apidelivery.MergeBotRankV2ForTest
 		check   string
 	}{
 		{login: "alice", private: wholePrivate, check: "e2e PRIV-23"},
-		{login: "bob", private: api.MergeBotRankV2ForTest{Known: true, HasIssue: true}, check: ""},
+		{login: "bob", private: apidelivery.MergeBotRankV2ForTest{Known: true, HasIssue: true}, check: ""},
 	} {
 		report := shadowOf(t, handler, row.login)
 		if len(report.Groups) != 1 || len(report.Groups[0].Members) != 2 || len(report.Groups[0].LeftOut) != 1 {
@@ -480,11 +492,11 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 		if !reflect.DeepEqual(group.Members[0].Rank, row.private) || !reflect.DeepEqual(group.Members[1].Rank, wholePublic) {
 			t.Errorf("%s: ranks %+v and %+v, want %+v and %+v", row.login, group.Members[0].Rank, group.Members[1].Rank, row.private, wholePublic)
 		}
-		if want := (api.MergeBotLeftOutV2ForTest{Number: 23, Rank: row.private, Reason: "check_not_passed", Check: row.check}); !reflect.DeepEqual(group.LeftOut[0], want) {
+		if want := (apidelivery.MergeBotLeftOutV2ForTest{Number: 23, Rank: row.private, Reason: "check_not_passed", Check: row.check}); !reflect.DeepEqual(group.LeftOut[0], want) {
 			t.Errorf("%s: left out %+v, want %+v", row.login, group.LeftOut[0], want)
 		}
 		differences := shadowRunOf(t, report, 101).Differences
-		want := api.MergeBotShadowDifferenceV2ForTest{Kind: "github_only", Number: 23, GitHub: "member", Bot: "left_out", Reason: "check_not_passed"}
+		want := apidelivery.MergeBotShadowDifferenceV2ForTest{Kind: "github_only", Number: 23, GitHub: "member", Bot: "left_out", Reason: "check_not_passed"}
 		if !slices.Contains(differences, want) {
 			t.Errorf("%s: no redacted #23 difference: %+v", row.login, differences)
 		}
@@ -499,7 +511,7 @@ func TestTheShadowReportWithNoMergeBotRecordsIsFeatureOff(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{NoMergeBot: true})
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day=2026-12-06", nil, "alice")
-	apitest.AssertRankRouteRefusal(t, response, http.StatusNotFound, "FEATURE_OFF")
+	apitest.RequireRefused(t, response, http.StatusNotFound, "FEATURE_OFF")
 }
 
 func TestTheShadowReportRefusesADayThatIsNoDate(t *testing.T) {
@@ -507,7 +519,7 @@ func TestTheShadowReportRefusesADayThatIsNoDate(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	for _, day := range []string{"2026-12-6", "yesterday", "2026-12-06T00:00:00Z"} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+day, nil, "alice")
-		apitest.AssertRankRouteRefusal(t, response, http.StatusBadRequest, "INVALID_QUERY")
+		apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
 	}
 }
 
@@ -515,7 +527,7 @@ func TestTheShadowReportNeedsAnIdentityAndIsNoV1Route(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	query := "?repo=" + shadowRepo + "&day=2026-12-06"
-	apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
 }
 
 func TestTheShadowReportIncludesEarlierEntriesInACumulativeMergeGroup(t *testing.T) {
@@ -525,12 +537,12 @@ func TestTheShadowReportIncludesEarlierEntriesInACumulativeMergeGroup(t *testing
 		{GroupSHA: "g2", Entries: []mergebot.QueueEntry{{Number: 2, Head: "h2", Position: 2}}},
 		{Entries: []mergebot.QueueEntry{{Number: 3, Head: "h3", Position: 3}}},
 	}}
-	members := api.MergeGroupMembersForTest([]mergebot.QueueRead{read})
-	if got := api.MergeGroupReadEntriesOfForTest(api.MergeGroupReadsFirstForTest(&members)["g1"]); !reflect.DeepEqual(got, []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}}) {
+	members := apidelivery.MergeGroupMembersForTest([]mergebot.QueueRead{read})
+	if got := apidelivery.MergeGroupReadEntriesOfForTest(apidelivery.MergeGroupReadsFirstForTest(&members)["g1"]); !reflect.DeepEqual(got, []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}}) {
 		t.Fatalf("first merge group members = %+v, want only #1", got)
 	}
 	want := []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}, {Number: 2, Head: "h2", Position: 2}}
-	if got := api.MergeGroupReadEntriesOfForTest(api.MergeGroupReadsFirstForTest(&members)["g2"]); !reflect.DeepEqual(got, want) {
+	if got := apidelivery.MergeGroupReadEntriesOfForTest(apidelivery.MergeGroupReadsFirstForTest(&members)["g2"]); !reflect.DeepEqual(got, want) {
 		t.Fatalf("second cumulative merge group members = %+v, want #1 then #2", got)
 	}
 }
@@ -545,10 +557,10 @@ func TestTheShadowReportTakesNoMembersFromAReadWithARepeatedPlace(t *testing.T) 
 		{GroupSHA: "g1", Entries: []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}}},
 		{GroupSHA: "g2", Entries: []mergebot.QueueEntry{{Number: 2, Head: "h2", Position: 2}}},
 	}}
-	members := api.MergeGroupMembersForTest([]mergebot.QueueRead{torn, later})
+	members := apidelivery.MergeGroupMembersForTest([]mergebot.QueueRead{torn, later})
 	want := []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}, {Number: 2, Head: "h2", Position: 2}}
-	if got := api.MergeGroupReadsFirstForTest(&members)["g2"]; !api.MergeGroupReadAtForTest(&got).Equal(later.ReadAt) || !reflect.DeepEqual(api.MergeGroupReadEntriesForTest(&got), want) {
-		t.Fatalf("merge group g2 = %+v at %s, want %+v at %s, the later read's", api.MergeGroupReadEntriesForTest(&got), api.MergeGroupReadAtForTest(&got), want, later.ReadAt)
+	if got := apidelivery.MergeGroupReadsFirstForTest(&members)["g2"]; !apidelivery.MergeGroupReadAtForTest(&got).Equal(later.ReadAt) || !reflect.DeepEqual(apidelivery.MergeGroupReadEntriesForTest(&got), want) {
+		t.Fatalf("merge group g2 = %+v at %s, want %+v at %s, the later read's", apidelivery.MergeGroupReadEntriesForTest(&got), apidelivery.MergeGroupReadAtForTest(&got), want, later.ReadAt)
 	}
 }
 
@@ -595,8 +607,8 @@ func TestTheShadowReportDoesNotUseAnOutcomeFromAnEarlierQueueEntry(t *testing.T)
 			if run.Members[0].Outcome != nil {
 				t.Errorf("earlier entry's outcome was attached to the later run: %+v", run.Members[0].Outcome)
 			}
-			want := api.MergeBotShadowDifferenceV2ForTest{Kind: "unknown", Number: 1, GitHub: "unknown", Bot: row.verdict, Reason: "outcome_not_recorded"}
-			if !slices.Contains(run.Differences, want) || slices.ContainsFunc(run.Differences, func(d api.MergeBotShadowDifferenceV2ForTest) bool { return d.Kind == "outcome" }) {
+			want := apidelivery.MergeBotShadowDifferenceV2ForTest{Kind: "unknown", Number: 1, GitHub: "unknown", Bot: row.verdict, Reason: "outcome_not_recorded"}
+			if !slices.Contains(run.Differences, want) || slices.ContainsFunc(run.Differences, func(d apidelivery.MergeBotShadowDifferenceV2ForTest) bool { return d.Kind == "outcome" }) {
 				t.Errorf("later run differences = %+v, want an unknown comparison rather than an old entry's verdict", run.Differences)
 			}
 		})
@@ -775,35 +787,10 @@ func TestTheShadowReportComparesAnEarlyRunWithTheGroupCarriedFromYesterday(t *te
 	if run := shadowRunOf(t, report, 101); run.BotGroup == nil || *run.BotGroup != id.String() {
 		t.Fatalf("early run bot group = %+v, want yesterday's unchanged group %s", run.BotGroup, id)
 	}
-	if len(report.Groups) != 0 || !slices.ContainsFunc(report.Failures, func(f api.MergeBotShadowFailureV2ForTest) bool { return f.Kind == api.ShadowNoGroupForTest }) {
+	if len(report.Groups) != 0 || !slices.ContainsFunc(report.Failures, func(f apidelivery.MergeBotShadowFailureV2ForTest) bool {
+		return f.Kind == apidelivery.ShadowNoGroupForTest
+	}) {
 		t.Fatalf("a carried group must not count as a group recorded today: %+v", report)
-	}
-}
-
-func TestTheShadowReportUsesTheMembershipReadInsteadOfTheRunsClock(t *testing.T) {
-	t.Parallel()
-	first, second := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	records := &shadowRecords{
-		groups: []mergebot.Group{
-			{Repo: shadowRepo, ID: first, PassAt: shadowAt(0, 30), BaseSHA: "old-base", Size: 4, Mode: mergebot.ModePrint,
-				Members: []mergebot.Member{{Number: 1, Head: "h1"}}},
-			{Repo: shadowRepo, ID: second, PassAt: shadowAt(1, 30), BaseSHA: "new-base", Size: 4, Mode: mergebot.ModePrint,
-				Members: []mergebot.Member{{Number: 1, Head: "h1"}}},
-			{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(2, 0), BaseSHA: "new-base", Size: 4, Mode: mergebot.ModePrint},
-		},
-		reads: []mergebot.QueueRead{
-			shadowQueueRead(shadowAt(0, 50), "old-group", 1),
-			{Repo: shadowRepo, ReadAt: shadowAt(1, 10)},
-			shadowQueueRead(shadowAt(1, 30), "g1", 1),
-			{Repo: shadowRepo, ReadAt: shadowAt(1, 40)},
-		},
-		bases: map[string]string{"g1": "new-base"},
-	}
-	handler, _ := shadowServer(t, records, []shadowRun{
-		{id: 101, attempt: 2, sha: "g1", created: shadowAt(1, 0), started: shadowAt(3, 0), conclusion: "success"},
-	}, nil)
-	if run := shadowRunOf(t, shadowOf(t, handler, "alice"), 101); run.BotGroup == nil || *run.BotGroup != second.String() || run.BotVerdict != "lands" {
-		t.Fatalf("run = %+v, want the proposal at its database membership read, %s", run, second)
 	}
 }
 
@@ -812,28 +799,28 @@ func TestTheShadowComparisonKeepsAgreementAndUnknownVerdictsDistinct(t *testing.
 	group := mergebot.Group{Members: []mergebot.Member{{Number: 1, Head: "h1"}}}
 	for _, row := range []struct {
 		name, verdict, head, outcome string
-		cause                        *api.MergeBotShadowCauseV2ForTest
-		want                         []api.MergeBotShadowDifferenceV2ForTest
+		cause                        *apidelivery.MergeBotShadowCauseV2ForTest
+		want                         []apidelivery.MergeBotShadowDifferenceV2ForTest
 	}{
 		{name: "merged as the bot would land", verdict: "lands", head: "h1", outcome: mergebot.OutcomeLanded},
 		{name: "removed as the cause names", verdict: "leaves", head: "h1", outcome: mergebot.OutcomeLeftOwnFailure,
-			cause: &api.MergeBotShadowCauseV2ForTest{Known: true, Named: []int{1}}},
+			cause: &apidelivery.MergeBotShadowCauseV2ForTest{Known: true, Named: []int{1}}},
 		{name: "merged despite the bot removing it", verdict: "leaves", head: "h1", outcome: mergebot.OutcomeLanded,
-			cause: &api.MergeBotShadowCauseV2ForTest{Known: true, Named: []int{1}},
-			want:  []api.MergeBotShadowDifferenceV2ForTest{{Kind: "outcome", Number: 1, GitHub: "landed", Bot: "remove", Reason: "bot_cause_names_member"}}},
+			cause: &apidelivery.MergeBotShadowCauseV2ForTest{Known: true, Named: []int{1}},
+			want:  []apidelivery.MergeBotShadowDifferenceV2ForTest{{Kind: "outcome", Number: 1, GitHub: "landed", Bot: "remove", Reason: "bot_cause_names_member"}}},
 		{name: "split requires another test", verdict: "splits", head: "h1", outcome: mergebot.OutcomeLanded,
-			want: []api.MergeBotShadowDifferenceV2ForTest{{Kind: "outcome", Number: 1, GitHub: "landed", Bot: "retest", Reason: "bot_would_retest"}}},
+			want: []apidelivery.MergeBotShadowDifferenceV2ForTest{{Kind: "outcome", Number: 1, GitHub: "landed", Bot: "retest", Reason: "bot_would_retest"}}},
 		{name: "unexplained removal is not a known verdict", verdict: "unknown", head: "h1", outcome: mergebot.OutcomeLeftOther,
-			want: []api.MergeBotShadowDifferenceV2ForTest{{Kind: "outcome", Number: 1, GitHub: "left_other", Bot: "unknown", Reason: "bot_verdict_unknown"}}},
+			want: []apidelivery.MergeBotShadowDifferenceV2ForTest{{Kind: "outcome", Number: 1, GitHub: "left_other", Bot: "unknown", Reason: "bot_verdict_unknown"}}},
 		{name: "changed head cannot reuse a verdict", verdict: "lands", head: "new-head", outcome: mergebot.OutcomeLeftOther,
-			want: []api.MergeBotShadowDifferenceV2ForTest{{Kind: "head", Number: 1, GitHub: "new-head", Bot: "h1", Reason: "head_changed"}}},
+			want: []apidelivery.MergeBotShadowDifferenceV2ForTest{{Kind: "head", Number: 1, GitHub: "new-head", Bot: "h1", Reason: "head_changed"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			run := api.MergeBotShadowRunV2ForTest{
+			run := apidelivery.MergeBotShadowRunV2ForTest{
 				BotVerdict: row.verdict, Cause: row.cause,
-				Members: []api.MergeBotShadowMemberV2ForTest{{Number: 1, Head: row.head, Outcome: &api.MergeBotOutcomeV2ForTest{Kind: row.outcome}}},
+				Members: []apidelivery.MergeBotShadowMemberV2ForTest{{Number: 1, Head: row.head, Outcome: &apidelivery.MergeBotOutcomeV2ForTest{Kind: row.outcome}}},
 			}
-			if got := api.ShadowDifferencesForTest(run, group, true, ""); !slices.Equal(got, row.want) {
+			if got := apidelivery.ShadowDifferencesForTest(run, group, true, ""); !slices.Equal(got, row.want) {
 				t.Fatalf("differences = %+v, want %+v", got, row.want)
 			}
 		})
@@ -894,9 +881,9 @@ func TestTheShadowVerdictBelongsOnlyToTheTestedGroup(t *testing.T) {
 			}
 			var report struct {
 				Runs []struct {
-					BotVerdict string                            `json:"bot_verdict"`
-					Conclusion string                            `json:"conclusion"`
-					Cause      *api.MergeBotShadowCauseV2ForTest `json:"cause"`
+					BotVerdict string                                    `json:"bot_verdict"`
+					Conclusion string                                    `json:"conclusion"`
+					Cause      *apidelivery.MergeBotShadowCauseV2ForTest `json:"cause"`
 				} `json:"runs"`
 			}
 			if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil || len(report.Runs) != 1 {
@@ -922,22 +909,22 @@ func TestTheShadowReportRequiresTheTestedBase(t *testing.T) {
 		name, proposedBase, actualBase, headRef, repo string
 		record, destroyed                             bool
 		wantBot                                       string
-		wantDifference                                *api.MergeBotShadowDifferenceV2ForTest
+		wantDifference                                *apidelivery.MergeBotShadowDifferenceV2ForTest
 	}{
 		{name: "control same tested base", proposedBase: "base-a", actualBase: "base-a", headRef: "queue/group", record: true, wantBot: "lands"},
 		{name: "same heads but different base", proposedBase: "base-b", actualBase: "base-a", headRef: "queue/group", record: true, wantBot: "not_tested",
-			wantDifference: &api.MergeBotShadowDifferenceV2ForTest{Kind: "head", GitHub: "base base-a", Bot: "base base-b", Reason: "head_changed"}},
+			wantDifference: &apidelivery.MergeBotShadowDifferenceV2ForTest{Kind: "head", GitHub: "base base-a", Bot: "base base-b", Reason: "head_changed"}},
 		{name: "known run base unknown proposal", actualBase: "base-a", headRef: "queue/group", record: true, wantBot: "not_tested",
-			wantDifference: &api.MergeBotShadowDifferenceV2ForTest{Kind: "unknown", GitHub: "base base-a", Bot: "base unknown", Reason: "fact_not_read"}},
+			wantDifference: &apidelivery.MergeBotShadowDifferenceV2ForTest{Kind: "unknown", GitHub: "base base-a", Bot: "base unknown", Reason: "fact_not_read"}},
 		{name: "actual base absent", proposedBase: "base-a", wantBot: "not_tested",
-			wantDifference: &api.MergeBotShadowDifferenceV2ForTest{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
+			wantDifference: &apidelivery.MergeBotShadowDifferenceV2ForTest{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
 		{name: "queue fallback is not the tested base", proposedBase: "base-a", actualBase: "base-a", record: true, wantBot: "not_tested",
-			wantDifference: &api.MergeBotShadowDifferenceV2ForTest{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
+			wantDifference: &apidelivery.MergeBotShadowDifferenceV2ForTest{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
 		{name: "webhook base empty", proposedBase: "base-a", headRef: "queue/group", record: true, wantBot: "not_tested",
-			wantDifference: &api.MergeBotShadowDifferenceV2ForTest{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
+			wantDifference: &apidelivery.MergeBotShadowDifferenceV2ForTest{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
 		{name: "control historical destroyed group", proposedBase: "base-a", actualBase: "base-a", headRef: "queue/group", record: true, destroyed: true, wantBot: "lands"},
 		{name: "another repository proves no base", proposedBase: "base-a", actualBase: "base-a", headRef: "queue/group", repo: "another/repo", record: true, wantBot: "not_tested",
-			wantDifference: &api.MergeBotShadowDifferenceV2ForTest{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
+			wantDifference: &apidelivery.MergeBotShadowDifferenceV2ForTest{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			records := &shadowRecords{
@@ -1027,5 +1014,36 @@ func TestTheShadowReportRecoversTheTestedBaseAfterAQueueFallback(t *testing.T) {
 				t.Errorf("redelivered authoritative event = changed %t, %v; want no change", changed, err)
 			}
 		})
+	}
+}
+
+// A shadow report whose read of GitHub's CI runs fails is answered 502 GITHUB_UNREADABLE in
+// Dispatch's own words, and the log line beside it names the error's fields: the words GitHub
+// answered with reach neither the refusal nor the log.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestTheShadowReportKeepsGitHubsWordsOutOfItsRefusalAndLog(t *testing.T) {
+	logged := apitest.CaptureLog(t)
+	const canary = "canary-shadow-github-words"
+	records := &shadowRecords{
+		groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), Size: 10, Mode: mergebot.ModePrint,
+			Members: []mergebot.Member{{Number: 11, Head: "h11"}}, LeftOut: []mergebot.LeftOut{}}},
+		reads:         []mergebot.QueueRead{shadowQueueRead(shadowAt(0, 59), "g1", 11)},
+		githubFailure: "Server Error " + canary,
+	}
+	handler, _ := shadowServer(t, records, nil, nil)
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "alice")
+	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadGateway || code != "GITHUB_UNREADABLE" {
+		t.Fatalf("GET /api/v2/merge-bot/shadow = %d %s, want 502 GITHUB_UNREADABLE", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), canary) {
+		t.Errorf("the refusal holds GitHub's words: %s", response.Body.String())
+	}
+	if logs := logged.String(); strings.Contains(logs, canary) {
+		t.Errorf("the log holds GitHub's words:\n%s", logs)
+	}
+	if line := logged.Lines("could not read GitHub"); !strings.Contains(line, " code=GITHUB_UNREADABLE ") ||
+		!strings.Contains(line, `operation="GET /api/v2/merge-bot/shadow"`) {
+		t.Errorf("no shadow log line names code=GITHUB_UNREADABLE and the route: %s", line)
 	}
 }

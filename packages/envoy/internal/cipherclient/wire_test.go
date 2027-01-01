@@ -339,8 +339,14 @@ func tokenAsCorpus(t *testing.T, token *Token) map[string]any {
 	if token.Path != "" {
 		read["envoy_path"] = token.Path
 	}
+	if token.PathPlace != nil {
+		read["envoy_path_place"] = float64(*token.PathPlace)
+	}
 	if token.PathProblem != "" {
 		read["envoy_path_problem"] = token.PathProblem
+	}
+	if token.ListDiffers != "" {
+		read["envoy_list_differs"] = token.ListDiffers
 	}
 	if request := token.ApproveRequest; request != nil {
 		fields := map[string]any{"state": request.State}

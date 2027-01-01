@@ -37,13 +37,16 @@ import type {
 import { AgentThread } from "../agent-view/AgentThread";
 import { dispatchMetadata, type KeyedMessage, turnKey } from "../agent-view/dispatch-marks";
 import { BroadcastsPage } from "../agents/BroadcastsPage";
+import { artifactVersionUrl } from "../artifacts/version-address";
+import { Body, openAsk } from "../ask-body/ask-body-fixture";
 import { ReplyQuote } from "../conversation/ReplyQuote";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
+import { firstAnswer } from "../inbox/ask-card-fixture";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { Thread } from "../margin/useMarginItems";
-import { SearchPalette } from "../search/SearchPalette";
 import { searchAnswer } from "../search/search-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { ShellSearch } from "../shell/ShellDialogs";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
@@ -558,7 +561,7 @@ test("a search hit's snippet renders formatted with the matched words still high
   const view = render(
     <Providers>
       <KeymapProvider>
-        <SearchPalette onClose={() => {}} open />
+        <ShellSearch onClose={() => {}} open />
       </KeymapProvider>
     </Providers>
   );
@@ -666,6 +669,72 @@ async function expectThumbnail(
   }
 }
 
+const STORED_ID = "3f0c6f3e-6f0a-4f43-9d7c-0d5c6f1c2b7a";
+
+const OLD_ADDRESSES = [
+  `![by slug](${PICTURE_SRC}) and ![by id](/api/v2/artifacts/${STORED_ID}/versions/2)`,
+  `[the page](${PICTURE_SRC}) and [the bytes](/api/v2/artifacts/${STORED_ID}/versions/2)`,
+].join("\n\n");
+
+const OLD_ADDRESS_TEXTS: readonly (readonly [string, ReactNode])[] = [
+  [
+    "a message",
+    <Transcript
+      key="message"
+      messages={[
+        {
+          content: [{ text: OLD_ADDRESSES, type: "text" }],
+          createdAt: new Date("2026-09-10T00:00:00Z"),
+          id: "u2",
+          metadata: dispatchMetadata({ author: { actor: { id: "bob", kind: "user" } } }),
+          role: "user",
+        },
+      ]}
+    />,
+  ],
+  [
+    "a comment",
+    <ThreadCard
+      actionFailure={undefined}
+      artifactSlug="spec"
+      editingCommentId={undefined}
+      expanded
+      hovered={false}
+      isClosed={false}
+      key="comment"
+      onAction={() => {}}
+      onEdit={async () => undefined}
+      onEditingChange={() => {}}
+      onRetryAction={() => {}}
+      onToggle={() => {}}
+      owner={{ key: "CORE-1", kind: "issue" }}
+      pendingAction={false}
+      savingCommentEditId={undefined}
+      thread={{
+        anchor: null,
+        key: comment.id,
+        lastReplyAt: undefined,
+        replies: [],
+        resolved: false,
+        root: { comment: { ...comment, body: OLD_ADDRESSES }, kind: "comment" },
+      }}
+      viewerLogin="alice"
+    />,
+  ],
+  ["a question", <Body ask={openAsk({ question: OLD_ADDRESSES })} framed key="question" />],
+  [
+    "an answer",
+    <Body
+      ask={openAsk({
+        answer: { ...firstAnswer, selected: [], text: OLD_ADDRESSES },
+        state: "answered",
+      })}
+      framed
+      key="answer"
+    />,
+  ],
+];
+
 describe("a Dispatch picture on every surface", () => {
   const testWindow = window as unknown as HappyDOMWindow;
   let pageBefore = "about:blank";
@@ -739,6 +808,29 @@ describe("a Dispatch picture on every surface", () => {
       view.unmount();
     }
   });
+
+  for (const [kind, text] of OLD_ADDRESS_TEXTS) {
+    test(`${kind} draws a picture and a link at an old file address by the page's own address`, async () => {
+      const view = render(<Providers>{text}</Providers>);
+      try {
+        const drawn = within(view.container);
+        const bySlug = await drawn.findByRole("img", { name: "by slug" });
+        expect(bySlug.closest("[data-dispatch-picture]")).toHaveAttribute(
+          "data-dispatch-picture",
+          "dispatch://CORE-1/artifact/shot-png@v1"
+        );
+        const byId = artifactVersionUrl(STORED_ID, 2);
+        expect(await drawn.findByRole("img", { name: "by id" })).toHaveAttribute("src", byId);
+        expect(drawn.getByRole("link", { name: "the page" })).toHaveAttribute(
+          "href",
+          "/issues/CORE-1/artifacts/shot-png?v=1"
+        );
+        expect(drawn.getByRole("link", { name: "the bytes" })).toHaveAttribute("href", byId);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
 
   // If this test fails because it is brittle, delete it.
   test("a streaming assistant turn shows it at the column's width", async () => {
@@ -913,7 +1005,7 @@ describe("a Dispatch picture on every surface", () => {
     const view = render(
       <Providers>
         <KeymapProvider>
-          <SearchPalette onClose={() => {}} open />
+          <ShellSearch onClose={() => {}} open />
         </KeymapProvider>
       </Providers>
     );

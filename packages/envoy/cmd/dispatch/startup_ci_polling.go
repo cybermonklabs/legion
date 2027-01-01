@@ -12,7 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
+
+var ciPollingBackoff = retry.Backoff{Base: time.Second, Cap: 5 * time.Second}
 
 func recordCIPollingJobs(runner *jobRunner) bool {
 	reconcile := runner.recordJob(jobCIReconcile)
@@ -20,15 +23,12 @@ func recordCIPollingJobs(runner *jobRunner) bool {
 	return reconcile || verify
 }
 
-func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubreads.Recorder) func(time.Time) {
-	const (
-		retryMin = time.Second
-		retryMax = 5 * time.Second
-	)
-	retryDelay := retryMin
+func (s *startupState) runCIPolling(ctx context.Context, record githubreads.Recorder) func(time.Time) {
+	var retryDelay time.Duration
 	var retryTimer *time.Timer
 	var stop func()
 	var endWatch func(time.Time)
+	var reconciles bool
 	defer func() {
 		if retryTimer != nil {
 			retryTimer.Stop()
@@ -37,10 +37,7 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 			stop()
 		}
 	}()
-	firstTick := duty.TickAfterInterval
-	if s.boot.CIReconcileAtStart {
-		firstTick = duty.TickAtStart
-	}
+	firstTick := s.boot.firstCIReconcileTick(duty.TickAfterInterval)
 	for ctx.Err() == nil {
 		serving, err := cievents.Serving(ctx, s.database.Pool)
 		if ctx.Err() != nil {
@@ -50,7 +47,7 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 		switch {
 		case err != nil:
 			slog.Error("dispatch: read CI serving mode", "error", err)
-		case serving:
+		case stop == nil || reconciles == serving:
 			if stop != nil {
 				stop()
 				stop = nil
@@ -61,30 +58,30 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				endWatch = nil
 				firstTick = duty.TickAtStart
 			}
-		case stop == nil:
 			watch := newCIVerifyWatch()
 			r, err := ciReconciler(s.natsClient, s.database, s.appCfg, s.boot.GitHubAPIBase, s.boot.VerdictAppID,
 				s.ciReconcileInterval, s.ciInstance, s.gitHubCalls, s.gitHubConditional, watch, s.ciRecordClock)
 			if err != nil {
 				retry = true
-				slog.Error("dispatch: open legacy CI polling", "error", err)
+				slog.Error("dispatch: open CI polling", "error", err)
 			} else if r != nil {
 				r.GitHubReads, r.PassDeadline, r.VerifyLeases = record, s.boot.CIReconcilePassDeadline, s.leases.jobs[jobCIVerify]
 				r.VerifyEvery = s.boot.LeaseInterval
 				runCtx, cancel := context.WithCancel(ctx)
 				tick := firstTick
 				var stopped sync.WaitGroup
-				if s.runner.allows(jobCIReconcile) {
+				reconciles = !serving
+				if reconciles && s.runner.allows(jobCIReconcile) {
 					stopped.Go(func() {
 						duty.RunLeasedFenced(runCtx, s.leases.jobs[jobCIReconcile], cireconcile.Lease, s.ciReconcileInterval, tick, r.Pass)
 					})
+					s.ciPollingActive.Store(true)
 				}
 				if s.runner.allows(jobCIVerify) {
 					stopped.Go(func() {
 						duty.RunWoken(runCtx, duty.WokenLoop{MinGap: cmp.Or(s.boot.LeaseInterval, cireconcile.VerifyInterval), Pass: r.Verify})
 					})
 				}
-				s.ciPollingActive.Store(true)
 				stop = func() {
 					cancel()
 					stopped.Wait()
@@ -97,15 +94,15 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 		}
 		var retryAt <-chan time.Time
 		if retry {
+			retryDelay = ciPollingBackoff.Next(retryDelay)
 			if retryTimer == nil {
 				retryTimer = time.NewTimer(retryDelay)
 			} else {
 				retryTimer.Reset(retryDelay)
 			}
 			retryAt = retryTimer.C
-			retryDelay = min(2*retryDelay, retryMax)
 		} else {
-			retryDelay = retryMin
+			retryDelay = 0
 		}
 		select {
 		case <-ctx.Done():

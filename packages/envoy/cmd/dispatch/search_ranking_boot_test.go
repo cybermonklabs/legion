@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -133,6 +134,7 @@ func (p *dispatchProcess) stopped(t *testing.T) {
 
 func (p *dispatchProcess) requireBuiltinRanking(t *testing.T, reason string) {
 	t.Helper()
+	p.awaitLinesQueuedSoFar(t)
 	if lines := p.linesMatching(logLine(searchRanksBuiltinLine)); len(lines) != 1 || !logLine(searchRanksBuiltinLine, "reason", reason).holds(lines[0]) {
 		t.Errorf("the boot logged %q as its built-in ranking; want one line with the reason %q", lines, reason)
 	}
@@ -324,9 +326,9 @@ func TestARefusedCreationOfPgTextsearchTakesTheBuiltinPathAndSaysWhy(t *testing.
 	for _, row := range []struct{ name, login, before, reason string }{
 		{"a login that may not create it", "dispatch_owner", "",
 			"the server loads pg_textsearch and Dispatch's login may not create it. To rank with BM25, run " +
-				"CREATE EXTENSION pg_textsearch in this database as an administrator, then restart Dispatch"},
+				"CREATE EXTENSION pg_textsearch WITH SCHEMA public in this database as an administrator, then restart Dispatch"},
 		{"a type of the extension's name in the way", ownedSuperuser, "create type public.bm25vector as (x int)",
-			`the server loads pg_textsearch and refused to create it: ERROR: type "bm25vector" already exists (SQLSTATE 42710)`},
+			`the server loads pg_textsearch and refused to create it: ERROR: type "bm25vector" already exists (SQLSTATE ` + pgerrcode.DuplicateObject + `)`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

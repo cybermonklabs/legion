@@ -7,12 +7,14 @@ import { Field, Input } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
 import { ICON_NAMES } from "../ui/icons";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/Menu";
+import { Popover, PopoverPopup } from "../ui/Popover";
 import {
   createButton,
   createField,
   createFileInput,
   createMenuItem,
   createMenuList,
+  createPopup,
   highlightMenuItem,
 } from "./index";
 
@@ -92,6 +94,25 @@ test.each([...ICON_NAMES])("an icon-only %s button is the markup of IconButton",
   );
 });
 
+test("a button stops a repeated Enter, as Button does, and lets the first Enter and a repeated Tab through", () => {
+  const { container } = render(<Button>Apply</Button>);
+  const stopped = (button: Element, key: string, repeat: boolean) => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, repeat });
+    button.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const made = createButton(document, { label: "Apply" });
+  container.append(made);
+  const presses = [
+    ["Enter", false],
+    ["Enter", true],
+    ["Tab", true],
+  ] as const;
+  const react = drawn(container.firstElementChild);
+  expect(presses.map(([key, repeat]) => stopped(made, key, repeat))).toEqual([false, true, false]);
+  expect(presses.map(([key, repeat]) => stopped(react, key, repeat))).toEqual([false, true, false]);
+});
+
 test("a menu list and its item have the classes, role and name of MenuPopup and MenuItem", async () => {
   render(
     <Menu defaultOpen>
@@ -129,6 +150,26 @@ test("a menu list and its item have the classes, role and name of MenuPopup and 
     "type",
   ]);
 });
+
+test.each([
+  ["form", "form", "p-4"],
+  ["div", "line", "px-3 py-2"],
+] as const)(
+  "a %s popup with the room of a %s has the frame of PopoverPopup",
+  async (tag, room, padding) => {
+    render(
+      <Popover open>
+        <PopoverPopup anchor={document.body} aria-label="Frame" className={padding} />
+      </Popover>
+    );
+    const frame = words((await screen.findByRole("dialog", { name: "Frame" })).className);
+    const placed = ["max-h-(--available-height)", "overflow-y-auto", "z-(--layer-popup)"];
+    expect(frame.filter((word) => placed.includes(word))).toEqual(placed);
+    const popup = createPopup(document, { room, tag });
+    expect(popup.localName).toBe(tag);
+    expect(words(popup.className)).toEqual(frame.filter((word) => !placed.includes(word)));
+  }
+);
 
 test("a highlighted menu item carries the mark its row draws", () => {
   const item = createMenuItem(document, { label: "Table" });
@@ -176,7 +217,25 @@ test.each([
 ] as const)("the %s look is a plain button that keeps its own focus treatment", (_, button) => {
   expect(button.type).toBe("button");
   expect(button.hasAttribute("data-design-focus")).toBe(false);
-  expect(button.className).not.toContain("rounded-md");
+  expect(words(button.className)).not.toContain("rounded-md");
+});
+
+test("the outline handle draws its signs as shapes in the text colour, with no character", () => {
+  const handle = createButton(document, { look: "outline-handle" });
+  expect(handle.textContent).toBe("");
+  expect(handle.className).not.toContain("content-");
+  const signs = [...handle.querySelectorAll("svg")];
+  expect(signs.map((sign) => sign.getAttribute("data-icon"))).toEqual([
+    "grip",
+    "chevron-down",
+    "chevron-right",
+  ]);
+  for (const sign of signs) {
+    expect(sign.getAttribute("aria-hidden")).toBe("true");
+    expect(sign.getAttribute(sign.getAttribute("fill") === "none" ? "stroke" : "fill")).toBe(
+      "currentColor"
+    );
+  }
 });
 
 test("a button with no name does not compile, except the outline handle", () => {
@@ -189,7 +248,7 @@ test("a button with no name does not compile, except the outline handle", () => 
     () => createButton(document, { label: "Apply", name: "Apply" }),
     // @ts-expect-error The selection bar's buttons have a label.
     () => createButton(document, { look: "selection-bar" }),
-    // @ts-expect-error The outline handle draws its sign with CSS and takes no label.
+    // @ts-expect-error The outline handle draws its own signs and takes no label.
     () => createButton(document, { label: "Fold", look: "outline-handle" }),
   ];
   expect(wrong).toHaveLength(5);

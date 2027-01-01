@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Controller scenario tests read nats-server's commit-stamp flags only when they build a program.
+  Runs using declared prebuilt programs no longer need the source checkout's stamp helper during test loading.
+time: 2026-12-27T11:40:00Z
+custom:
+  Issue: INFRA-7052

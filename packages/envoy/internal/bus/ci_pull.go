@@ -33,11 +33,12 @@ func (m CIMessage) Nak() error { return m.msg.Nak() }
 
 func (m CIMessage) NakWithDelay(delay time.Duration) error { return m.msg.NakWithDelay(delay) }
 
-func (m CIMessage) InProgress() error { return m.msg.InProgress() }
-
+// CIConsumerState is what the server answered about a CI durable. Where Counting is set, the server was
+// still counting the messages that wait: a NumPending above 0 is then an upper bound.
 type CIConsumerState struct {
 	Exists             bool
 	StreamAbsent       bool
+	Counting           bool
 	NumPending         uint64
 	NumAckPending      int
 	AckFloorStreamSeq  uint64
@@ -57,7 +58,8 @@ func (c *Client) CIConsumerInfoOn(ctx context.Context, stream, durable string) (
 	}
 	var response struct {
 		nats.ConsumerInfo
-		Error *jetstream.APIError `json:"error"`
+		Counting bool                `json:"counting"`
+		Error    *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
 		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", stream, durable, err)
@@ -74,6 +76,7 @@ func (c *Client) CIConsumerInfoOn(ctx context.Context, stream, durable string) (
 	}
 	return CIConsumerState{
 		Exists:             true,
+		Counting:           response.Counting,
 		NumPending:         response.NumPending,
 		NumAckPending:      response.NumAckPending,
 		AckFloorStreamSeq:  response.AckFloor.Stream,
@@ -127,10 +130,8 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 // none of which is an error. A context that has ended sends no pull, since nobody would read the
 // message that it brings. It leaves what another consumer delivered as it is and waits on.
 //
-// A message with a reply address is a stored one, whatever its headers say. PullOwn reads the inbox
-// through a channel for that: nats.go's NextMsg and Fetch take an empty stored message with Status 503
-// for the server's answer, and Fetch takes one with Status 100 for a heartbeat and publishes to the
-// subject that its Nats-Consumer-Stalled header names.
+// A message with a reply address is a stored one and goes to take, whatever its headers say. PullOwn
+// reads the inbox through a channel to tell it from the server's own answers.
 //
 // The server ends the pull before ctx does, since a message that it sends to an inbox that is gone
 // waits out the consumer's acknowledgement wait. A pull for one message has no no_wait: with that the

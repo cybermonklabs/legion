@@ -7,6 +7,7 @@ import type {
 } from "@legion/proof-editor/transport";
 
 import { reconnectDelayMs } from "../../api/live-socket";
+import { webSocketParameters } from "../../api/request-context";
 import { readColorToken } from "../../theme/color-tokens";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 
@@ -18,6 +19,8 @@ const PRESENCE_COLOR_TOKENS = [
   "--color-presence-5",
   "--color-presence-6",
 ] as const;
+
+export const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
 
 export type ConnectionState = ConnectionStatus | "failed";
 function savedEdits(count: number): string {
@@ -174,5 +177,11 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
     () => import("@legion/proof-editor/transport")
   );
   return (artifactId, callbacks) =>
-    createDocumentConnection({ artifactId, callbacks, reconnectDelayMs, url: wsUrl(artifactId) });
+    createDocumentConnection({
+      artifactId,
+      callbacks,
+      parameters: webSocketParameters(),
+      reconnectDelayMs,
+      url: wsUrl(artifactId),
+    });
 }

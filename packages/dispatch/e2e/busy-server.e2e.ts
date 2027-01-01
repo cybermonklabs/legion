@@ -9,6 +9,7 @@ import {
   createIssueArtifact,
   createProject,
   getArtifactText,
+  getAsk,
   getInbox,
   getIssue,
   holdRoomLimit,
@@ -26,16 +27,12 @@ import { asUser } from "./users";
 const BUSY =
   "Dispatch is busy right now. This page will connect on its own, so you don't need to reload it.";
 
-// A page waits up to 30 s between two attempts.
 const CONNECTS_BY_ITSELF = { timeout: 45_000 };
 
 function busyWords(scope: Page | Locator): Locator {
   return scope.getByRole("status").filter({ hasText: BUSY });
 }
 
-/** Takes the whole limit and waits until the server has closed each document nothing uses. The
- *  server opens a new document for its first settlement, and a page that comes then joins it past
- *  the limit, so that settlement ends first. */
 async function fillRoomLimit(): Promise<void> {
   await expect
     .poll(
@@ -109,7 +106,7 @@ test("an open editor that loses its socket to a busy server says so in view, kee
 });
 
 // SLOW(>=2s): five pages open against a full server, and four then wait out their own delays.
-test("a page whose document a busy server refuses says so and connects by itself, on the Spec tab, the Verification tab, a row opened for editing and the panel of unsent edits, and an Inbox question shows its answer box", async ({
+test("a page whose document a busy server refuses says so and connects by itself, on the Spec tab, the Verification tab, a row opened for editing and the panel of unsent edits, and an Inbox question says so and stores its answer", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -171,9 +168,16 @@ test("a page whose document a busy server refuses says so and connects by itself
     const inbox = await alice.newPage();
     await inbox.goto("/?assignee=everyone");
     await selectRow(inbox, askId);
-    await expect(inboxPane(inbox)).toContainText(question);
-    await expect(inboxPane(inbox).locator("[data-ask-answer]")).toBeEditable();
+    const pane = inboxPane(inbox);
+    await expect(pane).toContainText(question);
+    await expect(pane.getByRole("alert")).toContainText("Could not open");
+    await expect(pane.locator("[data-ask-answer]")).toBeEditable();
     await expect(busyWords(inbox)).toHaveCount(0);
+    await pane.getByRole("radio", { name: "The ledger" }).check();
+    await pane.getByRole("button", { exact: true, name: "Answer" }).click();
+    await expect
+      .poll(async () => (await getAsk(askId)).ask)
+      .toMatchObject({ answer: { selected: ["The ledger"] }, state: "answered" });
 
     await kept.goto(`/unsent-edits/${notes.artifact.id}`);
     const panel = keptEditsPanel(kept);

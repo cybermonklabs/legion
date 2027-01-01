@@ -19,8 +19,8 @@ import {
 } from "./api";
 import {
   installedSchema,
-  setTaskPullRequestCreatableSince,
   shippedTaskPullRequest,
+  whileStagedElementsAreCreated,
 } from "./block-schema";
 import { connectedDot, documentEditor, paste, pickVersion } from "./editor";
 import { sql } from "./psql";
@@ -512,18 +512,9 @@ test("a staged task pull request survives a prose edit and cannot be pasted into
     ),
     "utf8"
   );
-  const issue = await (async () => {
-    await setTaskPullRequestCreatableSince(shipped.since);
-    try {
-      await expect
-        .poll(pullRequestAttribute)
-        .toMatchObject({ ...shipped, creatable_since: shipped.since });
-      return await createIssue({ project: "FORM", title, spec: markdown });
-    } finally {
-      await setTaskPullRequestCreatableSince(shipped.creatable_since);
-      await expect.poll(pullRequestAttribute).toMatchObject(shipped);
-    }
-  })();
+  const issue = await whileStagedElementsAreCreated(() =>
+    createIssue({ project: "FORM", title, spec: markdown })
+  );
   const id = issue.primary_artifact_id;
   await page.goto(`/issues/${issue.key}/spec`);
   const editor = documentEditor(page);

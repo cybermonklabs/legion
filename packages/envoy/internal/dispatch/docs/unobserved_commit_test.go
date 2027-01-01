@@ -5,6 +5,7 @@ package docs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -56,7 +58,7 @@ func TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit(t *testing.T) {
 	delivered := make(chan struct{})
 	rendering.deliver.Lock()
 	classify := rendering.classify
-	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, changed bool, asks map[string]struct{}) (bool, bool, bool) {
+	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, changed bool, asks readAsks) (bool, bool, bool) {
 		if !bytes.Contains(logged.Update, []byte(unobservedText)) || !marked.CompareAndSwap(false, true) {
 			return classify(logged, seq, changed, asks)
 		}
@@ -160,7 +162,7 @@ func TestAStrandedUpdateOfAnInstanceThatLoggedAnUnobservedCommitIsNotStored(t *t
 	failed := service.room(artifactID)
 	browser := &browserOrigin{}
 	logged := crdt.LoggedUpdate{Update: unobserved, Origin: browser, Unobserved: true}
-	if settles, changed, local := service.classifyDrained(artifactID, instance, logged, 1, true, nil); settles || changed || local {
+	if settles, changed, local := service.classifyDrained(artifactID, instance, logged, 1, true, readAsks{}); settles || changed || local {
 		t.Fatalf("the unobserved commit was classified settles=%t changed=%t local=%t, want no settlement, content change or edit of this process owed", settles, changed, local)
 	}
 	if failed.failure() == nil {
@@ -255,7 +257,7 @@ func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *tes
 	var draining, marked atomic.Bool
 	rendering.deliver.Lock()
 	classify := rendering.classify
-	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, changed bool, asks map[string]struct{}) (bool, bool, bool) {
+	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, changed bool, asks readAsks) (bool, bool, bool) {
 		if draining.Load() && bytes.Contains(logged.Update, []byte(unobservedText)) && marked.CompareAndSwap(false, true) {
 			logged.Unobserved = true
 		}
@@ -305,7 +307,83 @@ func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *tes
 func awaitServiceIdle(t *testing.T, service *Service, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
-		err := service.IdleForTest(testwait.Context(t))
+		err := service.IdleForTest(testwait.GiveUpContext(t))
 		return fmt.Sprint(err), err == nil
 	})
+}
+
+func TestAReadAfterACommitThatPanicsHoldsTheStoresText(t *testing.T) {
+	t.Parallel()
+	const storedText, lostText, laterText = "A paragraph the store holds.", "A paragraph whose commit panics.", "A paragraph of the document that was loaded again."
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, storedText+"\n")
+	if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
+		t.Fatalf("load the document's room: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	live := service.srv.GetDoc(artifactID)
+	typeLost, marks := typeParagraph(live, lostText), live.GetMap("marks")
+	instance := service.instanceOf(live)
+	panicked := func() (value any) {
+		defer func() { value = recover() }()
+		err := service.onPeerUpdate(websocket.PeerUpdateInfo{Room: artifactID, Doc: live, Origin: "page"}, func() error {
+			live.Transact(func(txn *crdt.Transaction) {
+				typeLost(txn)
+				unencodable := map[string]any{}
+				marks.Set(txn, "a", unencodable)
+				unencodable["no store can hold it"] = func() {}
+			})
+			return nil
+		})
+		t.Errorf("the apply returned %v instead of a panic", err)
+		return nil
+	}()
+	if panicked == nil {
+		t.Fatal("the commit did not panic, so this tests nothing")
+	}
+	for _, kind := range []websocket.PeerSendKind{websocket.PeerSendSyncStatus, websocket.PeerSendSyncStep2} {
+		if service.onPeerSend(websocket.PeerSendInfo{Room: artifactID, Doc: live, Origin: "another page", Kind: kind}) != heldForGood {
+			t.Errorf("a page is sent a message of kind %v about an edit that no store will hold", kind)
+		}
+	}
+	instance.unstoredMu.Lock()
+	failure := instance.delivery.failure
+	instance.unstoredMu.Unlock()
+	if !errors.Is(failure, errUnobservedCommit) {
+		t.Errorf("the room fails its pages' answers with %v, want %v", failure, errUnobservedCommit)
+	}
+
+	type read struct {
+		text string
+		err  error
+	}
+	reads := make(chan read, 1)
+	go func() {
+		text, err := service.Text(context.Background(), artifactID)
+		reads <- read{text, err}
+	}()
+	got := testwait.Receive(t, "the next read of the document", reads)
+	if got.err != nil || strings.Contains(got.text, lostText) || !strings.Contains(got.text, storedText) {
+		t.Fatalf("the next read holds %q (%v), want the store's text %q", got.text, got.err, storedText)
+	}
+	awaitRecovered(t, service, artifactID)
+	if reloaded := service.srv.GetDoc(artifactID); reloaded == live {
+		t.Error("the document whose commit panicked is still served")
+	}
+
+	server := newTestServer(t, service)
+	page := connectPeer(t, server.URL, artifactID, "bob")
+	if granted, err := page.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil || granted != "read-write" {
+		t.Fatalf("a page was granted %q (%v), want read-write", granted, err)
+	}
+	if _, err := page.Send(typeParagraph(page.Doc, laterText)); err != nil {
+		t.Fatalf("send the page's edit: %v", err)
+	}
+	testwait.Until(t, "the page's edit to be stored", func() (string, bool) {
+		history := storedHistory(t, service.store, artifactID)
+		return fmt.Sprintf("%d stored updates, none carrying %q", len(history), laterText), historyCarries(history, laterText)
+	})
+	if history := storedHistory(t, service.store, artifactID); historyCarries(history, lostText) {
+		t.Errorf("the store holds %q, whose commit panicked", lostText)
+	}
 }

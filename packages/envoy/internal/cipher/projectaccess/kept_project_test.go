@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func keptProjects() map[string]projectaccesstest.Row {
@@ -164,6 +165,97 @@ func TestAPublicKeptProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	}
 }
 
+func TestAKeptPublicProjectServedDuringAnOutageIsLoggedAndCounted(t *testing.T) {
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+	r := keepingClientOf(dispatch, st)
+	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
+	answer, err := r.client.Access(t.Context(), "PUB", keptAda)
+	if err != nil || !answer.Visible || !answer.Public() || answer.AskedAt.IsZero() {
+		t.Fatalf("Access(PUB, ada) while Dispatch answers = %+v, %v; want a dated public answer", answer, err)
+	}
+	dispatch.SetDown(true)
+	r.clock.advance(2 * time.Hour)
+
+	for range 2 {
+		kept, err := r.client.Access(projectaccess.OrKeptPublic(t.Context()), "PUB", keptAda)
+		if err != nil || !kept.Visible || !kept.Public() {
+			t.Fatalf("Access(OrKeptPublic, PUB, ada) during the outage = %+v, %v; want a saved public answer", kept, err)
+		}
+	}
+	warnings := r.warned(projectaccess.KeptProjectMessage, keptAda)
+	asked := answer.AskedAt.UTC().Format(time.RFC3339Nano)
+	if len(warnings) != 1 || warnings[0]["project"] != "PUB" || warnings[0]["kept"] != "public" ||
+		warnings[0]["asked_at"] != asked || warnings[0]["error"] == "" {
+		t.Errorf("two reads using a saved public answer logged %v; want one WARN %q with PUB, public, asked_at=%s and the Dispatch error",
+			warnings, projectaccess.KeptProjectMessage, asked)
+	}
+	if got := r.projectUnchecked(t, "public"); got != 1 {
+		t.Errorf(`broker_project_visibility_unchecked_total{kept="public"} after two reads in a minute = %d; want 1`, got)
+	}
+}
+
+func TestAnUndatedSavedPublicProjectIsRefusedDuringAnOutage(t *testing.T) {
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+	r := keepingClientOf(dispatch, st)
+	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
+	if err := st.KeepProjectStanding(t.Context(), keptAda, "PUB", store.ProjectStanding{
+		Visibility: projectaccess.VisibilityPublic, Visible: true,
+	}, nil); err != nil {
+		t.Fatalf("seed an undated public project answer: %v", err)
+	}
+	standing, found, err := st.KeptProjectStanding(t.Context(), keptAda, "PUB")
+	if err != nil || !found || !standing.Visible || standing.Visibility != projectaccess.VisibilityPublic || !standing.AskedAt.IsZero() {
+		t.Fatalf("stored project = %+v (found %t, %v); want a public, visible answer with the zero time", standing, found, err)
+	}
+
+	dispatch.SetDown(true)
+	r.clock.advance(2 * time.Hour)
+	got, err := r.client.Access(projectaccess.OrKeptPublic(t.Context()), "PUB", keptAda)
+	if got.Visible || err == nil || !projectaccess.Unanswered(err) {
+		t.Fatalf("the undated public project during the outage = %+v, %v; want refusal", got, err)
+	}
+}
+
+type waitingProjectKeeper struct {
+	projectaccess.Keeper
+	reading chan<- context.Context
+}
+
+func (k waitingProjectKeeper) KeptProjectStanding(ctx context.Context, _, _ string) (store.ProjectStanding, bool, error) {
+	k.reading <- ctx
+	<-ctx.Done()
+	return store.ProjectStanding{}, false, ctx.Err()
+}
+
+func TestTheSavedPublicProjectReadEndsWhenItsCallerCancels(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+	dispatch.SetDown(true)
+	reading := make(chan context.Context, 1)
+	r := keepingClientOf(dispatch, waitingProjectKeeper{Keeper: storetest.Open(t), reading: reading})
+	caller, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.client.Access(projectaccess.OrKeptPublic(caller), "PUB", keptAda)
+		done <- err
+	}()
+
+	read := testwait.Receive(t, "the unanswered project lookup to read the saved project", reading)
+	if err := read.Err(); err != nil {
+		t.Fatalf("the saved project read began with %v; want a live context", err)
+	}
+	cancel()
+	if err := read.Err(); !errors.Is(err, context.Canceled) {
+		t.Errorf("the saved project read after its caller canceled has error %v; want context.Canceled", err)
+	}
+	if err := testwait.Receive(t, "the canceled lookup to return", done); !projectaccess.Unanswered(err) {
+		t.Errorf("the canceled lookup returned %v; want the unanswered Dispatch error", err)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAKeptNoProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	st := storetest.Open(t)
@@ -275,16 +367,36 @@ func TestAProjectAnswerNoWriteKeptStandsOverTheKeptOne(t *testing.T) {
 	r.hidden(t, "PRIV", keptAda, "while Dispatch is down after an answer no write kept")
 }
 
+func TestANoSuchProjectNoWriteKeptEndsTheKeptYesAndShowsNothingNew(t *testing.T) {
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+	r := keepingClientOf(dispatch, st)
+	r.readAll(t, map[string][]string{keptAda: {"PRIV", "SHA"}, keptBob: {"PRIV"}})
+	refuseProjectKeeps(t, st)
+	dispatch.SetAnswer(http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND","error":"no such project"}`)
+	r.clock.advance(projectaccess.CacheTTL)
+	for _, project := range []string{"PRIV", "SHA"} {
+		if got, err := r.client.Access(t.Context(), project, keptAda); !errors.Is(err, projectaccess.ErrProjectNotFound) {
+			t.Fatalf("Access(%s, ada) once Dispatch holds no such project = %+v, %v; want no such project", project, got, err)
+		}
+	}
+	dispatch.SetDown(true)
+	r.clock.advance(projectaccess.CacheTTL)
+	r.hidden(t, "PRIV", keptAda, "while Dispatch is down, kept visible before the no such project no write kept")
+	r.hidden(t, "PRIV", keptBob, "while Dispatch is down, kept hidden before the no such project no write kept")
+	r.noProject(t, "SHA", keptAda, "while Dispatch is down, kept as no project before the same answer no write kept")
+}
+
 var acmeRow = projectaccesstest.Row{Visibility: "private", Owner: keptDave, Listed: []string{keptAda}}
 
 func TestAKeptNoSuchProjectIsNotServedBesideALaterAnswerThatItExists(t *testing.T) {
 	st := storetest.Open(t)
 	t0 := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
 	t2 := t0.Add(time.Hour)
-	if err := st.KeepProjectStanding(t.Context(), "", "NEWP", store.ProjectStanding{AskedAt: t0}); err != nil {
+	if err := st.KeepProjectStanding(t.Context(), "", "NEWP", store.ProjectStanding{AskedAt: t0}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.KeepProjectStanding(t.Context(), keptAda, "NEWP", store.ProjectStanding{Visibility: "private", Visible: true, AskedAt: t2}); err != nil {
+	if err := st.KeepProjectStanding(t.Context(), keptAda, "NEWP", store.ProjectStanding{Visibility: "private", Visible: true, AskedAt: t2}, nil); err != nil {
 		t.Fatal(err)
 	}
 	down := projectaccesstest.NewServer(t, nil, nil)
@@ -299,7 +411,7 @@ func TestAKeptNoSuchProjectIsNotServedBesideALaterAnswerThatItExists(t *testing.
 
 func TestARefusalIsNotAnsweredFromTheKeptProjectAnswer(t *testing.T) {
 	st := storetest.Open(t)
-	if err := st.KeepProjectStanding(t.Context(), keptAda, "PUB", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)}); err != nil {
+	if err := st.KeepProjectStanding(t.Context(), keptAda, "PUB", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, refusal := range []struct {
@@ -361,10 +473,10 @@ func TestAKeptPublicIsNotServedBesideALaterAnswerThatItIsPrivate(t *testing.T) {
 			st := storetest.Open(t)
 			t1 := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
 			t2 := t1.Add(time.Hour)
-			if err := st.KeepProjectStanding(t.Context(), keptBob, "PUBP", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: t1}); err != nil {
+			if err := st.KeepProjectStanding(t.Context(), keptBob, "PUBP", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: t1}, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.KeepProjectStanding(t.Context(), later.person, "PUBP", store.ProjectStanding{Visibility: "private", Visible: later.visible, AskedAt: t2}); err != nil {
+			if err := st.KeepProjectStanding(t.Context(), later.person, "PUBP", store.ProjectStanding{Visibility: "private", Visible: later.visible, AskedAt: t2}, nil); err != nil {
 				t.Fatal(err)
 			}
 			down := projectaccesstest.NewServer(t, nil, nil)

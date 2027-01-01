@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -116,7 +118,7 @@ func TestARefusalKeepsWhatAnotherProcessSavedOfTheMessage(t *testing.T) {
 			live := service.srv.GetDoc(room)
 			applyPredecessor(t, live, second)
 			waitForLandedAppends(t, service, room)
-			if got, want := markdownOf(live), "usecond\n\nabfirst\n\nEarlier.\n"; got != want {
+			if got, want := markdownIn(live), "usecond\n\nabfirst\n\nEarlier.\n"; got != want {
 				t.Fatalf("the document reads %q after the refusal, want the saved start and the unrelated message: %q", got, want)
 			}
 		})
@@ -154,7 +156,6 @@ func requireOnlyStart(t *testing.T, db *store.Store, room string, client crdt.Cl
 	return holders
 }
 
-// A sequence keeps its value when a transaction rolls back, so only the first write fails.
 const failFirstRefusalWrite = `
 	create sequence fail_first_refusal_write;
 	create function fail_first_refusal_write() returns trigger language plpgsql as $$
@@ -197,8 +198,6 @@ func openBeforeRefusedRest(t *testing.T) (fullRoom, sizeRoom) {
 	return full, r
 }
 
-// requireEditKept wants a close after which the page sends its edit again. A page deletes the edit on
-// a 1 or a refusal message, and it does not connect again by itself after the refused-update close.
 func requireEditKept(t *testing.T, page *statusFramePage, answered int) {
 	t.Helper()
 	if !page.readUntilEndWithin(resyncWait) {
@@ -244,7 +243,6 @@ func TestAPageKeepsItsEditWhenItsRefusalIsNotStored(t *testing.T) {
 			answered := len(page.statuses)
 			page.sendOwnEdit(full.last)
 			if row.restarts {
-				// A closing service does not start the room again, so only a later frame ends the socket.
 				page.sendSync(ygsync.EncodeUpdate(full.last))
 			}
 			requireEditKept(t, page, answered)

@@ -11,6 +11,7 @@ import {
 
 import type { IssueDetails } from "../../api/types";
 import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
+import { usePanelNesting } from "../../components/panel-nesting";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { pageMenu, pageMenuItem } from "../../theme/classes";
 import { placeInView } from "../doc/readers-place";
@@ -23,6 +24,7 @@ import { addPriorityControlName } from "../priorities/IssuePriorityLine";
 import { blockedByControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
+import { neededIssues } from "./needed-issues";
 import { PageButton } from "./PageButton";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -45,8 +47,11 @@ export function IssueAddMenu({
   const [open, setOpen] = useState(false);
   const [reachable, setReachable] = useState<readonly string[]>([]);
   const drawer = useMarginDrawer();
+  const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const wrapper = useRef<HTMLDivElement>(null);
+  const control = useRef<HTMLButtonElement>(null);
   const chosen = useRef<AddableField | null>(null);
+  usePanelNesting(popup, control, () => setOpen(false));
   const fields = emptyFields(issue);
   const committed = useRef(fields);
   const read = useCallback(() => {
@@ -118,6 +123,7 @@ export function IssueAddMenu({
           restoreFocusTo={() => (chosen.current === null ? undefined : false)}
         >
           <MenuTrigger
+            ref={control}
             render={<PageButton aria-label={CONTROL_LABELS.add}>{CONTROL_LABELS.add}</PageButton>}
           />
           <MenuPopup
@@ -125,6 +131,7 @@ export function IssueAddMenu({
             aria-label={CONTROL_LABELS.add}
             className={pageMenu}
             container={wrapper}
+            ref={setPopup}
           >
             {entries.map((field) => (
               <MenuItem
@@ -224,7 +231,7 @@ export function IssueAddMenu({
         ),
       });
     }
-    if ((details.blocked_by ?? []).length === 0) {
+    if (neededIssues(details).length === 0) {
       fields.push({
         label: PROPERTY_LABELS.blocked_by,
         ...atControl(blockedByControlName(details.key, 0)),

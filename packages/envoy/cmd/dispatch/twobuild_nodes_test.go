@@ -4,8 +4,7 @@ package main
 
 import (
 	"context"
-	"errors"
-	"os/exec"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T) {
@@ -133,30 +133,24 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 		for _, ref := range forTheTick {
 			awaitThisBuildsCure(t, builds, ref)
 		}
-		var ticks, steps []string
-		written := 0
-		for _, line := range current.serverLines() {
-			var count string
-			switch line.Message {
-			case "dispatch: block index":
+		logged := testwait.Until(t, fmt.Sprintf("this build's block-index ticks (object_nodes=) to log at least the %d node(s) the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
+			len(forTheTick)), func() (withOutput[string], bool) {
+			var ticks []string
+			written := 0
+			for _, line := range current.serverLines() {
+				if line.Message != "dispatch: block index" {
+					continue
+				}
 				ticks = append(ticks, line.Raw)
-				count, _ = line.Field("object_nodes")
-			case "dispatch: decisions step stated rows written before this release on the store":
-				if kind, _ := line.Field("kind"); kind == "artifact" {
-					steps = append(steps, line.Raw)
-					count, _ = line.Field("rows")
+				count, _ := line.Field("object_nodes")
+				if nodes, err := strconv.Atoi(count); err == nil {
+					written += nodes
 				}
 			}
-			if nodes, err := strconv.Atoi(count); err == nil {
-				written += nodes
-			}
-		}
-		t.Logf("this build's block-index ticks: %q", ticks)
-		t.Logf("this build's decisions step's document rows: %q", steps)
-		if written < len(forTheTick) {
-			t.Errorf("this build's block-index ticks (object_nodes=) and its decisions step's phase 1 (rows= of kind=artifact) wrote %d node(s) in all, want at least the %d the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
-				written, len(forTheTick))
-		}
+			return readWith(fmt.Sprintf("%d node(s), by the block-index ticks %q", written, ticks),
+				current.Output), written >= len(forTheTick)
+		}).read
+		t.Logf("this build logged %s", logged)
 	})
 }
 
@@ -226,22 +220,15 @@ func requireDocumentNodeState(t *testing.T, builds *twoBuilds, ref, state string
 
 func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 	t.Helper()
-	deadline := time.Now().Add(3*docs.BlockIndexReconcileInterval + 30*time.Second)
-	for {
+	const within = 3*docs.BlockIndexReconcileInterval + 30*time.Second
+	untilWithin(t, within, time.Second, fmt.Sprintf("the block-index tick's object pass to cure the node of %s, with no backfill run", ref), func() (string, bool) {
 		held := documentNodeState(t, builds, ref)
-		expired := time.Now().After(deadline)
-		if held == graphstore.StateLive || expired {
-			census := runTwoBuildStoreCensus(t, builds)
-			if held == graphstore.StateLive && len(incompleteLines(census)) == 0 {
-				return
-			}
-			if expired {
-				t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: neither the block-index tick's object pass nor the decisions step's phase 1 cured it",
-					ref, held, incompleteLines(census), 3*docs.BlockIndexReconcileInterval+30*time.Second)
-			}
+		if held != graphstore.StateLive {
+			return "the node is " + held, false
 		}
-		time.Sleep(time.Second)
-	}
+		incomplete := incompleteLines(runTwoBuildStoreCensus(t, builds))
+		return fmt.Sprintf("the node is %s and the census names %q", held, incomplete), len(incomplete) == 0
+	})
 }
 
 func incompleteLinesNaming(census, ref string) []string {
@@ -275,23 +262,10 @@ func runTwoBuildStoreCensus(t *testing.T, builds *twoBuilds) string {
 
 func runCurrentCommand(t *testing.T, builds *twoBuilds, wants []int, args ...string) string {
 	t.Helper()
-	return runCommand(t, builds, wants, strings.Join(args, " "), exec.Command(builds.executable.path, args...))
-}
-
-func runCommand(t *testing.T, builds *twoBuilds, wants []int, shown string, command *exec.Cmd) string {
-	t.Helper()
-	command.Env = append(command.Environ(), "DATABASE_URL="+builds.databaseURL(t))
+	command := dispatchCommand(t, builds.executable.path, map[string]string{"DATABASE_URL": builds.databaseURL(t)}, args...)
 	output, err := runTwoBuildCommand(t, builds.executable, command)
-	code := 0
-	var exit *exec.ExitError
-	switch {
-	case errors.As(err, &exit):
-		code = exit.ExitCode()
-	case err != nil:
-		t.Fatalf("run %s: %v", shown, err)
-	}
-	if !slices.Contains(wants, code) {
-		t.Fatalf("%s exited %d, want one of %v:\n%s", shown, code, wants, output)
+	if code := exitCode(t, command, err, string(output)); !slices.Contains(wants, code) {
+		t.Fatalf("%s exited %d, want one of %v:\n%s", strings.Join(args, " "), code, wants, output)
 	}
 	return string(output)
 }

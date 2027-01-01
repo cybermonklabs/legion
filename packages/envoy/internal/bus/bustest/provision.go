@@ -1,6 +1,7 @@
 package bustest
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -17,6 +19,12 @@ func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) nat
 	t.Helper()
 	if s.RequestWait == 0 {
 		s.RequestWait = AnsweredWait(t)
+	}
+	if s.Logger == nil {
+		s.Logger = Logger(t)
+	}
+	if s.GiveUp.IsZero() {
+		s.GiveUp, _ = testwait.GiveUpAt(t)
 	}
 	type provisioned struct {
 		config natsgo.StreamConfig
@@ -39,6 +47,20 @@ func SetStreamSubjects(t testing.TB, js natsgo.JetStreamContext, subjects []stri
 	return changeStream(t, js, "subjects", func(config *natsgo.StreamConfig) {
 		config.Subjects = subjects
 	})
+}
+
+// CarryPrivateRecords adds the lane of private Legion records to the notifications stream, unless a
+// subject of the stream already takes them: NATS refuses a stream whose subjects overlap.
+func CarryPrivateRecords(t testing.TB, js natsgo.JetStreamContext) {
+	t.Helper()
+	const lane = contracts.PrivatePrefix + "*." + contracts.DispatchRecordTopicPrefix + ">"
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s before it carries %s: %v", bus.Stream, lane, err)
+	}
+	if !slices.ContainsFunc(info.Config.Subjects, func(subject string) bool { return bus.SubjectContains(subject, lane) }) {
+		SetStreamSubjects(t, js, append(slices.Clone(info.Config.Subjects), lane))
+	}
 }
 
 func SetStreamDuplicateWindow(t testing.TB, js natsgo.JetStreamContext, window time.Duration) natsgo.StreamConfig {

@@ -53,13 +53,12 @@ func (reach resyncReach) refusedPart(client crdt.ClientID, from uint64) bool {
 }
 
 type parkedResyncs struct {
-	mu     sync.Mutex
-	active atomic.Bool
-	live   weak.Pointer[crdt.Doc]
-	resync func(origin any) bool
-	frames map[any]*resyncFrame
-	owed   map[any]*owedResync
-	// blocked is the senders of the frames that had no space.
+	mu      sync.Mutex
+	active  atomic.Bool
+	live    weak.Pointer[crdt.Doc]
+	resync  func(origin any) bool
+	frames  map[any]*resyncFrame
+	owed    map[any]*owedResync
 	blocked map[any]*blockedFrame
 	retried map[any]retriedFrame
 }
@@ -68,12 +67,9 @@ type resyncFrame struct {
 	admission                          *schemaAdmission
 	reach                              resyncReach
 	decided, past, sawLanding, refused bool
-	// message is the frame's own message, once a part of it is saved and a part waits.
-	message *waitingMessage
-	// shrank and freed are what other commits freed since the frame began: space in the queue of
-	// waiting parts, and in what the document stores of parts that senders keep.
-	shrank, freed, overBudget bool
-	deletions                 waitingDeletions
+	message                            *waitingMessage
+	shrank, freed, overBudget          bool
+	deletions                          waitingDeletions
 }
 
 type owedResync struct {

@@ -16,6 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+const (
+	TaskFormTask = "- [x] <!-- -->\n  # KEEP\n"
+	TaskFormHead = TaskFormTask + "\n"
+)
+
 func TreesRequest(t *testing.T, handler http.Handler, target string, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -83,7 +88,7 @@ func RequireDisplayTree(t *testing.T, handler http.Handler, target, textPath, tr
 	if !held {
 		t.Fatalf("GET %s with the header carries no %s", target, treePath)
 	}
-	want := SameShape(t, pmdoc.DisplayJSON(markdown, pmdoc.DisplayLatest))
+	want := SameShape(t, pmdoc.DisplayJSONWithout(markdown, pmdoc.DisplayLatest, nil))
 	if !bytes.Equal(got, want) {
 		t.Errorf("GET %s: %s is\n\t%s\nwant ReadForDisplay's tree of %q\n\t%s", target, treePath, got, markdown, want)
 	}
@@ -234,4 +239,78 @@ func HighlightedText(t *testing.T, tree json.RawMessage) []string {
 	}
 	walk(root)
 	return found
+}
+
+const BodyTreeFooter = `<!-- legion: {"session":"s1","phase":"retro"} -->`
+
+func FootedBody(words string) string {
+	return UnshownText(words) + "\n\n" + BodyTreeFooter
+}
+
+func TreeStrings(t *testing.T, tree json.RawMessage) []string {
+	t.Helper()
+	var decoded any
+	if err := json.Unmarshal(tree, &decoded); err != nil {
+		t.Fatalf("decode the tree %s: %v", tree, err)
+	}
+	var held []string
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case string:
+			held = append(held, value)
+		case []any:
+			for _, item := range value {
+				walk(item)
+			}
+		case map[string]any:
+			for _, item := range value {
+				walk(item)
+			}
+		}
+	}
+	walk(decoded)
+	return held
+}
+
+func RequireTreeWithoutTheFooter(t *testing.T, what string, tree json.RawMessage, words ...string) {
+	t.Helper()
+	found := false
+	for _, text := range TreeStrings(t, tree) {
+		if strings.Contains(text, "<!--") || strings.Contains(text, "legion:") {
+			t.Errorf("%s's body tree holds the footer as %q, want it drawn as nothing:\n\t%s", what, text, tree)
+		}
+		for _, word := range words {
+			found = found || text == word
+		}
+	}
+	if !found {
+		t.Errorf("%s's body tree holds no text node of %q, want the body's own words kept:\n\t%s", what, words, tree)
+	}
+}
+
+func RequireTreeKeepsTheFooter(t *testing.T, what, want string, tree json.RawMessage) {
+	t.Helper()
+	for _, text := range TreeStrings(t, tree) {
+		if text == BodyTreeFooter {
+			return
+		}
+	}
+	t.Errorf("%s holds no %q, want %s:\n\t%s", what, BodyTreeFooter, want, tree)
+}
+
+func DrawnTask(node SnippetNode) (*SnippetNode, bool) {
+	var task *SnippetNode
+	html := node.Type == "html"
+	if _, boxed := node.Attrs["checked"].(bool); node.Type == "list_item" && boxed {
+		task = &node
+	}
+	for _, child := range node.Content {
+		held, holds := DrawnTask(child)
+		if task == nil {
+			task = held
+		}
+		html = html || holds
+	}
+	return task, html
 }

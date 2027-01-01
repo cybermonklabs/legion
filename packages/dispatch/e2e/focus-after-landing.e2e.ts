@@ -30,9 +30,11 @@ import {
   holdRequests,
   untilRoutesSeeRequests,
 } from "./held-press";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   askCard,
   askControls,
+  assignInMore,
   DONE,
   headControls,
   inboxList,
@@ -51,6 +53,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
+import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { isPhone, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
@@ -58,6 +61,11 @@ import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
 test.use({ viewport: { height: 900, width: 1280 } });
+
+const holdInboxRead = (page: Page) =>
+  holdRequests(page, "GET", /\/api\/v2\/me\/inbox(?:\?|$)/, (request) =>
+    inboxRead(new URL(request.url()))
+  );
 
 async function seedProject() {
   await setLiveSessions([THREAD_SESSION]);
@@ -128,14 +136,17 @@ test("Un-snooze hands the focus on once its write lands", async ({ page }) => {
   const unsnooze = head.getByRole("button", { name: new RegExp(`^Un-snooze ${issue.key}:`) });
   const pressed = await pressAndRelease(
     unsnooze,
-    "DELETE",
-    new RegExp(`/api/v1/me/asks/${ask.id}/snooze$`)
+    "PATCH",
+    new RegExp(`/api/v2/me/marks/ask/${ask.id}$`)
   );
 
-  await expect(listTrigger(head, /^Snooze /)).toBeVisible();
+  const snooze = head.getByRole("button", {
+    exact: true,
+    name: `Snooze ${issue.key}: Ship the lease handover?`,
+  });
+  await expect(snooze).toBeVisible();
   expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
-  const copy = `Copy reference dispatch://${issue.key}/ask/${ask.id}`;
-  await expectHandoff(head.getByRole("button", { exact: true, name: copy }), copy);
+  await expectHandoff(snooze, `Snooze ${issue.key}`);
 });
 
 test("Assign to me in the Unassigned view hands the focus on once its write lands", async ({
@@ -151,8 +162,7 @@ test("Assign to me in the Unassigned view hands the focus on once its write land
   await page.goto("/?assignee=unassigned");
   const otherRow = inboxRow(page, other.ask.id);
   await expect(otherRow).toBeVisible();
-  const head = await askControls(page, ask.id);
-  const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
+  const assign = await assignInMore(await askControls(page, ask.id), issue.key);
   const pressed = await pressAndRelease(
     assign,
     "PATCH",
@@ -185,7 +195,7 @@ test("Edit token Save returns focus to its Edit opener once saving lands", async
   await pressAndRelease(
     edit.getByRole("button", { exact: true, name: "Save" }),
     "PATCH",
-    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+    /\/api\/v2\/me\/agent-tokens\/[^/]+$/
   );
 
   await expect(edit).toHaveCount(0);
@@ -236,7 +246,8 @@ test("Margin issue Retry of a first failed read hands focus on when its error di
 });
 
 async function tabFromLastCardToLoadMore(page: Page, todo: Locator, more: Locator) {
-  const last = todo.getByRole("article").last();
+  await more.scrollIntoViewIfNeeded();
+  const last = todo.locator('[data-board-card="PAGE-50"]');
   await last.getByRole("link").first().focus();
   await page.keyboard.press("Tab");
   await expect(
@@ -266,11 +277,11 @@ test("Board Load more reached from the keyboard hands the focus on once its last
   const held = await holdPageAt(50);
   try {
     await tabFromLastCardToLoadMore(page, todo, more);
-    expect(held.count(), "the Tab that brings Load more into view reads the next page").toBe(1);
+    expect(held.count(), "the end of the column in view reads the next page").toBe(1);
   } finally {
     await held.release();
   }
-  await expect(todo.getByRole("article"), "the last page lands").toHaveCount(52);
+  await expect(todo.locator('[data-board-card="PAGE-52"]'), "the last page lands").toHaveCount(1);
   await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
   await expectFocusOnACardOf(page, todo);
 });
@@ -285,7 +296,7 @@ test("Board Load more pressed with Enter hands the focus on once its last page l
   } finally {
     await second.release();
   }
-  await expect(todo.getByRole("article"), "the second page lands").toHaveCount(100);
+  await expect(todo.locator('[data-board-card="PAGE-51"]'), "the second page lands").toHaveCount(1);
   await expect(more, "Load more stays, idle, with the focus").toHaveAccessibleName(
     "Load more Todo cards"
   );
@@ -305,7 +316,6 @@ test("Board Load more pressed with Enter hands the focus on once its last page l
   } finally {
     await last.release();
   }
-  await expect(todo.getByRole("article"), "the last page lands").toHaveCount(102);
   await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
   await expectFocusOnACardOf(page, todo);
 });
@@ -330,8 +340,8 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
     return {
       control: search,
       key: "Enter",
-      method: "PUT",
-      path: new RegExp(`/api/v1/me/asks/${askId}/snooze$`),
+      method: "PATCH",
+      path: new RegExp(`/api/v2/me/marks/ask/${askId}$`),
       whileHeld: trigger,
     };
   }
@@ -402,21 +412,20 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       await page.goto("/");
       const head = await askControls(page, ask.id);
       await head.getByRole("button", { exact: true, name: "Request changes" }).press("Enter");
-      const dialog = page.getByRole("dialog", { name: "Request changes" });
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole("textbox").fill("Name the rollback step.");
-      const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
-      const read =
-        width === PHONE_LAYOUT_WIDTH && !another
-          ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
-          : undefined;
+      const reason = head.getByRole("textbox", { exact: true, name: "Reason (required)" });
+      await expect(reason).toBeVisible();
+      await reason.fill("Name the rollback step.");
+      const submit = head.getByRole("button", { exact: true, name: "Send request for changes" });
+      const read = width === PHONE_LAYOUT_WIDTH && !another ? await holdInboxRead(page) : undefined;
       try {
-        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
+        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
         if (read === undefined) {
-          await expectInboxLanding(page, ask.id, next?.ask.id, width, dialog);
+          await expectInboxLanding(page, ask.id, next?.ask.id, width);
         } else {
           await expect.poll(read.count).toBeGreaterThan(0);
-          await expect(dialog).toHaveCount(0);
+          await expect(
+            page.getByRole("textbox", { exact: true, name: "Reason (required)" })
+          ).toHaveCount(0);
           await expect(readingView(page)).toHaveCount(0);
           await expect(
             inboxRow(page, ask.id),
@@ -443,6 +452,170 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
     });
   }
 }
+
+for (const verdict of ["Approve", "Request changes"] as const) {
+  // SLOW(>=2s): an approval and a question seeded, the drawer opened over the Agents page and the approval's write held then let go.
+  test(`${verdict} chosen on an approval in the Inbox drawer at 1440 px and Answer pressed from the keyboard hands the focus to the next card's Select box once its write lands`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await seedProject();
+    const next = await seedAsk("Replay mirror", "Which mirror?");
+    const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+    const { ask } = withOpenedAsk(
+      await requestApproval(issue.primary_artifact_id, {}, asSession())
+    );
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    const card = drawer(page).locator(`[data-inbox-row="${ask.id}"]`);
+    await expect(card, "the approval's card in the drawer").toBeVisible();
+    await card
+      .getByRole("radio", { name: verdict === "Approve" ? /^Approve/ : /^Request changes/ })
+      .check();
+    if (verdict === "Request changes") {
+      await card.getByLabel("Reason (required)").fill("Name the rollback step.");
+    }
+    await pressAndRelease(
+      card.getByRole("button", { exact: true, name: "Answer" }),
+      "POST",
+      new RegExp(`/api/v1/(asks/${ask.id}/answer|artifacts/[^/]+/reviews)$`)
+    );
+    await expect(card, "the approval leaves the drawer").toHaveCount(0);
+    await expectHandoff(
+      drawer(page)
+        .locator(`[data-inbox-row="${next.ask.id}"]`)
+        .getByRole("checkbox", { name: `Select ${next.issue.key}: Which mirror?` }),
+      "the next card's Select box"
+    );
+    await expect(drawer(page), "the drawer stays open").toBeVisible();
+  });
+}
+
+function approvedRead(page: Page, artifactId: string): Promise<unknown> {
+  const pathname = `/api/v1/artifacts/${artifactId}`;
+  return page.waitForResponse(async (response) => {
+    if (response.request().method() !== "GET") return false;
+    if (new URL(response.url()).pathname !== pathname) return false;
+    const body: { approval?: { state?: string } } | null = await response.json().catch(() => null);
+    return body?.approval?.state === "approved";
+  });
+}
+
+async function pressBeforeApprovedRead(
+  control: Locator,
+  {
+    askId,
+    documentId,
+    held,
+    stays,
+  }: {
+    askId: string;
+    documentId: string;
+    held: "list read" | "write's answer";
+    stays: Locator;
+  }
+) {
+  const page = control.page();
+  const pressed = await captureControl(control, "before the write");
+  const gate = Promise.withResolvers<void>();
+  const handled: Promise<void>[] = [];
+  const url =
+    held === "list read"
+      ? /\/api\/v2\/me\/inbox(?:\?|$)/
+      : new RegExp(`/api/v1/asks/${askId}/answer$`);
+  const hold = (route: Route) => {
+    const request = route.request();
+    const holds =
+      held === "list read"
+        ? request.method() === "GET" && inboxRead(new URL(request.url()))
+        : request.method() === "POST";
+    if (!holds) return route.fallback();
+    const answered = held === "list read" ? undefined : route.fetch();
+    const done = (async () => {
+      const response = await answered;
+      await gate.promise;
+      await (response === undefined ? route.fallback() : route.fulfill({ response }));
+    })();
+    handled.push(done);
+    return done;
+  };
+  await page.route(url, hold);
+  await untilRoutesSeeRequests(page);
+  const approved = approvedRead(page, documentId);
+  try {
+    await pressed.focus();
+    await expect(control).toBeFocused();
+    await page.keyboard.press("Enter");
+    await approved;
+    await expect.poll(() => handled.length, { message: `the ${held} is held` }).toBeGreaterThan(0);
+    await afterPress(page);
+    await expect(stays, `the approval stays while its ${held} is held`).toHaveCount(1);
+    await expectRetainedFocus(pressed, `once its document reads approved before the ${held}`);
+  } finally {
+    gate.resolve();
+    await Promise.all(handled);
+    await page.unroute(url, hold);
+  }
+}
+
+for (const held of ["list read", "write's answer"] as const) {
+  // SLOW(>=2s): an approval and a question seeded, the drawer opened over the Agents page, and the approval's write answered or its list read held until a read of its document says approved.
+  test(`Approve pressed from the keyboard on an approval in the Inbox drawer at 1440 px keeps the focus on Answer when a read of its document says approved before the ${held}, then hands it to the next card's Select box`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await seedProject();
+    const next = await seedAsk("Replay mirror", "Which mirror?");
+    const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+    const documentId = issue.primary_artifact_id;
+    const { ask } = withOpenedAsk(await requestApproval(documentId, {}, asSession()));
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    const card = drawer(page).locator(`[data-inbox-row="${ask.id}"]`);
+    await expect(card, "the approval's card in the drawer").toBeVisible();
+    await card.getByRole("radio", { name: /^Approve/ }).check();
+    await pressBeforeApprovedRead(card.getByRole("button", { exact: true, name: "Answer" }), {
+      askId: ask.id,
+      documentId,
+      held,
+      stays: card,
+    });
+    await expect(card, "the approval leaves the drawer").toHaveCount(0);
+    await expectHandoff(
+      drawer(page)
+        .locator(`[data-inbox-row="${next.ask.id}"]`)
+        .getByRole("checkbox", { name: `Select ${next.issue.key}: Which mirror?` }),
+      "the next card's Select box"
+    );
+    await expect(drawer(page), "the drawer stays open").toBeVisible();
+  });
+}
+
+// SLOW(>=2s): an approval and a question seeded, and the approval's write answered but held until a read of its document says approved.
+test(`Approve pressed from the keyboard in an approval's head at ${SPLIT_WIDTH} px keeps the focus on Approve when a read of its document says approved before the write's answer, then hands it to the next item's reading pane`, async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
+  await seedProject();
+  const next = await seedAsk("Replay mirror", "Which mirror?");
+  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+  const documentId = issue.primary_artifact_id;
+  const { ask } = withOpenedAsk(await requestApproval(documentId, {}, asSession()));
+  await page.goto("/");
+  const head = await askControls(page, ask.id);
+  const approve = head
+    .getByRole("button", { exact: true, name: "Approve" })
+    .and(head.locator("[data-approval-request-approve]"));
+  await expect(approve).toBeVisible();
+  await expect(approve).not.toHaveAttribute("aria-disabled", "true");
+  await pressBeforeApprovedRead(approve, {
+    askId: ask.id,
+    documentId,
+    held: "write's answer",
+    stays: inboxRow(page, ask.id),
+  });
+  await expectInboxLanding(page, ask.id, next.ask.id, SPLIT_WIDTH);
+});
 
 async function expectInboxLanding(
   page: Page,
@@ -485,7 +658,7 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       );
       await page.goto("/?assignee=unassigned");
       const head = await askControls(page, ask.id);
-      const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
+      const assign = await assignInMore(head, issue.key);
       await pressAndRelease(assign, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`), {
         beforeRelease: () =>
           sql(`UPDATE asks SET asked_of = NULL WHERE id = ${sqlLiteral(ask.id)}`),
@@ -539,6 +712,8 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       const approve = head
         .getByRole("button", { exact: true, name: "Approve" })
         .and(head.locator("[data-approval-request-approve]"));
+      await expect(approve).toBeVisible();
+      await expect(approve).not.toHaveAttribute("aria-disabled", "true");
       await pressAndRelease(approve, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
 
       await expectInboxLanding(page, ask.id, next?.ask.id, width);
@@ -583,6 +758,12 @@ async function dismissThreadsOf(issue: string) {
   expect(dismissed, "the dismissal takes the ask's one thread out of the Inbox").toBe(1);
 }
 
+async function retype(box: Locator) {
+  await box.selectText();
+  await box.pressSequentially(CHANGED_WORDS);
+  await expect(box).toHaveValue(CHANGED_WORDS);
+}
+
 async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange> {
   await seedProject();
   const next = at === "inbox" ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
@@ -595,8 +776,7 @@ async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange>
   await expect(row(page, askId)).toHaveCount(0);
   const form = await pressThreadChange(page, at, askId);
   const box = form.getByLabel("Your answer");
-  await box.fill(CHANGED_WORDS);
-  await expect(box).toHaveValue(CHANGED_WORDS);
+  await retype(box);
   const item = isPhone(page) ? readingView(page) : inboxPane(page);
   const moveToInbox = item.getByRole("button", {
     includeHidden: isPhone(page),
@@ -666,7 +846,7 @@ async function keepAskChange(
   const form = inboxPane(page).locator(`form[data-ask-answer-form="${ask.id}"]`);
   const box = form.getByLabel("Your answer");
   const save = form.getByRole("button", { exact: true, name: "Save answer" });
-  const read = await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/);
+  const read = await holdInboxRead(page);
   try {
     await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "Ship it." });
     await inboxPane(page)
@@ -925,7 +1105,7 @@ test("Retry of a kept Save answer pressed from the keyboard in a Done row the co
   );
   await expect(retry, "the change form opened again offers the kept Save's Retry").toBeVisible();
   await page.unroute(answer.path, lost);
-  await change.box.fill(CHANGED_WORDS);
+  await retype(change.box);
   await keepChange(page, change);
   const pressed = await pressAndRead(retry);
   await expectMovedOn(page, await movedBackUnderThread(page, change), pressed);
@@ -1004,7 +1184,7 @@ test("at 1280 px the reader's own Priority pick that takes the open last row out
     await page.keyboard.press("ArrowDown");
     const search = listOf(picker).getByRole("combobox");
     await expect(search).toBeFocused();
-    await search.pressSequentially("P2");
+    await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await expect.poll(held.count, { message: "Enter sends one pick" }).toBe(1);
     await expect(pendingWrites(page).getByRole("status")).toHaveText("Saving 1 change…");

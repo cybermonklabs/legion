@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -109,7 +108,9 @@ func (l *hourListener) driveClock(t *testing.T) *clocktest.Fake {
 func (r *hourRig) driveClocks() {
 	r.t.Helper()
 	for _, l := range r.listeners {
-		l.driveClock(r.t)
+		l.clock = clocktest.New(time.Now())
+		l.cfg.clock = clocktest.TimeoutsAtGiveUp(r.t, l.clock)
+		l.rewire(r.t)
 	}
 }
 
@@ -142,11 +143,8 @@ const hourSweepInterval = 200 * time.Millisecond
 
 func (r *hourRig) sweep() {
 	r.t.Helper()
-	for i, l := range r.listeners {
-		cfg, state := l.cfg, l.sweep
-		testwait.Returns(r.t, fmt.Sprintf("listener %d's pass of its kept-lane sweep, with every handover it started", i), func() {
-			sweepPassEnded(r.ctx, cfg, state)
-		})
+	for i := range r.listeners {
+		testwait.Receive(r.t, fmt.Sprintf("listener %d's pass of its kept-lane sweep, with every handover it started", i), r.startPass(i))
 	}
 }
 
@@ -155,7 +153,9 @@ func (r *hourRig) startPass(i int) <-chan error {
 	cfg, state := r.listeners[i].cfg, r.listeners[i].sweep
 	go func() {
 		sweepPassEnded(r.ctx, cfg, state)
-		ended <- nil
+		if !testwait.PastGiveUp(r.ctx) {
+			ended <- nil
+		}
 	}()
 	return ended
 }
@@ -172,8 +172,8 @@ func (r *hourRig) sweepTogether() {
 		passes[i] = r.startPass(i)
 	}
 	for i, l := range r.listeners {
-		for endedOrPaused(r.t, l.clock, bus.KeptRoleClaimWindow, passes[i]).paused {
-			l.clock.Advance(bus.KeptRoleClaimWindow)
+		for wakes, end := endedOrAsleep(r.t, l.clock, passes[i]); end.paused; wakes, end = endedOrAsleep(r.t, l.clock, passes[i]) {
+			l.clock.Advance(wakes.Sub(l.clock.Now()))
 		}
 	}
 }
@@ -352,15 +352,31 @@ func (r *hourRig) stored(subject string) []bus.StoredMessage {
 
 func (r *hourRig) envelopesOn(subject string) []contracts.Envelope {
 	r.t.Helper()
+	found, err := r.envelopesOnInWait(subject)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return found
+}
+
+func (r *hourRig) envelopesOnInWait(subject string) ([]contracts.Envelope, error) {
+	r.t.Helper()
+	messages, err := readStored(r.ctx, r.client(), subject)
+	if err != nil {
+		if testwait.PastGiveUp(r.ctx) {
+			return nil, err
+		}
+		r.t.Fatal(err)
+	}
 	var found []contracts.Envelope
-	for _, stored := range r.stored(subject) {
+	for _, stored := range messages {
 		var item contracts.Envelope
 		if err := json.Unmarshal(stored.Data, &item); err != nil {
 			r.t.Fatalf("decode the message stored at %d on %s: %v", stored.Sequence, stored.Subject, err)
 		}
 		found = append(found, item)
 	}
-	return found
+	return found, nil
 }
 
 func (r *hourRig) laneCopies(role string) []laneCopy {
@@ -389,12 +405,19 @@ func (r *hourRig) copyOf(role, eventID string) laneCopy {
 
 func (r *hourRig) deadLetters(sender, eventID string) []contracts.Envelope {
 	r.t.Helper()
-	subject := contracts.LegacyAgentSubject(sender)
+	return deadLettersOf(r.envelopesOn(deadLetterSubject(sender)), eventID)
+}
+
+func deadLetterSubject(sender string) string {
 	if project, daemon := strings.CutPrefix(sender, ciphertoken.LegionDaemonSessionPrefix); daemon && project != "" {
-		subject = bus.LegionReportSubject(project)
+		return bus.LegionReportSubject(project)
 	}
+	return contracts.LegacyAgentSubject(sender)
+}
+
+func deadLettersOf(items []contracts.Envelope, eventID string) []contracts.Envelope {
 	var found []contracts.Envelope
-	for _, item := range r.envelopesOn(subject) {
+	for _, item := range items {
 		if isDeadLetter(item) && item.SourceEventID == eventID {
 			found = append(found, item)
 		}
@@ -414,29 +437,46 @@ func (r *hourRig) envoyLetters() []contracts.Envelope {
 }
 
 func isDeadLetter(item contracts.Envelope) bool {
-	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.")
+	return item.Source == "envoy" && (strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.") ||
+		strings.HasPrefix(item.DedupeKey, "publish.") && item.SourceEventID != item.EventID)
 }
 
 func (r *hourRig) cursor(role string) bus.KeptRoleCursor {
 	r.t.Helper()
-	stored, err := r.client().ReadKeptRoleCursor(r.ctx, role)
+	cursor, err := r.cursorInWait(role)
 	if err != nil {
 		r.t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
-	return stored.Cursor
+	return cursor
+}
+
+func (r *hourRig) cursorInWait(role string) (bus.KeptRoleCursor, error) {
+	r.t.Helper()
+	stored, err := r.client().ReadKeptRoleCursor(r.ctx, role)
+	if err != nil {
+		if testwait.PastGiveUp(r.ctx) {
+			return bus.KeptRoleCursor{}, err
+		}
+		r.t.Fatalf("read role %s's drain cursor: %v", role, err)
+	}
+	return stored.Cursor, nil
 }
 
 func (r *hourRig) waitPassed(role string, seq uint64) {
 	r.t.Helper()
-	testwait.Eventually(r.t, fmt.Sprintf("role %s's cursor passing its copy at %d", role, seq), func() bool {
-		return r.cursor(role).Kept >= seq
+	testwait.Until(r.t, fmt.Sprintf("role %s's cursor passing its copy at %d", role, seq), func() (bus.KeptRoleCursor, bool) {
+		cursor, gaveUp := r.cursorInWait(role)
+		return cursor, gaveUp == nil && cursor.Kept >= seq
 	})
 }
 
 func (r *hourRig) waitDeadLetter(held laneCopy) {
 	r.t.Helper()
-	testwait.Eventually(r.t, "the dead letter of event "+held.item.EventID, func() bool {
-		return len(r.deadLetters(held.item.SourceSession, held.item.EventID)) > 0
+	subject := deadLetterSubject(held.item.SourceSession)
+	testwait.Until(r.t, "the dead letter of event "+held.item.EventID, func() (int, bool) {
+		items, gaveUp := r.envelopesOnInWait(subject)
+		letters := len(deadLettersOf(items, held.item.EventID))
+		return letters, gaveUp == nil && letters > 0
 	})
 }
 
@@ -448,7 +488,7 @@ type senderStandIn struct {
 func (r *hourRig) senderReceives(sessionID string) *senderStandIn {
 	r.t.Helper()
 	relay := newRelayRigUnownedOnAs(r.t, relayRigClient(r.t, r.uri), r.uri, relayPauseFirst, relayPauseMax, nil)
-	relay.relays.setOwned(true)
+	relay.relays.setOwned(endlessTerm())
 	sender := &senderStandIn{sessionID: sessionID, standIn: startSessionStandIn(r.t, r.uri, sessionID, answerDone)}
 	relay.subscribe(r.t, consumerRegistration(sessionID, "epoch-1"))
 	return sender
@@ -605,7 +645,7 @@ func (s *publishSeam) installDeadLetters(t *testing.T, rig *hourRig) {
 	for i, l := range rig.listeners {
 		client := l.harness.client
 		l.cfg.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
-			return s.call(ctx, rig, i, client, subject, func() error { return client.PublishStoredAs(ctx, subject, item, msgID) })
+			return s.call(ctx, rig, i, client, subject, func() error { return client.PublishOwnNotice(ctx, subject, item, msgID) })
 		}
 		l.rewire(t)
 	}
@@ -1429,7 +1469,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		interval := roleWakeInterval
 		phase := sweepPhase("hour-sweep-loop kept role sweep", interval)
 		ctx, cancel := context.WithCancel(rig.ctx)
-		done := startKeptRoleSweep(ctx, first.cfg, interval, phase)
+		done := startSweepingWalks(ctx, first.cfg, interval, phase)
 		t.Cleanup(func() {
 			cancel()
 			testwait.Receive(t, "the sweep's loop to return once its context ended", done)
@@ -1439,7 +1479,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			armed := testwait.Until(t, fmt.Sprintf("the sweep's loop to arm its pass %d at %s on the listener's clock, or to return", pass, at), func() (bool, bool) {
 				select {
 				case <-done:
-					return false, true
+					return false, !testwait.PastGiveUp(ctx)
 				default:
 				}
 				return true, slices.Contains(clk.Armed(), at)
@@ -1452,8 +1492,10 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		firstPass := clk.Now().Add(untilPhase(clk.Now(), interval, phase))
 		awaitArmed(1, firstPass)
 		clk.Set(firstPass)
-		testwait.Eventually(t, "the first pass's wake report of role "+role+", raised after its walk of the lane", func() bool {
-			return len(rig.sweptWakes(role)) == 1
+		testwait.Until(t, "the first pass's wake report of role "+role+", raised after its walk of the lane", func() ([]string, bool) {
+			wakes, gaveUp := rig.wakesInWait()
+			swept := sweptWakes(wakes, role)
+			return swept, gaveUp == nil && len(swept) == 1
 		})
 		if dropped, letters := rig.count(hourExpired), rig.deadLetters(sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
 			t.Fatalf("inside the copy's hour, the first pass counted %d drops and stored %d dead letters, want none", dropped, len(letters))
@@ -1478,7 +1520,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the sender's agent subject holds %d messages, want its one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored.Add(time.Hour), rig.now(), hourExpiryExplained)
-		if wakes := rig.sweptWakes(role); len(wakes) != 1 {
+		if wakes := sweptWakes(rig.wakes(), role); len(wakes) != 1 {
 			t.Fatalf("role %s's lane has raised wake reports %v, want the first pass's alone: the second found the copy past its hour", role, wakes)
 		}
 	})
@@ -1486,7 +1528,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 
 func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	t.Parallel()
-	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)}
+	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject("claimed-role"), Sequence: 7, Time: time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)}
 	data, err := json.Marshal(contracts.Envelope{EventID: "evt_claimed", SourceSession: "ses_claim_sender", Payload: `{"delivery":{"mode":"steer"}}`})
 	if err != nil {
 		t.Fatalf("encode the copy: %v", err)
@@ -1506,6 +1548,10 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 		{"the copy before it given up with its forward unconfirmed", bus.KeptRoleCursor{Kept: 5, ForwardUnconfirmed: 6}, keptCopyClaim{kind: keptCopyUnclaimed}},
 		{"a dead letter's claim for the copy's delivery mode", mode, keptCopyClaim{kind: keptCopyModeClaimed}},
 		{"a dead letter's claim for the copy's hour", expiry, keptCopyClaim{kind: keptCopyExpiryClaimed}},
+		{"a dead letter's claim for metadata that cannot fit",
+			bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "too_large_metadata"}, keptCopyClaim{kind: keptCopyTooLargeClaimed, metadata: true}},
+		{"a metadata claim whose forward was unconfirmed",
+			bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "too_large_metadata_unconfirmed"}, keptCopyClaim{kind: keptCopyTooLargeClaimed, metadata: true, unconfirmed: true}},
 		{"a dead letter's claim for the hour of a copy whose forward was claimed",
 			bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "expired_unconfirmed"}, keptCopyClaim{kind: keptCopyExpiryClaimed, unconfirmed: true}},
 		{"a dead letter's claim for the delivery mode of a copy whose forward was claimed",
@@ -1584,7 +1630,7 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored := bus.StoredMessage{Sequence: 7, Data: body, Time: time.Unix(60, 0)}
+	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: 7, Data: body, Time: time.Unix(60, 0)}
 	cursor := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "key_conflict"}
 	var logs strings.Builder
 	counts := metrics.New()
@@ -1621,25 +1667,17 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 		phrase       = "zephyr-quokka-7731 is what the author deleted"
 		messageID    = "0b5e7c1e-2f4a-4c0e-9d3b-6a1f8e2c4d71"
 		commentID    = "7d2c9a40-5b1e-4f3a-8c6d-1e9b0a7f3c52"
-		askID        = "3c8e1f5a-6b2d-4e9c-a7f0-5d1b8c3e2a96"
-		artifactID   = "4f1a6b2c-8d3e-4a5f-9b0c-2e7d1a3f6c84"
 		postUnquoted = "Envoy names a comment or a message from Dispatch by its ID and its reference and quotes none of it, because its author can edit or delete it."
 		unquoted     = "Envoy does not quote a message from Dispatch, and names this one by its event ID alone."
 	)
 	stored := bus.StoredMessage{Sequence: 11, Time: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
 	dropped := stored.Time.Add(time.Hour + time.Minute)
 	drop := rolenotice.Drop{Reason: rolenotice.Expired}
-	alice := model.Actor{Kind: "user", ID: "alice"}
 	body := phrase + "\n\nThe rest of the post."
-	frame := func(t *testing.T, event model.Event, summary string) contracts.Envelope {
-		t.Helper()
-		payload, err := json.Marshal(event)
-		if err != nil {
-			t.Fatalf("encode event %d: %v", event.ID, err)
-		}
+	frame := func(eventID int, payload, summary string) contracts.Envelope {
 		return contracts.Envelope{
-			EventID: fmt.Sprintf("dispatch-%d", event.ID), Source: "dispatch", SourceSession: sender, SourceEventID: fmt.Sprint(event.ID),
-			Topic: contracts.RoleTopicPrefix + role, DedupeKey: bus.PublishDedupePrefix + id.New(), PayloadSummary: summary, Payload: string(payload),
+			EventID: fmt.Sprintf("dispatch-%d", eventID), Source: "dispatch", SourceSession: sender, SourceEventID: fmt.Sprint(eventID),
+			Topic: contracts.RoleTopicPrefix + role, DedupeKey: bus.PublishDedupePrefix + id.New(), PayloadSummary: summary, Payload: payload,
 		}
 	}
 	named := func(t *testing.T, item contracts.Envelope) (string, contracts.Envelope) {
@@ -1678,10 +1716,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("a a Dispatch message's dead letter names the message by its reference and its id and gives none of its body", func(t *testing.T) {
 		t.Parallel()
-		item := frame(t, model.Event{
-			ID: 41, IssueKey: new("CORE-12"), Type: "message.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-			Payload: model.MessageEventPayload{Message: model.Message{ID: messageID, IssueKey: new("CORE-12"), Author: alice, Body: body, CreatedAt: stored.Time}},
-		}, "CORE-12 message created: "+phrase+" The rest of the post.")
+		item := frame(41, dispatchEventJSON(t, "dead letter: a Dispatch message"), "CORE-12 message created: "+phrase+" The rest of the post.")
 		line, letter := named(t, item)
 		if want := "The message is Dispatch message " + messageID + ": dispatch://CORE-12/message/" + messageID + ". " + postUnquoted +
 			" Read the reference to see the message as it is now."; line != want {
@@ -1692,10 +1727,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("b a Dispatch comment's dead letter names the comment by its reference and its id and gives none of its body", func(t *testing.T) {
 		t.Parallel()
-		item := frame(t, model.Event{
-			ID: 42, IssueKey: new("CORE-12"), Type: "comment.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-			Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: new("CORE-12"), Author: alice, Body: body, CreatedAt: stored.Time}},
-		}, "CORE-12 comment created: "+phrase+" The rest of the post.")
+		item := frame(42, dispatchEventJSON(t, "dead letter: a Dispatch comment"), "CORE-12 comment created: "+phrase+" The rest of the post.")
 		line, letter := named(t, item)
 		if want := "The message is Dispatch comment " + commentID + ": dispatch://CORE-12/comment/" + commentID + ". " + postUnquoted +
 			" Read the reference to see the comment as it is now."; line != want {
@@ -1706,13 +1738,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("c a Dispatch comment on a project document is named by the document's reference to it", func(t *testing.T) {
 		t.Parallel()
-		item := frame(t, model.Event{
-			ID: 43, ArtifactID: new(artifactID), Project: "CORE", Type: "comment.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-			Payload: model.CommentEventPayload{
-				Comment:      model.Comment{ID: commentID, ArtifactID: new(artifactID), Author: alice, Body: body, CreatedAt: stored.Time},
-				ArtifactName: "notes.md", ProjectKey: "CORE", ArtifactSlug: "notes-md",
-			},
-		}, "CORE/notes-md comment created: "+phrase+" The rest of the post.")
+		item := frame(43, dispatchEventJSON(t, "dead letter: a Dispatch comment on a project document"), "CORE/notes-md comment created: "+phrase+" The rest of the post.")
 		line, letter := named(t, item)
 		if want := "The message is Dispatch comment " + commentID + ": dispatch://CORE/artifact/notes-md/comment/" + commentID + ". " + postUnquoted +
 			" Read the reference to see the comment as it is now."; line != want {
@@ -1723,29 +1749,18 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("d a Dispatch frame that names no post is named by its event id alone, with no reason of an author's, and gives none of its body", func(t *testing.T) {
 		t.Parallel()
-		noEvent := frame(t, model.Event{ID: 44}, phrase)
-		noEvent.Payload = body
+		noEvent := frame(44, body, phrase)
 		for _, tc := range []struct {
 			name string
 			item contracts.Envelope
 		}{
 			{"a frame whose payload is no event", noEvent},
-			{"a comment on a project document whose event, an older server's, names no slug", frame(t, model.Event{
-				ID: 45, ArtifactID: new(artifactID), Project: "CORE", Type: "comment.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-				Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, ArtifactID: new(artifactID), Author: alice, Body: body, CreatedAt: stored.Time}},
-			}, "CORE/notes-md comment created: "+phrase)},
-			{"a comment's delivery receipt, whose payload names no post's id", frame(t, model.Event{
-				ID: 46, IssueKey: new("CORE-12"), Type: "comment.delivery", Actor: alice, CreatedAt: stored.Time,
-				Payload: model.CommentDeliveryEventPayload{CommentID: commentID, Target: "session:ses_letter_target", Attempt: 1, State: "sent"},
-			}, "CORE-12 comment delivery")},
-			{"an ask's frame", frame(t, model.Event{
-				ID: 48, IssueKey: new("CORE-12"), Type: "ask.opened", Actor: alice, Notify: true, CreatedAt: stored.Time,
-				Payload: model.AskEventPayload{Ask: model.Ask{ID: askID, IssueKey: new("CORE-12"), Author: alice, Kind: "question", Question: phrase + "?"}},
-			}, "CORE-12 ask opened: "+phrase+"?")},
-			{"an issue's frame", frame(t, model.Event{
-				ID: 49, IssueKey: new("CORE-12"), Type: "issue.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-				Payload: model.IssueEventPayload{Issue: model.Issue{Key: "CORE-12", Project: "CORE", Number: 12, Title: phrase, Status: "todo"}},
-			}, "CORE-12 issue created: "+phrase)},
+			{"a comment on a project document whose event, an older server's, names no slug", frame(45,
+				dispatchEventJSON(t, "dead letter: a comment on a project document whose event, an older server's, names no slug"), "CORE/notes-md comment created: "+phrase)},
+			{"a comment's delivery receipt, whose payload names no post's id", frame(46,
+				dispatchEventJSON(t, "dead letter: a comment's delivery receipt"), "CORE-12 comment delivery")},
+			{"an ask's frame", frame(48, dispatchEventJSON(t, "dead letter: an ask's event"), "CORE-12 ask opened: "+phrase+"?")},
+			{"an issue's frame", frame(49, dispatchEventJSON(t, "dead letter: an issue's event"), "CORE-12 issue created: "+phrase)},
 		} {
 			line, letter := named(t, tc.item)
 			if line != unquoted || strings.Contains(letter.Payload, "dispatch://") {
@@ -1760,14 +1775,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("e a raw role publish keeps its first line, whatever its payload holds", func(t *testing.T) {
 		t.Parallel()
-		event, err := json.Marshal(model.Event{
-			ID: 47, IssueKey: new("CORE-12"), Type: "message.created", Actor: alice, CreatedAt: stored.Time,
-			Payload: model.MessageEventPayload{Message: model.Message{ID: messageID, IssueKey: new("CORE-12"), Author: alice, Body: body}},
-		})
-		if err != nil {
-			t.Fatalf("encode the event: %v", err)
-		}
-		eventPayload := string(event)
+		eventPayload := dispatchEventJSON(t, "dead letter: a message event a raw role publish carries")
 		for _, tc := range []struct {
 			name    string
 			payload *string
@@ -2026,8 +2034,9 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		}
 
 		rig.register(rig.listeners[0], holder, "")
-		testwait.Eventually(t, "the kept copy reaching "+holder+" at its registration", func() bool {
-			return len(rig.envelopesOn(contracts.LegacyAgentSubject(holder))) > 0
+		testwait.Until(t, "the kept copy reaching "+holder+" at its registration", func() (int, bool) {
+			items, gaveUp := rig.envelopesOnInWait(contracts.LegacyAgentSubject(holder))
+			return len(items), gaveUp == nil && len(items) > 0
 		})
 		awaitKeptHandoversIdle(t, &rig.listeners[0].cfg, role)
 		if held := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(held) != 1 || held[0].EventID != answer.EventID {
@@ -2073,8 +2082,9 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		}
 
 		rig.register(first, holder, resumed)
-		testwait.Eventually(t, "the kept copy reaching "+holder+" at its resumed process's registration", func() bool {
-			return len(rig.envelopesOn(contracts.LegacyAgentSubject(holder))) > 0
+		testwait.Until(t, "the kept copy reaching "+holder+" at its resumed process's registration", func() (int, bool) {
+			items, gaveUp := rig.envelopesOnInWait(contracts.LegacyAgentSubject(holder))
+			return len(items), gaveUp == nil && len(items) > 0
 		})
 		awaitKeptHandoversIdle(t, &first.cfg, role)
 		if held := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(held) != 1 || held[0].EventID != answer.EventID {
@@ -2135,8 +2145,9 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		if refused := linesIn(logs.String(), refusal, map[string]any{"role": role, "holder_client_instance_id": stalled, "client_instance_id": resumed}); len(refused) != 1 {
 			t.Fatalf("the claim route's lines are %s, want one refusal of process %s naming process %s as the holder", logs.String(), resumed, stalled)
 		}
-		testwait.Eventually(t, "the kept copy reaching "+holder+" after its resumed process's refused claim", func() bool {
-			return len(rig.envelopesOn(contracts.LegacyAgentSubject(holder))) > 0
+		testwait.Until(t, "the kept copy reaching "+holder+" after its resumed process's refused claim", func() (int, bool) {
+			items, gaveUp := rig.envelopesOnInWait(contracts.LegacyAgentSubject(holder))
+			return len(items), gaveUp == nil && len(items) > 0
 		})
 		awaitKeptHandoversIdle(t, &first.cfg, role)
 		if held := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(held) != 1 || held[0].EventID != answer.EventID {
@@ -2178,12 +2189,24 @@ type hourWake struct {
 
 func (r *hourRig) wakes() []hourWake {
 	r.t.Helper()
+	wakes, err := r.wakesInWait()
+	if err != nil {
+		r.t.Fatalf("read the wake reports: %v", err)
+	}
+	return wakes
+}
+
+func (r *hourRig) wakesInWait() ([]hourWake, error) {
+	r.t.Helper()
 	from := uint64(1)
 	if read := len(r.wakesRead); read > 0 {
 		from = r.wakesRead[read-1].sequence + 1
 	}
 	reports, err := readStoredFrom(r.ctx, r.client(), bus.LegionWakeTopic, from)
 	if err != nil {
+		if testwait.PastGiveUp(r.ctx) {
+			return nil, err
+		}
 		r.t.Fatalf("read the wake reports: %v", err)
 	}
 	for _, stored := range reports {
@@ -2200,13 +2223,12 @@ func (r *hourRig) wakes() []hourWake {
 		}
 		r.wakesRead = append(r.wakesRead, hourWake{sequence: stored.Sequence, key: item.DedupeKey, kind: report.Kind, role: report.Role})
 	}
-	return slices.Clone(r.wakesRead)
+	return slices.Clone(r.wakesRead), nil
 }
 
-func (r *hourRig) sweptWakes(role string) []string {
-	r.t.Helper()
+func sweptWakes(wakes []hourWake, role string) []string {
 	var keys []string
-	for _, wake := range r.wakes() {
+	for _, wake := range wakes {
 		if strings.HasPrefix(wake.key, "legion.wake.role."+role+".") {
 			keys = append(keys, wake.key)
 		}
@@ -2214,10 +2236,9 @@ func (r *hourRig) sweptWakes(role string) []string {
 	return keys
 }
 
-func (r *hourRig) keepWakes(role string) []string {
-	r.t.Helper()
+func keepWakes(wakes []hourWake, role string) []string {
 	var keys []string
-	for _, wake := range r.wakes() {
+	for _, wake := range wakes {
 		if wake.role == role && wake.kind == "role_message" && !strings.HasPrefix(wake.key, "legion.wake.role.") {
 			keys = append(keys, wake.key)
 		}
@@ -2239,9 +2260,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 			sender = "ses_hour_wake_sender"
 		)
 		first := rig.listeners[0]
-		reporting, stopReporting := context.WithCancel(context.Background())
-		t.Cleanup(stopReporting)
-		first.route.wakes = newWakeReporter(reporting, first.harness.client)
+		first.route.wakes = newTestWakeReporter(t, first.harness.client)
 
 		stored := map[string]laneCopy{}
 		for _, role := range []string{routed, taken} {
@@ -2254,8 +2273,9 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 		waitForKeptRoleMessage(t, rig.client(), laned, item.EventID)
 		stored[laned] = rig.copyOf(laned, item.EventID)
 		stored[outbox] = rig.keep(outbox, outboxCopy(outbox, sender, "a Dispatch event routed to the role"))
-		testwait.Eventually(t, "the wake reports of the route's two keeps", func() bool {
-			return len(rig.keepWakes(routed)) == 1 && len(rig.keepWakes(taken)) == 1
+		testwait.Until(t, "the wake reports of the route's two keeps", func() ([]hourWake, bool) {
+			wakes, gaveUp := rig.wakesInWait()
+			return wakes, gaveUp == nil && len(keepWakes(wakes, routed)) == 1 && len(keepWakes(wakes, taken)) == 1
 		})
 		for _, role := range []string{routed, laned, taken} {
 			rig.settle(role)
@@ -2274,7 +2294,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 					continue
 				}
 				key := wakeKey(role, at)
-				if got := rig.sweptWakes(role); !slices.Contains(got, key) {
+				if got := sweptWakes(rig.wakes(), role); !slices.Contains(got, key) {
 					t.Fatalf("step %d's passes raised no wake report %s of role %s; its lane has raised %v", step, key, role, got)
 				}
 				if stored := rig.lines(hourWakeStoredLine, map[string]any{"role": role, "dedupe_key": key}); len(stored) == 0 {
@@ -2300,7 +2320,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 				}
 			}
 			for _, role := range []string{routed, laned, taken, outbox} {
-				if got := rig.sweptWakes(role); !slices.Equal(got, expected[role]) {
+				if got := sweptWakes(rig.wakes(), role); !slices.Equal(got, expected[role]) {
 					t.Fatalf("after step %d, with the clock %s after the keep, role %s's lane has raised wake reports %v, want %v",
 						step, at.Sub(kept), role, got, expected[role])
 				}
@@ -2323,7 +2343,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 			return held, held == 0
 		})
 		for role, want := range map[string]int{routed: 1, taken: 1, laned: 0, outbox: 0} {
-			if got := rig.keepWakes(role); len(got) != want {
+			if got := keepWakes(rig.wakes(), role); len(got) != want {
 				t.Fatalf("role %s has %d wake reports no sweep raised, want %d: %v", role, len(got), want, got)
 			}
 		}

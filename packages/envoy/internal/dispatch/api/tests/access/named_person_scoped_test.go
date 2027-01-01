@@ -5,10 +5,11 @@ package access_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,12 +27,12 @@ func TestAWriteScopedTokenCannotNamePeopleOfAnUnreadProject(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			viewer := model.Viewer{Person: apitest.AccessRestricted, Restricted: true, Sees: row.sees}
 			ctx := core.WithHeldViewerForTest(t.Context(), viewer)
-			api.HoldListedProjectForTest(ctx, viewer, apitest.NamedPersonProject)
-			if held, _ := core.ViewerFromForTest(ctx); !core.ViewerReadsForTest(held, apitest.NamedPersonProject) {
+			access.HoldListedProjectForTest(ctx, nil, viewer, apitest.NamedPersonProject)
+			if held, _ := core.ViewerFromForTest(ctx); !held.Reads(apitest.NamedPersonProject) {
 				t.Fatal("test did not exercise a project-scoped write allowed to reach the handler")
 			}
 			target := func() (string, error) { return apitest.NamedPersonProject, nil }
-			got, err := core.AllowedProjectLoginForTest(ctx, f.Deps.Store.Pool, apitest.AccessOwner, target)
+			got, err := issuekit.AllowedProjectLoginForTest(ctx, f.Deps.Store.Pool, apitest.AccessOwner, target)
 			if row.want && (err != nil || got != apitest.AccessOwner) {
 				t.Errorf("visible project owner: %q, %v; want accepted", got, err)
 			}

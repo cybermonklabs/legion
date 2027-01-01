@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,47 +37,6 @@ func deliveryReceiptsOf(t *testing.T, database *store.Store, receiptType, field,
 	return count
 }
 
-func TestTheListenerStepEndsAHeldCallAndCutsNoneOnItsWay(t *testing.T) {
-	t.Parallel()
-	hold := func(fake *clocktest.Fake, calls *apitest.ListenerCalls) {
-		fake.NewTimer(dispatchenvoy.CallWindow)
-		calls.Took()
-		calls.Holding()
-	}
-	for _, tc := range []struct {
-		name  string
-		arm   func(fake *clocktest.Fake, calls *apitest.ListenerCalls)
-		steps time.Duration
-	}{
-		{name: "the window of the held call", steps: dispatchenvoy.CallWindow, arm: hold},
-		{name: "a wait of the server that began after the call was held", steps: core.RelayOutcomeBoundForTest,
-			arm: func(fake *clocktest.Fake, calls *apitest.ListenerCalls) {
-				hold(fake, calls)
-				fake.NewTimer(core.RelayOutcomeBoundForTest)
-			}},
-		{name: "the next call's window while a call that timed out still counts as held",
-			arm: func(fake *clocktest.Fake, calls *apitest.ListenerCalls) {
-				hold(fake, calls)
-				fake.Advance(dispatchenvoy.CallWindow)
-				fake.NewTimer(dispatchenvoy.CallWindow)
-			}},
-		{name: "the window of a call on its way with none open",
-			arm: func(fake *clocktest.Fake, _ *apitest.ListenerCalls) { fake.NewTimer(dispatchenvoy.CallWindow) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := clocktest.New(time.Now())
-			var calls apitest.ListenerCalls
-			calls.On(fake)
-			tc.arm(fake, &calls)
-			before := fake.Now()
-			apitest.StepListenerWaits(fake, &calls)
-			if stepped := fake.Now().Sub(before); stepped != tc.steps {
-				t.Fatalf("the step moved the clock %s, want %s", stepped, tc.steps)
-			}
-		})
-	}
-}
-
 // A listener being replaced refuses connections, answers 503, or does not hold a session yet for
 // a few seconds. A send that meets one of those waits out the take-over under the attempt it
 // holds and its own key, and reaches the session once the listener answers. Anything else the
@@ -93,7 +52,7 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	listener.Calls.On(clock)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Server.URL, Clock: clock, TakeoverWindow: api.ListenerTakeoverWindowForTest,
+		EnvoyURL: listener.Server.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 
 	lateAnswer := func(l *apitest.TakeOverListener, w http.ResponseWriter, r *http.Request, send apitest.ResumeSend) {
@@ -197,7 +156,7 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 // a try that waited out any part of a take-over would never end at all.
 func TestASendWithNoListenerConfiguredSettlesOnItsFirstTry(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(time.Now()), TakeoverWindow: api.ListenerTakeoverWindowForTest})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(time.Now()), TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
 	var response *httptest.ResponseRecorder
 	testwait.Returns(t, "the send to answer with no listener configured", func() {
 		response = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
@@ -216,10 +175,10 @@ func TestASendWithNoListenerConfiguredSettlesOnItsFirstTry(t *testing.T) {
 	}
 	failure := settled.Error
 	if failure == nil {
-		t.Fatalf("attempt 1 failed with no error recorded, want %q", api.ListenerNotConfiguredTextForTest)
+		t.Fatalf("attempt 1 failed with no error recorded, want %q", conversations.ListenerNotConfiguredTextForTest)
 	}
-	if *failure != api.ListenerNotConfiguredTextForTest || api.RetryableDeliveryFailureForTest(*failure) {
-		t.Fatalf("attempt 1 failed with %q, want %q, which no take-over ends: no listener is no take-over", *failure, api.ListenerNotConfiguredTextForTest)
+	if *failure != conversations.ListenerNotConfiguredTextForTest || conversations.RetryableDeliveryFailureForTest(*failure) {
+		t.Fatalf("attempt 1 failed with %q, want %q, which no take-over ends: no listener is no take-over", *failure, conversations.ListenerNotConfiguredTextForTest)
 	}
 	intents := testserver.AwaitIntentsSettled(t, database, message.ID)
 	if len(intents) != 1 || intents[0].AttemptCount > 1 {
@@ -260,7 +219,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			clock := clocktest.New(time.Now())
 			listener.Calls.On(clock)
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.Server.URL, Clock: clock, TakeoverWindow: api.ListenerTakeoverWindowForTest, Relay: true,
+				EnvoyURL: listener.Server.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest, Relay: true,
 			})
 			path := tc.path
 			if path == "" {

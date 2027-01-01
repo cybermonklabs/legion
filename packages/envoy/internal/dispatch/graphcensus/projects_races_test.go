@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testing.T) {
@@ -21,7 +22,7 @@ func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testi
 	first := insertIdentityDocument(t, database, "alice", at)
 	insertCreateEvent(t, database, 1, first)
 	kind := objectKindOf(t, graphstore.KindArtifact)
-	batch, err := readObjectNodes(ctx, database, kind.kind, kind.read, kind.start, backfillBatch)
+	batch, err := readObjectNodes(ctx, database, kind, kind.start, backfillBatch)
 	if err != nil || len(batch) != 1 {
 		t.Fatalf("read the first row: %d node(s), %v; want 1", len(batch), err)
 	}
@@ -44,6 +45,7 @@ func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testi
 
 func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
 	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})
@@ -94,6 +96,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 
 func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
 	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})

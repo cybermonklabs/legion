@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  After a project release, the next boot starts again the claims the release stopped on an issue outside the workflow:
+  the claim that works an open production-check look, an open retro's agent, and the wake of the tree root's architect while that retro runs.
+  The boot starts no look of an issue that is stopped or parked in verification, a look an older daemon opened without a look id
+  gets an id and a new task, and the start of a retro's agent names the retro's task, so an agent with an ended retro of another
+  task in the same run still starts. A queued start that the claim's stop fences no longer counts as the start the boot owes.
+time: 2026-12-30T16:12:26Z
+custom:
+  Issue: INFRA-10405

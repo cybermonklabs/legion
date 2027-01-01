@@ -189,9 +189,12 @@ export function drawThreads(
   };
 }
 
-function widthMatches(width: number, query: string): boolean {
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+function mediaMatches(width: number, query: string): boolean {
   const negated = /^not all and (.+)$/.exec(query.trim());
-  if (negated !== null) return !widthMatches(width, negated[1] ?? "");
+  if (negated !== null) return !mediaMatches(width, negated[1] ?? "");
+  if (query.trim() === REDUCED_MOTION_QUERY) return false;
   const clause = /^\((min|max)-width:\s*([\d.]+)(px|rem)\)$/.exec(query.trim());
   if (clause === null) throw new Error(`The window's stub answers no media query "${query}".`);
   const px = Number(clause[2]) * (clause[3] === "rem" ? 16 : 1);
@@ -207,7 +210,7 @@ export function stubWindow(width: number) {
     addListener: () => {},
     dispatchEvent: () => true,
     get matches() {
-      return widthMatches(current, query);
+      return mediaMatches(current, query);
     },
     media: query,
     onchange: null,

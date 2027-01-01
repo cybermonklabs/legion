@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -53,21 +54,18 @@ func (f *composedOutside) admitWithApprovedSpec(r *personHandoverRig, issue scra
 	review := r.approve(issue.PrimaryArtifactID)
 	composedCapture(f.t, f.name+"-approved-spec-"+issue.Key+".json", review)
 	r.addLabel(issue.Key, asPerson, "legion")
-	grant := r.admit(issue.Key)
+	r.admit(issue.Key)
 	r.ready(issue.Key)
 	if issue.Parent != nil {
 		return
 	}
-	status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: issue.Key, ArtifactID: issue.PrimaryArtifactID, Version: review.Version, Step: "spec",
-	}, false)
-	if status != http.StatusOK {
-		f.t.Fatalf("register the original approved spec on the root %s: HTTP %d %s", issue.Key, status, answer)
+	if err := registerGateFact(f.t.Context(), r.apply, r.baseURL, r.scratch.token, issue.Key, record.DesignStepSpec, issue.PrimaryArtifactID, review.Version); err != nil {
+		f.t.Fatalf("register the original approved spec on the root %s: %v", issue.Key, err)
 	}
-	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the registered root design gate for "+issue.Key+" to open", func() bool {
-		gate := r.d.state().Issues[issue.Key].DesignGate
+	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the registered root design gate for "+issue.Key+" to open", r.d.stateMeets(func(s api.State) bool {
+		gate := s.Issues[issue.Key].DesignGate
 		return gate != nil && gate.ApprovedVersion != nil && *gate.ApprovedVersion == review.Version
-	})
+	}))
 }
 
 func (f *composedOutside) admitPlannedChild(r *personHandoverRig, issue scratchIssue) {
@@ -324,6 +322,12 @@ func composedPlanMarkdown(ids ...string) string {
 	return text.String()
 }
 
+func composedCheckMarkdown(issue, id, work string, needs ...string) string {
+	ref := composedOutsideRef(issue, work)
+	required := strings.Join(append([]string{ref}, needs...), " ")
+	return fmt.Sprintf(":::plan_task{#%s role=\"tester\" merges=\"false\" needs=%q attests=%q}\nCheck %s.\n:::\n\n", id, required, ref, work)
+}
+
 //nolint:paralleltest // The composed driver owns the NATS server and evidence directory.
 func TestComposedOutsideScopedWakeReachesWorkerReceipt(t *testing.T) {
 	if os.Getenv(liveNATSURLEnv) == "" {
@@ -393,11 +397,12 @@ func composedUnplannedTakeover(t *testing.T) {
 	}
 	f.noWorker(f.home, source.Key, "started an independent default pipeline before its owner selected a plan")
 	f.noWorker(f.other, source.Key, "started an independent default pipeline before its owner selected a plan")
-	const markdown = ":::plan_task{#original role=\"implementer\" merges=\"false\"}\nPerform the original work.\n:::\n"
+	markdown := ":::plan_task{#original role=\"implementer\" merges=\"false\"}\nPerform the original work.\n:::\n\n" +
+		composedCheckMarkdown(source.Key, "original-check", "original")
 	artifact := f.publishPlan("holder-publishes", winner, source.Key, markdown)
 	refusedPlanID := uuid.NewString()
 	plan := func() map[string]any {
-		return composedPlanBody("owner", artifact, 1, composedOutsideTask("original"))
+		return composedPlanBody("owner", artifact, 1, composedOutsideTask("original"), composedCheckingTask("original-check", "original"))
 	}
 	nonholder := contender
 	if winner.issue == contender.issue {
@@ -467,9 +472,12 @@ func composedHandoverManagementFence(t *testing.T) {
 	f.other.boot()
 	former := f.team(f.home, "Architect who plans the original work")
 	incoming := f.team(f.other, "Architect taking over the original plan")
-	doc := f.publishPlan("original-plan-published", former, former.issue, composedPlanMarkdown("work"))
+	markdown := composedPlanMarkdown("work") + composedCheckMarkdown(former.issue, "work-check", "work")
+	doc := f.publishPlan("original-plan-published", former, former.issue, markdown)
 	initial := uuid.NewString()
-	body := func() map[string]any { return composedPlanBody("owner", doc, 1, composedOutsideTask("work")) }
+	body := func() map[string]any {
+		return composedPlanBody("owner", doc, 1, composedOutsideTask("work"), composedCheckingTask("work-check", "work"))
+	}
 	f.selectAs("original-plan-selected", former, former.issue, initial, body(), http.StatusOK)
 	f.releasePlan("original-manager-release", former, former.issue)
 	released := f.workflow("released-plan", former.issue)
@@ -511,13 +519,13 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 		workingTeam = f.team(f.other, "Already authorized worker from a different team")
 	}
 	source := f.home.issue(previous.issue)
-	ids := []string{"prior-check", "working", "unheld"}
-	tasks := []map[string]any{composedTaskAs("prior-check", "reviewer"), composedOutsideTask("working", "prior-check"), composedTaskAs("unheld", "tester", "working")}
+	markdown := composedPlanMarkdown("prior-check", "working") + composedCheckMarkdown(source.Key, "unheld", "working")
+	tasks := []map[string]any{composedTaskAs("prior-check", "reviewer"), composedOutsideTask("working", "prior-check"), composedCheckingTask("unheld", "working")}
 	if !separate {
-		ids = append(ids, "failed-launch")
+		markdown += composedPlanMarkdown("failed-launch")
 		tasks = append(tasks, composedTaskAs("failed-launch", "reviewer"))
 	}
-	artifact := f.publishPlan("initial-work-published", previous, source.Key, composedPlanMarkdown(ids...))
+	artifact := f.publishPlan("initial-work-published", previous, source.Key, markdown)
 	planID := uuid.NewString()
 	body := func() map[string]any {
 		return composedPlanBody("owner", artifact, 1, tasks...)
@@ -701,7 +709,8 @@ func composedSubset(t *testing.T) {
 		code     string
 	}{
 		{"source-app-denied", http.StatusForbidden, http.StatusConflict, "TASK_TAKE_REFUSED"},
-		{"source-app-unreadable", http.StatusNotFound, http.StatusServiceUnavailable, "TASK_TAKE_UNAVAILABLE"},
+		{"source-app-hidden", http.StatusNotFound, http.StatusConflict, "TASK_TAKE_REFUSED"},
+		{"source-app-unavailable", http.StatusServiceUnavailable, http.StatusServiceUnavailable, "TASK_TAKE_UNAVAILABLE"},
 	} {
 		observed := app.refusals.Load()
 		app.repositoryStatus.Store(int32(check.upstream))
@@ -728,7 +737,8 @@ func composedSubset(t *testing.T) {
 		return launch, found && launch.ProcessGeneration != 0 && launch.ProcessLocator != nil && launch.EndedAt == nil
 	})
 	consumerMarkdown := ":::plan_task{#independent role=\"tester\" merges=\"false\"}\nCheck independently.\n:::\n\n" +
-		fmt.Sprintf(":::plan_task{#dependent role=\"joiner\" merges=\"false\" needs=%q}\nContinue after the original result.\n:::\n", composedOutsideRef(source.Key, "contribution"))
+		fmt.Sprintf(":::plan_task{#dependent role=\"joiner\" merges=\"false\" needs=%q}\nContinue after the original result.\n:::\n\n", composedOutsideRef(source.Key, "contribution")) +
+		composedCheckMarkdown(incoming.issue, "dependent-check", "dependent")
 	consumerDoc := f.publishPlan("consumer-published", incoming, incoming.issue, consumerMarkdown)
 	f.requireDaemonPlanSelection("consumer-selected", incoming, incoming.issue, consumerDoc)
 	independent := f.worker(f.other, incoming.issue, claim.RoleTester)

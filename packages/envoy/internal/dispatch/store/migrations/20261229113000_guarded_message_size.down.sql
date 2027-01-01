@@ -5,6 +5,7 @@ do $$
 begin
     alter table doc_guarded_ranges
         drop column waiting_deletes,
+        drop column repeated_bytes,
         drop column hidden_bytes,
         drop column visible_bytes,
         drop column text_growth;

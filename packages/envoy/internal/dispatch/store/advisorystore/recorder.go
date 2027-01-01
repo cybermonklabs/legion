@@ -21,8 +21,8 @@ import (
 // line to <dir>/<test binary's base name>-<pid>.jsonl: the classes the statement took, with the
 // call site that took them, and each class the connection held at that moment, with the call site
 // that took it. The registry reads no environment, as no part of the server but its settings table
-// does (textcheck's TestNoReaderBypassesTheSettingsTable): a test binary hands it the variable's
-// value before its tests (RecordTo). No production configuration sets it.
+// does: a test binary hands it the variable's value before its tests (RecordTo). No production
+// configuration sets it.
 //
 // A class is a row's name. A take of a key that the transaction creates, marked by CreatedOwner or
 // CreatedRoom, has the row's name with " (created)" after it, which says where the key came from
@@ -38,12 +38,12 @@ import (
 // same mode, or exclusive when the take is shared, where a try counts as exclusive: a skipped key
 // observes no wait, starts no hold and is not among the line's takes, although the line's held
 // classes still list the earlier hold. Each row of the statement with an unheld key observes one
-// wait, except where a batched owner try answers no row, which observes none (a try that answers
-// false keeps its wait); it starts one hold for its unheld keys and adds one take to the line only
-// when the statement succeeded and, for a try, the key was granted. So a statement that failed, a
-// try that answered false, a polled try that answered false and a batched take that its context
-// cancelled add no take, and a statement whose every key is held writes no line. An exclusive take
-// under a shared hold is a new grant, timed, held and recorded.
+// wait, except where a batched owner try or a try of keys (TryKeys) answers no row, which observes
+// none (a try that answers false keeps its wait); it starts one hold for its unheld keys and adds
+// one take to the line only when the statement succeeded and, for a try, the key was granted. So a
+// statement that failed, a try that answered false, a polled try that answered false and a batched
+// take that its context cancelled add no take, and a statement whose every key is held writes no
+// line. An exclusive take under a shared hold is a new grant, timed, held and recorded.
 const RecordEnv = "DISPATCH_LOCK_ORDER_RECORD"
 
 const createdSuffix = " (created)"

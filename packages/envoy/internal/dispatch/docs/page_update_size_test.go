@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -188,7 +190,6 @@ func (r sizeRoom) requireRefused(t *testing.T, page, other *statusFramePage, wha
 		other.sendSync(ygsync.EncodeSyncStep1(other.doc))
 		other.readUntil("the other page's read of the document", func() bool { return other.step2s > step2s })
 	}
-	// The other page still has to read the edits that the room accepted before this one.
 	readDocument()
 	updates, answered := other.updates, len(page.statuses)
 	page.sendSync(ygsync.EncodeUpdate(update))
@@ -226,15 +227,6 @@ func insertedText(t *testing.T, doc *crdt.Doc, text string, marks crdt.Attribute
 	return docspeer.Transact(doc, func(tx *crdt.Transaction) { run.Insert(tx, 0, text, marks) })
 }
 
-func mergedEdits(t *testing.T, edits ...[]byte) []byte {
-	t.Helper()
-	merged, err := mergeUpdates(edits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return merged
-}
-
 const (
 	binaryContent      = 3
 	stringContent      = 4
@@ -267,10 +259,10 @@ func craftedItemAfter(client, clock uint64, left crdt.ID, kind byte, content fun
 	}, content)
 }
 
-func craftedItemInUnopenedRoot(client uint64, kind byte, content func(*encoding.Encoder)) []byte {
+func craftedItemInMarks(client uint64, kind byte, content func(*encoding.Encoder)) []byte {
 	return craftedItem(client, 0, kind, func(e *encoding.Encoder) {
 		e.WriteVarUint(1)
-		e.WriteVarString("unopened")
+		e.WriteVarString(marksMapName)
 	}, content)
 }
 
@@ -308,7 +300,7 @@ func lastTextID(text *crdt.YXmlText) crdt.ID {
 
 func TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect(t *testing.T) {
 	t.Parallel()
-	const start, large = 1_047_000, 1_100_000
+	const start, large, smallMark = 1_047_000, 1_100_000, 980
 	r := openSizeRoom(t, textOfBytes("```go\ncode\n```\n\n", start), nil)
 	other := r.dial(t, currentPageCapabilities)
 	r.requireTextBytes(t, "before the edits", start)
@@ -352,6 +344,23 @@ func TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect(t *testing.T) {
 			run := editedText(t, d)
 			return docspeer.Transact(d, func(tx *crdt.Transaction) { run.Format(tx, 0, 4, authorMark(strings.Repeat("m", large))) })
 		}},
+		{name: "author marks of 1,100,000 bytes, all different", change: func(t *testing.T, d *crdt.Doc, _ uint64) []byte {
+			run := editedText(t, d)
+			return docspeer.Transact(d, func(tx *crdt.Transaction) {
+				for index := range large / smallMark {
+					run.Insert(tx, 0, "m", authorMark(fmt.Sprintf("%0*d", smallMark, index)))
+				}
+			})
+		}},
+		{name: "two author marks with a list in each, whose copies pass 1 MiB", change: func(t *testing.T, d *crdt.Doc, _ uint64) []byte {
+			run := editedText(t, d)
+			return docspeer.Transact(d, func(tx *crdt.Transaction) {
+				for index := range large / smallMark {
+					author := []any{strings.Repeat([]string{"l", "m"}[index%2], smallMark)}
+					run.Insert(tx, 0, "m", crdt.Attributes{"proofAuthored": map[string]any{"by": author}})
+				}
+			})
+		}},
 		{name: "a link that holds 1,100,000 bytes the text does not show", change: func(t *testing.T, d *crdt.Doc, _ uint64) []byte {
 			run := editedText(t, d)
 			link := map[string]any{"href": "https://example.com", "note": strings.Repeat("l", large)}
@@ -383,15 +392,15 @@ func TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect(t *testing.T) {
 			change: func(t *testing.T, d *crdt.Doc, client uint64) []byte {
 				return setNoteBehindAnEarlierValue(t, d, client, strings.Repeat("\x01", 200_000))
 			}},
-		{name: "a value of 200,000 control characters in a root no page opens", wire: 1 << 20,
+		{name: "a value of 200,000 control characters in the root of the marks", wire: 1 << 20,
 			change: func(_ *testing.T, _ *crdt.Doc, client uint64) []byte {
-				return craftedItemInUnopenedRoot(client, anyContent, func(e *encoding.Encoder) {
+				return craftedItemInMarks(client, anyContent, func(e *encoding.Encoder) {
 					e.WriteVarUint(1)
 					e.WriteAny(strings.Repeat("\x01", 200_000))
 				})
 			}},
-		{name: "1,100,000 bytes in a root no page opens", change: func(_ *testing.T, d *crdt.Doc, _ uint64) []byte {
-			root := d.GetText("unopened")
+		{name: "1,100,000 bytes in the root of the marks", change: func(_ *testing.T, d *crdt.Doc, _ uint64) []byte {
+			root := d.GetText(marksMapName)
 			return docspeer.Transact(d, func(tx *crdt.Transaction) { root.Insert(tx, 0, strings.Repeat("r", large), nil) })
 		}},
 	} {
@@ -533,7 +542,7 @@ func TestATextThatDoesNotRenderKeepsItsSizeLimit(t *testing.T) {
 	r := openSizeRoom(t, textOfBytes("", start), nil)
 	breaking, deleting, other := r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities)
 	requireSaved(t, breaking, "a callout with no content", pageChild("", "callout")(t, r.writer(t, 860)))
-	if verdict := schemaVerdict(r.service.renderingOf(r.service.srv.GetDoc(r.room)).verdict.Load()); verdict != verdictOutsideSchema {
+	if verdict := r.service.renderingOf(r.service.srv.GetDoc(r.room)).verdictUnder(pmdoc.ServedSchema()); verdict != verdictOutsideSchema {
 		t.Fatalf("the document with the empty callout is %s the schema, want outside", verdict)
 	}
 	r.requireRefused(t, breaking, other, "4,096 characters", "DOC_TOO_LARGE",
@@ -561,7 +570,7 @@ func TestADocumentThatLoadsWithNoRenderingIsHeldToTheSizeOfItsContent(t *testing
 				t.Fatal(err)
 			}
 			live := r.service.srv.GetDoc(r.room)
-			if verdict := schemaVerdict(r.service.renderingOf(live).verdict.Load()); verdict != verdictOutsideSchema {
+			if verdict := r.service.renderingOf(live).verdictUnder(pmdoc.ServedSchema()); verdict != verdictOutsideSchema {
 				t.Fatalf("the loaded document is %s the schema, want outside", verdict)
 			}
 			page := &struct{ page bool }{true}
@@ -614,13 +623,13 @@ func TestAWaitingPageEditThatPassesTheSizeLimitIsRefusedWhenItLands(t *testing.T
 			grown:   len("before\n\n"),
 		},
 		{
-			name: "1,100,000 bytes in a root no page opens",
+			name: "1,100,000 bytes in the root of the marks",
 			predecessor: func(d *crdt.Doc) []byte {
-				root := d.GetText("unopened")
+				root := d.GetText(marksMapName)
 				return docspeer.Transact(d, func(tx *crdt.Transaction) { root.Insert(tx, 0, "x", nil) })
 			},
 			waiting: func(_ *testing.T, d *crdt.Doc) []byte {
-				root := d.GetText("unopened")
+				root := d.GetText(marksMapName)
 				return docspeer.Transact(d, func(tx *crdt.Transaction) { root.Insert(tx, 1, strings.Repeat("z", 1_100_000), nil) })
 			},
 		},
@@ -934,7 +943,7 @@ func attributeNames(declared ...any) []string {
 	return names
 }
 
-func markdownOf(doc *crdt.Doc) string {
+func markdownIn(doc *crdt.Doc) string {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var markdown string
 	doc.View(func(view *crdt.ApplyView) {
@@ -968,7 +977,7 @@ func TestTheSizeCheckCountsAsTextWhatTheRendererWrites(t *testing.T) {
 			doc := copyPageDocument(t, state, 940)
 			run := editedText(t, doc)
 			doc.Transact(func(tx *crdt.Transaction) { run.Format(tx, 0, 4, crdt.Attributes{name: attributes}) })
-			return markdownOf(doc), shownMarkBytes(name, attributes)
+			return markdownIn(doc), shownMarkBytes(name, attributes)
 		}
 		for _, mark := range schema.Marks {
 			for _, name := range []string{mark.Name, mark.Name + "--AbCdEf12"} {
@@ -986,7 +995,7 @@ func TestTheSizeCheckCountsAsTextWhatTheRendererWrites(t *testing.T) {
 
 	t.Run("attributes", func(t *testing.T) {
 		t.Parallel()
-		state := stateOfText(t, "# Heading\n\nText[^a] ![alt](https://example.com/a.png) one\\\ntwo <b>three</b>\n\n> Quote\n\n- item\n\nBetween.\n\n1. one\n\n"+
+		state := stateOfText(t, "# Heading\n\nText[^a] [![alt](https://example.com/a.png)](https://example.com) one\\\ntwo <b>three</b>\n\n> Quote\n\n- item\n\nBetween.\n\n1. one\n\n"+
 			"```go\ncode\n```\n\n---\n\n| a |\n| - |\n| b |\n\n[^a]: note\n")
 		keys := attributeNames(pmdoc.HeadingAttrs{}, pmdoc.CodeBlockAttrs{}, pmdoc.ImageAttrs{}, pmdoc.HardbreakAttrs{}, pmdoc.HTMLAttrs{},
 			pmdoc.BulletListAttrs{}, pmdoc.OrderedListAttrs{}, pmdoc.ListItemAttrs{}, pmdoc.TableCellAttrs{}, pmdoc.FootnoteAttrs{})
@@ -1003,7 +1012,7 @@ func TestTheSizeCheckCountsAsTextWhatTheRendererWrites(t *testing.T) {
 				element := elementOfType(t, doc.GetXmlFragment(fragmentName), node.Name)
 				doc.Transact(func(tx *crdt.Transaction) { element.SetAttribute(tx, key, value) })
 				counted := shownAttributeBytes(node.Name, key, value)
-				if markdown := markdownOf(doc); strings.Contains(markdown, probe) != (counted >= len(probe)) {
+				if markdown := markdownIn(doc); strings.Contains(markdown, probe) != (counted >= len(probe)) {
 					t.Errorf("%d bytes in %q of the node %q count %d, and the text with them is %q", len(value), key, node.Name, counted, markdown)
 				}
 			}
@@ -1021,8 +1030,8 @@ func TestAPageEditThatCarriesADocumentIsNotSaved(t *testing.T) {
 		{"inside a paragraph", func(t *testing.T, d *crdt.Doc, client uint64) []byte {
 			return craftedItemAfter(client, 0, lastTextID(editedText(t, d)), subdocumentContent, writeSubdocument)
 		}},
-		{"in a root no page opens", func(_ *testing.T, _ *crdt.Doc, client uint64) []byte {
-			return craftedItemInUnopenedRoot(client, subdocumentContent, writeSubdocument)
+		{"in the root of the marks", func(_ *testing.T, _ *crdt.Doc, client uint64) []byte {
+			return craftedItemInMarks(client, subdocumentContent, writeSubdocument)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -41,7 +43,7 @@ func liveSizeJudge(t *testing.T, state []byte) (*crdt.Doc, *roomRendering) {
 	})
 	judge.arm(doc)
 	doc.SetJudgedOrigins(func(origin any) bool { return origin == "page" || isGuardedLanding(origin) })
-	doc.SetApplyCheck(pageUpdateCheck(func(any, *crdt.ApplyView) error { return nil }, judge))
+	doc.SetApplyCheck(pageUpdateCheck(insertedMembershipCheck(fragment, nil, nil, judge), judge))
 	judge.replayInStages(doc)
 	return doc, judge
 }
@@ -65,7 +67,7 @@ func reachOf(t *testing.T, update []byte) resyncReach {
 func applyFromPage(t *testing.T, live *crdt.Doc, judge *roomRendering, update []byte) error {
 	t.Helper()
 	if judge.instance == nil {
-		judge.instance = &roomInstance{}
+		judge.instance = instanceThatRefuses(t)
 	}
 	judge.instance.resyncs.frames = map[any]*resyncFrame{"page": {reach: reachOf(t, update), past: true}}
 	if judge.messages.pageApplies == nil {
@@ -93,7 +95,7 @@ func applyFromPage(t *testing.T, live *crdt.Doc, judge *roomRendering, update []
 		ranges = waitingRanges(view, guardedRangesOf(content.Inserts))
 		deletes = waitingRanges(view, guardedRangesOf(content.Deletes))
 	})
-	judge.settleArrival(note, ranges, deletes)
+	judge.settleArrival(note, update, ranges, deletes)
 	return applied
 }
 
@@ -125,7 +127,7 @@ func TestAPartThatLandsBesideAnotherMessageKeepsItsOwnGrowth(t *testing.T) {
 			if err := crdt.ApplyUpdateV1(live, first, "server"); err != nil {
 				t.Fatal(err)
 			}
-			if got := len(markdownOf(live)); got != 996_008 {
+			if got := len(markdownIn(live)); got != 996_008 {
 				t.Fatalf("after the first part and the other message the text is %d bytes, want 996008", got)
 			}
 			serverWriter := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 1125)
@@ -140,7 +142,7 @@ func TestAPartThatLandsBesideAnotherMessageKeepsItsOwnGrowth(t *testing.T) {
 			if lands {
 				wantClock, wantText = 10_000, 1_065_017
 			}
-			if clock, text := live.StateVector()[1123], len(markdownOf(live)); clock != wantClock || text != wantText {
+			if clock, text := live.StateVector()[1123], len(markdownIn(live)); clock != wantClock || text != wantText {
 				t.Fatalf("the message landed through clock %d and the text is %d bytes, want %d and %d", clock, text, wantClock, wantText)
 			}
 		})
@@ -151,7 +153,6 @@ func TestAPartThatLandsBesideAnotherMessageKeepsItsOwnGrowth(t *testing.T) {
 // message's arrival, landing or refusal holds the document's lock, and must not cost more for the others.
 func TestALandingAndARefusalCostTheSameBesideManyWaitingMessages(t *testing.T) {
 	// Not parallel: testing.AllocsPerRun counts what the whole process allocates (runtime.MemStats),
-	// and a count is the same on a slow machine.
 	const few, many = 100, 1000
 	state := stateOfText(t, textOfBytes(strings.Repeat("a", 1_000_000)+"\n\n", pmdoc.MaxDocumentBytes-few/2))
 	first := copyPageDocument(t, state, 1130)
@@ -202,7 +203,7 @@ func TestALandingAndARefusalCostTheSameBesideManyWaitingMessages(t *testing.T) {
 					}
 					empty = empty[1:]
 				})
-				size := len(markdownOf(first))
+				size := len(markdownIn(first))
 				if row.lands {
 					size += n
 				}
@@ -212,7 +213,7 @@ func TestALandingAndARefusalCostTheSameBesideManyWaitingMessages(t *testing.T) {
 					if err := crdt.ApplyUpdateV1(live, predecessor, "server"); err != nil {
 						t.Fatal(err)
 					}
-					if waiting, got := live.PendingStats().Guarded, len(markdownOf(live)); waiting != 0 || got != size {
+					if waiting, got := live.PendingStats().Guarded, len(markdownIn(live)); waiting != 0 || got != size {
 						t.Fatalf("%d parts still wait and the text is %d bytes, want none and %d", waiting, got, size)
 					}
 				})
@@ -266,11 +267,10 @@ func TestLosingAndRegainingRenderingKeepsOnlyInsertedBytesSinceTheLastRendering(
 			}
 			writer := copyPageDocument(t, state, 1101)
 			fragment := writer.GetXmlFragment(fragmentName)
-			paragraph := elementOfType(t, fragment, "paragraph")
 			run := editedText(t, writer)
 			broken := crdt.NewYXmlElement("callout")
 			if err := crdt.ApplyUpdateV1(live, docspeer.Transact(writer, func(tx *crdt.Transaction) {
-				paragraph.InsertElement(tx, paragraph.Len(), broken)
+				fragment.InsertElement(tx, fragment.Len(), broken)
 				run.Insert(tx, 0, "x", nil)
 			}), origin); err != nil {
 				t.Fatal(err)
@@ -288,7 +288,7 @@ func TestLosingAndRegainingRenderingKeepsOnlyInsertedBytesSinceTheLastRendering(
 				t.Fatalf("the shrinking replacement while malformed: %v", err)
 			}
 			if err := crdt.ApplyUpdateV1(live, docspeer.Transact(writer, func(tx *crdt.Transaction) {
-				paragraph.Delete(tx, paragraph.Len()-1, 1)
+				fragment.Delete(tx, fragment.Len()-1, 1)
 			}), "page"); err != nil {
 				t.Fatal(err)
 			}
@@ -312,7 +312,7 @@ func TestHiddenContentAtExactlyTheLimitIsSaved(t *testing.T) {
 			t.Parallel()
 			state := stateOfText(t, "Earlier.\n")
 			live, _ := liveSizeJudge(t, state)
-			update := craftedItemInUnopenedRoot(1102, binaryContent, func(e *encoding.Encoder) {
+			update := craftedItemInMarks(1102, binaryContent, func(e *encoding.Encoder) {
 				e.WriteVarBytes(make([]byte, row.bytes))
 			})
 			err := crdt.ApplyUpdateV1(live, update, "page")
@@ -335,7 +335,7 @@ func TestAPartlyWaitingMessageKeepsHiddenBytesFromItsArrival(t *testing.T) {
 	update := mergedEdits(t, immediate, waiting)
 	live, judge := liveSizeJudge(t, state)
 	live.SetGuardedParking(true)
-	judge.instance = &roomInstance{}
+	judge.instance = instanceThatRefuses(t)
 	judge.instance.resyncs.frames = map[any]*resyncFrame{"page": {reach: reachOf(t, update)}}
 	var facts *messageSize
 	live.SetCommitNote(func(tx *crdt.Transaction, view *crdt.ApplyView) any {
@@ -359,7 +359,7 @@ func TestAPartlyWaitingMessageKeepsHiddenBytesFromItsArrival(t *testing.T) {
 	if err := crdt.ApplyUpdateV1(live, predecessor, "server"); err != nil {
 		t.Fatal(err)
 	}
-	if text := markdownOf(live); text != "before\n\niEarlier.\n" {
+	if text := markdownIn(live); text != "before\n\niEarlier.\n" {
 		t.Fatalf("the message's two marks together exceeded the limit: text %q, want only its already applied part", text)
 	}
 }
@@ -412,12 +412,12 @@ func TestAWaitingShrinkingReplacementSurvivesBesideARefusedPaste(t *testing.T) {
 				t.Fatal("the oversized paste's page stayed open")
 			}
 			requireSizeClose(t, pasting, "the waiting paste", "DOC_TOO_LARGE", [][2]uint64{{1112, 0}})
-			if !strings.Contains(markdownOf(pasting.doc), strings.Repeat("z", 20_000)) {
+			if !strings.Contains(markdownIn(pasting.doc), strings.Repeat("z", 20_000)) {
 				t.Fatal("the refused paste left its browser copy")
 			}
 			closeWaitingRoom(t, r)
 			_, live := openInAnotherProcess(t, r)
-			if got := markdownOf(live); len(got) != start-1_000+len("before\n\n") || strings.Contains(got, "zz") {
+			if got := markdownIn(live); len(got) != start-1_000+len("before\n\n") || strings.Contains(got, "zz") {
 				t.Fatalf("the stored text after a restart has %d bytes and refused paste %t", len(got), strings.Contains(got, "zz"))
 			}
 		})
@@ -458,8 +458,6 @@ func TestARefusedWaitingAttributeWinnerLeavesNoValueOfItsOwn(t *testing.T) {
 		t.Fatal("the page with the oversized attribute winner stayed open")
 	}
 	requireSizeClose(t, refused, "the attribute winner", "DOC_TOO_LARGE", [][2]uint64{{1118, 0}})
-	// A waiting message's deletions apply once what they delete is there, before the message's own
-	// landing is judged. So the value that the refused message replaced stays deleted.
 	if text := r.text(t); len(text) != start-len("go") || !strings.HasPrefix(text, "```\ncode\n") {
 		t.Fatalf("the refused attribute left a text of %d bytes that starts %.20q, want the block without a language", len(text), text)
 	}
@@ -479,7 +477,7 @@ func TestTwoWaitingDeletionOwnersKeepTheirOwnMarkdownGrowth(t *testing.T) {
 			run.Insert(tx, 0, text, nil)
 		}
 	})
-	if got, want := markdownOf(supplyWriter), "Earlier.\n\n\\*\n\n\\`\\`\n"; got != want {
+	if got, want := markdownIn(supplyWriter), "Earlier.\n\n\\*\n\n\\`\\`\n"; got != want {
 		t.Fatalf("the two supplied paragraphs render as %q, want %q: 4 and 6 bytes with their separators", got, want)
 	}
 	afterSupply := crdt.EncodeStateAsUpdateV1(supplyWriter, nil)
@@ -504,7 +502,7 @@ func TestTwoWaitingDeletionOwnersKeepTheirOwnMarkdownGrowth(t *testing.T) {
 	if err := crdt.ApplyUpdateV1(live, supply, "server"); err != nil {
 		t.Fatal(err)
 	}
-	if got := markdownOf(live); got != "Earlier.\n" {
+	if got := markdownIn(live); got != "Earlier.\n" {
 		t.Fatalf("after the two pending deletions the text is %q, want Earlier and one newline", got)
 	}
 	judge.messages.mu.Lock()
@@ -548,16 +546,17 @@ func TestARefusedDrainKeepsItsDeletionOwnerUntilTheDeletionCommits(t *testing.T)
 	arriveWaiting(t, live, judge, message)
 	refuseDrain := true
 	refusal := errors.New("the drain is refused")
-	live.SetApplyCheck(pageUpdateCheck(func(_ any, view *crdt.ApplyView) error {
+	membership := insertedMembershipCheck(judge.fragment, nil, nil, judge)
+	live.SetApplyCheck(pageUpdateCheck(func(origin any, view *crdt.ApplyView) error {
 		if refuseDrain && view.Drained() {
 			return refusal
 		}
-		return nil
+		return membership(origin, view)
 	}, judge))
 	if err := crdt.ApplyUpdateV1(live, supply, "page"); !errors.Is(err, crdt.ErrApplyCheckDrain) {
 		t.Fatalf("supply with a refused drain: %v, want ErrApplyCheckDrain", err)
 	}
-	if got := markdownOf(live); got != "Earlier.\n\n\\*\n" {
+	if got := markdownIn(live); got != "Earlier.\n\n\\*\n" {
 		t.Fatalf("the refused drain left %q, want its supplied paragraph", got)
 	}
 	judge.messages.mu.Lock()
@@ -570,7 +569,7 @@ func TestARefusedDrainKeepsItsDeletionOwnerUntilTheDeletionCommits(t *testing.T)
 	if err := crdt.ApplyUpdateV1(live, emptyUpdateV1, "server"); err != nil {
 		t.Fatal(err)
 	}
-	if got := markdownOf(live); got != "Earlier.\n" {
+	if got := markdownIn(live); got != "Earlier.\n" {
 		t.Fatalf("the later drain left %q, want Earlier and one newline", got)
 	}
 	judge.messages.mu.Lock()
@@ -634,7 +633,7 @@ func TestACommitWhoseDeletionCouldNotBeMeasuredIsNotStored(t *testing.T) {
 	elsewhere, reloaded := openInAnotherProcess(t, r)
 	applyPredecessor(t, reloaded, supply)
 	waitForLandedAppends(t, elsewhere, r.room)
-	if got := markdownOf(reloaded); got != "Earlier.\n" {
+	if got := markdownIn(reloaded); got != "Earlier.\n" {
 		t.Fatalf("the reloaded room left %q, want the deletion applied", got)
 	}
 	requireFirstMessageFacts(t, r, "after its deletion was measured", messageSize{growth: -4})
@@ -698,7 +697,7 @@ func TestAMessageRefusedForAnEarlierSizeRefusalKeepsThatReasonForItsOtherClients
 				}
 				live, judge := liveSizeJudge(t, state)
 				live.SetGuardedParking(true)
-				live.SetApplyCheck(refusedSuffixCheck(judge, pageUpdateCheck(func(any, *crdt.ApplyView) error { return nil }, judge)))
+				live.SetApplyCheck(refusedSuffixCheck(judge, pageUpdateCheck(insertedMembershipCheck(judge.fragment, nil, nil, judge), judge)))
 				live.SetGuardedRefusalNote(func(_ *crdt.ApplyView, items []crdt.ID, cause error) { judge.knowRefused(items, cause) })
 				messages, wantText := [][]byte{mergedEdits(t, edits...)}, "before\n\nEarlier.\n"
 				if beside != "" {
@@ -717,7 +716,7 @@ func TestAMessageRefusedForAnEarlierSizeRefusalKeepsThatReasonForItsOtherClients
 				if err := crdt.ApplyUpdateV1(live, predecessor, "server"); err != nil {
 					t.Fatal(err)
 				}
-				if got := markdownOf(live); got != wantText {
+				if got := markdownIn(live); got != wantText {
 					t.Fatalf("the message of two refused clients left %q, want nothing of it: %q", got, wantText)
 				}
 				for client, want := range row.want {
@@ -847,7 +846,7 @@ func TestTheFirstStoredRefusalRefusesEachMessageThatNeedsIt(t *testing.T) {
 			live := service.srv.GetDoc(room)
 			applyPredecessor(t, live, predecessor)
 			waitForLandedAppends(t, service, room)
-			if got, want := markdownOf(live), "ubefore\n\nEarlier.\n"; got != want {
+			if got, want := markdownIn(live), "ubefore\n\nEarlier.\n"; got != want {
 				t.Fatalf("the process that loaded the room after one refusal left %q, want only the unrelated message: %q", got, want)
 			}
 		})
@@ -899,7 +898,7 @@ func TestAMessageBehindARefusedOneStaysRefusedAfterProcessLoss(t *testing.T) {
 				t.Fatalf("the room left %q, want nothing of the message behind the refused one: %q", got, wantText)
 			}
 			_, reloaded := openInAnotherProcess(t, r)
-			if got := markdownOf(reloaded); got != wantText {
+			if got := markdownIn(reloaded); got != wantText {
 				t.Fatalf("a process that loaded the room after one stored refusal left %q, want %q", got, wantText)
 			}
 			refused, forSize, err := readRefusedSuffixes(context.Background(), r.service.store.Pool, r.room)
@@ -989,7 +988,7 @@ func TestAFrameThatCarriesAWaitingMessageAgainIsJudgedForItsOwnContent(t *testin
 			arriveWaiting(t, live, judge, message)
 			err := crdt.ApplyUpdateV1(live, mergedEdits(t, predecessor, message, own), "page")
 			if row.saved {
-				if got := markdownOf(live); err != nil || got != "sbefore\n\nnEarlier.\n" {
+				if got := markdownIn(live); err != nil || got != "sbefore\n\nnEarlier.\n" {
 					t.Fatalf("the frame left %q (%v), want both messages saved", got, err)
 				}
 				return
@@ -997,13 +996,13 @@ func TestAFrameThatCarriesAWaitingMessageAgainIsJudgedForItsOwnContent(t *testin
 			if textLimitRefusalIn(err) == nil {
 				t.Fatalf("the frame with 1,100,000 hidden bytes of its own: %v, want a refusal for size", err)
 			}
-			if got := markdownOf(live); got != "Earlier.\n" {
+			if got := markdownIn(live); got != "Earlier.\n" {
 				t.Fatalf("the refused frame left %q, want nothing of it", got)
 			}
 			if err := crdt.ApplyUpdateV1(live, predecessor, "server"); err != nil {
 				t.Fatal(err)
 			}
-			if got := markdownOf(live); got != "sbefore\n\nEarlier.\n" {
+			if got := markdownIn(live); got != "sbefore\n\nEarlier.\n" {
 				t.Fatalf("after the refused frame the waiting message left %q, want it saved once its predecessor arrived", got)
 			}
 		})
@@ -1037,7 +1036,7 @@ func TestAReplayedFramesLaterPartKeepsItsFirstPartsHiddenBytes(t *testing.T) {
 	if !errors.As(err, &partial) || partial.Err != nil || !reflect.DeepEqual(partial.Rest, refused) {
 		t.Fatalf("the replay frame returned %v, want an error that names its refused last part, %v", err, refused)
 	}
-	if got := markdownOf(live); got != "mbefore\n\nnEarlier.\n" {
+	if got := markdownIn(live); got != "mbefore\n\nnEarlier.\n" {
 		t.Fatalf("the replay frame's cumulative hidden limit left %q, want only its accepted first part", got)
 	}
 	if got := live.StateVector()[1182]; got != firstEnd {

@@ -4,46 +4,29 @@ package issues_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type collaboratorsAnswer struct {
-	IssueKey string `json:"issue_key"`
-	People   []struct {
-		Kind    string   `json:"kind"`
-		Login   string   `json:"login"`
-		Reasons []string `json:"reasons"`
-		LastAt  *string  `json:"last_at"`
-	} `json:"people"`
-	Agents []struct {
-		Kind      string   `json:"kind"`
-		SessionID string   `json:"session_id"`
-		Title     *string  `json:"title"`
-		Reasons   []string `json:"reasons"`
-		LastAt    *string  `json:"last_at"`
-		Legion    *struct {
-			Role       string  `json:"role"`
-			RoleToken  string  `json:"role_token"`
-			StartedAt  string  `json:"started_at"`
-			ReplacedBy *string `json:"replaced_by"`
-			ReplacedAt *string `json:"replaced_at"`
-		} `json:"legion"`
-	} `json:"agents"`
-	LegionRegistry string `json:"legion_registry"`
+	issues.IssueCollaboratorsForTest
 }
 
 func (a collaboratorsAnswer) person(t *testing.T, login string) (reasons []string, lastAt *string) {
@@ -77,7 +60,7 @@ func (a collaboratorsAnswer) sessionIDs() []string {
 	return ids
 }
 
-func roleRecordedAt(t *testing.T, stored api.IssueRoleHoldersForTest, role string) time.Time {
+func roleRecordedAt(t *testing.T, stored issues.IssueRoleHoldersForTest, role string) time.Time {
 	t.Helper()
 	for _, holder := range stored.Holders {
 		if holder.Role == role {
@@ -90,22 +73,30 @@ func roleRecordedAt(t *testing.T, stored api.IssueRoleHoldersForTest, role strin
 
 func readCollaborators(t *testing.T, handler http.Handler, key string) collaboratorsAnswer {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/collaborators", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/collaborators", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read collaborators: status=%d body=%s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[collaboratorsAnswer](t, response)
-	if answer.IssueKey != key {
-		t.Fatalf("collaborators issue_key = %q, want %q", answer.IssueKey, key)
+	read := apitest.DecodeBody[struct {
+		IssueKey       string `json:"issue_key"`
+		LegionRegistry string `json:"legion_registry"`
+		Items          []struct {
+			issues.CollaboratorAgent
+			Login string `json:"login"`
+		} `json:"items"`
+	}](t, response)
+	if read.IssueKey != key {
+		t.Fatalf("collaborators issue_key = %q, want %q", read.IssueKey, key)
 	}
-	for _, row := range answer.People {
-		if row.Kind != "user" {
-			t.Fatalf("person %s has kind %q, want user", row.Login, row.Kind)
-		}
-	}
-	for _, row := range answer.Agents {
-		if row.Kind != "session" {
-			t.Fatalf("agent %s has kind %q, want session", row.SessionID, row.Kind)
+	answer := collaboratorsAnswer{issues.IssueCollaboratorsForTest{IssueKey: read.IssueKey, LegionRegistry: read.LegionRegistry}}
+	for _, row := range read.Items {
+		switch row.Kind {
+		case "user":
+			answer.People = append(answer.People, issues.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
+		case "session":
+			answer.Agents = append(answer.Agents, row.CollaboratorAgent)
+		default:
+			t.Fatalf("collaborator %+v has kind %q, want user or session", row, row.Kind)
 		}
 	}
 	return answer
@@ -118,9 +109,11 @@ func insertIssueEvent(t *testing.T, database *store.Store, key, eventType, actor
 
 // Every source names its collaborator through the real write routes: the assignee, a claim, an
 // anchored comment on the issue's spec, a message, an ask and its answer, a document edit, and
-// the role holders the issue's daemon published, the tester held by one session and the reviewer
-// by one session and then by another; a session that holds a role and also posted is one agent
-// carrying both; the daemon's lifecycle writer is nobody.
+// the role holders the issue's daemon published, the tester held by one session, the reviewer
+// by one session and then by another, and a role of the plan's own by one session, which comes
+// after the roles every plan has; a session that holds a role and also posted is one agent
+// carrying both; the daemon's lifecycle writer is nobody. The list holds the people and then the
+// agents.
 func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T) {
 	t.Parallel()
 	listener := &testserver.CollaboratorsListener{}
@@ -128,14 +121,14 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	apitest.SeedPeople(t, database, "carol")
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Collaborators", "The quick brown fox")
 	key := issue.Key
-	testerAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}}), "tester")
+	testerAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}}), "tester")
 	apitest.AwaitDatabasePast(t, database, testerAt)
-	oldReviewerAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{
+	oldReviewerAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{
 		{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-old-reviewer"},
 	}), "reviewer")
 	apitest.AwaitDatabasePast(t, database, oldReviewerAt)
-	newReviewerAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{
-		{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-new-reviewer"},
+	newReviewerAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{
+		{Role: "code-checker", Session: "ses-code-checker"}, {Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-new-reviewer"},
 	}), "reviewer")
 
 	apitest.WantStatus(t, "claim", apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
@@ -193,15 +186,15 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	}
 
 	if got, want := answer.sessionIDs(), []string{
-		"ses-tester", "ses-new-reviewer", "ses-old-reviewer", "ses-editor", "ses-asker", "ses-claimer",
+		"ses-tester", "ses-new-reviewer", "ses-old-reviewer", "ses-code-checker", "ses-editor", "ses-asker", "ses-claimer",
 	}; !slices.Equal(got, want) {
 		t.Fatalf("agents = %v, want %v: the role holders by role, each role newest first, then the others newest first, no daemon", got, want)
 	}
-	tester, newReviewer, oldReviewer, editor, asker, claimer := answer.Agents[0], answer.Agents[1], answer.Agents[2], answer.Agents[3], answer.Agents[4], answer.Agents[5]
+	tester, newReviewer, oldReviewer, editor, asker, claimer := answer.Agents[0], answer.Agents[1], answer.Agents[2], answer.Agents[4], answer.Agents[5], answer.Agents[6]
 	token := func(role string) string { return "legion-test-" + strings.ToLower(key) + "-" + role }
 	if tester.Legion == nil || tester.Legion.Role != "tester" || tester.Legion.RoleToken != token("tester") ||
-		tester.Legion.StartedAt != core.TimestampValueForTest(testerAt) || tester.Legion.ReplacedBy != nil || tester.Legion.ReplacedAt != nil {
-		t.Fatalf("tester legion = %+v, want tester %s since %s, replaced by none", tester.Legion, token("tester"), core.TimestampValueForTest(testerAt))
+		tester.Legion.StartedAt != apiform.Timestamp(testerAt) || tester.Legion.ReplacedBy != nil || tester.Legion.ReplacedAt != nil {
+		t.Fatalf("tester legion = %+v, want tester %s since %s, replaced by none", tester.Legion, token("tester"), apiform.Timestamp(testerAt))
 	}
 	if tester.Title == nil || *tester.Title != "stamped tester title" {
 		t.Fatalf("tester title = %v, want the title it stamped", tester.Title)
@@ -210,17 +203,17 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 		t.Fatalf("tester, who posted and holds a role: reasons=%v last_at=%v", tester.Reasons, tester.LastAt)
 	}
 	if newReviewer.Legion == nil || newReviewer.Legion.Role != "reviewer" || newReviewer.Legion.RoleToken != token("reviewer") ||
-		newReviewer.Legion.StartedAt != core.TimestampValueForTest(newReviewerAt) || newReviewer.Legion.ReplacedBy != nil || newReviewer.Legion.ReplacedAt != nil ||
-		len(newReviewer.Reasons) != 0 || newReviewer.LastAt != nil || newReviewer.Title != nil {
-		t.Fatalf("the current reviewer = %+v legion %+v, want the reviewer since %s, replaced by none, with no events and no title",
-			newReviewer, newReviewer.Legion, core.TimestampValueForTest(newReviewerAt))
+		newReviewer.Legion.StartedAt != apiform.Timestamp(newReviewerAt) || newReviewer.Legion.ReplacedBy != nil || newReviewer.Legion.ReplacedAt != nil ||
+		newReviewer.Reasons == nil || len(newReviewer.Reasons) != 0 || newReviewer.LastAt != nil || newReviewer.Title != nil {
+		t.Fatalf("the current reviewer = %+v legion %+v, want the reviewer since %s, replaced by none, with an empty list of reasons and no title",
+			newReviewer, newReviewer.Legion, apiform.Timestamp(newReviewerAt))
 	}
 	if oldReviewer.Legion == nil || oldReviewer.Legion.Role != "reviewer" || oldReviewer.Legion.RoleToken != token("reviewer") ||
-		oldReviewer.Legion.StartedAt != core.TimestampValueForTest(oldReviewerAt) ||
+		oldReviewer.Legion.StartedAt != apiform.Timestamp(oldReviewerAt) ||
 		oldReviewer.Legion.ReplacedBy == nil || *oldReviewer.Legion.ReplacedBy != "ses-new-reviewer" ||
-		oldReviewer.Legion.ReplacedAt == nil || *oldReviewer.Legion.ReplacedAt != core.TimestampValueForTest(newReviewerAt) {
+		oldReviewer.Legion.ReplacedAt == nil || *oldReviewer.Legion.ReplacedAt != apiform.Timestamp(newReviewerAt) {
 		t.Fatalf("the replaced reviewer's legion = %+v, want the reviewer since %s, replaced by ses-new-reviewer at its start %s",
-			oldReviewer.Legion, core.TimestampValueForTest(oldReviewerAt), core.TimestampValueForTest(newReviewerAt))
+			oldReviewer.Legion, apiform.Timestamp(oldReviewerAt), apiform.Timestamp(newReviewerAt))
 	}
 	if !slices.Equal(editor.Reasons, []string{"posted"}) || editor.Legion != nil {
 		t.Fatalf("editor = %+v", editor)
@@ -235,9 +228,33 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 		t.Fatalf("claimer title = %v, want the newest stamped title", claimer.Title)
 	}
 
-	read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/collaborators", nil)
+	read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/collaborators", nil)
 	if read.Code != http.StatusOK || apitest.DecodeBody[collaboratorsAnswer](t, read).LegionRegistry != "ok" {
 		t.Fatalf("agent read: status=%d body=%s", read.Code, read.Body.String())
+	}
+
+	type collaboratorsPage struct {
+		Items []map[string]any `json:"items"`
+		Total int              `json:"total"`
+	}
+	whole := apitest.DecodeBody[collaboratorsPage](t, read)
+	var kinds []string
+	for _, row := range whole.Items {
+		kinds = append(kinds, fmt.Sprint(row["kind"]))
+		for _, member := range []string{"title", "legion"} {
+			if value, held := row[member]; held && value == nil {
+				t.Fatalf("the row %v holds a null %s, want none", row, member)
+			}
+		}
+	}
+	wantKinds := slices.Concat(slices.Repeat([]string{"user"}, len(answer.People)), slices.Repeat([]string{"session"}, len(answer.Agents)))
+	if !slices.Equal(kinds, wantKinds) || whole.Total != len(wantKinds) {
+		t.Fatalf("the list holds the kinds %v of a total of %d, want %v: the people and then the agents", kinds, whole.Total, wantKinds)
+	}
+	first := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/collaborators?limit=1", nil, "alice")
+	apitest.WantStatus(t, "a page of one collaborator", first, http.StatusOK)
+	if page := apitest.DecodeBody[collaboratorsPage](t, first); !reflect.DeepEqual(page.Items, whole.Items[:1]) || page.Total != whole.Total {
+		t.Fatalf("a page of one collaborator is %s, want %v of a total of %d", first.Body.String(), whole.Items[:1], whole.Total)
 	}
 }
 
@@ -330,11 +347,11 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	t.Run("a session that takes a role back is current", func(t *testing.T) {
 		t.Parallel()
 		key := apitest.CreateInteractionIssue(t, handler, "TAKE", "Role take-back", "spec").Key
-		firstA := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}}), "architect")
+		firstA := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}}), "architect")
 		apitest.AwaitDatabasePast(t, database, firstA)
-		atB := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-b"}}), "architect")
+		atB := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-b"}}), "architect")
 		apitest.AwaitDatabasePast(t, database, atB)
-		takeBackA := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}}), "architect")
+		takeBackA := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}}), "architect")
 
 		answer := readCollaborators(t, handler, key)
 		if got, want := answer.sessionIDs(), []string{"ses-a", "ses-b"}; !slices.Equal(got, want) {
@@ -342,19 +359,19 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		}
 		token := "legion-take-" + strings.ToLower(key) + "-architect"
 		if a := answer.Agents[0].Legion; a == nil || a.Role != "architect" || a.RoleToken != token ||
-			a.StartedAt != core.TimestampValueForTest(firstA) || a.ReplacedBy != nil || a.ReplacedAt != nil {
-			t.Fatalf("ses-a legion = %+v, want architect %s started at %s and replaced by none", a, token, core.TimestampValueForTest(firstA))
+			a.StartedAt != apiform.Timestamp(firstA) || a.ReplacedBy != nil || a.ReplacedAt != nil {
+			t.Fatalf("ses-a legion = %+v, want architect %s started at %s and replaced by none", a, token, apiform.Timestamp(firstA))
 		}
 		if b := answer.Agents[1].Legion; b == nil || b.Role != "architect" || b.RoleToken != token ||
-			b.StartedAt != core.TimestampValueForTest(atB) ||
+			b.StartedAt != apiform.Timestamp(atB) ||
 			b.ReplacedBy == nil || *b.ReplacedBy != "ses-a" ||
-			b.ReplacedAt == nil || *b.ReplacedAt != core.TimestampValueForTest(takeBackA) {
+			b.ReplacedAt == nil || *b.ReplacedAt != apiform.Timestamp(takeBackA) {
 			t.Fatalf("ses-b legion = %+v, want architect %s started at %s, replaced by ses-a at %s",
-				b, token, core.TimestampValueForTest(atB), core.TimestampValueForTest(takeBackA))
+				b, token, apiform.Timestamp(atB), apiform.Timestamp(takeBackA))
 		}
 
 		apitest.AwaitDatabasePast(t, database, takeBackA)
-		atC := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-c"}}), "architect")
+		atC := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-c"}}), "architect")
 		later := readCollaborators(t, handler, key)
 		if got, want := later.sessionIDs(), []string{"ses-c", "ses-a", "ses-b"}; !slices.Equal(got, want) {
 			t.Fatalf("agents after ses-c took architect = %v, want %v (by when each last took the role)", got, want)
@@ -363,23 +380,23 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 			t.Fatalf("ses-c legion = %+v, want replaced by none", c)
 		}
 		if a := later.Agents[1].Legion; a == nil || a.ReplacedBy == nil || *a.ReplacedBy != "ses-c" ||
-			a.ReplacedAt == nil || *a.ReplacedAt != core.TimestampValueForTest(atC) {
-			t.Fatalf("ses-a legion = %+v, want replaced by ses-c at %s", a, core.TimestampValueForTest(atC))
+			a.ReplacedAt == nil || *a.ReplacedAt != apiform.Timestamp(atC) {
+			t.Fatalf("ses-a legion = %+v, want replaced by ses-c at %s", a, apiform.Timestamp(atC))
 		}
 		if b := later.Agents[2].Legion; b == nil || b.ReplacedBy == nil || *b.ReplacedBy != "ses-a" ||
-			b.ReplacedAt == nil || *b.ReplacedAt != core.TimestampValueForTest(takeBackA) {
-			t.Fatalf("ses-b legion = %+v, want replaced by ses-a at %s", b, core.TimestampValueForTest(takeBackA))
+			b.ReplacedAt == nil || *b.ReplacedAt != apiform.Timestamp(takeBackA) {
+			t.Fatalf("ses-b legion = %+v, want replaced by ses-a at %s", b, apiform.Timestamp(takeBackA))
 		}
 	})
 
 	t.Run("a session that moves to another role carries its current role", func(t *testing.T) {
 		t.Parallel()
 		key := apitest.CreateInteractionIssue(t, handler, "MOVE", "Re-role", "spec").Key
-		firstImpAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-first-imp"}}), "implementer")
+		firstImpAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-first-imp"}}), "implementer")
 		apitest.AwaitDatabasePast(t, database, firstImpAt)
-		impAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-worker"}}), "implementer")
+		impAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-worker"}}), "implementer")
 		apitest.AwaitDatabasePast(t, database, impAt)
-		testerAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-worker"}}), "tester")
+		testerAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-worker"}}), "tester")
 
 		answer := readCollaborators(t, handler, key)
 		if got, want := answer.sessionIDs(), []string{"ses-first-imp", "ses-worker"}; !slices.Equal(got, want) {
@@ -388,41 +405,41 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		impToken := "legion-move-" + strings.ToLower(key) + "-implementer"
 		testerToken := "legion-move-" + strings.ToLower(key) + "-tester"
 		if first := answer.Agents[0].Legion; first == nil || first.Role != "implementer" || first.RoleToken != impToken ||
-			first.StartedAt != core.TimestampValueForTest(firstImpAt) ||
+			first.StartedAt != apiform.Timestamp(firstImpAt) ||
 			first.ReplacedBy == nil || *first.ReplacedBy != "ses-worker" ||
-			first.ReplacedAt == nil || *first.ReplacedAt != core.TimestampValueForTest(impAt) {
+			first.ReplacedAt == nil || *first.ReplacedAt != apiform.Timestamp(impAt) {
 			t.Fatalf("ses-first-imp legion = %+v, want implementer %s started at %s, replaced by ses-worker at %s",
-				first, impToken, core.TimestampValueForTest(firstImpAt), core.TimestampValueForTest(impAt))
+				first, impToken, apiform.Timestamp(firstImpAt), apiform.Timestamp(impAt))
 		}
 		if worker := answer.Agents[1].Legion; worker == nil || worker.Role != "tester" || worker.RoleToken != testerToken ||
-			worker.StartedAt != core.TimestampValueForTest(testerAt) || worker.ReplacedBy != nil || worker.ReplacedAt != nil {
+			worker.StartedAt != apiform.Timestamp(testerAt) || worker.ReplacedBy != nil || worker.ReplacedAt != nil {
 			t.Fatalf("ses-worker legion = %+v, want tester %s started at %s, replaced by none",
-				worker, testerToken, core.TimestampValueForTest(testerAt))
+				worker, testerToken, apiform.Timestamp(testerAt))
 		}
 
 		apitest.AwaitDatabasePast(t, database, testerAt)
-		testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{})
+		testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{})
 		after := readCollaborators(t, handler, key)
 		if got, want := after.sessionIDs(), []string{"ses-first-imp", "ses-worker"}; !slices.Equal(got, want) {
 			t.Fatalf("agents after release = %v, want %v", got, want)
 		}
 		if worker := after.Agents[1].Legion; worker == nil || worker.Role != "tester" || worker.RoleToken != testerToken ||
-			worker.StartedAt != core.TimestampValueForTest(testerAt) || worker.ReplacedBy != nil || worker.ReplacedAt != nil {
+			worker.StartedAt != apiform.Timestamp(testerAt) || worker.ReplacedBy != nil || worker.ReplacedAt != nil {
 			t.Fatalf("ses-worker legion after release = %+v, want tester %s started at %s, replaced by none",
-				worker, testerToken, core.TimestampValueForTest(testerAt))
+				worker, testerToken, apiform.Timestamp(testerAt))
 		}
 	})
 
 	t.Run("two sessions of one role, one working its step and one not, are both current", func(t *testing.T) {
 		t.Parallel()
 		key := apitest.CreateInteractionIssue(t, handler, "ACME", "Two sessions of one role", "spec").Key
-		stored := testserver.PublishRoleHolderSessionSet(t, handler, key, []core.IssueRoleHolderSetEntryForTest{
+		stored := testserver.PublishRoleHolderSessionSet(t, handler, key, []legionkit.IssueRoleHolderSetEntryForTest{
 			{Role: "implementer", Session: "ses-implementer", Claim: testserver.ClaimTokenOf(key, "implementer"), WorksStep: true},
 			{Role: "implementer", Session: "ses-implementer-2", Claim: testserver.ClaimTokenOf(key, "implementer-2")},
 		})
 		startedAt := map[string]string{}
 		for _, holder := range stored.Holders {
-			startedAt[holder.Session] = core.TimestampValueForTest(holder.RecordedAt)
+			startedAt[holder.Session] = apiform.Timestamp(holder.RecordedAt)
 		}
 
 		answer := readCollaborators(t, handler, key)
@@ -443,28 +460,28 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	t.Run("a successor whose claim ends and comes back replaced its predecessor when it first took the role", func(t *testing.T) {
 		t.Parallel()
 		key := apitest.CreateInteractionIssue(t, handler, "BACK", "Successor retried", "spec").Key
-		atA := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}}), "architect")
+		atA := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}}), "architect")
 		apitest.AwaitDatabasePast(t, database, atA)
-		firstB := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-b"}}), "architect")
+		firstB := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-b"}}), "architect")
 		apitest.AwaitDatabasePast(t, database, firstB)
-		testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{})
-		againB := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-b"}}), "architect")
+		testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{})
+		againB := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-b"}}), "architect")
 		if !againB.After(firstB) {
-			t.Fatalf("the retried pair was recorded at %s, not after B's first take at %s", core.TimestampValueForTest(againB), core.TimestampValueForTest(firstB))
+			t.Fatalf("the retried pair was recorded at %s, not after B's first take at %s", apiform.Timestamp(againB), apiform.Timestamp(firstB))
 		}
 
 		answer := readCollaborators(t, handler, key)
 		if got, want := answer.sessionIDs(), []string{"ses-b", "ses-a"}; !slices.Equal(got, want) {
 			t.Fatalf("agents = %v, want %v (ses-b holds architect)", got, want)
 		}
-		if b := answer.Agents[0].Legion; b == nil || b.StartedAt != core.TimestampValueForTest(firstB) || b.ReplacedBy != nil || b.ReplacedAt != nil {
-			t.Fatalf("ses-b legion = %+v, want architect started at %s and replaced by none", b, core.TimestampValueForTest(firstB))
+		if b := answer.Agents[0].Legion; b == nil || b.StartedAt != apiform.Timestamp(firstB) || b.ReplacedBy != nil || b.ReplacedAt != nil {
+			t.Fatalf("ses-b legion = %+v, want architect started at %s and replaced by none", b, apiform.Timestamp(firstB))
 		}
-		if a := answer.Agents[1].Legion; a == nil || a.StartedAt != core.TimestampValueForTest(atA) ||
+		if a := answer.Agents[1].Legion; a == nil || a.StartedAt != apiform.Timestamp(atA) ||
 			a.ReplacedBy == nil || *a.ReplacedBy != "ses-b" ||
-			a.ReplacedAt == nil || *a.ReplacedAt != core.TimestampValueForTest(firstB) {
+			a.ReplacedAt == nil || *a.ReplacedAt != apiform.Timestamp(firstB) {
 			t.Fatalf("ses-a legion = %+v, want replaced by ses-b at %s, when ses-b took architect from it, not at %s, when ses-b's retried claim came back",
-				a, core.TimestampValueForTest(firstB), core.TimestampValueForTest(againB))
+				a, apiform.Timestamp(firstB), apiform.Timestamp(againB))
 		}
 	})
 
@@ -474,14 +491,14 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionOfForTest(key)}
 		t1 := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
 		t2 := t1.Add(50 * time.Millisecond)
-		a := api.IssueRoleHolderRecordForTest{Role: "implementer", Session: "ses-a", RecordedAt: t2}
-		b := api.IssueRoleHolderRecordForTest{Role: "implementer", Session: "ses-b", RecordedAt: t1}
+		a := model.IssueRoleHolderRecord{Role: "implementer", Session: "ses-a", RecordedAt: t2}
+		b := model.IssueRoleHolderRecord{Role: "implementer", Session: "ses-b", RecordedAt: t1}
 		apitest.InsertEventAt(t, database, key, "issue.role_holders_changed", daemon,
-			api.IssueRoleHoldersChangeForTest{Key: key, Holders: []api.IssueRoleHolderRecordForTest{a}, PreviousHolders: []api.IssueRoleHolderRecordForTest{}}, t2)
+			model.IssueRoleHoldersChangedEventPayload{Key: key, Holders: []model.IssueRoleHolderRecord{a}, PreviousHolders: []model.IssueRoleHolderRecord{}}, t2)
 		apitest.InsertEventAt(t, database, key, "issue.role_holders_changed", daemon,
-			api.IssueRoleHoldersChangeForTest{Key: key, Holders: []api.IssueRoleHolderRecordForTest{b}, PreviousHolders: []api.IssueRoleHolderRecordForTest{a}}, t2.Add(time.Millisecond))
+			model.IssueRoleHoldersChangedEventPayload{Key: key, Holders: []model.IssueRoleHolderRecord{b}, PreviousHolders: []model.IssueRoleHolderRecord{a}}, t2.Add(time.Millisecond))
 		if _, err := database.Pool.Exec(context.Background(), `
-			insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
+			insert into issue_role_session_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 		`, key, b.Role, b.Session, b.RecordedAt); err != nil {
 			t.Fatalf("store %s's implementer ses-b: %v", key, err)
 		}
@@ -502,7 +519,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		key := apitest.CreateInteractionIssue(t, handler, "LOCK", "A write that waits", "spec").Key
-		atA := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}}), "architect")
+		atA := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}}), "architect")
 
 		holder, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -516,7 +533,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		answers := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			answers <- apitest.PutRoleHoldersAs(t, callHandler, key, map[string]any{
-				"holders": []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-b"}}, "actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(key)),
+				"holders": []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-b"}}, "actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(key)),
 			})
 		}()
 		if response, early := storetest.WaitForQueuedBehind(t, holder, callPID, answers); early {
@@ -533,33 +550,33 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("publish architect ses-b on %s: status=%d body=%s", key, response.Code, response.Body.String())
 		}
-		atB := roleRecordedAt(t, apitest.DecodeBody[api.IssueRoleHoldersForTest](t, response), "architect")
+		atB := roleRecordedAt(t, apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, response), "architect")
 		if atB.Before(released) {
 			t.Fatalf("ses-b's pair is recorded at %s, before the lock it waited for was released at %s",
-				core.TimestampValueForTest(atB), core.TimestampValueForTest(released))
+				apiform.Timestamp(atB), apiform.Timestamp(released))
 		}
 		apitest.AwaitDatabasePast(t, database, atB)
-		atC := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-c"}}), "architect")
+		atC := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-c"}}), "architect")
 
 		answer := readCollaborators(t, handler, key)
 		if got, want := answer.sessionIDs(), []string{"ses-c", "ses-b", "ses-a"}; !slices.Equal(got, want) {
 			t.Fatalf("agents = %v, want %v (C replaced B, which replaced A)", got, want)
 		}
 		c, b, a := answer.Agents[0].Legion, answer.Agents[1].Legion, answer.Agents[2].Legion
-		if c == nil || c.StartedAt != core.TimestampValueForTest(atC) || c.ReplacedBy != nil || c.ReplacedAt != nil {
-			t.Fatalf("ses-c legion = %+v, want started at %s and replaced by none", c, core.TimestampValueForTest(atC))
+		if c == nil || c.StartedAt != apiform.Timestamp(atC) || c.ReplacedBy != nil || c.ReplacedAt != nil {
+			t.Fatalf("ses-c legion = %+v, want started at %s and replaced by none", c, apiform.Timestamp(atC))
 		}
-		if b == nil || b.StartedAt != core.TimestampValueForTest(atB) || b.ReplacedBy == nil || *b.ReplacedBy != "ses-c" ||
-			b.ReplacedAt == nil || *b.ReplacedAt != core.TimestampValueForTest(atC) {
-			t.Fatalf("ses-b legion = %+v, want started at %s, replaced by ses-c at %s", b, core.TimestampValueForTest(atB), core.TimestampValueForTest(atC))
+		if b == nil || b.StartedAt != apiform.Timestamp(atB) || b.ReplacedBy == nil || *b.ReplacedBy != "ses-c" ||
+			b.ReplacedAt == nil || *b.ReplacedAt != apiform.Timestamp(atC) {
+			t.Fatalf("ses-b legion = %+v, want started at %s, replaced by ses-c at %s", b, apiform.Timestamp(atB), apiform.Timestamp(atC))
 		}
-		if a == nil || a.StartedAt != core.TimestampValueForTest(atA) || a.ReplacedBy == nil || *a.ReplacedBy != "ses-b" ||
-			a.ReplacedAt == nil || *a.ReplacedAt != core.TimestampValueForTest(atB) {
-			t.Fatalf("ses-a legion = %+v, want started at %s, replaced by ses-b at %s", a, core.TimestampValueForTest(atA), core.TimestampValueForTest(atB))
+		if a == nil || a.StartedAt != apiform.Timestamp(atA) || a.ReplacedBy == nil || *a.ReplacedBy != "ses-b" ||
+			a.ReplacedAt == nil || *a.ReplacedAt != apiform.Timestamp(atB) {
+			t.Fatalf("ses-a legion = %+v, want started at %s, replaced by ses-b at %s", a, apiform.Timestamp(atA), apiform.Timestamp(atB))
 		}
 		if atB.Before(atA) || atC.Before(atB) {
 			t.Fatalf("the pairs are recorded at %s (ses-a), %s (ses-b) and %s (ses-c): a replaced_at falls before the started_at it ends",
-				core.TimestampValueForTest(atA), core.TimestampValueForTest(atB), core.TimestampValueForTest(atC))
+				apiform.Timestamp(atA), apiform.Timestamp(atB), apiform.Timestamp(atC))
 		}
 	})
 }
@@ -582,7 +599,7 @@ func TestIssueCollaboratorsAskNoListener(t *testing.T) {
 			}
 			handler, _, _ := testserver.NewTestServer(t, options)
 			key := apitest.CreateInteractionIssue(t, handler, "TEST", "No listener", "spec").Key
-			testerAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}}), "tester")
+			testerAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}}), "tester")
 			apitest.WantStatus(t, "bob's comment", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
 				"body": "Still here",
 			}, "bob"), http.StatusCreated)
@@ -606,9 +623,9 @@ func TestIssueCollaboratorsAskNoListener(t *testing.T) {
 				t.Fatalf("agents = %+v, want the tester by its stamped title", answer.Agents)
 			}
 			if legion := answer.Agents[0].Legion; legion == nil || legion.Role != "tester" ||
-				legion.RoleToken != "legion-test-"+strings.ToLower(key)+"-tester" || legion.StartedAt != core.TimestampValueForTest(testerAt) ||
+				legion.RoleToken != "legion-test-"+strings.ToLower(key)+"-tester" || legion.StartedAt != apiform.Timestamp(testerAt) ||
 				legion.ReplacedBy != nil || legion.ReplacedAt != nil {
-				t.Fatalf("the tester's legion = %+v, want the tester since %s, replaced by none", legion, core.TimestampValueForTest(testerAt))
+				t.Fatalf("the tester's legion = %+v, want the tester since %s, replaced by none", legion, apiform.Timestamp(testerAt))
 			}
 		})
 	}
@@ -619,13 +636,13 @@ func TestIssueCollaboratorsOfAnUnknownIssueIs404(t *testing.T) {
 	t.Parallel()
 	listener := &testserver.CollaboratorsListener{}
 	handler, _, _ := testserver.NewTestServer(t, listener.Serve(t))
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/TEST-404/collaborators", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/TEST-404/collaborators", nil, "alice")
 	refusal := apitest.DecodeBody[struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`
 	}](t, response)
-	if response.Code != http.StatusNotFound || refusal.Code != "NOT_FOUND" || refusal.Error == "" {
-		t.Fatalf("collaborators of an unknown issue = %d %s, want 404 NOT_FOUND", response.Code, response.Body.String())
+	if response.Code != http.StatusNotFound || refusal.Code != "ISSUE_NOT_FOUND" || refusal.Error == "" {
+		t.Fatalf("collaborators of an unknown issue = %d %s, want 404 ISSUE_NOT_FOUND", response.Code, response.Body.String())
 	}
 	if asked := listener.RequestCount(); asked != 0 {
 		t.Fatalf("the listener was asked %d times for an unknown issue, want 0", asked)

@@ -7,8 +7,12 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
+func hasGuardedMarkers(markers []byte) bool {
+	return len(markers) != 0 && string(markers) != "null"
+}
+
 func splitGuardedBlob(update, markers []byte) (kept []byte, guarded guardedPart, err error) {
-	if len(markers) == 0 || string(markers) == "null" {
+	if !hasGuardedMarkers(markers) {
 		return update, guardedPart{}, nil
 	}
 	cuts, err := markedCuts(markers)
@@ -30,8 +34,8 @@ func markedCuts(markers []byte) (*guardedCuts, error) {
 	for _, row := range rows {
 		var marker storedMarker
 		var column json.RawMessage
-		if err := json.Unmarshal(row, &[]any{&marker.client, &marker.clock, &marker.length, &marker.version, &marker.growth, &marker.visible,
-			&marker.hidden, &column, &marker.original, &marker.owed}); err != nil {
+		if err := json.Unmarshal(row, &[]any{&marker.client, &marker.clock, &marker.length, &marker.version, &marker.size.growth, &marker.size.visible,
+			&marker.size.hidden, &marker.size.repeated, &column, &marker.original, &marker.owed}); err != nil {
 			return nil, fmt.Errorf("decode a document blob's guarded marker: %w", err)
 		}
 		if marker.client == nil || marker.clock == nil || marker.length == nil || marker.version == nil {

@@ -378,7 +378,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	url := testnats.URL(t)
 	writer := newRewriteRig(t, url, false, true)
 	edge := newEdgeRigServingOn(t, []string{"PRIV"}, writer.relayRig)
-	edge.relays.setOwned(false)
+	edge.relays.clearOwned(nil)
 	const kept = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	s := newCauseSession(t, "rewrite-late", kept, rewriteLeaving)
 	token := edge.personToken(s.id, "PRIV")
@@ -387,6 +387,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	}
 	s.caller = &ciphertoken.Caller{Session: s.id, Person: "outside@example.com", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"PRIV"}, KeyThumbprint: edge.caller.JKT()}
 	c := newCauseCaseOn(t, url, causeRigConfig{})
+	c.register(t, s, "the first registration on the answering listener, which finds the consumer the edge listener created", wantFullPath)
 	c.keep(t, s)
 	r := &filterRewriteRow{causeCase: c, writer: writer, s: s, store: openSessionStore(t, url), standIn: startSessionStandIn(t, url, s.id, answerDone)}
 	r.window = writer.window(t, s.id)

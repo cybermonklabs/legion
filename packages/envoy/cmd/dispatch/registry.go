@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -24,7 +26,7 @@ const deregisterTimeout = 5 * time.Second
 const bootProbeTimeout = 30 * time.Second
 
 func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance,
-	assets []string, gate *readinessGate) (*processes.Registration, error) {
+	assets []string, gate *readinessGate, probe time.Duration) (*processes.Registration, error) {
 	precondition := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return readiness.CheckAssets(ctx, tx, instance.DashboardBuild, assets)
 	}
@@ -33,7 +35,7 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 		var registration *processes.Registration
 		var err error
 		if first || retryingConnection {
-			if _, err = database.Pool.HealthyWithin(ctx, bootProbeTimeout); err != nil {
+			if _, err = database.Pool.HealthyWithin(ctx, cmp.Or(probe, bootProbeTimeout)); err != nil {
 				err = fmt.Errorf("probe the database: %w", err)
 			}
 		}
@@ -64,10 +66,8 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 		default:
 			return nil, err
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(readinessPollPeriod):
+		if err := clock.Real().Sleep(ctx, readinessPollPeriod); err != nil {
+			return nil, err
 		}
 	}
 }

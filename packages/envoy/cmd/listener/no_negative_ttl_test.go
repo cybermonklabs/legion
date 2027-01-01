@@ -22,38 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-func notificationsTTLSource(t *testing.T, client *bus.Client) {
-	t.Helper()
-	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: native.ContextRecordsBucket})
-	info, err := client.JS().StreamInfo(bus.Stream, nats.Context(testwait.Context(t)))
-	if err != nil {
-		t.Fatalf("read the notification stream: %v", err)
-	}
-	config := info.Config
-	config.Sources = []*nats.StreamSource{{
-		Name: "KV_" + native.ContextRecordsBucket,
-		SubjectTransforms: []nats.SubjectTransformConfig{
-			{Source: "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*", Destination: native.ContextPrefix + "{{wildcard(1)}}.{{wildcard(2)}}"},
-			{Source: native.ContextSyncKeySubject, Destination: native.ContextSyncSubject},
-		},
-	}}
-	if _, err := client.JS().UpdateStream(&config, nats.Context(testwait.Context(t))); err != nil {
-		t.Fatalf("source context records into the notification stream: %v", err)
-	}
-	if config.AllowMsgTTL {
-		t.Fatal("the notification stream permits message TTLs; the writer proof requires the declared disabled capability")
-	}
-}
 
 func notificationsTTLHeaders(t *testing.T, client *bus.Client) {
 	t.Helper()
@@ -61,8 +36,8 @@ func notificationsTTLHeaders(t *testing.T, client *bus.Client) {
 	if err != nil {
 		t.Fatalf("read the written notification stream: %v", err)
 	}
-	if info.Config.AllowMsgTTL || len(info.Config.Sources) != 1 || info.Config.Sources[0].Name != "KV_"+native.ContextRecordsBucket {
-		t.Fatalf("the writer fixture changed its TTL capability or context source: %+v", info.Config)
+	if info.Config.AllowMsgTTL {
+		t.Fatalf("the notification stream permits message TTLs: %+v", info.Config)
 	}
 	messages := streamMessages(t, client.JS(), bus.Stream)
 	if len(messages) == 0 {
@@ -136,7 +111,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 	t.Run("message routes and role writers", func(t *testing.T) {
 		rig := newCrashRig(t)
 		client, cfg := rig.harness.client, rig.cfg()
-		notificationsTTLSource(t, client)
+		addStreamSubject(t, client.JS(), "notifications.envoy.notice.>")
 		defer notificationsTTLHeaders(t, client)
 		post := func(path string, fields map[string]any, dispatch bool, status int) contracts.Envelope {
 			t.Helper()
@@ -223,10 +198,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			return json.Unmarshal(raw.Data, &value) == nil && value.ClaimedAt > 0
 		})
 		direct := listenerTestEnvelope(contracts.LegacyAgentSubject(previous), "ttl-handover-direct")
-		frame, err := roleframe.Read(marshalListenerEnvelope(t, direct))
-		if err != nil {
-			t.Fatalf("read the direct handover's input frame: %v", err)
-		}
+		frame := checkedStoredFrame(t, direct.Topic, marshalListenerEnvelope(t, direct))
 		if err := handOverDirectFrame(rig.ctx, cfg, previous, successor, frame, bus.StoredMessage{Sequence: 41, Keep: bus.Keep{Origin: contracts.LegacyAgentSubject(previous)}}); err != nil {
 			t.Fatalf("the direct handover copy was not acknowledged: %v", err)
 		}
@@ -235,9 +207,12 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		if err := handoverPending(rig.ctx, cfg, bus.TakeoverRecord{Role: handoverRole, Previous: previous, ClaimedAt: at.UnixMilli()}, successor, at, at.Add(handoverRecordLife)); err != nil {
 			t.Fatalf("the pending-handover notice was not acknowledged: %v", err)
 		}
-		notificationsTTLStored(t, client, "pending handover notice", contracts.LegacyAgentSubject(successor), func(raw *nats.RawStreamMsg) bool {
+		noticeLane := func(session string) string {
+			return laneSubject(t, func() (string, error) { return native.NoticeSubject(contracts.NoProject, session) })
+		}
+		notificationsTTLStored(t, client, "pending handover notice", noticeLane(successor), func(raw *nats.RawStreamMsg) bool {
 			var item contracts.Envelope
-			return json.Unmarshal(raw.Data, &item) == nil && strings.HasPrefix(item.DedupeKey, "envoy.handover-pending.")
+			return json.Unmarshal(raw.Data, &item) == nil && item.Source == "envoy"
 		})
 		withdrawn := listenerTestEnvelope(contracts.RoleTopicPrefix+"ttl-withdrawn", "publish.ttl-withdrawn")
 		if wrote, err := withdrawLateForward(rig.ctx, cfg, "ttl-withdrawn", previous, withdrawn, 43, bus.Keep{}); err != nil || !wrote {
@@ -245,7 +220,17 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		}
 		notificationsTTLStored(t, client, "late-forward withdrawal", bus.KeptRoleSubject("ttl-withdrawn"), func(raw *nats.RawStreamMsg) bool {
 			var item contracts.Envelope
-			return json.Unmarshal(raw.Data, &item) == nil && item.EventID == withdrawn.EventID && strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix)
+			return json.Unmarshal(raw.Data, &item) == nil && item.EventID == withdrawn.EventID && strings.HasPrefix(item.DedupeKey, bus.WithdrawnCopyPrefix)
+		})
+		tooLarge := listenerTestEnvelope(contracts.RoleTopicPrefix+"ttl-origin", "publish.ttl-origin")
+		tooLarge.Source, tooLarge.SourceSession = "agent", "ses_ttl_origin_sender"
+		ended := endedOriginCopy{path: originCopyLane, role: "ttl-origin", origin: tooLarge.Topic, sequence: 44, item: tooLarge, refusal: &bus.OriginTooLargeError{Origin: tooLarge.Topic}}
+		if err := ended.end(rig.ctx, cfg); err != nil {
+			t.Fatalf("the dead letter of a copy too large with its origin was not acknowledged: %v", err)
+		}
+		notificationsTTLStored(t, client, "too-large origin dead letter", noticeLane(tooLarge.SourceSession), func(raw *nats.RawStreamMsg) bool {
+			var letter contracts.Envelope
+			return json.Unmarshal(raw.Data, &letter) == nil && letter.Source == "envoy" && letter.SourceEventID == tooLarge.EventID
 		})
 
 		var expiring []string
@@ -308,7 +293,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			})
 		}
 		for role, eventID := range deadLetterEvents {
-			notificationsTTLStored(t, client, "agent kept-copy dead letter "+role, contracts.LegacyAgentSubject("ses_ttl_dead_sender"), func(raw *nats.RawStreamMsg) bool {
+			notificationsTTLStored(t, client, "agent kept-copy dead letter "+role, noticeLane("ses_ttl_dead_sender"), func(raw *nats.RawStreamMsg) bool {
 				var item contracts.Envelope
 				return json.Unmarshal(raw.Data, &item) == nil && item.Source == "envoy" && item.SourceEventID == eventID
 			})
@@ -324,8 +309,9 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 
 		for _, topic := range []string{contracts.LegacyAgentSubject("ses_ttl_exception"), "notifications.team.ttl-exception"} {
 			item := listenerTestEnvelope(topic, "ttl-exception-"+topic)
-			if err := publishDeliveryException(client, item, "delivery_failed", target); err != nil {
-				t.Fatalf("the delivery exception for %s was not acknowledged: %v", topic, err)
+			report, ok := newExceptionReport(cfg, reportKindDelivery, item, "delivery_failed", target, 0, nil)
+			if !ok || cfg.reports.send(t.Context(), report) {
+				t.Fatalf("the delivery exception for %s was not acknowledged", topic)
 			}
 			notificationsTTLStored(t, client, "delivery exception", bus.ExceptionTopicPrefix+topic, func(raw *nats.RawStreamMsg) bool {
 				var exception contracts.Envelope
@@ -343,7 +329,6 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 	t.Run("enrolled direct send and relay records", func(t *testing.T) {
 		rig := newRelayRig(t)
 		client := rig.harness.client
-		notificationsTTLSource(t, client)
 		defer notificationsTTLHeaders(t, client)
 		rig.deps.confirmed = newConfirmedRecord(t)
 		useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
@@ -407,7 +392,6 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		withPublishRoute(t, rig.deps)
 		holdDeliveryBounds(rig.deps.delivery)
 		rig.deps.delivery.handoff = rig.handoff
-		notificationsTTLSource(t, rig.client)
 		defer notificationsTTLHeaders(t, rig.client)
 		rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
 		rig.register(t, handoffArchitect, "INFRA-204", "architect", "2026-10-26T03:00:00Z")
@@ -436,7 +420,6 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 	t.Run("wake publications", func(t *testing.T) {
 		rig := newWakeCopiesRig(t)
 		client := rig.harness.client
-		notificationsTTLSource(t, client)
 		defer notificationsTTLHeaders(t, client)
 		for _, producer := range wakeProducers() {
 			raised := producer.raise(t, rig, wakeRowProject)
@@ -446,7 +429,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		}
 		readyCtx, stopReady := context.WithCancel(testwait.Context(t))
 		defer stopReady()
-		startListenerReadyReports(readyCtx, client, rig.deps.delivery.logger, time.Hour)
+		startListenerReadyReports(readyCtx, newTestWakeReporter(t, client), rig.deps.delivery.logger, time.Hour)
 		notificationsTTLStored(t, client, "listener-ready wake", bus.LegionWakeTopic, func(raw *nats.RawStreamMsg) bool {
 			var item contracts.Envelope
 			var report wakeReport
@@ -466,7 +449,6 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 
 	t.Run("webhooks and derived CI and merge publications", func(t *testing.T) {
 		client := setupPublishTestClient(t)
-		notificationsTTLSource(t, client)
 		defer notificationsTTLHeaders(t, client)
 		ctx := testwait.Context(t)
 		logger := logging.New("ttl-webhook")
@@ -495,7 +477,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		gate := newStartingGate("webhooks", logger)
 		openWebhooks(gate, hooks, publisher, nil, ciStore, nil, func(ctx context.Context, topic string) (bool, error) {
 			return registry.CaughtUpInterest(ctx, topic, renamed.FormerTopic(topic))
-		}, webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, client.JS()) }, func(context.Context) (int64, error) { return testCopyEpoch(t, client.JS()), nil }))
+		}, nil, webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, client.JS()) }, func(context.Context) (int64, error) { return testCopyEpoch(t, client.JS()), nil }))
 		postHook := func(what string, request *http.Request) {
 			t.Helper()
 			recorder := httptest.NewRecorder()

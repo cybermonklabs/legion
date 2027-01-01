@@ -212,7 +212,7 @@ const noAcmeValue = "the broker released no " + githubAcmeSlot + " value for " +
 var databaseDown = errors.New("failed to connect to `user=broker database=broker`: 10.20.0.7:5432 (db.internal): dial error: timeout")
 
 // fakeGrants is the proxy's GrantSource: the reads of requests.Machine, answered from maps a
-// row writes, and a count of how often the values were read.
+// row writes, and a count of how often the values were read and the grants checked.
 type fakeGrants struct {
 	mu          sync.Mutex
 	connections map[string]requests.AirlockConnection
@@ -220,6 +220,7 @@ type fakeGrants struct {
 	values      map[string]map[string]requests.AirlockSecret
 	valuesErr   error
 	valueCalls  map[string]int
+	checkCalls  map[string]int
 	connCalls   int
 	// version is the policy version the broker holds now, which every read answers as the one
 	// it ran under. A row moves it to play a policy change the broker took by its periodic
@@ -248,6 +249,7 @@ func newFakeGrants() *fakeGrants {
 		refusals:    map[string]error{},
 		values:      map[string]map[string]requests.AirlockSecret{testGrantID: storedValues(workerName, workerValue)},
 		valueCalls:  map[string]int{},
+		checkCalls:  map[string]int{},
 		version:     "policy-v1",
 		access:      map[string]string{},
 		rules:       testRules(),
@@ -280,6 +282,11 @@ func (f *fakeGrants) AirlockConnection(_ context.Context, placeholder string) (r
 	if !ok {
 		return requests.AirlockConnection{}, requests.ErrGrantNotLive
 	}
+	if conn.Paused != nil {
+		// A paused grant (pauseGrant) opens no connection of its own: the broker's read refuses it
+		// with the pause, and answers the grant beside it, as requests' AirlockConnection does.
+		return conn, *conn.Paused
+	}
 	return conn, nil
 }
 
@@ -293,6 +300,19 @@ func (f *fakeGrants) AirlockValues(_ context.Context, grantID string) (map[strin
 	held := map[string]requests.AirlockSecret{}
 	maps.Copy(held, f.values[grantID])
 	return held, f.version, nil
+}
+
+// AirlockCheck is the release checks of AirlockValues with no value read: the refusal refuseValues
+// set, since those checks are what refuse, and else the policy version the fake holds now. Each is
+// counted by grant (checkReads).
+func (f *fakeGrants) AirlockCheck(_ context.Context, grantID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checkCalls[grantID]++
+	if f.valuesErr != nil {
+		return "", f.valuesErr
+	}
+	return f.version, nil
 }
 
 func (f *fakeGrants) PolicyVersion() string {
@@ -330,6 +350,13 @@ func (f *fakeGrants) valueReads(grantID string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.valueCalls[grantID]
+}
+
+// checkReads is how often grantID was checked with no value read (AirlockCheck).
+func (f *fakeGrants) checkReads(grantID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.checkCalls[grantID]
 }
 
 // refuseConnection is what the broker answers for a placeholder from here on: the refusal a
@@ -406,7 +433,7 @@ type logLine struct {
 // logCapture is the slog handler the rows install: logtest.Recorder keeps every record with the
 // attributes the proxy wrote it with, and the methods here are this package's own reading of
 // those records. Each record is also written as the broker writes it - the broker's JSON handler
-// (logging.NewCloudHandler) through its placeholder mask (logmask.Writer) - into written, the
+// through its placeholder mask (logging.NewCloudHandlerThrough, logmask.Writer) - into written, the
 // bytes a row that asks what reaches the broker's log reads (writtenLines).
 type logCapture struct {
 	logtest.Recorder
@@ -417,7 +444,7 @@ type logCapture struct {
 // newLogCapture is a logCapture with nothing written yet.
 func newLogCapture() *logCapture {
 	written := &logtest.Buffer{}
-	return &logCapture{written: written, broker: logging.NewCloudHandler(logmask.Writer(written))}
+	return &logCapture{written: written, broker: logging.NewCloudHandlerThrough(written, logmask.Writer)}
 }
 
 // Handle writes the line the broker writes before it keeps the record: a row waits on the records
@@ -875,12 +902,12 @@ func (r *rig) fake(t *testing.T) *clocktest.Fake {
 // watchTick moves the rig's fake clock one watch interval on once the watch of a grant that a
 // carried call depends on has its timer armed on it, and so wakes each grant's watch armed then
 // once, for one more read of its grant (watchGrant). A grant's watch arms its timer again only
-// after a read has returned and its calls are checked, at the next moment of its grid
-// (publishCarried), so an arm one interval from now says the last read has returned; a row that
-// counts the reads of the tick it made still waits on the count, since the move returns before
-// the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
-// rather than for any timer: the value cache arms one of its own on the same clock once it holds
-// a grant's values (valueCache), at that grant's end or an hour on.
+// after a read has returned and its calls are checked, at the first moment of its grid after that
+// read's start (publishCarried), so an arm one interval from now says the last read has returned; a
+// row that counts the reads of the tick it made still waits on the count, since the move returns
+// before the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
+// rather than for any timer: the value cache arms one of its own on the same clock once it holds a
+// grant's values (valueCache), at that grant's end or an hour on.
 func (r *rig) watchTick(t *testing.T) {
 	t.Helper()
 	fake := r.fake(t)
@@ -955,6 +982,19 @@ func (r *rig) clientAs(addr, user, password string) *http.Client {
 func (r *rig) get(client *http.Client, target string, headers ...string) (*http.Response, string) {
 	r.t.Helper()
 	return r.do(client, http.MethodGet, target, "", headers...)
+}
+
+// getWatchEnded waits until the proxy finishes watching a completed request, so moving
+// the fake clock does not wake a watcher and add a read that the test did not request.
+func (r *rig) getWatchEnded(t *testing.T, client *http.Client, target string, headers ...string) {
+	t.Helper()
+	if answer, body := r.get(client, target, headers...); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the call to %s answered %d %q; want 200, a call the proxy forwarded and watched", target, answer.StatusCode, body)
+	}
+	testwait.Until(t, "the watches of the call to "+target+" to stop", func() (int, bool) {
+		watches := len(watchedGrantIDs(r.proxy))
+		return watches, watches == 0
+	})
 }
 
 // do is one request through the proxy. target is a whole URL; a body is sent when one is given.

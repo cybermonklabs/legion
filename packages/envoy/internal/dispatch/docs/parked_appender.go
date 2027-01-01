@@ -90,12 +90,9 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	if s.roomFailed(room) || entry.instance.cursor.droppedRefusal() {
 		return
 	}
-	if s.beforeParkedAppend != nil {
-		s.beforeParkedAppend(room)
-	}
+	s.serviceSeams.runBeforeParkedAppend(room)
 	if entry.class != nil {
 		adapter := &servicePersistenceAdapter{store: s.persistence, service: s}
-		// The adapter reports its own failures.
 		if stored, err := adapter.StoreUpdateStored(context.Background(), room, entry.class.update); err == nil && stored {
 			entry.instance.storedParked(entry.seq)
 		}
@@ -107,12 +104,14 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	started := time.Now()
 	if err == nil {
 		ctx := withRoomCursor(context.Background(), &entry.instance.cursor)
-		ctx = context.WithValue(ctx, parkedWriteAdmissionKey{}, entry.admission)
+		carried := &carriedEntry{admission: entry.admission, othersMeasured: entry.othersMeasured, credit: entry.credit}
+		ctx = context.WithValue(ctx, parkedEntryKey{}, carried)
 		if entry.guarded {
 			version, cut, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update, entry.message)
 		} else {
 			version, err = s.persistence.AppendParkedUpdate(ctx, room, entry.update)
 		}
+		*carried = carriedEntry{} // An idle connection keeps the context of its last statement.
 	}
 	if err != nil {
 		s.appendFailed(room, entry.instance, started, fmt.Errorf("store the parked bytes of a document update: %w", err))
@@ -171,8 +170,6 @@ func (s *Service) refuseCutSender(room string, instance *roomInstance, admission
 	s.srv.ClosePeer(origin, contracts.DocumentTooLargeCloseCode, refusalReason(admission, rendering.refusedForSize(cut)))
 }
 
-// cutMessage is the message of record, and what waits of it, where the append of its row left out
-// more than cut names. No row holds that, whatever version the record has.
 func (r *roomRendering) cutMessage(record *messageRecord, cut [][2]uint64) (*waitingMessage, []guardedRange) {
 	from := make(map[crdt.ClientID]uint64, len(cut))
 	for _, pair := range cut {

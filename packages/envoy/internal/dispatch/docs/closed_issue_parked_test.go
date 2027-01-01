@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -21,7 +23,6 @@ import (
 
 const waitingPartClient crdt.ClientID = 8
 
-// waitingPart is an edit that waits for one which the room never gets.
 func waitingPart() []byte {
 	other := crdt.New(crdt.WithClientID(waitingPartClient))
 	text := other.GetText("t")

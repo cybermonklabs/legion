@@ -83,7 +83,7 @@ func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
 	}
 	wantCharged := func(r *byIDRig) {
 		r.t.Helper()
-		r.wantState(StateFailed)
+		r.wantState(StateExhausted)
 		r.wantBudgets(Budgets{LaunchFailures: 3})
 	}
 

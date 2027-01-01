@@ -63,7 +63,6 @@ export async function openSizeDocument(
   const transport = await documentTransport(page);
   await page.goto(`/issues/${document.key}/${document.tab}`);
   await expect(documentEditor(page)).toContainText(LAST_PARAGRAPH);
-  // The Verification tab shows no connection dot.
   await admittedSocket(transport);
   await expect(documentEditor(page)).toBeEditable();
   await placeCaretAtEnd(documentEditor(page));
@@ -92,9 +91,7 @@ export async function settledSizeSocket(
     })
     .toBe(true);
   await expect
-    .poll(async () =>
-      (await pendingEditRows(page, artifactId)).filter((row) => !row.parked).length
-    )
+    .poll(async () => (await pendingEditRows(page, artifactId)).filter((row) => !row.parked).length)
     .toBe(0);
   return socket;
 }
@@ -106,7 +103,8 @@ export async function pasteText(page: Page, text: string): Promise<void> {
 
 export function sizeWarning(page: Page): Locator {
   return page.getByRole("status").filter({
-    hasText: "Your last edit was not saved: with it, this document would be over its limit of 1 MB.",
+    hasText:
+      "Your last edit was not saved: with it, this document would be over its limit of 1 MB.",
   });
 }
 

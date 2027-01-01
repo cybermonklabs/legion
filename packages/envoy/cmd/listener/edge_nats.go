@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -18,11 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolerules"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
-	name := bus.WithName("envoy-listener " + instance)
+	name := bus.WithName(listenerConnectionName(instance, os.LookupEnv))
 	var reader streamReader
 	switch {
 	case edge != nil:
@@ -38,11 +40,21 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 		}
 		return nil
 	})
-	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)
+	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), bus.WithKeptSearchesInTurn(), name, bus.WithConsumerNames(cfg.ConsumerNames), bus.WithSourceCheck(cfg.SourceCheck), readStream}, publishAckWaitOptions(), start.options())...)
 }
 
-func connectRelaySockets(cfg config.Service, edge *edgeGrant, dialOptions []bus.ConnectOption) (*bus.Client, error) {
-	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection()}, dialOptions)...)
+// listenerConnectionName tells whoever reads the hub's list of connections which rules about roles this
+// listener keeps, and whether it reads who serves a role. The program that moves a group reads it there.
+func listenerConnectionName(instance string, environment func(string) (string, bool)) string {
+	keys := "no"
+	if readsRoleKeys(environment) {
+		keys = "yes"
+	}
+	return fmt.Sprintf("envoy-listener %s role-rules=%d role-keys=%s", instance, rolerules.RoleRules, keys)
+}
+
+func connectRelaySockets(cfg config.Service, edge *edgeGrant, start *natsStart) (*bus.Client, error) {
+	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection()}, start.options())...)
 }
 
 type streamReadFailed struct{ err error }

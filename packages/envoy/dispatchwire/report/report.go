@@ -44,6 +44,9 @@ type TaskGitHubReadinessWake struct {
 
 const CheckoutMismatch = "checkout_mismatch"
 
+// RepositoryCorrected records the end of a launch's authority when its issue changes repository.
+const RepositoryCorrected = "repository_corrected"
+
 type Facts struct {
 	Summary      string             `json:"summary" required:"true"`
 	Verdict      string             `json:"verdict,omitempty"`
@@ -230,6 +233,7 @@ type Receipt struct {
 	HandoffVersion int    `json:"handoff_version,omitempty"`
 	Status         string `json:"status" enum:"accepted,returned,applied,historical"`
 	Reason         string `json:"reason,omitempty"`
+	Notice         string `json:"notice,omitempty" description:"What Dispatch tells the reporting agent about how it used the report. A tester that gives a verdict learns that the recorded checks decide its task."`
 	Facts
 }
 
@@ -239,7 +243,7 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
-	Result  string   `json:"result,omitempty" enum:"checkout_mismatch"`
+	Result  string   `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	Retired bool     `json:"retired,omitempty"`
 }
 
@@ -253,11 +257,34 @@ type TaskChanged struct {
 }
 
 // TaskDependencyWake identifies a source receipt and the issue that must read its current facts.
+// Seq is 1 in every wake: a daemon that runs issues by steps reports a broken delivery for an event
+// without a Seq above 0, a Notify or an object as Payload, and the source event's own Seq would tell
+// a reader of IssueKey about an issue that it may not see. A session that follows IssueKey is shown
+// an unreadable event unless Actor is there, and nothing where the event is quiet.
 type TaskDependencyWake struct {
-	ID       int64  `json:"id"`
-	IssueKey string `json:"issue_key"`
-	Project  string `json:"project"`
-	Type     string `json:"type"`
+	ID       int64     `json:"id"`
+	IssueKey string    `json:"issue_key"`
+	Project  string    `json:"project"`
+	Seq      int64     `json:"seq"`
+	Type     string    `json:"type"`
+	Actor    WakeActor `json:"actor"`
+	Notify   bool      `json:"notify"`
+	Quiet    bool      `json:"quiet"`
+	Payload  struct{}  `json:"payload"`
+}
+
+// WakeActor names the writer of a wake.
+type WakeActor struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// NewTaskDependencyWake answers the quiet wake of issue, in project, by the event source. A system
+// actor writes it: whoever wrote the source event did not act on issue, and a reader of issue may
+// not see that writer.
+func NewTaskDependencyWake(source int64, issue, project string) TaskDependencyWake {
+	return TaskDependencyWake{ID: source, IssueKey: issue, Project: project, Seq: 1,
+		Type: TaskDependencyChangedEvent, Actor: WakeActor{Kind: "system", ID: "dispatch-task-dependency"}, Quiet: true}
 }
 
 type Refusal struct {

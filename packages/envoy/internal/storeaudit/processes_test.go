@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -58,6 +59,8 @@ var startStores = []string{
 	"ENVOY_CI_EVENTS", "ENVOY_NOTIFICATIONS", "KV_envoy_ci_state", "KV_envoy_dpop_proofs",
 	"KV_envoy_interests", "KV_envoy_listener", "KV_envoy_roles", "KV_envoy_sessions",
 }
+
+var reducedGrantStores = append(natsgrant.RoleServiceStores(), startStores...)
 
 var loweredAges = map[string]time.Duration{
 	"KV_envoy_merge_state": time.Hour,
@@ -113,8 +116,8 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 	const settingLine = "the NATS user holds no session-consumer grant, so this listener makes none of the calls the setting names (deploy/README.md)"
 	p := process{
 		name: name, binary: listenerBinary,
-		kind: "dispatch", machineID: "dispatch-listener", account: "system:serviceaccount:dispatch:dispatch-listener",
-		serving: "/v1/sessions", ready: readiness{"/healthz", 6 * time.Second},
+		kind: "dispatch-listener", machineID: "dispatch-listener", account: "system:serviceaccount:dispatch:dispatch-listener",
+		serving: "/readyz", ready: readiness{"/healthz", 6 * time.Second},
 		settings: map[string]string{
 			bus.StreamsOperatorMadeEnvVar: "1",
 			"ENVOY_MACHINE_ID":            "dispatch-listener",
@@ -157,7 +160,6 @@ func dispatchProcess(name, roles string) process {
 
 var testPeriods = map[string]string{
 	"DISPATCH_TEST_CI_RECONCILE_AT_START": "1",
-	"DISPATCH_TEST_HOOKS":                 "1",
 	"DISPATCH_TEST_RECONCILE_AT_START":    "1",
 	"DISPATCH_TEST_REDELIVERY_INTERVAL":   "2s",
 }
@@ -171,7 +173,7 @@ func workerProcess() process {
 	p.success = []string{"dispatch: the private-projects bucket holds the private projects", "webhook redelivery sweep"}
 	p.refused = []string{"webhook redelivery sweep failed"}
 	p.durables = append(
-		onNotifications(consumernames.DispatchDeliveryDurable, consumernames.DispatchJobDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
+		onNotifications(consumernames.DispatchDeliveryDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
 		durable{topology.CICopiesStream, cievidence.CopiesDurable},
 		durable{topology.CIReceiptsStream, cievidence.ReceiptsDurable},
 	)

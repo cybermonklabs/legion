@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
@@ -131,7 +134,7 @@ func TestAPartThatItsSenderKeepsStaysWithItsMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer loaded.Doc.Destroy()
-	if text := markdownOf(loaded.Doc); !strings.Contains(text, "nEarlier.") || strings.Count(text, " landed") != 1 {
+	if text := markdownIn(loaded.Doc); !strings.Contains(text, "nEarlier.") || strings.Count(text, " landed") != 1 {
 		t.Fatalf("the finished message loads as %q, want its start and its rest once", text)
 	}
 }
@@ -158,7 +161,7 @@ func TestAPartThatItsSenderKeepsIsNotReadWithoutSizes(t *testing.T) {
 	t.Parallel()
 	s := storeSavedStart(t)
 	if _, err := s.db.Pool.Exec(context.Background(), `
-		update doc_guarded_ranges set text_growth = null, visible_bytes = null, hidden_bytes = null, waiting_deletes = null where artifact_id = $1
+		update doc_guarded_ranges set text_growth = null, visible_bytes = null, hidden_bytes = null, repeated_bytes = null, waiting_deletes = null where artifact_id = $1
 	`, s.room); err != nil {
 		t.Fatal(err)
 	}
@@ -231,13 +234,11 @@ func TestACostPastTheIntegerRangeDoesNotFit(t *testing.T) {
 	}
 }
 
-// owedFiller stores two messages whose senders never return. They leave 80*(198-others)+64 bytes
-// of the limit.
 func owedFiller(t *testing.T, db *store.Store, room string, others int) {
 	t.Helper()
 	if _, err := db.Pool.Exec(context.Background(), `
-		insert into doc_guarded_ranges (artifact_id, version, client, clock, length, text_growth, visible_bytes, hidden_bytes, waiting_deletes, original, owed)
-		select $1::uuid, 1, 900000 + filler.message * 1000 + span, 0, 1, 0, 0, 0,
+		insert into doc_guarded_ranges (artifact_id, version, client, clock, length, text_growth, visible_bytes, hidden_bytes, repeated_bytes, waiting_deletes, original, owed)
+		select $1::uuid, 1, 900000 + filler.message * 1000 + span, 0, 1, 0, 0, 0, 0,
 			case when filler.deletes > 0 then (select jsonb_agg(jsonb_build_array(800000, 2 * n, 1, 0)) from generate_series(1, filler.deletes) n) end,
 			-filler.message, true
 		from (values (1, 262, 4000), (2, $2::int, 0)) as filler(message, ranges, deletes), generate_series(1, filler.ranges) span
@@ -286,6 +287,32 @@ func TestADocumentStoresNoMorePartsThatSendersKeepThanItsLimit(t *testing.T) {
 	}
 }
 
+func TestARoomIsChargedForPartsThatSendersKeep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db, _, room, _ := storeWaitingBase(t)
+	owedFiller(t, db, room, 1)
+	service := newTestServiceOn(t, db)
+	service.settle = time.Hour
+	want := roomCharge(storedBytes(t, service, room) + owedCostOf(262, 4000).plus(owedCostOf(1, 0)).charge())
+	charge, fits, err := service.reserveRoom(ctx, room)
+	if err != nil || !fits || charge != want {
+		t.Fatalf("before it loads, the room is charged %d (fits %t, %v), want %d", charge, fits, err, want)
+	}
+	service.releaseRoom(room)
+	if err := service.warmLiveDocument(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	want = loadedCharge(t, service, room)
+	if charge := chargeOf(service, room); charge != want {
+		t.Fatalf("the open room is charged %d, want %d", charge, want)
+	}
+	service.reviseRoomCharge(ctx, room)
+	if charge := chargeOf(service, room); charge != want {
+		t.Fatalf("the open room is charged %d once its rows are read again, want %d", charge, want)
+	}
+}
+
 func TestARetryOfTheWaitingMessagesIsGivenOncePerState(t *testing.T) {
 	t.Parallel()
 	admission := &schemaAdmission{}
@@ -328,30 +355,19 @@ const (
 
 type fullRoom struct {
 	sizeRoom
-	// base is the room's document before each of the edits below.
 	base                              []byte
 	predecessor, waiting, first, last []byte
 	firstHidden                       int
-	// landingFails makes the check of the waiting message's landing panic. The page's frame brings what
-	// that message waits for, so if it lands, the frame's end has space at once.
-	landingFails *atomic.Bool
+	landingFails                      *atomic.Bool
 }
 
 type fullRoomFixture struct {
 	firstHidden, lastHidden int
-	// unopened, if it is not empty, is what last inserts, in a root that no page opens. Each byte of
-	// it counts as hidden, and each of its characters takes one clock.
-	unopened string
-	// spare is how many parts more than the waiting message the queue has space for.
-	spare int
-	// stored runs before the room loads its rows.
-	stored func(r sizeRoom)
+	inMarks                 string
+	spare                   int
+	stored                  func(r sizeRoom)
 }
 
-const unopenedRoot = "unopened"
-
-// openFullRoom has a message that waits for predecessor and fills the queue of waiting parts, and the
-// parts of another page's frame: first can go at once, and last follows the waiting message.
 func openFullRoom(t *testing.T, firstHidden, lastHidden int) (fullRoom, *statusFramePage) {
 	t.Helper()
 	return openFullRoomOf(t, fullRoomFixture{firstHidden: firstHidden, lastHidden: lastHidden})
@@ -370,7 +386,7 @@ func openFullRoomOf(t *testing.T, fixture fullRoomFixture) (fullRoom, *statusFra
 		fixture.stored(r)
 	}
 	structs := 1 + fixture.spare
-	if fixture.unopened != "" {
+	if fixture.inMarks != "" {
 		structs++
 	}
 	r.service.maxPendingItems, r.service.srv.MaxPendingItems = structs, structs
@@ -381,17 +397,17 @@ func openFullRoomOf(t *testing.T, fixture fullRoomFixture) (fullRoom, *statusFra
 		firstHidden: fixture.firstHidden, landingFails: landingFails,
 	}
 	blocked := copyPageDocument(t, mergedEdits(t, full.base, full.predecessor), repeatedClient)
-	blockedRun, blockedRoot := editedText(t, blocked), blocked.GetText(unopenedRoot)
+	blockedRun, blockedRoot := editedText(t, blocked), blocked.GetText(marksMapName)
 	full.waiting = docspeer.Transact(blocked, func(tx *crdt.Transaction) {
 		blockedRun.Insert(tx, 0, "m", nil)
-		if fixture.unopened != "" {
+		if fixture.inMarks != "" {
 			blockedRoot.Insert(tx, 0, "r", nil)
 		}
 	})
 	var writer *crdt.Doc
 	writer, full.first = full.writeStart(t)
-	if fixture.unopened != "" {
-		full.last = full.unopenedRest(t, fixture.unopened)
+	if fixture.inMarks != "" {
+		full.last = full.marksRest(t, fixture.inMarks)
 	} else {
 		full.last = writeRest(t, writer, strings.Repeat("t", fixture.lastHidden))
 	}
@@ -402,9 +418,6 @@ func openFullRoomOf(t *testing.T, fixture fullRoomFixture) (fullRoom, *statusFra
 	return full, page
 }
 
-// writeStart is the document of the frame's page after it wrote first, and first. The page also
-// holds loaded. Each caller writes first again, since a document that loads edits of its own client
-// takes another client id.
 func (r fullRoom) writeStart(t *testing.T, loaded ...[]byte) (*crdt.Doc, []byte) {
 	t.Helper()
 	held := append([][]byte{r.base, r.predecessor, r.waiting}, loaded...)
@@ -415,24 +428,19 @@ func (r fullRoom) writeStart(t *testing.T, loaded ...[]byte) (*crdt.Doc, []byte)
 	})
 }
 
-// writeRest is the edit that follows the waiting message's text, with author as the hidden content.
 func writeRest(t *testing.T, writer *crdt.Doc, author string) []byte {
 	t.Helper()
 	run := xmlTextWithPrefix(t, writer.GetXmlFragment(fragmentName), "mbefore")
 	return docspeer.Transact(writer, func(tx *crdt.Transaction) { run.Insert(tx, 1, "t", authorMark(author)) })
 }
 
-// unopenedRest is the end of the page's frame with text as its content. Two texts of the same
-// length in characters take the same clocks.
-func (r fullRoom) unopenedRest(t *testing.T, text string) []byte {
+func (r fullRoom) marksRest(t *testing.T, text string) []byte {
 	t.Helper()
 	writer, _ := r.writeStart(t)
-	root := writer.GetText(unopenedRoot)
+	root := writer.GetText(marksMapName)
 	return docspeer.Transact(writer, func(tx *crdt.Transaction) { root.Insert(tx, 1, text, nil) })
 }
 
-// restBehindUnsent is the end of the page's frame in a paragraph that no page has sent yet, and the
-// edit that adds the paragraph. The end takes the same clocks as last, so it is the same message's.
 func (r fullRoom) restBehindUnsent(t *testing.T, at sizeRoom, hidden int) (unsent, rest []byte) {
 	t.Helper()
 	unsent = typedPredecessor(t, at, 1198, "unsent")
@@ -456,8 +464,6 @@ func (r fullRoom) frame(t *testing.T) []byte {
 	return mergedEdits(t, r.predecessor, r.waiting, r.first, r.last)
 }
 
-// saveStart sends the page's frame while the waiting message cannot land, so the document saves the
-// frame's start and the page keeps its end.
 func (r fullRoom) saveStart(t *testing.T, page *statusFramePage) {
 	t.Helper()
 	r.landingFails.Store(true)
@@ -532,7 +538,6 @@ func TestTheRestOfASavedStartIsJudgedWithIt(t *testing.T) {
 						t.Fatalf("the room asked the page for its state again after %v answers, and nothing left the queue", page.step1At)
 					}
 					answered := len(page.statuses)
-					// Only a page that repeats the waiting message has it tried again.
 					other.sendSync(ygsync.EncodeUpdate(full.waiting))
 					requireMessageEnd(t, full.sizeRoom, page, answered, size.saved)
 					return
@@ -607,10 +612,10 @@ func TestARestThatComesBackInLongerCharactersIsJudgedByItsBytes(t *testing.T) {
 		for _, reloaded := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d bytes in each clock, after a reload %t", len(row.character), reloaded), func(t *testing.T) {
 				t.Parallel()
-				full, page := openFullRoomOf(t, fullRoomFixture{firstHidden: startHidden, unopened: strings.Repeat("a", restClocks)})
+				full, page := openFullRoomOf(t, fullRoomFixture{firstHidden: startHidden, inMarks: strings.Repeat("a", restClocks)})
 				full.saveStart(t, page)
 				content := strings.Repeat(row.character, restClocks)
-				changed := full.unopenedRest(t, content)
+				changed := full.marksRest(t, content)
 				original, err := insertedRanges(full.last)
 				if err != nil {
 					t.Fatal(err)
@@ -771,9 +776,9 @@ func TestAFrameThatTheDocumentStopsReadingIsAskedForAgainAtOnce(t *testing.T) {
 	const early, late crdt.ClientID = 1201, 1202
 	full, _ := openFullRoomOf(t, fullRoomFixture{firstHidden: 1, lastHidden: 1, stored: func(r sizeRoom) {
 		if _, err := r.service.store.Pool.Exec(context.Background(), `
-			insert into doc_guarded_ranges (artifact_id, version, client, clock, length, text_growth, visible_bytes, hidden_bytes, original, owed)
-			select $1::uuid, 1, $2::bigint, n, 1, 0, 0, 0, -1 - n, true from generate_series(0, $3::int - 1) n
-			union all select $1::uuid, 1, $4::bigint, 0, $5::int, 0, 0, 0, -1 - $3::int, true
+			insert into doc_guarded_ranges (artifact_id, version, client, clock, length, text_growth, visible_bytes, hidden_bytes, repeated_bytes, original, owed)
+			select $1::uuid, 1, $2::bigint, n, 1, 0, 0, 0, 0, -1 - n, true from generate_series(0, $3::int - 1) n
+			union all select $1::uuid, 1, $4::bigint, 0, $5::int, 0, 0, 0, 0, -1 - $3::int, true
 		`, r.room, int64(early), characters, int64(late), edits); err != nil {
 			t.Fatal(err)
 		}

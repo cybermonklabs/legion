@@ -17,29 +17,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A person who types reaches the limit in the middle of a sentence. So an edit of at most
-// maxTypedInsertBytes is saved until the text is typingHeadroomBytes past the limit.
 const (
-	maxHiddenInsertBytes = pmdoc.MaxDocumentBytes
-	maxTypedInsertBytes  = 1 << 10
-	typingHeadroomBytes  = 64 << 10
+	maxHiddenInsertBytes   = pmdoc.MaxDocumentBytes
+	maxRepeatedInsertBytes = 12 << 20
+	maxTypedInsertBytes    = 1 << 10
+	typingHeadroomBytes    = 64 << 10
 )
 
-// A server of a build that cannot read a message's facts drops them when it splits the message's row,
-// and the document then does not load. So this is off until no such server is left.
 const recordNewMessageFacts = false
 
-type messageSize struct{ growth, visible, hidden int64 }
+type messageSize struct{ growth, visible, hidden, repeated int64 }
 
 type waitingMessage struct {
-	version int64
-	ranges  []guardedRange
-	deletes []guardedRange
-	held    []guardedRange
-	size    *messageSize
-	record  *messageRecord
-	before  *waitingMessage
-	// owed and owedDeletes can name more than is left. Read them through owes and owesDeletes.
+	version           int64
+	ranges            []guardedRange
+	deletes           []guardedRange
+	held              []guardedRange
+	size              *messageSize
+	record            *messageRecord
+	before            *waitingMessage
 	owed, owedDeletes []guardedRange
 	answer            *owedAnswer
 }
@@ -53,6 +49,7 @@ type messageAccounting struct {
 	mu          sync.Mutex
 	waiting     []*waitingMessage
 	judged      *messageSize
+	shown       int
 	origin      any
 	pageApplies *sync.Map
 	checked     bool
@@ -97,7 +94,7 @@ func (r *roomRendering) awaitMessages(messages []waitingMessage) {
 	}
 }
 
-func (r *roomRendering) settleArrival(note *commitNote, ranges, deletes []guardedRange) *messageRecord {
+func (r *roomRendering) settleArrival(note *commitNote, guarded []byte, ranges, deletes []guardedRange) *messageRecord {
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
 	var arrival *waitingMessage
@@ -118,6 +115,9 @@ func (r *roomRendering) settleArrival(note *commitNote, ranges, deletes []guarde
 		return nil
 	}
 	if arrival == nil {
+		if r.recordsFacts {
+			size.awaitMarks(newMarksIn(guarded, ranges, &differentMarks{}))
+		}
 		arrival = r.arrivedMessage(ranges, deletes, crdt.OwedPart{}, &size)
 		r.messages.waiting = append(r.messages.waiting, arrival)
 		if note != nil {
@@ -187,7 +187,11 @@ func (r *roomRendering) registerArrival(origin any, note *commitNote, view *crdt
 	if len(ranges) == 0 {
 		return
 	}
-	note.arrival = r.arrivedMessage(ranges, deleted, rest, &note.size)
+	size := note.size
+	if r.recordsFacts {
+		size.awaitMarks(newMarksIn(r.frameUpdate(origin), ranges, committedMarks(view)))
+	}
+	note.arrival = r.arrivedMessage(ranges, deleted, rest, &size)
 	note.owing = note.arrival.unfinished()
 	r.messages.waiting = append(r.messages.waiting, note.arrival)
 	if staged {
@@ -228,8 +232,8 @@ type textLimitRefusal struct {
 // Error starts with the close reason. doc_refused_clients stores this text as the refusal's cause,
 // and storedForSize tells a refusal for size from one of the schema by that first word.
 func (r *textLimitRefusal) Error() string {
-	return fmt.Sprintf("%s: the text was %d bytes, and the edit inserts %d bytes into it and %d that it does not show",
-		contracts.DocumentTooLargeCloseReason, r.text, r.inserted.shown, r.inserted.hidden)
+	return fmt.Sprintf("%s: the text was %d bytes, and the edit inserts %d bytes into it, %d that it does not show and %d of repeated marks and block ids",
+		contracts.DocumentTooLargeCloseReason, r.text, r.inserted.shown, r.inserted.hidden, r.inserted.repeated)
 }
 
 func storedForSize(cause string) bool {
@@ -237,7 +241,6 @@ func storedForSize(cause string) bool {
 	return reason == contracts.DocumentTooLargeCloseReason
 }
 
-// textLimitRefusalIn is what a log names of err, whose own text lists each item of the edit.
 func textLimitRefusalIn(err error) *textLimitRefusal {
 	var refusal *textLimitRefusal
 	if errors.As(err, &refusal) {
@@ -339,24 +342,30 @@ func (r *roomRendering) judgeText(view *crdt.ApplyView, landing bool) error {
 
 func (r *roomRendering) judgeArrival(view *crdt.ApplyView) error {
 	before := r.textBytes()
-	inserted, measured := r.countInserted(view)
-	facts := &messageSize{visible: int64(inserted.shown), hidden: int64(inserted.hidden)}
-	r.messages.judged = facts
+	edit := r.insertedItems(view, nil)
+	inserted := edit.inserted()
+	measured := inserted.overflows() || len(edit.clients) > 0 && r.messages.pending != nil
+	if measured {
+		inserted = r.measureBlocks(view, edit)
+	} else {
+		inserted = insertedContent{shown: r.messages.shown}
+	}
+	facts := inserted.facts()
+	r.messages.judged = &facts
 	switch {
-	case inserted.hidden > maxHiddenInsertBytes:
+	case inserted.overflows():
 	case inserted.shown == 0,
 		before+inserted.shown <= pmdoc.MaxDocumentBytes,
 		before < pmdoc.MaxDocumentBytes+typingHeadroomBytes && inserted.shown <= maxTypedInsertBytes:
 		return nil
 	default:
-		if measured == nil {
-			share := together(r.measureInserted(view))
-			measured = &share
+		if !measured {
+			inserted = r.measureBlocks(view, edit)
 		}
-		facts.visible, facts.hidden = int64(measured.visible), int64(measured.hidden())
-		if measured.hidden() <= maxHiddenInsertBytes &&
-			(measured.visible == 0 ||
-				before < pmdoc.MaxDocumentBytes+typingHeadroomBytes && measured.visible <= maxTypedInsertBytes ||
+		facts = inserted.facts()
+		if !inserted.overflows() &&
+			(inserted.shown == 0 ||
+				before < pmdoc.MaxDocumentBytes+typingHeadroomBytes && inserted.shown <= maxTypedInsertBytes ||
 				r.textAfter(view, nil) <= max(pmdoc.MaxDocumentBytes, before)) {
 			return nil
 		}
@@ -421,20 +430,37 @@ func guardedRangesOf(ids *crdt.IDSet) []guardedRange {
 	return ranges
 }
 
-// rangesIn reports whether held, the ranges of a set in order (guardedRangesOf), has some of ranges and
-// all of them. It allocates nothing, since a landing and an arrival ask it for every waiting message.
+func firstReaching(held []guardedRange, span guardedRange) int {
+	return sort.Search(len(held), func(at int) bool {
+		return held[at].client > span.client || held[at].client == span.client && held[at].clock+held[at].length > span.clock
+	})
+}
+
+func partsIn(held []guardedRange, span guardedRange) []guardedRange {
+	var parts []guardedRange
+	end := span.clock + span.length
+	for at := firstReaching(held, span); at < len(held) && held[at].client == span.client && held[at].clock < end; at++ {
+		clock := max(held[at].clock, span.clock)
+		parts = append(parts, guardedRange{client: span.client, clock: clock, length: min(held[at].clock+held[at].length, end) - clock})
+	}
+	return parts
+}
+
 func rangesIn(held, ranges []guardedRange) (some, all bool) {
 	all = true
 	for _, span := range ranges {
 		end := span.clock + span.length
-		at := sort.Search(len(held), func(at int) bool {
-			return held[at].client > span.client || held[at].client == span.client && held[at].clock+held[at].length > span.clock
-		})
+		at := firstReaching(held, span)
 		meets := at < len(held) && held[at].client == span.client && held[at].clock < end
 		some = some || meets
 		all = all && meets && held[at].clock <= span.clock && end <= held[at].clock+held[at].length
 	}
 	return some, all
+}
+
+func hasClock(held []guardedRange, id crdt.ID) bool {
+	some, _ := rangesIn(held, []guardedRange{{client: id.Client, clock: id.Clock, length: 1}})
+	return some
 }
 
 func insertedIDsOf(view *crdt.ApplyView) *crdt.IDSet {
@@ -446,11 +472,8 @@ func insertedIDsOf(view *crdt.ApplyView) *crdt.IDSet {
 	return ids
 }
 
-// compareArrival orders messages by the versions of their first rows. A message that no row holds yet
-// has version 0 and is the newest.
 func compareArrival(a, b int64) int { return cmp.Compare(uint64(a-1), uint64(b-1)) }
 
-// waitingInOrder is the messages that wait, oldest first. The caller holds the messages' lock.
 func (r *roomRendering) waitingInOrder() []*waitingMessage {
 	waiting := slices.Clone(r.messages.waiting)
 	for _, message := range waiting {
@@ -493,13 +516,13 @@ func (r *roomRendering) judgeMessages(view *crdt.ApplyView) error {
 	case edits > 1:
 		landing := r.measureLanding(view, messages)
 		measured := together(landing.clients)
-		hidden := int64(0)
+		most := messageSize{hidden: int64(landing.different.bytes)}
 		for _, message := range messages {
 			if message.size != nil {
-				hidden = max(hidden, message.size.hidden)
+				most.hidden, most.repeated = max(most.hidden, message.size.hidden), max(most.repeated, message.size.repeated)
 			}
 		}
-		if r.textBytes()+measured.visible > pmdoc.MaxDocumentBytes || hidden+int64(measured.hidden()) > maxHiddenInsertBytes {
+		if r.textBytes()+measured.visible > pmdoc.MaxDocumentBytes || most.with(measured).overflows() {
 			return holdMessages(waiting)
 		}
 		r.acceptLanding(messages, landing)
@@ -542,7 +565,9 @@ func (r *roomRendering) measureLanding(view *crdt.ApplyView, messages []*waiting
 		}
 		pending = crdt.ExcludeIDSet(pending, idsForRanges(others))
 	}
-	return r.measureInsertedWithout(view, pending)
+	landing := r.insertedItems(view, guardedRangesOf(pending))
+	r.measureBlocks(view, landing)
+	return landing
 }
 
 func (r *roomRendering) acceptLanding(messages []*waitingMessage, landing *insertedIDs) {
@@ -652,7 +677,11 @@ func (r *roomRendering) afterDeletion(view *crdt.ApplyView, step crdt.DeleteStep
 func (r *roomRendering) judgeMessage(view *crdt.ApplyView, ids *crdt.IDSet, messages []*waitingMessage) error {
 	landing := r.measureLanding(view, messages)
 	measured := together(landing.clients)
-	size := messageSize{visible: int64(measured.visible), hidden: int64(measured.hidden())}
+	var size messageSize
+	if len(messages) == 0 {
+		size.awaitMarks(landing.different.bytes)
+	}
+	size = size.with(measured)
 	text := int64(r.textBytes())
 	prior := text
 	for _, message := range messages {
@@ -663,8 +692,9 @@ func (r *roomRendering) judgeMessage(view *crdt.ApplyView, ids *crdt.IDSet, mess
 		prior -= message.size.growth
 		size.visible += message.size.visible
 		size.hidden += message.size.hidden
+		size.repeated += message.size.repeated
 	}
-	if size.hidden <= maxHiddenInsertBytes &&
+	if !size.overflows() &&
 		(size.visible == 0 || text+int64(measured.visible) <= pmdoc.MaxDocumentBytes ||
 			size.visible <= maxTypedInsertBytes && prior < pmdoc.MaxDocumentBytes+typingHeadroomBytes ||
 			int64(r.textAfter(view, landing.gone)-landing.withheld) <= max(pmdoc.MaxDocumentBytes, prior)) {
@@ -677,7 +707,7 @@ func (r *roomRendering) judgeMessage(view *crdt.ApplyView, ids *crdt.IDSet, mess
 		refused = append(refused, crdt.ID{Client: span.client, Clock: span.clock})
 	}
 	return &crdt.RefusedItemsError{Items: refused, Cause: &textLimitRefusal{
-		text: int(text), inserted: insertedContent{shown: int(size.visible), hidden: int(size.hidden)},
+		text: int(text), inserted: insertedContent{shown: int(size.visible), hidden: int(size.hidden), repeated: int(size.repeated)},
 	}}
 }
 
@@ -688,8 +718,6 @@ func insertedLength(item crdt.InsertedItem) uint64 {
 	return uint64(max(1, len(item.Values)))
 }
 
-// The check runs before the apply commits, and a refusal must leave the room's rendering and
-// block ids as they are. So this measures beside them and changes neither.
 func (r *roomRendering) textAfter(view *crdt.ApplyView, gone map[crdt.SharedType]struct{}) int {
 	r.paths.limitBlocks.Add(uint64(r.fragment.Len()))
 	before := r.measuredBefore()
@@ -706,7 +734,7 @@ func (r *roomRendering) textAfter(view *crdt.ApplyView, gone map[crdt.SharedType
 			}
 			return true
 		})
-		return max(after.size, before.size+r.countShown(view)-deleted)
+		return max(after.size, before.size+r.messages.shown-deleted)
 	}
 	return after.size
 }
@@ -781,6 +809,10 @@ func (r *roomRendering) shownItemBytes(scratch *noteScratch, parent crdt.SharedT
 	if _, visible := scratch.topLevelBlock(r.fragment, parent); !visible {
 		return 0
 	}
+	return shownBytes(parent, key, content, kind)
+}
+
+func shownBytes(parent crdt.SharedType, key string, content any, kind crdt.SharedType) int {
 	if kind != nil {
 		return 1
 	}
@@ -840,7 +872,6 @@ func (r *roomRendering) noteMessages(view *crdt.ApplyView) {
 	if r.messages.unmeasured {
 		return
 	}
-	deleted := committedDeletionIDs(view)
 	for owner, credit := range credits {
 		if !slices.Contains(landed, owner) {
 			r.messages.growth -= credit
@@ -852,11 +883,13 @@ func (r *roomRendering) noteMessages(view *crdt.ApplyView) {
 	if continued != nil {
 		rest = view.FrameRest()
 	}
+	var deleted *crdt.IDSet
 	for _, message := range r.messages.waiting {
-		// Each of very many messages can land in a commit of its own, so the ones that this commit does
-		// not reach must cost next to nothing.
 		if message != continued && !anyArrived(view, message.ranges) && !anyArrived(view, message.deletes) {
 			continue
+		}
+		if deleted == nil {
+			deleted = committedDeletionIDs(view)
 		}
 		ranges := waitingRanges(view, message.ranges)
 		deletes := guardedRangesOf(crdt.ExcludeIDSet(idsForRanges(message.deletes), deleted))
@@ -875,8 +908,7 @@ func (r *roomRendering) noteMessages(view *crdt.ApplyView) {
 			size := *message.size
 			if slices.Contains(landed, message) {
 				size.growth += r.messages.growth
-				size.visible += int64(share.visible)
-				size.hidden += int64(share.hidden())
+				size = size.with(share)
 			} else {
 				size.growth += credits[message]
 			}
@@ -962,8 +994,6 @@ func measureText(view *crdt.ApplyView, fragment *crdt.YXmlFragment) *measuredTex
 	return m.sized()
 }
 
-// after is m once the apply that view shows has changed the document, without the blocks in gone,
-// and how many blocks it read.
 func (m *measuredText) after(view *crdt.ApplyView, fragment *crdt.YXmlFragment, gone map[crdt.SharedType]struct{}) (*measuredText, int) {
 	var scratch noteScratch
 	if _, inFragment := scratch.noteChanged(view, fragment); !inFragment {
@@ -1033,20 +1063,21 @@ func (m *measuredText) afterChanges(view *crdt.ApplyView, fragment *crdt.YXmlFra
 		}
 		element, _ := next.blocks[index].(*crdt.YXmlElement)
 		return pmdoc.ReadBlockForRenderingInView(view, element)
-	})
+	}, nil)
 	if !spliced {
 		return measureText(view, fragment), fragment.Len()
 	}
-	next.rendering = layoutRenderingWith(markdown, offsets, layout)
+	next.rendering = layoutRenderingWith(m.rendering.schema, markdown, offsets, layout)
 	return next.sized(), read
 }
 
 func renderMeasured(tree *pmdoc.Node) *layoutRendering {
+	schema := pmdoc.ServedSchema()
 	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
 	if err != nil {
 		return nil
 	}
-	return layoutRenderingWith(markdown, offsets, layout)
+	return layoutRenderingWith(schema, markdown, offsets, layout)
 }
 
 func renderableBlock(view *crdt.ApplyView, block crdt.SharedType) *pmdoc.Node {
@@ -1069,116 +1100,47 @@ func brokenBytes(view *crdt.ApplyView, block crdt.SharedType) int {
 }
 
 type insertedContent struct {
-	shown, hidden int
+	shown, hidden, repeated int
 }
 
-func (r *roomRendering) countInserted(view *crdt.ApplyView) (insertedContent, *insertedShare) {
-	var reach resyncReach
-	if r.instance != nil {
-		resyncs := &r.instance.resyncs
-		resyncs.mu.Lock()
-		if frame := resyncs.frames[r.messages.origin]; frame != nil {
-			reach = frame.reach
-		}
-		resyncs.mu.Unlock()
-	}
-	var ends crdt.StateVector
-	if len(reach) > 0 {
-		ends = make(crdt.StateVector, len(reach))
-	}
-	var inserted insertedContent
-	all := 0
-	view.EachInserted(func(item crdt.InsertedItem) bool {
-		r.paths.limitItems.Add(1)
-		all += insertedBytes(item)
-		if ends != nil {
-			ends[item.ID.Client] = max(ends[item.ID.Client], item.ID.Clock+insertedLength(item))
-		}
-		return true
-	})
-	inserted.shown = r.countShown(view)
-	waiting := false
-	if all > 0 {
-		for client, end := range reach {
-			if end > ends[client] {
-				waiting = true
-				break
-			}
-		}
-	}
-	if all > maxHiddenInsertBytes || waiting {
-		measured := together(r.measureInserted(view))
-		inserted.shown, inserted.hidden = measured.visible, measured.hidden()
-		return inserted, &measured
-	}
-	return inserted, nil
+func (c insertedContent) facts() messageSize {
+	return messageSize{visible: int64(c.shown), hidden: int64(c.hidden), repeated: int64(c.repeated)}
 }
 
-// countShown costs what the edit costs, so it runs on every edit. It counts too much where the
-// inserted content is deleted again or is under an attribute, which measureInserted corrects.
-func (r *roomRendering) countShown(view *crdt.ApplyView) int {
-	shown := 0
-	var scratch noteScratch
-	seen := make(map[crdt.SharedType]bool)
-	parents := view.ChangedTypes()
-	for at := 0; at < len(parents); at++ {
-		parent := parents[at]
-		if seen[parent] {
-			continue
-		}
-		seen[parent] = true
-		if _, under := scratch.topLevelBlock(r.fragment, parent); !under {
-			continue
-		}
-		for _, item := range view.Inserted(parent) {
-			content, wrapped := item.Content.(crdt.Content)
-			element, attribute := parent.(*crdt.YXmlElement)
-			if arrivesDeleted(view, parent, item) {
-				continue
-			}
-			switch {
-			case item.Type != nil:
-				shown++
-				parents = append(parents, item.Type)
-			case wrapped && item.Key == "":
-				shown += shownContentBytes(content)
-			case !wrapped && attribute:
-				shown += shownAttributeBytes(element.NodeName, item.Key, item.Content)
-			}
-		}
-	}
-	return shown
-}
+func (c insertedContent) overflows() bool { return c.facts().overflows() }
 
-// insertedShare is what one client inserted: the bytes a reader sees, the bytes of the content that
-// puts them there, and the bytes of all of it. A bold run is its characters to a reader, and its
-// characters and its whole mark as content.
 type insertedShare struct {
-	visible, shown, all int
+	visible, shown, repeating, all int
 }
 
-func (s insertedShare) hidden() int { return s.all - s.shown }
+func (s insertedShare) hidden() int { return s.all - s.shown - s.repeating }
 
 func together(clients map[crdt.ClientID]insertedShare) insertedShare {
 	var total insertedShare
 	for _, share := range clients {
 		total.visible += share.visible
 		total.shown += share.shown
+		total.repeating += share.repeating
 		total.all += share.all
 	}
 	return total
 }
 
 type insertedIDs struct {
-	content  *crdt.IDSet
-	types    map[crdt.SharedType]crdt.ID
-	clients  map[crdt.ClientID]insertedShare
-	pending  *crdt.IDSet
-	gone     map[crdt.SharedType]struct{}
-	withheld int
+	types            map[crdt.SharedType]crdt.ID
+	clients          map[crdt.ClientID]insertedShare
+	different        differentMarks
+	content, pending []guardedRange
+	gone             map[crdt.SharedType]struct{}
+	withheld         int
 }
 
-func (e *insertedIDs) deletes(id crdt.ID) bool { return e.pending != nil && e.pending.HasID(id) }
+func (e *insertedIDs) inserted() insertedContent {
+	share, different := together(e.clients), e.different.bytes
+	return insertedContent{shown: share.visible, hidden: share.hidden() + different, repeated: share.repeating - different}
+}
+
+func (e *insertedIDs) deletes(id crdt.ID) bool { return hasClock(e.pending, id) }
 
 func (e *insertedIDs) add(client crdt.ClientID, visible, shown int) {
 	share := e.clients[client]
@@ -1187,34 +1149,43 @@ func (e *insertedIDs) add(client crdt.ClientID, visible, shown int) {
 	e.clients[client] = share
 }
 
-// measureInserted reads the changed blocks from the document down, so content that arrives deleted
-// or is no child of the text shows nothing. It costs the size of those blocks, so only an edit that
-// may be refused pays for it.
-func (r *roomRendering) measureInserted(view *crdt.ApplyView) map[crdt.ClientID]insertedShare {
-	return r.measureInsertedWithout(view, nil).clients
-}
-
-func (r *roomRendering) measureInsertedWithout(view *crdt.ApplyView, pending *crdt.IDSet) *insertedIDs {
+func (r *roomRendering) insertedItems(view *crdt.ApplyView, pending []guardedRange) *insertedIDs {
 	edit := &insertedIDs{
-		content: crdt.NewIDSet(),
-		types:   make(map[crdt.SharedType]crdt.ID),
 		clients: make(map[crdt.ClientID]insertedShare),
 		pending: pending,
 		gone:    make(map[crdt.SharedType]struct{}),
 	}
+	content := crdt.NewIDSet()
 	view.EachInserted(func(item crdt.InsertedItem) bool {
-		share := edit.clients[item.ID.Client]
-		share.all += insertedBytes(item)
+		r.paths.limitItems.Add(1)
+		share, size := edit.clients[item.ID.Client], insertedBytes(item)
+		share.all += size
+		if mark := repeatedMark(item); mark != nil {
+			edit.different.add(mark.Key, mark.Val)
+			share.repeating += size
+		} else if isBlockID(item, size) {
+			share.repeating += size
+		}
 		edit.clients[item.ID.Client] = share
-		if item.Type != nil {
-			edit.types[item.Type] = item.ID
-		} else if content, wrapped := item.Content.(crdt.Content); wrapped {
-			edit.content.Add(item.ID.Client, item.ID.Clock, content.Len())
+		if held, wrapped := item.Content.(crdt.Content); wrapped && item.Type == nil {
+			content.Add(item.ID.Client, item.ID.Clock, held.Len())
 		}
 		return true
 	})
+	edit.content = guardedRangesOf(content)
+	return edit
+}
+
+func (r *roomRendering) measureBlocks(view *crdt.ApplyView, edit *insertedIDs) insertedContent {
 	var scratch noteScratch
 	scratch.noteChanged(view, r.fragment)
+	edit.types = make(map[crdt.SharedType]crdt.ID)
+	view.EachInserted(func(item crdt.InsertedItem) bool {
+		if item.Type != nil {
+			edit.types[item.Type] = item.ID
+		}
+		return true
+	})
 	for block := range edit.types {
 		if block.Parent() == r.fragment {
 			scratch.changed[block] = struct{}{}
@@ -1231,10 +1202,9 @@ func (r *roomRendering) measureInsertedWithout(view *crdt.ApplyView, pending *cr
 		r.paths.limitBlocks.Add(1)
 		measureBlock(view, block, edit)
 	}
-	return edit
+	return edit.inserted()
 }
 
-// measureBlock is the text that a block holds. It adds what of it edit inserted to edit's clients.
 func measureBlock(view *crdt.ApplyView, block crdt.SharedType, edit *insertedIDs) int {
 	text := 0
 	pending := []crdt.SharedType{block}
@@ -1269,7 +1239,7 @@ func measureBlock(view *crdt.ApplyView, block crdt.SharedType, edit *insertedIDs
 func measureAttributes(view *crdt.ApplyView, node *crdt.YXmlElement, edit *insertedIDs) int {
 	written := make(map[string]crdt.ClientID)
 	if edit != nil {
-		for _, item := range view.Inserted(node) {
+		for item := range view.InsertedUnder(node) {
 			if item.Type == nil && item.Key != "" && !arrivesDeleted(view, node, item) && !edit.deletes(item.ID) {
 				written[item.Key] = item.ID.Client
 			}
@@ -1296,8 +1266,6 @@ type waitingMark struct {
 	visible, shown int
 }
 
-// A mark shows only around text. So a mark counts once text follows it, and its end counts where
-// the mark did.
 func measureRuns(node *crdt.YXmlText, edit *insertedIDs) int {
 	text := 0
 	waiting := make(map[string]waitingMark)
@@ -1306,15 +1274,13 @@ func measureRuns(node *crdt.YXmlText, edit *insertedIDs) int {
 		if item.Deleted {
 			return true
 		}
-		inserted := edit != nil && edit.content.HasID(item.ID)
-		if inserted && edit.pending != nil {
+		inserted := edit != nil && hasClock(edit.content, item.ID)
+		if inserted && len(edit.pending) > 0 {
 			withheld := 0
 			whole := false
 			if value, ok := item.Content.(*crdt.ContentString); ok {
-				ids := crdt.NewIDSet()
-				ids.Add(item.ID.Client, item.ID.Clock, item.Content.Len())
-				for _, span := range crdt.IntersectIDSets(ids, edit.pending).Ranges(item.ID.Client) {
-					withheld += utf16Bytes(value.Str, span.Clock-item.ID.Clock, span.Len)
+				for _, span := range partsIn(edit.pending, guardedRange{client: item.ID.Client, clock: item.ID.Clock, length: value.Len()}) {
+					withheld += utf16Bytes(value.Str, span.clock-item.ID.Clock, span.length)
 				}
 				whole = withheld == len(value.Str)
 			} else if edit.deletes(item.ID) {
@@ -1383,13 +1349,12 @@ var shownMarks = map[string][]string{
 
 var shownAttributes = map[string][]string{
 	"code_block":          {"language"},
-	"image":               {"src", "alt", "title"},
+	"image":               {"src", "alt", "title", "link", "linkTitle"},
 	"html":                {"value"},
 	"footnote_definition": {"label"},
 	"footnote_reference":  {"label"},
 }
 
-// y-prosemirror writes a mark that overlaps another of its type as the type, "--" and a digest.
 func markType(mark string) string {
 	typ, _, _ := strings.Cut(mark, "--")
 	return typ
@@ -1483,10 +1448,23 @@ func (c *byteCount) Write(written []byte) (int, error) {
 	return len(written), nil
 }
 
-// jsonBytes walks a list or an object itself, because one value that JSON cannot write, such as
-// NaN, fails the encoding of everything around it.
+func isPlainText(text string) bool {
+	for at := range len(text) {
+		if letter := text[at]; letter < ' ' || letter > '~' || letter == '"' || letter == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
 func jsonBytes(value any) int {
 	switch value := value.(type) {
+	case nil:
+		return len("null")
+	case string:
+		if isPlainText(value) {
+			return len(value) + len(`""`)
+		}
 	case []any:
 		size := len("[]") + max(0, len(value)-1)
 		for _, item := range value {

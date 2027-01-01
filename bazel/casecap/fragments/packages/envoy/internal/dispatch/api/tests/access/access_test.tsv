@@ -124,13 +124,11 @@
 ["TestAStatusChangeLeavesOutAPrivateProjectsIssue"]	300
 ["TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne"]	300
 ["TestATokenFromItsExpiryOnGets401TokenExpired"]	300
-["TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed"]	300
 ["TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads"]	300
 ["TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills"]	300
 ["TestAViewerWhoSeesARowWritesIt"]	300
 ["TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession"]	300
 ["TestAWriteToAHiddenRowAnswersAsMissing"]	300
-["TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne"]	300
 ["TestAfterWithMaxCharsIs400"]	300
 ["TestAgentTokensArePrivateRevocableAndAttributeSessionWrites"]	300
 ["TestAnAcceptanceListsOnlyThePublicChild"]	300
@@ -153,7 +151,6 @@
 ["TestConversationUploadLogsOnlyACommittedFilePickerUpload"]	300
 ["TestCoverageCountsNoCheckOfAHiddenChild"]	300
 ["TestCredentialCapabilitiesFollowTheBrokersMetadata"]	300
-["TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim"]	300
 ["TestCredentialRouteForwardsBrokerSuccessBodyAndAuth"]	300
 ["TestCredentialRouteRelaysRequestBodyVerbatim"]	300
 ["TestCredentialRouteTransportFailureIsAgentSecretsUnavailable"]	300
@@ -169,7 +166,6 @@
 ["TestEachSightRuleRefusesTheRowThatBreaksIt"]	300
 ["TestEveryBrokerRouteNotesTheActingAgentWhereItActs"]	300
 ["TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne"]	300
-["TestEveryProjectRouteWritesAnotherPublicProjectsObject"]	300
 ["TestEveryRowHoldsAHiddenViewerByItsClass"]	300
 ["TestJWTBearerWithoutConfiguredIssuerTakesThePersonalTokenPath"]	300
 ["TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin"]	300
@@ -197,8 +193,6 @@
 ["TestServiceTokenActorCarriesVerifiedSubject"]	300
 ["TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken"]	300
 ["TestServiceTokenWhoamiNamesTheSubject"]	300
-["TestSessionAnswersAtACutIgnoreUnreadablePendingPublication"]	300
-["TestSessionAnswersAtACutRequiresPublicationByTheCut"]	300
 ["TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens"]	300
 ["TestSessionAnswersKeepPrivateProjectRowsFromNonmembers"]	300
 ["TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens"]	300
@@ -232,7 +226,6 @@
 ["TestSuppliedServiceIsIgnored"]	300
 ["TestTheAnswerersSearchNamesNoSearchOnItsRequestLine"]	300
 ["TestTheAnswersListHoldsADeclineForEachSessionItReached"]	300
-["TestTheAnswersReadIsTimedAsTheAccessLogTimesIt"]	300
 ["TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking"]	300
 ["TestTheConversationFileIsReadByWhoSeesItsSession"]	300
 ["TestTheDismissRouteNamesHowManyThreadsItDismissed"]	300
@@ -248,7 +241,6 @@
 ["TestTheLiveSocketTakesNoSubscribeOnceItsCredentialIsRefused"]	300
 ["TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone"]	300
 ["TestTheMarksRoutesNameHowManyThreadsTheyDismissed"]	300
-["TestTheMountedServerHoldsAHiddenViewerOnEveryRow"]	300
 ["TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch"]	300
 ["TestTheRateRefusalCarriesTheWaitInItsHeader"]	300
 ["TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey"]	300
@@ -260,7 +252,6 @@
 ["TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue"]	300
 ["TestTheStreamHeartbeatStaysFifteenSecondsBesideAOneSecondCheck"]	300
 ["TestTheUseUpdateSkipsAnExpiredToken"]	300
-["TestTheV2AnswersReadIsTimedToo"]	300
 ["TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn"]	300
 ["TestTheV2AuthorityGateHoldsEachDeclaredValue"]	300
 ["TestTimeAuthAndTimeSignInTimeNonTableMounts"]	300

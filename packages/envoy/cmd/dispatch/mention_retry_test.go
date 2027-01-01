@@ -12,13 +12,15 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const retriedSession = "mention-retry"
@@ -59,7 +61,7 @@ func (l *storingListener) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		stored, err := l.js.Publish(item.Topic, data, natsgo.MsgId(bus.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(r.Context()))
+		stored, err := l.js.Publish(item.Topic, data, natsgo.MsgId(envoybustest.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(r.Context()))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
@@ -75,7 +77,7 @@ func (l *storingListener) serve(w http.ResponseWriter, r *http.Request) {
 func (l *storingListener) handed(t *testing.T, session string) []string {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(session)
-	info, err := l.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+	info, err := l.js.StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
 		t.Fatalf("read how many frames %s holds: %v", subject, err)
 	}
@@ -130,7 +132,7 @@ func startMentionRetryRig(t *testing.T) *mentionRetryRig {
 	rig.process = startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL,
 		Env: map[string]string{
-			"ENVOY_URL": rig.listener.url, "DISPATCH_TEST_HOOKS": "1",
+			"ENVOY_URL": rig.listener.url,
 			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": retrySweepInterval.String(),
 		},
 	})
@@ -245,8 +247,8 @@ func TestARetryOfAMentionGoesOutInItsOwnMode(t *testing.T) {
 		rig := startMentionRetryRig(t)
 		comment := rig.mention(t)
 		const ended = "not sent: the relay could not send it within 72 hours of its write"
+		facts.ExecItems(t, rig.database.Pool, `update comments set created_at = created_at - interval '4 days' where id = $1`, comment)
 		for _, aged := range []struct{ what, statement string }{
-			{"the comment", `update comments set created_at = created_at - interval '4 days' where id = $1`},
 			{"attempt 1, ended for its age", `
 				update comment_deliveries set created_at = created_at - interval '4 days', state = 'failed', error = '` + ended + `', envelope_id = null
 				where comment_id = $1`},

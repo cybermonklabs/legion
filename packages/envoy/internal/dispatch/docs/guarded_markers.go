@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -49,24 +50,31 @@ func rangeColumns(ranges []guardedRange) (clients, clocks, lengths []int64) {
 	return
 }
 
-// guardedCuts is a document's stored markers. rows is what waits in each stored row, messages every
-// message by the version of its first row, and at the messages that a stored row has markers of.
 type guardedCuts struct {
 	rows     map[int64]map[crdt.ClientID][]crdt.ClockRange
 	messages map[int64]*waitingMessage
 	at       map[int64]map[int64]struct{}
 	through  map[int64]int64
 	parts    map[int64]guardedPart
+	uncut    uncutRows
 }
 
-// storedMarker is one row of doc_guarded_ranges, in the order that markerColumns reads it.
+type uncutRows bool
+
+const (
+	refuseUncutRows uncutRows = false
+	passUncutRows   uncutRows = true
+)
+
 type storedMarker struct {
 	client, clock, length, version *int64
-	growth, visible, hidden        *int64
+	size                           storedSize
 	deletes                        []byte
 	original                       *int64
 	owed                           *bool
 }
+
+type storedSize struct{ growth, visible, hidden, repeated *int64 }
 
 func (c *guardedCuts) add(retained int64, marker storedMarker) error {
 	version, client, clock, length := *marker.version, *marker.client, *marker.clock, *marker.length
@@ -75,7 +83,7 @@ func (c *guardedCuts) add(retained int64, marker storedMarker) error {
 		original = *marker.original
 	}
 	owed := marker.owed != nil && *marker.owed
-	facts, err := readStoredFacts(original, marker.growth, marker.visible, marker.hidden, marker.deletes)
+	facts, err := readStoredFacts(original, marker.size, marker.deletes)
 	if err != nil {
 		return err
 	}
@@ -113,20 +121,20 @@ func (c *guardedCuts) add(retained int64, marker storedMarker) error {
 	return nil
 }
 
-const messageFactsSQL = `$3::bigint, $4::bigint, $5::bigint,
-		(select jsonb_agg(jsonb_build_array(client, clock, length, held)) from unnest($6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[]) as deletes(client, clock, length, held))`
+const messageFactsSQL = `$3::bigint, $4::bigint, $5::bigint, $6::bigint,
+		(select jsonb_agg(jsonb_build_array(client, clock, length, held)) from unnest($7::bigint[], $8::bigint[], $9::bigint[], $10::bigint[]) as deletes(client, clock, length, held))`
 
 func (m waitingMessage) factsColumns(room string, version int64) []any {
-	var growth, visible, hidden *int64
+	var stored storedSize
 	var deletes []guardedRange
 	states := []int64{}
 	if m.size != nil {
 		size := *m.size
-		growth, visible, hidden = &size.growth, &size.visible, &size.hidden
+		stored = storedSize{growth: &size.growth, visible: &size.visible, hidden: &size.hidden, repeated: &size.repeated}
 		deletes, states = m.deletionStates()
 	}
 	clients, clocks, lengths := rangeColumns(deletes)
-	return []any{room, version, growth, visible, hidden, clients, clocks, lengths, states}
+	return []any{room, version, stored.growth, stored.visible, stored.hidden, stored.repeated, clients, clocks, lengths, states}
 }
 
 type storedFacts struct {
@@ -134,22 +142,20 @@ type storedFacts struct {
 	deletes, held, owed []guardedRange
 }
 
-// A message has all its facts or none. No facts means no size check when it lands, so facts that
-// are incomplete or invalid must fail the read.
-func readStoredFacts(version int64, growth, visible, hidden *int64, column []byte) (storedFacts, error) {
+func readStoredFacts(version int64, size storedSize, column []byte) (storedFacts, error) {
 	var spans [][]*int64
 	if len(column) > 0 {
 		if err := json.Unmarshal(column, &spans); err != nil {
 			return storedFacts{}, fmt.Errorf("%w: decode the waiting deletions of the message of document update %d: %w", ErrDocumentUnloadable, version, err)
 		}
 	}
-	if growth == nil && visible == nil && hidden == nil && spans == nil {
+	if size == (storedSize{}) && spans == nil {
 		return storedFacts{}, nil
 	}
-	if growth == nil || visible == nil || hidden == nil {
+	if size.growth == nil || size.visible == nil || size.hidden == nil || size.repeated == nil {
 		return storedFacts{}, fmt.Errorf("%w: the message of document update %d is stored with a part of its size facts", ErrDocumentUnloadable, version)
 	}
-	facts := storedFacts{size: &messageSize{growth: *growth, visible: *visible, hidden: *hidden}}
+	facts := storedFacts{size: &messageSize{growth: *size.growth, visible: *size.visible, hidden: *size.hidden, repeated: *size.repeated}}
 	for _, span := range spans {
 		if len(span) != 4 || slices.ContainsFunc(span, func(value *int64) bool { return value == nil }) {
 			return storedFacts{}, fmt.Errorf("%w: a waiting deletion of the message of document update %d is not four numbers", ErrDocumentUnloadable, version)
@@ -175,9 +181,7 @@ type messageRecord struct {
 	marks   sync.Locker
 	version atomic.Int64
 	facts   atomic.Pointer[waitingMessage]
-	// beside is the clocks that the room refused of this message alone, with the rest standing. Any
-	// other refused clock refuses the whole message.
-	beside atomic.Pointer[[]guardedRange]
+	beside  atomic.Pointer[[]guardedRange]
 }
 
 func (m *messageRecord) standBeside(refused []guardedRange) {
@@ -187,7 +191,6 @@ func (m *messageRecord) standBeside(refused []guardedRange) {
 	m.beside.Store(&refused)
 }
 
-// refusedWhole is whether the refusals of from refuse the whole message, of which ranges wait.
 func (m *messageRecord) refusedWhole(from map[crdt.ClientID]uint64, ranges []guardedRange) bool {
 	if m == nil {
 		return false
@@ -275,8 +278,6 @@ func withoutDeletions(update []byte, gone []guardedRange) ([]byte, error) {
 	return mergeUpdates([][]byte{structs, deletionsUpdate(withoutRanges(deletes, gone))})
 }
 
-// restoredDeletion is the origin of the commit that applies the deletions one message still owed
-// when its document was stored. The commit holds nothing else, so its growth is that message's.
 type restoredDeletion struct{ version int64 }
 
 func restoreHeldDeletions(doc *crdt.Doc, messages []waitingMessage) error {
@@ -451,16 +452,25 @@ func cutRanges(update []byte, ranges map[crdt.ClientID][]crdt.ClockRange) (kept,
 	return kept, cut, nil
 }
 
-func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
-	return queryGuardedCuts(ctx, q, `
-		select retained.version, `+markerColumns+`
-		from doc_guarded_ranges g
+const retainedGuardsSQL = `doc_guarded_ranges g
 		cross join lateral (
 			select version from doc_updates
 			where artifact_id = g.artifact_id and version >= g.version
 			order by version limit 1
-		) retained
+		) retained`
+
+func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
+	return queryGuardedCuts(ctx, q, `
+		select retained.version, `+markerColumns+`
+		from `+retainedGuardsSQL+`
 		where g.artifact_id = $1 and g.version <= $2 and retained.version <= $2
+	`, room, through)
+}
+
+func readMarkersThrough(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
+	return queryGuardedCuts(ctx, q, `
+		select 0::bigint, `+markerColumns+`
+		from doc_guarded_ranges g where g.artifact_id = $1::uuid and g.version <= $2
 	`, room, through)
 }
 
@@ -474,8 +484,8 @@ func queryGuardedCuts(ctx context.Context, q store.Queryer, statement string, ar
 	for rows.Next() {
 		var retained int64
 		var marker storedMarker
-		if err := rows.Scan(&retained, &marker.client, &marker.clock, &marker.length, &marker.version, &marker.growth, &marker.visible,
-			&marker.hidden, &marker.deletes, &marker.original, &marker.owed); err != nil {
+		if err := rows.Scan(&retained, &marker.client, &marker.clock, &marker.length, &marker.version, &marker.size.growth, &marker.size.visible,
+			&marker.size.hidden, &marker.size.repeated, &marker.deletes, &marker.original, &marker.owed); err != nil {
 			return nil, fmt.Errorf("read the document's guarded ranges: %w", err)
 		}
 		if err := cuts.add(retained, marker); err != nil {
@@ -488,7 +498,7 @@ func queryGuardedCuts(ctx context.Context, q store.Queryer, statement string, ar
 	return &cuts, nil
 }
 
-const markerColumns = `g.client, g.clock, g.length, g.version, g.text_growth, g.visible_bytes, g.hidden_bytes, g.waiting_deletes, g.original, g.owed`
+const markerColumns = `g.client, g.clock, g.length, g.version, g.text_growth, g.visible_bytes, g.hidden_bytes, g.repeated_bytes, g.waiting_deletes, g.original, g.owed`
 
 const guardedMarkerSQL = `jsonb_build_array(` + markerColumns + `) order by g.version, g.client, g.clock`
 
@@ -515,13 +525,11 @@ func (c *guardedCuts) split(version int64, update []byte) (kept []byte, guarded 
 	}
 	kept, guarded.update, err = cutRanges(update, c.rows[version])
 	if err != nil {
-		return nil, guardedPart{}, fmt.Errorf("cut the guarded ranges from document update %d: %w", version, err)
+		return nil, guardedPart{}, fmt.Errorf("%w: cut the guarded ranges from document update %d: %w", ErrDocumentUnloadable, version, err)
 	}
 	return kept, guarded, nil
 }
 
-// A page's waiting deletions are stored in the row of its waiting part or in an earlier one, and a
-// compaction can move both to a later row. So each row through the message's own can hold them.
 func (c *guardedCuts) withoutHeld(version int64, update []byte) ([]byte, error) {
 	var held []guardedRange
 	for original, message := range c.messages {
@@ -554,11 +562,26 @@ func (g guardedPart) heldDeletions() [][]byte {
 	return [][]byte{deletionsUpdate(held)}
 }
 
+func (g guardedPart) ranges() []guardedRange {
+	var ranges []guardedRange
+	for _, message := range g.messages {
+		ranges = append(ranges, message.ranges...)
+	}
+	return ranges
+}
+
+func clockRangesOf(ranges []guardedRange) map[crdt.ClientID][]crdt.ClockRange {
+	clocks := make(map[crdt.ClientID][]crdt.ClockRange)
+	for _, span := range ranges {
+		clocks[span.client] = append(clocks[span.client], crdt.ClockRange{Clock: span.clock, Len: span.length})
+	}
+	return clocks
+}
+
 func (c *guardedCuts) waiting(retained int64) []waitingMessage {
 	messages := make([]waitingMessage, 0, len(c.at[retained]))
 	for _, original := range slices.Sorted(maps.Keys(c.at[retained])) {
 		message := *c.messages[original]
-		// A message has a row for each part that was stored, and the parts can touch.
 		message.ranges = guardedRangesOf(idsForRanges(message.ranges))
 		messages = append(messages, message)
 	}
@@ -567,6 +590,9 @@ func (c *guardedCuts) waiting(retained int64) []waitingMessage {
 
 func (c *guardedCuts) cut(version int64, update []byte) ([]byte, error) {
 	kept, guarded, err := c.split(version, update)
+	if err != nil && c.uncut == passUncutRows {
+		return update, nil
+	}
 	if err != nil || len(guarded.update) == 0 && len(guarded.messages) == 0 {
 		return kept, err
 	}
@@ -577,15 +603,22 @@ func (c *guardedCuts) cut(version int64, update []byte) ([]byte, error) {
 	return kept, nil
 }
 
-func (c *guardedCuts) guarded() (guardedPart, error) {
+func (c *guardedCuts) guarded(ctx context.Context) (guardedPart, error) {
 	if c == nil || len(c.parts) == 0 {
 		return guardedPart{}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return guardedPart{}, err
 	}
 	parts := make([]guardedPart, 0, len(c.parts))
 	for _, version := range slices.Sorted(maps.Keys(c.parts)) {
 		parts = append(parts, c.parts[version])
 	}
-	return mergeGuardedParts(parts)
+	merged, err := mergeGuardedParts(parts)
+	if err != nil {
+		return guardedPart{}, fmt.Errorf("%w: merge its guarded parts: %w", ErrDocumentUnloadable, err)
+	}
+	return merged, nil
 }
 
 func mergeGuardedParts(parts []guardedPart) (guardedPart, error) {
@@ -616,6 +649,24 @@ func mergeGuardedParts(parts []guardedPart) (guardedPart, error) {
 	return merged, err
 }
 
+func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {
+	guarded, err := c.guarded(ctx)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return joinGuardedPart(doc, guarded)
+}
+
+func joinGuardedPart(doc *crdt.Doc, guarded guardedPart) error {
+	if err := restoreGuardedScratch(doc, guarded); err != nil {
+		return fmt.Errorf("%w: restore its guarded part: %w", ErrDocumentUnloadable, err)
+	}
+	return nil
+}
+
 type guardedLoadResult struct {
 	StoredLoad
 	guarded guardedPart
@@ -631,16 +682,22 @@ func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (gu
 	return guardedLoadResult{StoredLoad: result, guarded: guarded}, err
 }
 
-func stateWithGuarded(state []byte, guarded guardedPart, maxPending int) ([]byte, error) {
+func stateWithGuarded(ctx context.Context, state []byte, guarded guardedPart, maxPending int) ([]byte, error) {
 	if !guarded.restores() {
 		return state, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	doc := newCappedDocumentCopy(maxPending)
 	defer doc.Destroy()
 	if err := decodeStoredState(doc, state); err != nil {
+		return nil, fmt.Errorf("%w: decode the state its guarded part joins: %w", ErrDocumentUnloadable, err)
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := restoreGuardedScratch(doc, guarded); err != nil {
+	if err := joinGuardedPart(doc, guarded); err != nil {
 		return nil, err
 	}
 	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
@@ -657,7 +714,9 @@ func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, upda
 		return 0, nil, err
 	}
 	var cut [][2]uint64
-	version, err := p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update, guarded: ranges, message: message, refusedCut: &cut}}, false)
+	guarded := unplacedUpdate(ctx, update)
+	guarded.guarded, guarded.message, guarded.refusedCut = ranges, message, &cut
+	version, err := p.appendUpdates(ctx, room, []BrowserUpdate{guarded}, false)
 	return version, cut, err
 }
 
@@ -673,25 +732,9 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 	if !guards {
 		return updates, nil
 	}
-	rows, err := q.Query(ctx, `select client, from_clock from doc_refused_clients where artifact_id = $1`, room)
-	if err != nil {
-		return nil, fmt.Errorf("read the document's refused clients under its lock: %w", err)
-	}
-	from := make(map[crdt.ClientID]uint64)
-	for rows.Next() {
-		var client, clock int64
-		if err := rows.Scan(&client, &clock); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("read the document's refused clients: %w", err)
-		}
-		from[crdt.ClientID(uint64(client))] = uint64(clock)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the document's refused clients: %w", err)
-	}
-	if len(from) == 0 {
-		return updates, nil
+	from, _, err := readRefusedSuffixes(ctx, q, room)
+	if err != nil || len(from) == 0 {
+		return updates, err
 	}
 	suffixes := refusedRanges(from)
 	kept := make([]BrowserUpdate, 0, len(updates))
@@ -703,7 +746,6 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 		if len(waits) > 0 {
 			cut := refusedSuffixesIn(from, waits)
 			if update.message.refusedWhole(from, waits) {
-				// Stored without its refused part, the rest would land after a reload.
 				update.refused = slices.Concat(suffixes, waits)
 			}
 			if update.refusedCut != nil {
@@ -717,10 +759,7 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 				return nil, fmt.Errorf("cut a refused part before storing a guarded update: %w", err)
 			}
 			update.guarded = withoutRanges(update.guarded, update.refused)
-			// A flush pairs its updates with its queued classes by their places, so one of those
-			// keeps its place and stores an empty row.
 			if update.instance == nil {
-				// A cut leaves a gap for what it took, so an update with nothing left is not empty.
 				content, err := crdt.ContentIDsFromUpdateV1(update.Update)
 				if err != nil {
 					return nil, fmt.Errorf("read what the cut left of a guarded update: %w", err)
@@ -738,9 +777,9 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 const yjsClockEnd uint64 = 1 << 53
 
 const insertGuardedRangesStatement = `
-	insert into doc_guarded_ranges (artifact_id, version, text_growth, visible_bytes, hidden_bytes, waiting_deletes, client, clock, length, owed, original)
-	select $1::uuid, $2::bigint, ` + messageFactsSQL + `, client, clock, length, nullif(owed, false), nullif($14::bigint, $2::bigint)
-	from unnest($10::bigint[], $11::bigint[], $12::bigint[], $13::boolean[]) as ranges(client, clock, length, owed)
+	insert into doc_guarded_ranges (artifact_id, version, text_growth, visible_bytes, hidden_bytes, repeated_bytes, waiting_deletes, client, clock, length, owed, original)
+	select $1::uuid, $2::bigint, ` + messageFactsSQL + `, client, clock, length, nullif(owed, false), nullif($15::bigint, $2::bigint)
+	from unnest($11::bigint[], $12::bigint[], $13::bigint[], $14::boolean[]) as ranges(client, clock, length, owed)
 	on conflict do nothing`
 
 const deleteLandedRangesStatement = `
@@ -754,8 +793,8 @@ const deleteLandedRangesStatement = `
 		  and int8range(g.clock, g.clock + g.length, '[)') && l.spans
 		returning g.*
 	)
-	insert into doc_guarded_ranges (artifact_id, version, client, clock, length, text_growth, visible_bytes, hidden_bytes, waiting_deletes, original, owed)
-	select r.artifact_id, r.version, r.client, lower(piece), upper(piece) - lower(piece), r.text_growth, r.visible_bytes, r.hidden_bytes, r.waiting_deletes, r.original, r.owed
+	insert into doc_guarded_ranges (artifact_id, version, client, clock, length, text_growth, visible_bytes, hidden_bytes, repeated_bytes, waiting_deletes, original, owed)
+	select r.artifact_id, r.version, r.client, lower(piece), upper(piece) - lower(piece), r.text_growth, r.visible_bytes, r.hidden_bytes, r.repeated_bytes, r.waiting_deletes, r.original, r.owed
 	from removed r join landed l on l.client = r.client
 	cross join lateral unnest(int8multirange(int8range(r.clock, r.clock + r.length, '[)')) - l.spans) piece`
 
@@ -763,31 +802,50 @@ const landedGuardRowsStatement = `
 	with landed as (
 		select client, int8range(clock, clock + length, '[)') as span
 		from unnest($2::bigint[], $3::bigint[], $4::bigint[]) as ranges(client, clock, length)
+	), moved as (
+		select retained.version,
+			array_agg(g.client order by g.client, piece.span) as clients,
+			array_agg(lower(piece.span) order by g.client, piece.span) as clocks,
+			array_agg(upper(piece.span) - lower(piece.span) order by g.client, piece.span) as lengths
+		from doc_guarded_ranges g
+		join landed l on l.client = g.client and int8range(g.clock, g.clock + g.length, '[)') && l.span
+		cross join lateral (select int8range(g.clock, g.clock + g.length, '[)') * l.span as span) piece
+		cross join lateral (
+			select version from doc_updates
+			where artifact_id = g.artifact_id and version >= g.version
+			order by version limit 1
+		) retained
+		where g.artifact_id = $1::uuid and g.owed is not true
+		group by retained.version
 	)
-	select retained.version, retained.update, g.client, lower(piece.span), upper(piece.span) - lower(piece.span)
-	from doc_guarded_ranges g
-	join landed l on l.client = g.client and int8range(g.clock, g.clock + g.length, '[)') && l.span
-	cross join lateral (select int8range(g.clock, g.clock + g.length, '[)') * l.span as span) piece
-	cross join lateral (
-		select version, update from doc_updates
-		where artifact_id = g.artifact_id and version >= g.version
-		order by version limit 1
-	) retained
-	where g.artifact_id = $1::uuid and g.owed is not true
-	order by retained.version`
+	select moved.version, stored.update, moved.clients, moved.clocks, moved.lengths
+	from moved
+	join doc_updates stored on stored.artifact_id = $1::uuid and stored.version = moved.version
+	order by moved.version`
+
+func throughTheEnds(landed []guardedRange, messages []waitingMessage) []guardedRange {
+	ids, marked := idsForRanges(landed), crdt.NewIDSet()
+	for _, message := range messages {
+		for _, span := range message.ranges {
+			marked.Add(span.client, span.clock, span.length)
+		}
+	}
+	for _, span := range guardedRangesOf(crdt.IntersectIDSets(ids, marked)) {
+		ids.Add(span.client, 0, uint64(span.clock+span.length))
+	}
+	return guardedRangesOf(ids)
+}
 
 func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, head int64, landed []guardedRange, partial []waitingMessage, continued, refused []guardedRange, direct bool) ([]writeStatement, error) {
 	if len(landed) == 0 && len(partial) == 0 && len(continued) == 0 {
 		return nil, nil
 	}
-	stored, err := queryGuardedCuts(ctx, q, `
-		select 0::bigint, `+markerColumns+`
-		from doc_guarded_ranges g where g.artifact_id = $1::uuid and g.version <= $2
-	`, room, head)
+	stored, err := readMarkersThrough(ctx, q, room, head)
 	if err != nil {
 		return nil, err
 	}
 	messages := stored.waiting(0)
+	landed = throughTheEnds(landed, messages)
 	for _, message := range messages {
 		continued = withoutRanges(continued, message.owes())
 	}
@@ -811,18 +869,17 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, head
 		update  []byte
 		ranges  map[crdt.ClientID][]crdt.ClockRange
 	}
-	var moved []*guardedRow
+	var moved []guardedRow
 	for rows.Next() {
-		var version, client, clock, length int64
-		var update []byte
-		if err := rows.Scan(&version, &update, &client, &clock, &length); err != nil {
+		row := guardedRow{ranges: make(map[crdt.ClientID][]crdt.ClockRange)}
+		if err := rows.Scan(&row.version, &row.update, &clients, &clocks, &lengths); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("read a row a guarded landing moves: %w", err)
 		}
-		if len(moved) == 0 || moved[len(moved)-1].version != version {
-			moved = append(moved, &guardedRow{version: version, update: update, ranges: make(map[crdt.ClientID][]crdt.ClockRange)})
+		for index, client := range clients {
+			addClockRange(row.ranges, client, clocks[index], lengths[index])
 		}
-		addClockRange(moved[len(moved)-1].ranges, client, clock, length)
+		moved = append(moved, row)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -841,6 +898,19 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, head
 	}
 	statements = append(statements, landedMarkersDelete(room, landed))
 	return append(statements, facts...), nil
+}
+
+func repeatedGuardRewrites(ctx context.Context, q store.Queryer, room string, head int64, messages []waitingMessage, repeated []guardedRange) ([]writeStatement, error) {
+	var partial []waitingMessage
+	for _, stored := range messages {
+		if stored.size == nil || !rangesMeet(stored.ranges, repeated) {
+			continue
+		}
+		left := stored
+		left.before, left.ranges, left.record = &stored, withoutRanges(stored.ranges, repeated), storedRecord(stored)
+		partial = append(partial, left)
+	}
+	return landedGuardRewrites(ctx, q, room, head, repeated, partial, nil, nil, false)
 }
 
 func landedFactsWrites(room string, messages []waitingMessage, landed []guardedRange, partial []waitingMessage, refused []guardedRange, direct bool) ([]writeStatement, error) {
@@ -886,10 +956,8 @@ func landedFactsWrites(room string, messages []waitingMessage, landed []guardedR
 
 func landedFacts(room string, stored waitingMessage, landed []guardedRange, before *waitingMessage, message waitingMessage, read, direct bool) (facts waitingMessage, changed bool, err error) {
 	if direct && !read && !rangesMeet(stored.ranges, landed) {
-		// What the write brings stands until the room or a load applies the message's deletion and credits it.
 		before, message, read = &stored, stored, true
 	}
-	// Another process can have stored what this room lands, and more of the message.
 	ahead := read && stored.reached(message) && !message.reached(stored)
 	if stored.size == nil || !stored.awaits(landed) && (!read || ahead || message.sameFacts(stored)) {
 		return stored, false, nil
@@ -911,16 +979,18 @@ func (m waitingMessage) factsWrite(room string, version int64) writeStatement {
 	return writeStatement{
 		sql: `
 				update doc_guarded_ranges
-				set (text_growth, visible_bytes, hidden_bytes, waiting_deletes) = (select ` + messageFactsSQL + `)
+				set (text_growth, visible_bytes, hidden_bytes, repeated_bytes, waiting_deletes) = (select ` + messageFactsSQL + `)
 				where artifact_id = $1::uuid and coalesce(original, version) = $2::bigint`,
 		args: m.factsColumns(room, version),
 		what: "store the size facts of a waiting document message",
 	}
 }
 
+const rewriteRowStatement = `update doc_updates set update = $3 where artifact_id = $1 and version = $2`
+
 func rowWithoutLanded(room string, version int64, kept []byte) writeStatement {
 	return writeStatement{
-		sql:  `update doc_updates set update = $3 where artifact_id = $1 and version = $2`,
+		sql:  rewriteRowStatement,
 		args: []any{room, version, kept},
 		what: "move a landed guarded part out of its stored row",
 	}
@@ -935,12 +1005,9 @@ func landedMarkersDelete(room string, landed []guardedRange) writeStatement {
 	}
 }
 
-// storedArrival is a waiting message whose row the open transaction writes. A ledger holds its
-// writes until the commit, so no read of that transaction finds the row or its markers.
 type storedArrival struct {
 	waitingMessage
-	row []byte
-	// continues marks the row of a later part. The facts are with the message's first row.
+	row       []byte
 	continues bool
 }
 
@@ -1008,27 +1075,17 @@ func markHeld(partial []waitingMessage, update []byte) error {
 	return nil
 }
 
-// refusalDecision is one decision of a room. The database holds all that it refuses or nothing of it.
 type refusalDecision struct {
-	// items is what the check refused, for cause. Where alone is set, the rest of a complete message
-	// stands beside its own refused items.
-	items []crdt.ID
-	cause error
-	alone bool
-	// versions names the stored messages that the room refuses whole, and stored the one that each of
-	// items waits in. Of those the markers say what is left: another process can have landed a part.
+	items    []crdt.ID
+	cause    error
+	alone    bool
 	versions []int64
 	stored   map[crdt.ID]int64
-	// rest is what waits of the messages refused whole that no row holds, and waits the same of the
-	// message of one of items. A room that is behind can wait for what the rows hold as landed.
-	rest  []guardedRange
-	waits map[crdt.ID][]guardedRange
-	// applied is the room's clocks at the decision. What it had applied of a message stays.
-	applied crdt.StateVector
+	rest     []guardedRange
+	waits    map[crdt.ID][]guardedRange
+	applied  crdt.StateVector
 }
 
-// refused is the first refused clock of each client, once each of the stored messages that needs a
-// refused clock is refused whole. landed is the clocks that the rows hold outside of the markers.
 func (d refusalDecision) refused(messages []waitingMessage, landed crdt.StateVector) map[crdt.ClientID]uint64 {
 	from := refusedClocks(firstClocks(rangesFrom(d.rest, landed)))
 	for _, item := range d.items {
@@ -1065,48 +1122,57 @@ func (d refusalDecision) refused(messages []waitingMessage, landed crdt.StateVec
 	return from
 }
 
-// rangesAfter is the part of ranges that item's client holds at item's clock or later.
 func rangesAfter(ranges []guardedRange, item crdt.ID) []guardedRange {
 	own := slices.DeleteFunc(slices.Clone(ranges), func(span guardedRange) bool { return span.client != item.Client })
 	return rangesFrom(own, crdt.StateVector{item.Client: item.Clock})
 }
 
-func landedClocks(ctx context.Context, q store.Queryer, room string, waiting []waitingMessage) (crdt.StateVector, error) {
-	marked := crdt.NewIDSet()
-	for _, message := range waiting {
-		for _, span := range message.ranges {
-			marked.Add(span.client, span.clock, span.length)
-		}
-	}
+func storedEdits(ctx context.Context, q store.Queryer, room string) (*crdt.IDSet, error) {
 	rows, err := q.Query(ctx, `
-		select update from doc_updates where artifact_id = $1
-		union all select state from doc_checkpoints where artifact_id = $1
+		select stored.update, `+rowMarkersSQL+`
+		from doc_updates stored
+		where stored.artifact_id = $1
+		  and stored.version <= coalesce((select ceiling from doc_checkpoints where artifact_id = $1), stored.version)
 	`, room)
 	if err != nil {
-		return nil, fmt.Errorf("read the clocks that the document holds: %w", err)
+		return nil, fmt.Errorf("read the edits that the document holds: %w", err)
 	}
 	defer rows.Close()
-	landed := make(crdt.StateVector)
+	held := crdt.NewIDSet()
 	for rows.Next() {
-		var update []byte
-		if err := rows.Scan(&update); err != nil {
-			return nil, fmt.Errorf("read the clocks that the document holds: %w", err)
+		var update, markers []byte
+		if err := rows.Scan(&update, &markers); err != nil {
+			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
 		}
-		if len(update) == 0 {
-			continue
-		}
-		content, err := crdt.ContentIDsFromUpdateV1(update)
+		kept, _, err := splitGuardedBlob(update, markers)
 		if err != nil {
-			return nil, fmt.Errorf("read the clocks that the document holds: %w", err)
+			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
 		}
-		for _, span := range guardedRangesOf(crdt.ExcludeIDSet(content.Inserts, marked)) {
-			landed[span.client] = max(landed[span.client], span.clock+span.length)
+		content, err := crdt.ContentIDsFromUpdateV1(kept)
+		if err != nil {
+			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
 		}
+		held = crdt.MergeIDSets(held, content.Inserts)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the clocks that the document holds: %w", err)
+		return nil, fmt.Errorf("read the edits that the document holds: %w", err)
 	}
-	return landed, nil
+	return held, nil
+}
+
+func landedClocks(held *crdt.IDSet) crdt.StateVector {
+	landed := make(crdt.StateVector)
+	for _, span := range guardedRangesOf(held) {
+		landed[span.client] = max(landed[span.client], span.clock+span.length)
+	}
+	return landed
+}
+
+func heldClock(held *crdt.IDSet, client crdt.ClientID) uint64 {
+	if spans := held.Ranges(client); len(spans) > 0 && spans[0].Clock == 0 {
+		return spans[0].Len
+	}
+	return 0
 }
 
 func rangesFrom(ranges []guardedRange, clocks crdt.StateVector) []guardedRange {
@@ -1120,7 +1186,6 @@ func rangesFrom(ranges []guardedRange, clocks crdt.StateVector) []guardedRange {
 	return left
 }
 
-// storedCause is what doc_refused_clients keeps of cause. Its first word tells a refusal for size.
 func storedCause(cause error) error {
 	if size := textLimitRefusalIn(cause); size != nil {
 		return size
@@ -1133,18 +1198,11 @@ func storedCause(cause error) error {
 }
 
 type storedRefusal struct {
-	// won is the clients that this call refused, or refused from an earlier clock.
-	won []crdt.ID
-	// refused is what doc_refused_clients now holds of each client of the decision, and tooLarge the
-	// ones among them that it holds for size.
+	won      []crdt.ID
 	refused  []crdt.ID
 	tooLarge []crdt.ClientID
 }
 
-// refuseDecided stores decision in one transaction, under the same advisory lock as the appends. With
-// the markers of a refused client goes the only record that the rest of its message needs it, so the
-// other clients of the message are refused here too. A client keeps the cause of its first refusal.
-// Rewriting a folded row changes xmin, invalidating any compaction that read it before this.
 func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision refusalDecision) (storedRefusal, error) {
 	tx, err := p.pool().Begin(ctx)
 	if err != nil {
@@ -1158,10 +1216,7 @@ func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision r
 	if err != nil {
 		return storedRefusal{}, err
 	}
-	stored, err := queryGuardedCuts(ctx, tx, `
-		select 0::bigint, `+markerColumns+`
-		from doc_guarded_ranges g where g.artifact_id = $1::uuid
-	`, room)
+	stored, err := readMarkersThrough(ctx, tx, room, math.MaxInt64)
 	if err != nil {
 		return storedRefusal{}, err
 	}
@@ -1172,16 +1227,14 @@ func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision r
 	})
 	withThem := fmt.Sprint(&refusedSuffixError{pairs: refusedClientClocks(decision.items), tooLarge: tooLarge})
 	waiting := stored.waiting(0)
-	var landed crdt.StateVector
-	if len(decision.rest) > 0 || len(decision.waits) > 0 {
-		if landed, err = landedClocks(ctx, tx, room, waiting); err != nil {
-			return storedRefusal{}, err
-		}
+	held, err := storedEdits(ctx, tx, room)
+	if err != nil {
+		return storedRefusal{}, err
 	}
-	from := decision.refused(waiting, landed)
+	from := decision.refused(waiting, landedClocks(held))
 	var won []crdt.ID
 	for _, client := range slices.Sorted(maps.Keys(from)) {
-		clock, why := from[client], withThem
+		clock, why := max(from[client], heldClock(held, client)), withThem
 		if _, listed := direct[client]; listed {
 			why = cause
 		}
@@ -1199,6 +1252,21 @@ func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision r
 		}
 	}
 	if len(won) > 0 {
+		var repeated []guardedRange
+		for _, id := range won {
+			if end := heldClock(held, id.Client); end > 0 && end == id.Clock {
+				repeated = append(repeated, guardedRange{client: id.Client, length: end})
+			}
+		}
+		separate, err := repeatedGuardRewrites(ctx, tx, room, math.MaxInt64, waiting, repeated)
+		if err != nil {
+			return storedRefusal{}, err
+		}
+		for _, statement := range separate {
+			if err := statement.exec(ctx, tx); err != nil {
+				return storedRefusal{}, err
+			}
+		}
 		ranges := make(map[crdt.ClientID][]crdt.ClockRange, len(won))
 		for _, id := range won {
 			ranges[id.Client] = refusedSuffix(id.Clock)
@@ -1256,7 +1324,7 @@ func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision r
 			var err error
 			switch write.kind {
 			case "update":
-				_, err = tx.Exec(ctx, `update doc_updates set update = $3 where artifact_id = $1 and version = $2`, room, write.version, write.kept)
+				_, err = tx.Exec(ctx, rewriteRowStatement, room, write.version, write.kept)
 			case "checkpoint":
 				_, err = tx.Exec(ctx, `update doc_checkpoints set state = $2 where artifact_id = $1`, room, write.kept)
 			case "snapshot":

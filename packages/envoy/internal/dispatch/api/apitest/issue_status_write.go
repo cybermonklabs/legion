@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,4 +25,12 @@ func ReadMarkedIssueState(t *testing.T, database *store.Store, key string) Marke
 		t.Fatalf("read issue %s: %v", key, err)
 	}
 	return state
+}
+
+func MarkedStatusWritePath(key string) string {
+	return "/api/v2/issues/" + key + "/status-writes"
+}
+
+func MarkedStatusWriteKey(writeID string, sequence, round int) string {
+	return "legion:status-write:" + writeID + ":" + strconv.Itoa(sequence) + ":" + strconv.Itoa(round)
 }

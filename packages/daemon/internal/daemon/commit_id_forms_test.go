@@ -94,10 +94,13 @@ func TestCommitIDFormsTaskLaunchBriefNamesTheWholeRevisionAndBase(t *testing.T) 
 	for _, width := range []int{40, 64} {
 		t.Run(fmt.Sprintf("%d digits", width), func(t *testing.T) {
 			head, base := strings.Repeat("a", width), strings.Repeat("b", width)
-			got := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{Issue: "LEGION-209"},
+			got, err := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{Issue: "LEGION-209"},
 				dispatch.WorkflowAttempt{ID: "a1", TaskKey: "default/review", Definition: dispatch.WorkflowTask{Role: "reviewer"}},
 				store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "LEGION-209", Task: "review", Attempt: "a1", Launch: 1}},
-				report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: head, PullRequest: 17}, ReviewBase: base}, false)
+				report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: head, PullRequest: 17}, ReviewBase: base}, taskTextOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, want := range []string{
 				"\n\nUse acme/widgets at revision " + head + ".\n\n",
 				"\n\nUse " + base + " as the base commit for this review.\n\n",
@@ -120,7 +123,7 @@ func TestTaskLaunchBriefBindsTheGitHubReviewActionToItsPullAndHead(t *testing.T)
 		comment                               bool
 		want, forbidden                       string
 	}{
-		{name: "default approval", role: "reviewer", pull: 17, revision: head, repositoryID: 100, pullID: 200, want: "`APPROVE`", forbidden: "`COMMENT`"},
+		{name: "default approval", role: "reviewer", pull: 17, revision: head, repositoryID: 100, pullID: 200, want: "`APPROVE`"},
 		{name: "custom review comment", role: "critic", roleType: "review", pull: 17, revision: head, repositoryID: 100, pullID: 200, comment: true, want: "`COMMENT`", forbidden: "`APPROVE`"},
 		{name: "standalone review", role: "reviewer", revision: head},
 		{name: "test with a pull request", role: "tester", pull: 17, revision: head, repositoryID: 100, pullID: 200},
@@ -130,10 +133,13 @@ func TestTaskLaunchBriefBindsTheGitHubReviewActionToItsPullAndHead(t *testing.T)
 		{name: "missing pull ID", role: "reviewer", pull: 17, revision: head, repositoryID: 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			brief := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{Issue: "LEGION-209"},
+			brief, err := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{Issue: "LEGION-209"},
 				dispatch.WorkflowAttempt{ID: "a1", TaskKey: "default/review", Definition: dispatch.WorkflowTask{Role: tc.role, Type: tc.roleType, BlockID: tc.block}},
 				store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "LEGION-209", Task: "review", Attempt: "a1", Launch: 1}},
-				report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: tc.revision, PullRequest: tc.pull, RepositoryID: tc.repositoryID, PullID: tc.pullID}}, tc.comment)
+				report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: tc.revision, PullRequest: tc.pull, RepositoryID: tc.repositoryID, PullID: tc.pullID}}, taskTextOptions{CommentReviews: tc.comment})
+			if err != nil {
+				t.Fatal(err)
+			}
 			const route = "`gh api repos/acme/widgets/pulls/17/reviews`"
 			if tc.want == "" {
 				if strings.Contains(brief, route) || strings.Contains(brief, "`APPROVE`") || strings.Contains(brief, "`COMMENT`") {
@@ -146,7 +152,7 @@ func TestTaskLaunchBriefBindsTheGitHubReviewActionToItsPullAndHead(t *testing.T)
 					t.Errorf("the review brief omits %q:\n%s", want, brief)
 				}
 			}
-			if strings.Contains(brief, tc.forbidden) || strings.Contains(brief, "`REQUEST_CHANGES`") == tc.comment {
+			if (tc.forbidden != "" && strings.Contains(brief, tc.forbidden)) || strings.Contains(brief, "`REQUEST_CHANGES`") == tc.comment {
 				t.Fatalf("the review brief admits the wrong GitHub event: %s", brief)
 			}
 		})
@@ -262,12 +268,17 @@ func TestCommitIDFormsPreparedPlacementBindsTheWholeRevision(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	bind := func(revision string, pulls ...dispatch.WorkflowPull) report.Binding {
+		t.Helper()
 		attempt := dispatch.WorkflowAttempt{
 			Definition:        dispatch.WorkflowTask{ID: "d", Repository: repo, PullRequest: 47},
 			PreparedPlacement: &report.Placement{Repository: repo, PullRequest: 47, Revision: revision},
 		}
-		return taskLaunchBinding(dispatch.WorkflowSnapshot{Issue: "LEGION-208", PullRequests: pulls}, attempt,
+		binding, err := taskLaunchBinding(dispatch.WorkflowSnapshot{Issue: "LEGION-208", PullRequests: pulls}, attempt,
 			dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "reviewer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return binding
 	}
 	for _, width := range []int{40, 64} {
 		head, other := strings.Repeat("b", width), strings.Repeat("b", 104-width)

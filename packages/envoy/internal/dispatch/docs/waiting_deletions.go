@@ -2,17 +2,11 @@ package docs
 
 import "github.com/reearth/ygo/crdt"
 
-// maxWaitingDeletions is how many deletions pages can leave waiting in an open document for text that it
-// lacks. A document that loads them merged with their text applies them with no bound on what the cuts
-// write, and this many take about a second.
 const maxWaitingDeletions = 8192
 
-// waitingDeletions is what a page's frame deletes and the document lacks.
 type waitingDeletions struct {
 	reach  resyncReach
 	ranges int
-	// waited is how many deletions waited in the document at a time when these had no room beside them,
-	// and else 0.
 	waited int
 }
 
@@ -38,8 +32,6 @@ func waitingDeletionsOf(live *crdt.Doc, ids crdt.ContentIDs) (waits waitingDelet
 	return waits
 }
 
-// askForDeletions has each page whose deletions found no room send them again once fewer wait than did
-// then, or once the document has all the text that they delete.
 func (instance *roomInstance) askForDeletions(live *crdt.Doc) {
 	clocks, waited := live.StateVector(), live.PendingStats().DeleteRanges
 	r := &instance.resyncs
@@ -58,8 +50,6 @@ func (instance *roomInstance) askForDeletions(live *crdt.Doc) {
 	}
 }
 
-// applyPastDeletionLimit applies an update of the stored history. Another process can have taken more
-// waiting deletions from its pages than this one still has room for.
 func (s *Service) applyPastDeletionLimit(live *crdt.Doc, update []byte, origin any) error {
 	live.SetMaxPendingDeleteRanges(0)
 	defer live.SetMaxPendingDeleteRanges(s.srv.MaxPendingDeleteRanges)

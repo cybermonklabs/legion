@@ -34,10 +34,10 @@ func openWaitingRoom(t *testing.T) (sizeRoom, *statusFramePage) {
 
 func (r sizeRoom) holdAppends(t *testing.T) (release func()) {
 	t.Helper()
-	if err := r.service.HoldRoomPersistenceUntilFlush(r.room, time.Hour); err != nil {
+	if err := r.service.HoldRoomPersistence(r.room, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	release = sync.OnceFunc(func() { r.service.hooks.releaseFlushHold(r.room) })
+	release = sync.OnceFunc(func() { r.service.hooks.releasePersistenceHold(r.room) })
 	testcleanup.Add(t, release)
 	return release
 }
@@ -139,7 +139,7 @@ func TestAWaitingMessageIsJudgedByItsStoredFacts(t *testing.T) {
 				closeWaitingRoom(t, r)
 				if row.unknown {
 					if _, err := r.service.store.Pool.Exec(ctx, `
-						update doc_guarded_ranges set text_growth = null, visible_bytes = null, hidden_bytes = null where artifact_id = $1
+						update doc_guarded_ranges set text_growth = null, visible_bytes = null, hidden_bytes = null, repeated_bytes = null where artifact_id = $1
 					`, r.room); err != nil {
 						t.Fatal(err)
 					}
@@ -843,7 +843,39 @@ func TestASecondWaitingReplacementKeepsTheDeletionItsPredecessorDrains(t *testin
 	}
 	closeWaitingRoom(t, r)
 	_, live := openInAnotherProcess(t, r)
-	if got := markdownOf(live); len(got) != waitingStart-2_000+len("before\n\n") || !strings.Contains(got, strings.Repeat("b", 8_000)) {
+	if got := markdownIn(live); len(got) != waitingStart-2_000+len("before\n\n") || !strings.Contains(got, strings.Repeat("b", 8_000)) {
 		t.Fatalf("the stored text after a restart has %d bytes and replacement %t", len(got), strings.Contains(got, strings.Repeat("b", 8_000)))
+	}
+}
+
+func TestAnUndoOfAWholeDeletionThatWaitsForAnotherEditIsSaved(t *testing.T) {
+	t.Parallel()
+	r := openCoAuthoredRoom(t)
+	page := r.dial(t, currentPageCapabilities)
+	writer := waitingWriter(t, r)
+	fragment := writer.GetXmlFragment(fragmentName)
+	requireSaved(t, page, "the deletion of all but the first paragraph", docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		fragment.Delete(tx, 1, wholeDocumentParagraphs)
+	}))
+	first := typedPredecessor(t, r, 1202, "First.")
+	if err := decodeStoredState(writer, first); err != nil {
+		t.Fatal(err)
+	}
+	const part = wholeDocumentParagraphs / 2
+	undo := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		insertCoAuthored(tx, fragment, 2, part)
+		insertCoAuthored(tx, fragment, 1, part)
+	})
+	requireLargerThanTheTextLimit(t, "the undo", undo)
+	answered := len(page.statuses)
+	page.sendOwnEdit(undo)
+	page.awaitAnsweredZero(answered, "the undo that waits in part")
+	awaitStoredMessage(t, r)
+	waitForLandedAppends(t, r.service, r.room)
+
+	service, live := openInAnotherProcess(t, r)
+	waitingProcess{service: service, live: live, room: r.room}.receive(t, first)
+	if got, want := markdownIn(live), markdownIn(writer); got != want {
+		t.Fatalf("the document has %d bytes of text once the undo landed, want the %d of the page that sent it", len(got), len(want))
 	}
 }

@@ -182,7 +182,10 @@ func servicesOfEachKind(t *testing.T) ([]config.NATSService, map[string]identity
 	var entries []config.NATSService
 	callers := map[string]identity.Caller{}
 	var rights []labelledRight
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
+		if kind == config.NATSSessionWatch {
+			continue
+		}
 		entry := config.NATSService{
 			Kind: kind, MachineID: "example-machine", AllProjects: true,
 			Account: inCluster("system:serviceaccount:example-ns:Example-" + string(kind)),
@@ -213,6 +216,9 @@ func connectingAs(user, password string) func(t *testing.T, url string) (*nats.C
 	}
 }
 
+// Each connection the auth service admits carries the labels of the records behind its right: a
+// session's, ClickHouse's reader's and each service kind's that a hub with no layout step admits,
+// which is every kind but the session watch (TestASessionWatchServiceIsAnsweredWithTheWatchGrantAndNothingBroader).
 func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 	t.Parallel()
 	sessions, rights := signInsOfEachKind(t)
@@ -252,6 +258,7 @@ func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 		cid, err := nc.GetClientID()
 		require.NoError(t, err)
 		for _, record := range right.records {
+			require.True(t, IsLabelKind(record[0]), "a connection of %s carries a label of the kind %q, which IsLabelKind does not know", right.name, record[0])
 			want := label(record[0], record[1])
 			holders[want] = append(holders[want], cid)
 			carried[cid] = append(carried[cid], want)
@@ -335,7 +342,7 @@ func TestAUserCarriesTheLoginLevelAloneWithoutALabel(t *testing.T) {
 	decision, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, req)
 	require.NoError(t, err)
 	require.Nil(t, decision.Labels)
-	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, now, decision, nil)
+	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, decision, nil, now, nil)
 	require.Nil(t, refused)
 	require.Equal(t, jwt.TagList{natslevel.Tag(natslevel.Newest())}, user.Tags)
 }

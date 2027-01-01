@@ -139,8 +139,6 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 	})
 }
 
-// Two items a block are more than ygo's default pending queue takes. The ids are short, since one
-// update can insert only maxHiddenInsertBytes that the document's text does not show.
 const browserUpdateBlocks = 60_000
 
 func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {

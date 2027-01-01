@@ -39,7 +39,61 @@ func jsonType(value any) string {
 	return fmt.Sprintf("%T", value)
 }
 
-func shapeProblems(path string, example, got any, nullable []string) []string {
+type githubRateCallShape struct {
+	fields   map[string]any
+	optional map[string]bool
+}
+
+func exampleCallShape(t *testing.T, payload map[string]any) githubRateCallShape {
+	t.Helper()
+	shape := githubRateCallShape{fields: map[string]any{}, optional: map[string]bool{}}
+	present := map[string]int{}
+	total := 0
+	callers, _ := payload["callers"].([]any)
+	for _, row := range callers {
+		caller, _ := row.(map[string]any)
+		calls, ok := caller["calls"].([]any)
+		if !ok {
+			t.Fatalf("example caller has no call array: %v", row)
+		}
+		for _, row := range calls {
+			call, ok := row.(map[string]any)
+			if !ok {
+				t.Fatalf("example call is not an object: %v", row)
+			}
+			total++
+			for key, value := range call {
+				if previous, ok := shape.fields[key]; ok && jsonType(previous) != jsonType(value) {
+					t.Fatalf("example call key %q has both %s and %s values", key, jsonType(previous), jsonType(value))
+				}
+				shape.fields[key] = value
+				present[key]++
+			}
+		}
+	}
+	if total == 0 {
+		t.Fatal("UNKNOWN: the github_rate example has no calls to compare")
+	}
+	for key, count := range present {
+		if count < total {
+			shape.optional[key] = true
+		}
+	}
+	return shape
+}
+
+func (shape githubRateCallShape) exampleForCall(got any) map[string]any {
+	fields := maps.Clone(shape.fields)
+	call, _ := got.(map[string]any)
+	for key := range shape.optional {
+		if _, ok := call[key]; !ok {
+			delete(fields, key)
+		}
+	}
+	return fields
+}
+
+func (shape githubRateCallShape) problems(path string, example, got any, nullable []string) []string {
 	if got == nil && slices.Contains(nullable, path) {
 		return nil
 	}
@@ -56,7 +110,7 @@ func shapeProblems(path string, example, got any, nullable []string) []string {
 				problems = append(problems, fmt.Sprintf("%s.%s is missing", path, key))
 				continue
 			}
-			problems = append(problems, shapeProblems(path+"."+key, example[key], value, nullable)...)
+			problems = append(problems, shape.problems(path+"."+key, example[key], value, nullable)...)
 		}
 		for _, key := range slices.Sorted(maps.Keys(got)) {
 			if _, ok := example[key]; !ok {
@@ -64,9 +118,14 @@ func shapeProblems(path string, example, got any, nullable []string) []string {
 			}
 		}
 	case []any:
+		isCallArray := strings.HasPrefix(path, "payload.callers[") && strings.HasSuffix(path, "].calls")
 		element := exampleElement(example)
 		for i, each := range got.([]any) {
-			problems = append(problems, shapeProblems(fmt.Sprintf("%s[%d]", path, i), element, each, nullable)...)
+			expected := element
+			if isCallArray {
+				expected = shape.exampleForCall(each)
+			}
+			problems = append(problems, shape.problems(fmt.Sprintf("%s[%d]", path, i), expected, each, nullable)...)
 		}
 	}
 	return problems
@@ -173,6 +232,7 @@ func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 	if len(example.Envelope) == 0 || len(example.Payload) == 0 {
 		t.Fatalf("%s holds an envelope of %d keys and a payload of %d, want both", githubRateExample, len(example.Envelope), len(example.Payload))
 	}
+	shape := exampleCallShape(t, example.Payload)
 	rule := holdIDRule(t, example.EmbeddedTimes)
 	messages := githubRateFixtureMessages(t)
 	if len(messages) == 0 {
@@ -181,7 +241,7 @@ func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 	holds := 0
 	for _, message := range messages {
 		envelope, payload := githubRateShape(t, message.Data)
-		problems := append(shapeProblems("envelope", example.Envelope, envelope, nil), shapeProblems("payload", example.Payload, payload, githubRateNullable)...)
+		problems := append(shape.problems("envelope", example.Envelope, envelope, nil), shape.problems("payload", example.Payload, payload, githubRateNullable)...)
 		problems = append(problems, holdIDProblems(rule, payload)...)
 		if list, _ := payload["holds_set"].([]any); len(list) > 0 {
 			holds += len(list)
@@ -213,14 +273,28 @@ func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 	envelope, payload := githubRateShape(t, messages[0].Data)
 	payload["leave"] = payload["leaving"]
 	delete(payload, "leaving")
-	problems := shapeProblems("payload", example.Payload, payload, githubRateNullable)
+	problems := shape.problems("payload", example.Payload, payload, githubRateNullable)
 	if !slices.Contains(problems, "payload.leaving is missing") || !slices.Contains(problems, "payload.leave is no key of the example") {
 		t.Errorf("control: a payload with leaving renamed leave answers %q, want both keys named", problems)
 	}
 	envelope["dedupe"] = envelope["dedupe_key"]
 	delete(envelope, "dedupe_key")
-	if problems := shapeProblems("envelope", example.Envelope, envelope, nil); !slices.Contains(problems, "envelope.dedupe_key is missing") {
+	if problems := shape.problems("envelope", example.Envelope, envelope, nil); !slices.Contains(problems, "envelope.dedupe_key is missing") {
 		t.Errorf("control: an envelope with dedupe_key renamed answers %q, want it named", problems)
+	}
+
+	call := map[string]any{"resource": "core", "status_class": "2xx", "count": float64(1)}
+	control := maps.Clone(example.Payload)
+	control["callers"] = []any{map[string]any{"caller": "outbox", "calls": []any{call}}}
+	if problems := shape.problems("payload", example.Payload, control, githubRateNullable); len(problems) != 0 {
+		t.Errorf("control: a historical call without a method answers %q, want no problems", problems)
+	}
+	call["method"] = float64(1)
+	const wrongMethodType = "payload.callers[0].calls[0].method is number, the example's is string"
+	if problems := shape.problems("payload", example.Payload, control, githubRateNullable); !slices.Equal(problems, []string{wrongMethodType}) {
+		t.Errorf("control: a call with a numeric method answers %q, want %q", problems, wrongMethodType)
+	} else {
+		t.Logf("control rejected a numeric method: %s", wrongMethodType)
 	}
 }
 

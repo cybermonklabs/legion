@@ -33,7 +33,7 @@ func throughRoleService(event model.Event, role string, forward *roleForward) *r
 	if forward.skip != "" || forward.heldState == heldStateUnresolved || feed && forward.err != nil {
 		return forward
 	}
-	second, _ := rolesend.SecondIssue(event.Payload)
+	second, _ := model.SecondIssue(event)
 	return &roleForward{holder: forward.holder, resolvedAt: forward.resolvedAt, service: &serviceSend{
 		role: role, connectedOnly: feed, projects: rolesend.Projects(event.Project, second),
 	}}
@@ -52,6 +52,7 @@ func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, ite
 	}
 	answer := make(chan error, 1)
 	go func() {
+		sentAt := deps.now()
 		answered := deps.RoleSender.Send(ctx, rolesend.Request{
 			Role: send.role, Envelope: item, PublicationID: publicationID,
 			Projects: send.projects, ConnectedOnly: send.connectedOnly, Deadline: deps.holdDeadline,
@@ -61,8 +62,10 @@ func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, ite
 		switch answered.Outcome {
 		case rolesend.Delivered:
 			deps.observeSend(sendRoleForward, eventCreatedAt(item), at)
+			deps.RoundTrips.observe(sendRoleForward, at.Sub(sentAt))
 		case rolesend.Stored:
 			deps.observeSend(sendRoleKept, eventCreatedAt(item), at)
+			deps.RoundTrips.observe(sendRoleKept, at.Sub(sentAt))
 		}
 		answer <- send.judge(ctx, answered)
 	}()
@@ -75,6 +78,32 @@ func (f *roleForward) storedByRoleService() bool {
 	}
 	answered := f.service.answered.Load()
 	return answered != nil && answered.Outcome == rolesend.Stored
+}
+
+func (f *roleForward) answerLost() bool {
+	if f == nil || f.service == nil {
+		return false
+	}
+	answered := f.service.answered.Load()
+	return answered != nil && answered.Reason == rolesend.MaybeStored
+}
+
+func awaitForward(ctx context.Context, forward *roleForward, answer <-chan error) error {
+	if forward != nil && forward.service != nil {
+		return <-answer
+	}
+	return awaitAnswer(ctx, answer)
+}
+
+// atService is whether copies for roles go through Envoy's role service: this outbox's own, or those of the
+// publisher that it counts for (Deps.RolesAtService).
+func (d Deps) atService() bool { return d.RoleSender != nil || d.RolesAtService }
+
+func (d Deps) earlierTryCause(failed bool) string {
+	if d.atService() && failed {
+		return rolesend.UnconfirmedCause
+	}
+	return ""
 }
 
 var errKeepHeldBack = errors.New("an earlier copy for the role was not taken")
@@ -139,7 +168,7 @@ func (e roleSendEnded) Is(target error) bool { return target == errSendRefused }
 
 func endedForGood(err error) (rolesend.Answer, bool) {
 	var ended roleSendEnded
-	if !errors.As(err, &ended) || ended.answer.Reason == rolesend.TooLarge && !ended.forStandIn {
+	if !errors.As(err, &ended) || ended.answer.Outcome == rolesend.Refused && ended.answer.Reason == rolesend.TooLarge && !ended.forStandIn {
 		return rolesend.Answer{}, false
 	}
 	return ended.answer, true
@@ -151,24 +180,28 @@ func endRefusedSends(ctx context.Context, deps Deps, holder uuid.UUID, event *ba
 		if send.state != refused || !errors.As(send.err, &ended) {
 			continue
 		}
-		if err := deps.lanes.statement(func() error { return endRefusedSend(ctx, deps, holder, event.event, send.dest, ended) }); err != nil {
+		if err := deps.lanes.statement(func() error { return endRefusedSend(ctx, deps, holder, event.pendingEvent, send.dest, ended) }); err != nil {
 			send.state, send.err = failed, fmt.Errorf("record that the role service refused the copy (%w): %w", ended, err)
 		}
 	}
 }
 
-func endRefusedSend(ctx context.Context, deps Deps, holder uuid.UUID, event model.Event, dest destination, ended roleSendEnded) error {
-	return inHolderTransaction(ctx, deps, holder, func(tx pgx.Tx) (holderWrite, error) {
-		commit, err := deps.QueueUndelivered(ctx, tx, rolesend.End{
-			Role: dest.role, Known: rolesend.TellAnswer("", ended.answer), EventID: event.ID,
+func endRefusedSend(ctx context.Context, deps Deps, holder uuid.UUID, item pendingEvent, dest destination, ended roleSendEnded) error {
+	return inHolderTransaction(ctx, deps, holder, roleCopySubject(item.event.ID, dest.role), func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
+		commit, err := deps.Undelivered.Queue(ctx, tx, rolesend.End{
+			Role: dest.role, Known: rolesend.TellAnswer(deps.earlierTryCause(item.attempts > 0), ended.answer), EventID: item.event.ID,
 		})
 		if err != nil {
 			return holderWrite{}, err
 		}
 		_, err = tx.Exec(ctx, `
-			update events set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
-			where id = $1
-		`, event.ID, dest.subject, ended.Error())
+			with legacy as (
+				update events set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
+				where id = $1 and (select legacy_writes from event_delivery_rollout where one)
+			)
+			update event_delivery_state set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
+			where id = $1 and not (select legacy_writes from event_delivery_rollout where one)
+		`, item.event.ID, dest.subject, ended.Error())
 		return holderWrite{commitComment: commit}, err
 	})
 }

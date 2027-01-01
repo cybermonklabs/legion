@@ -84,6 +84,13 @@ func (c *writeClock) armFor(conn *pgx.Conn) uint64 {
 	return c.arm()
 }
 
+func (c *writeClock) armShared(conn *pgx.Conn) uint64 {
+	if part := c.owner.Load(); part != 0 && c.first.Load() < 0 {
+		return part
+	}
+	return c.armFor(conn)
+}
+
 func (c *writeClock) arm() uint64 {
 	c.owner.Store(0)
 	c.first.Store(-1)
@@ -156,8 +163,7 @@ func installWriteClock(config *pgx.ConnConfig) {
 				return conn, err
 			}
 		}
-		switch conn.(type) {
-		case *clockConn, *tls.Conn:
+		if _, secured := conn.(*tls.Conn); secured || clockConnOf(conn) != nil {
 			return conn, nil
 		}
 		return &clockConn{Conn: conn}, nil
@@ -175,11 +181,17 @@ func installWriteClock(config *pgx.ConnConfig) {
 }
 
 func clockConnOf(conn net.Conn) *clockConn {
-	if t, ok := conn.(*tls.Conn); ok {
-		conn = t.NetConn()
+	for conn != nil {
+		if c, ok := conn.(*clockConn); ok {
+			return c
+		}
+		wrapper, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			return nil
+		}
+		conn = wrapper.NetConn()
 	}
-	c, _ := conn.(*clockConn)
-	return c
+	return nil
 }
 
 func writeClockOf(conn net.Conn) *writeClock {

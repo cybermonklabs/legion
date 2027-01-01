@@ -8,10 +8,12 @@ go_library(
         "host.go",
         "judge.go",
         "play.go",
+        "real.go",
         "service.go",
         "words.go",
         "world.go",
     ],
+    embedsrcs = ["more-runs.json"],
     importpath = "github.com/sjawhar/envoy/internal/rolemailruns",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/listenerwire/native"],
@@ -21,6 +23,7 @@ go_test(
     name = "rolemailruns_test",
     size = "small",  # keep
     srcs = [
+        "attempts_test.go",
         "runs_test.go",
         "sample_client_test.go",
         "words_test.go",

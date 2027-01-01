@@ -1,0 +1,16 @@
+# nats-verify-notice-capture-dropped: the notification stream's captures hold only the subjects it carries, so the closed list's notice lane, notifications.envoy.notice.>, has no capture at either step.
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass/first-hold
+# must fail: TestTheDeclaredStepsPass/containment
+# must fail: TestTheClosedListHoldsOnlyCapturedFamilies
+--- a/packages/envoy/natslayout/verify/verify.go
++++ b/packages/envoy/natslayout/verify/verify.go
+@@ -197,7 +197,7 @@
+ 		for _, stream := range a.JetStream.Streams {
+ 			switch store, ok := declared[stream]; {
+ 			case stream == bus.Stream:
+-				in.Captures[stream] = bus.StreamCapturableSubjects()
++				in.Captures[stream] = bus.StreamCarriedSubjects()
+ 			case strings.HasPrefix(stream, kvStream):
+ 				in.Captures[stream] = []string{kvKeys + strings.TrimPrefix(stream, kvStream) + ".>"}
+ 			case ok && store.Stream != nil:

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  In an agent's live view, the output of a command a person runs with ! now shows in the same terminal block as the agent's own commands once the view holds Dispatch's copy of the command: the command, what it printed, its exit code in words, and any note such as a cut, a stop or a signal.
+  Until that copy arrives, the report shows as the session sent it, in the same place.
+time: 2026-12-30T10:25:47Z
+custom:
+  Issue: LINUX-2501

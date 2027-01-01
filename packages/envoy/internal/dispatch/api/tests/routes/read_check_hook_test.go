@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 const readCheckHook = "/api/v1/_test/read-check/{kind}/{id}"
@@ -133,7 +134,7 @@ func TestTheReadCheckHookIsMountedOnlyUnderTestHooksAndNamedInNoRefusal(t *testi
 		}
 	}
 	hooked := []string{http.MethodGet + " " + readCheckHook, http.MethodGet + " " + core.TestHookV2PatternForTest(readCheckHook)}
-	without, with := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))
+	without, with := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
 	for _, name := range hooked {
 		if slices.ContainsFunc(without, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name }) {
 			t.Errorf("the table without the test hooks mounts %s", name)
@@ -144,8 +145,8 @@ func TestTheReadCheckHookIsMountedOnlyUnderTestHooksAndNamedInNoRefusal(t *testi
 			t.Errorf("the table with the test hooks does not mount %s on the approve list", name)
 		}
 	}
-	refusal := api.ApproveOnlyRefusalForForTest(without)
-	if hooks := api.ApproveOnlyRefusalForForTest(with); hooks != refusal || strings.Contains(refusal, "/_test") {
+	refusal := requestkit.ApproveOnlyRefusalForForTest(without)
+	if hooks := requestkit.ApproveOnlyRefusalForForTest(with); hooks != refusal || strings.Contains(refusal, "/_test") {
 		t.Errorf("the approve-only refusal with the test hooks is %q and without them %q, want one text naming no test hook", hooks, refusal)
 	}
 }

@@ -1,45 +1,52 @@
 import {
   isOriginProject,
-  isOriginSubject,
   JSON_SEQUENCE_MAX,
   NATS_SEQUENCE_HEADER,
   type NativeHeaders,
   parseSequence,
 } from "./envoy-native-frames";
-import { requestId } from "./envoy-native-heartbeat";
-import { RecordReader } from "./envoy-native-record-reader";
+import { RecordReader, requestId } from "./envoy-native-record-reader";
 import {
   answerText,
   count,
   type Field,
+  gapsFull,
+  hexId,
   isWord,
   list,
+  mailboxes,
   mapText,
+  messageContentText,
+  messageId,
   milliseconds,
   present,
   readAnswer,
+  readMessageContent,
+  readSessionMailPageGap,
+  SESSION_MAX_MAILBOXES,
   type SessionCallAnswer,
+  type SessionGapId,
+  type SessionMailPageGap,
+  type SessionMessageContent,
+  sessionMailPageGapText,
   storeId,
   word,
 } from "./envoy-native-session-call";
-import { AGENT_INPUT_REFUSED, isNativeSessionId } from "./envoy-native-subjects";
-import {
-  checked,
-  DIGEST_HEX_LENGTH,
-  isDigestHex,
-  number,
-  objectText,
-  quoted,
-} from "./envoy-native-text";
-import { SUBJECT_MAX_BYTES } from "./subject";
+import { AGENT_INPUT_REFUSED } from "./envoy-native-subjects";
+import { checked, number, objectText, quoted } from "./envoy-native-text";
 
 export {
   SESSION_CALL_REFUSALS,
+  SESSION_MAX_MAILBOXES,
   SESSION_STORE_ID_MAX_BYTES,
   SESSION_STORE_ID_PATTERN,
+  SESSION_WORD_MAX_BYTES,
   SESSION_WORD_PATTERN,
   type SessionCallAnswer,
   type SessionCallRefusal,
+  type SessionGapId,
+  type SessionMailPageGap,
+  type SessionMessageContent,
 } from "./envoy-native-session-call";
 
 /**
@@ -75,8 +82,12 @@ export const SESSION_LIVE_HEADERS = {
   message_id: "Envoy-Message-Id",
   kind: "Envoy-Kind",
 } as const;
-/** Why mail may be missing. A session shows and confirms a gap of a later release's kind like `lost`. */
-export const SESSION_MAIL_GAP_KINDS = ["lost", "went_back"] as const;
+/**
+ * What a gap tells: that mail may be `lost`, that a replaced session `went_back` to its old path and gets its
+ * mail itself, or that mail `went_to` another session. A session shows and confirms a gap of a later release's
+ * kind like `lost`.
+ */
+export const SESSION_MAIL_GAP_KINDS = ["lost", "went_back", "went_to"] as const;
 /** Whether another session has handled a copy already. Another word is read as `maybe`. */
 export const SESSION_HANDLED_ELSEWHERE = ["no", "yes", "maybe"] as const;
 export type SessionHandledElsewhere = (typeof SESSION_HANDLED_ELSEWHERE)[number];
@@ -95,12 +106,14 @@ export const REFUSE_KINDS = [
   AGENT_INPUT_REFUSED,
   "host_refused",
 ] as const;
-/** The most copies, gaps, copies given again and mailboxes of one page. */
+/** The most copies, gaps and copies given again of one page. */
 export const SESSION_MAIL_PAGE_MAX_COPIES = 100;
 export const SESSION_MAIL_PAGE_MAX_GAPS = 32;
 export const SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN = 16;
-export const SESSION_MAIL_PAGE_MAX_MAILBOXES = 64;
-/** How far a mailbox is read or handled. Both numbers are 0 before its first copy. */
+/**
+ * How far a mailbox is read or handled. Both numbers are 0 before its first copy. `log_seq` alone is 0 behind a gap
+ * that names no message of the log, where no copy came before it.
+ */
 export interface SessionPlace {
   readonly seq: bigint;
   readonly log_id: string;
@@ -142,20 +155,12 @@ export interface SessionCopyName extends SessionCopyId {
 }
 
 /**
- * `body` is the text of the message's envelope, and `first_at` is in milliseconds. For `too_large`, `body`
- * is an envelope of `envoy` that says so, and every other field is the message's own. `handled_elsewhere` is
- * absent in a live copy, since only a page knows it.
+ * A copy of a message. For `too_large`, `body` is an envelope of `envoy` that says so, and every other field
+ * is the message's own. `handled_elsewhere` is absent in a live copy, since only a page knows it.
  */
-export interface SessionMessageCopy extends SessionCopyName {
+export interface SessionMessageCopy extends SessionCopyName, SessionMessageContent {
   readonly kind: "message" | "too_large";
   readonly handled_elsewhere?: SessionHandledElsewhere;
-  readonly first_at: number;
-  readonly publication_digest: string;
-  readonly publisher: string;
-  readonly mention_dedupe_keys: ReadonlyMap<string, string>;
-  readonly origin_subject: string;
-  readonly origin_project: string;
-  readonly body: string;
 }
 
 /** The word that the session may no longer see the project `origin_project`. */
@@ -174,8 +179,8 @@ export interface SessionNewerCopy extends SessionCopyName {
 
 /**
  * A copy that could be named and not read, and why. A session refuses it alone, but for a live copy with a
- * wrong header (`decodeSessionLiveCopy`). `word` is its kind where that could be read. `before` and
- * `list_seq` are absent where they could not.
+ * wrong header (`decodeSessionLiveCopy`), and for one of `given_again`, which a receipt names. `word` is its
+ * kind where that could be read. `before` and `list_seq` are absent where they could not.
  */
 export interface SessionUnreadableCopy extends SessionCopyId {
   readonly before?: bigint;
@@ -190,6 +195,16 @@ export type SessionMailCopy =
   | SessionProjectRemoved
   | SessionNewerCopy
   | SessionUnreadableCopy;
+
+/** What names a copy given again in a receipt. `given_at` is when it was given, in milliseconds. */
+export interface SessionGivenId {
+  readonly given_at: number;
+  readonly session: string;
+  readonly seq: bigint;
+}
+
+/** A copy that a page gives again. A host shows it once for each pair of `message_id` and `given_at`. */
+export type SessionGivenCopy = SessionMailCopy & SessionGivenId;
 
 /** A live copy that says that mail may be missing. Its number stands in no page. */
 export interface SessionLiveGap {
@@ -208,18 +223,6 @@ export interface SessionLiveCopy {
   readonly copy: SessionMailCopy | SessionLiveGap;
 }
 
-/**
- * Mail that may be missing. All its fields together are its name, by which a receipt confirms it.
- * `last_lost` is absent where nobody knows the number, and `since` is in milliseconds.
- */
-export interface SessionMailGap {
-  readonly kind: string;
-  readonly session: string;
-  readonly mailbox_id: string;
-  readonly last_lost?: bigint;
-  readonly since: number;
-}
-
 /** A copy that a host handled, by its message and its number in a log. */
 export interface SessionHandled {
   readonly log_id: string;
@@ -229,19 +232,23 @@ export interface SessionHandled {
 
 /**
  * One page. `through` is how far it reaches in each mailbox, with the copies that it passed over, and is
- * the `after` of the next request. `retry_after_ms` stands where the page ends before a copy that cannot
- * be judged now, so never beside `more`. `given_again` are copies that an operator gives once more: their
- * numbers name no place, and `seq` and `before` are 0 where the copy has left the mailbox. `host_handled` is
- * the last copy that the host handled, in the answer to a request with no `after`, where there is one.
+ * the `after` of the next request. `more_mailboxes` stands where more mailboxes than `through` can name are not
+ * finished, and says how many more: then one that it does not name can still be unfinished. `retry_after_ms`
+ * stands before an unjudgeable copy, while older mail is fetched, or where a gap cannot fit, never beside
+ * `more`. `gaps_full` means the record has no room for another gap: the library takes and confirms the gaps
+ * alone, regardless of the other page fields. `given_again` numbers move no place and nobody compares their
+ * `before`. `host_handled` is the last host-handled copy in an answer with no `after`, where there is one.
  */
 export interface SessionMailPage {
   readonly mailbox_id: string;
   readonly log_id: string;
   readonly through: ReadonlyMap<string, SessionPlace>;
+  readonly more_mailboxes?: bigint;
   readonly more: boolean;
   readonly retry_after_ms?: number;
-  readonly gaps: readonly SessionMailGap[];
-  readonly given_again: readonly SessionMailCopy[];
+  readonly gaps_full?: true;
+  readonly gaps: readonly SessionMailPageGap[];
+  readonly given_again: readonly SessionGivenCopy[];
   readonly host_handled?: SessionHandled;
   readonly copies: readonly SessionMailCopy[];
 }
@@ -249,8 +256,9 @@ export interface SessionMailPage {
 /**
  * Says how far all is handled. `places` has, for each mailbox, the last copy up to which every copy is
  * handled. `handled` is the highest copy that the host itself handled, or null for nothing new. `gaps`
- * are those that the host saved, and `given_again` the `message_id` of each copy given again that it
- * has shown.
+ * name those the host saved by `session` and `gap_id` alone; an unknown id ends nothing and is no error.
+ * A receipt after `gaps_full` has those gaps alone, empty `places` and null `handled`.
+ * `given_again` names copies shown again, or confirmed without showing them.
  */
 export interface SessionReceiptRequest {
   readonly request_id: string;
@@ -258,8 +266,8 @@ export interface SessionReceiptRequest {
   readonly log_id: string;
   readonly places: ReadonlyMap<string, SessionPlace>;
   readonly handled: SessionHandled | null;
-  readonly gaps: readonly SessionMailGap[];
-  readonly given_again: readonly string[];
+  readonly gaps: readonly SessionGapId[];
+  readonly given_again: readonly SessionGivenId[];
 }
 
 /** The places that stand now, for every mailbox that the session still reads. */
@@ -289,25 +297,6 @@ export interface SessionRefuseRequest {
   readonly reason: SessionRefuseReason;
 }
 
-const DIGEST = `${DIGEST_HEX_LENGTH} lowercase hexadecimal characters`;
-function messageId(reader: RecordReader): string {
-  return reader.matching("message_id", isDigestHex, DIGEST);
-}
-
-function mailboxes<T>(
-  reader: RecordReader,
-  key: string,
-  read: (mailboxes: RecordReader, session: string) => T
-): ReadonlyMap<string, T> {
-  const members = reader.object(key);
-  return new Map(
-    members.names().map((session) => {
-      if (!isNativeSessionId(session)) members.fail("names no session id of the native path");
-      return [session, read(members, session)];
-    })
-  );
-}
-
 function ownLogId(reader: RecordReader, logId: string): string {
   return reader.has("log_id") ? storeId(reader, "log_id") : logId;
 }
@@ -322,9 +311,7 @@ function readPlace(reader: RecordReader, logId: string): SessionPlace {
     log_id: ownLogId(reader, logId),
     log_seq: count(reader, "log_seq", 0),
   };
-  if ((place.seq === 0n) !== (place.log_seq === 0n)) {
-    reader.fail("only one of seq and log_seq is 0");
-  }
+  if (place.seq === 0n && place.log_seq !== 0n) reader.fail("log_seq beside a seq of 0");
   return place;
 }
 
@@ -367,29 +354,16 @@ function handledText(handled: SessionHandled, logId: string): string {
   ]);
 }
 
-function readGap(reader: RecordReader): SessionMailGap {
-  return {
-    kind: word(reader, "kind"),
-    session: reader.session("session"),
-    mailbox_id: storeId(reader, "mailbox_id"),
-    ...(reader.has("last_lost") ? { last_lost: count(reader, "last_lost") } : {}),
-    since: milliseconds(reader, "since"),
-  };
-}
-
-function readGaps(reader: RecordReader): readonly SessionMailGap[] {
+function readGaps<T>(reader: RecordReader, read: (gap: RecordReader) => T): readonly T[] {
   return reader
     .array("gaps")
-    .map((value, i) => readGap(RecordReader.of(`${reader.what} gap ${i}`, value)));
+    .map((value, i) => read(RecordReader.of(`${reader.what} gap ${i}`, value)));
 }
 
-function gapText(gap: SessionMailGap): string {
+function receiptGapText(gap: SessionGapId): string {
   return objectText([
-    ["kind", quoted(gap.kind)],
     ["session", quoted(gap.session)],
-    ["mailbox_id", quoted(gap.mailbox_id)],
-    ...present("last_lost", gap.last_lost, number),
-    ["since", number(gap.since)],
+    ["gap_id", quoted(gap.gap_id)],
   ]);
 }
 
@@ -418,14 +392,10 @@ export function encodeSessionMailRequest(request: SessionMailRequest): string {
   return checked(text, decodeSessionMailRequest);
 }
 
-/**
- * `least` is the lowest `seq`: 0 for a copy given again, which can have left the mailbox. A copy without
- * its session, its numbers and its ids cannot be refused, so that is a fault of all that is read.
- */
-function readCopyId(reader: RecordReader, least: 0 | 1, logId: string): SessionCopyId {
+function readCopyId(reader: RecordReader, logId: string): SessionCopyId {
   return {
     session: reader.session("session"),
-    seq: count(reader, "seq", least),
+    seq: count(reader, "seq"),
     log_id: ownLogId(reader, logId),
     log_seq: count(reader, "log_seq"),
     message_id: messageId(reader),
@@ -447,8 +417,8 @@ function orUnreadable(
   }
 }
 
-function readCopy(reader: RecordReader, least: 0 | 1, logId: string): SessionMailCopy {
-  const id = readCopyId(reader, least, logId);
+function readCopy(reader: RecordReader, logId: string): SessionMailCopy {
+  const id = readCopyId(reader, logId);
   const kind = reader.value("kind");
   const known = isWord(kind) ? { word: kind } : {};
   return orUnreadable({ ...id, ...known }, () => {
@@ -474,30 +444,17 @@ function readContent(
     return { ...name, kind: SESSION_REFUSE_NEWER_FORMAT, word: kind };
   }
   const reader = content();
-  const common = {
-    ...(from === "page" ? { handled_elsewhere: readHandledElsewhere(reader) } : {}),
-    first_at: milliseconds(reader, "first_at"),
-  };
-  if (kind === "project_removed") {
-    const project = (value: string) => value !== "" && isOriginProject(value);
-    return {
-      ...name,
-      kind,
-      ...common,
-      origin_project: reader.matching("origin_project", project, "a project key"),
-    };
+  const elsewhere = from === "page" ? { handled_elsewhere: readHandledElsewhere(reader) } : {};
+  if (kind !== "project_removed") {
+    return { ...name, kind, ...elsewhere, ...readMessageContent(reader) };
   }
-  const mentions = reader.object("mention_dedupe_keys");
+  const project = (value: string) => value !== "" && isOriginProject(value);
   return {
     ...name,
     kind,
-    ...common,
-    publication_digest: reader.matching("publication_digest", isDigestHex, DIGEST),
-    publisher: reader.text("publisher", SUBJECT_MAX_BYTES, true),
-    mention_dedupe_keys: new Map(mentions.names().map((key) => [key, mentions.string(key)])),
-    origin_subject: reader.matching("origin_subject", isOriginSubject, "a subject"),
-    origin_project: reader.matching("origin_project", isOriginProject, "a project key or empty"),
-    body: reader.string("body"),
+    ...elsewhere,
+    first_at: milliseconds(reader, "first_at"),
+    origin_project: reader.matching("origin_project", project, "a project key"),
   };
 }
 
@@ -518,24 +475,15 @@ function whole(copy: SessionMailCopy): WholeCopy {
 }
 
 function contentText(copy: WholeCopy | SessionSentCopy): Field[] {
-  const message = copy.kind === "project_removed" ? undefined : copy;
+  if (copy.kind !== "project_removed") return messageContentText(copy);
   return [
     ["first_at", number(copy.first_at)],
-    ...(message === undefined
-      ? []
-      : ([
-          ["publication_digest", quoted(message.publication_digest)],
-          ["publisher", quoted(message.publisher)],
-          ["mention_dedupe_keys", mapText(message.mention_dedupe_keys, quoted)],
-          ["origin_subject", quoted(message.origin_subject)],
-        ] as const)),
     ["origin_project", quoted(copy.origin_project)],
-    ...(message === undefined ? [] : ([["body", quoted(message.body)]] as const)),
   ];
 }
 
-function copyText(copy: SessionMailCopy, logId: string): string {
-  return objectText([
+function copyTexts(copy: SessionMailCopy, logId: string): Field[] {
+  return [
     ["session", quoted(copy.session)],
     ["seq", number(copy.seq)],
     ...present("before", copy.before, number),
@@ -547,7 +495,7 @@ function copyText(copy: SessionMailCopy, logId: string): string {
     ...(isWhole(copy)
       ? [...present("handled_elsewhere", copy.handled_elsewhere, quoted), ...contentText(copy)]
       : []),
-  ]);
+  ];
 }
 
 function atMost(reader: RecordReader, most: number, what: string, items: number): void {
@@ -563,7 +511,7 @@ function readCopies(
   atMost(reader, SESSION_MAIL_PAGE_MAX_COPIES, "copies", values.length);
   const last = new Map<string, bigint>();
   return values.map((value, i) => {
-    const copy = readCopy(RecordReader.of(`${reader.what} copy ${i}`, value), 1, logId);
+    const copy = readCopy(RecordReader.of(`${reader.what} copy ${i}`, value), logId);
     if (copy.seq <= (last.get(copy.session) ?? 0n)) {
       reader.fail(`copy ${i} does not follow the copy before it`);
     }
@@ -578,14 +526,14 @@ function readCopies(
 function readPage(reader: RecordReader): SessionMailPage {
   const log_id = storeId(reader, "log_id");
   const through = readPlaces(reader, "through", log_id);
-  atMost(reader, SESSION_MAIL_PAGE_MAX_MAILBOXES, "mailboxes", through.size);
+  atMost(reader, SESSION_MAX_MAILBOXES, "mailboxes", through.size);
   const more = reader.boolean("more");
   const waits = reader.has("retry_after_ms");
   if (more && waits) reader.fail("retry_after_ms beside more");
   if (through.size === 0 && !more && !waits) {
     reader.fail("the page names no mailbox, and neither more nor a wait");
   }
-  const gaps = readGaps(reader);
+  const gaps = readGaps(reader, readSessionMailPageGap);
   atMost(reader, SESSION_MAIL_PAGE_MAX_GAPS, "gaps", gaps.length);
   const again = reader.array("given_again");
   atMost(reader, SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN, "copies given again", again.length);
@@ -593,12 +541,15 @@ function readPage(reader: RecordReader): SessionMailPage {
     mailbox_id: storeId(reader, "mailbox_id"),
     log_id,
     through,
+    ...(reader.has("more_mailboxes") ? { more_mailboxes: count(reader, "more_mailboxes") } : {}),
     more,
     ...(waits ? { retry_after_ms: milliseconds(reader, "retry_after_ms") } : {}),
+    ...gapsFull(reader),
     gaps,
-    given_again: again.map((value, i) =>
-      readCopy(RecordReader.of(`${reader.what} copy ${i} given again`, value), 0, log_id)
-    ),
+    given_again: again.map((value, i) => {
+      const copy = RecordReader.of(`${reader.what} copy ${i} given again`, value);
+      return { given_at: milliseconds(copy, "given_at"), ...readCopy(copy, log_id) };
+    }),
     ...(reader.has("host_handled")
       ? { host_handled: readHandled(reader, "host_handled", log_id) }
       : {}),
@@ -607,18 +558,21 @@ function readPage(reader: RecordReader): SessionMailPage {
 }
 
 function pageText(page: SessionMailPage): string {
-  const copies = (list: readonly SessionMailCopy[]) =>
-    list.map((copy) => copyText(copy, page.log_id));
+  const given = page.given_again.map((copy) =>
+    objectText([["given_at", number(copy.given_at)], ...copyTexts(copy, page.log_id)])
+  );
   return objectText([
     ["mailbox_id", quoted(page.mailbox_id)],
     ["log_id", quoted(page.log_id)],
     ["through", placesText(page.through, page.log_id)],
+    ...present("more_mailboxes", page.more_mailboxes, number),
     ["more", String(page.more)],
     ...present("retry_after_ms", page.retry_after_ms, number),
-    ["gaps", list(page.gaps.map(gapText))],
-    ["given_again", list(copies(page.given_again))],
+    ...present("gaps_full", page.gaps_full, String),
+    ["gaps", list(page.gaps.map(sessionMailPageGapText))],
+    ["given_again", list(given)],
     ...present("host_handled", page.host_handled, (handled) => handledText(handled, page.log_id)),
-    ["copies", list(copies(page.copies))],
+    ["copies", list(page.copies.map((copy) => objectText(copyTexts(copy, page.log_id))))],
   ]);
 }
 
@@ -626,8 +580,9 @@ function pageText(page: SessionMailPage): string {
  * Reads the answer to a session's read of its mail. Two faults only the session can see, since they
  * rest on its request: `more` with no `through` above its `after`, and a page that does not name the
  * session's own mailbox and has neither `more` nor a wait. A copy that cannot be read takes nothing from
- * the others: it is a `SessionUnreadableCopy`. Only a text that is no strict JSON, as one with a lone
- * surrogate, is refused as a whole.
+ * the others: it is a `SessionUnreadableCopy`. The whole answer is refused for a text that is no strict JSON,
+ * as one with a lone surrogate, for a copy without its session, its numbers or its ids, which no refusal could
+ * name, and for one given again without `given_at`, which no receipt could name.
  */
 export function decodeSessionMailAnswer(
   body: string | Uint8Array
@@ -694,7 +649,6 @@ export function decodeSessionLiveCopy(
       log_seq: sequence(names.log_seq),
       message_id: header(names.message_id),
     }),
-    1,
     ""
   );
   const known = isWord(kind) ? { word: kind } : {};
@@ -754,12 +708,17 @@ export function decodeSessionReceiptRequest(body: string | Uint8Array): SessionR
     log_id,
     places: readPlaces(reader, "places", log_id),
     handled: reader.isNull("handled") ? null : readHandled(reader, "handled", log_id),
-    gaps: readGaps(reader),
+    gaps: readGaps(reader, (gap) => ({
+      session: gap.session("session"),
+      gap_id: hexId(gap, "gap_id"),
+    })),
     given_again: reader.array("given_again").map((value, i) => {
-      if (typeof value !== "string" || !isDigestHex(value)) {
-        return reader.fail(`given_again ${i} is not ${DIGEST}`);
-      }
-      return value;
+      const copy = RecordReader.of(`${reader.what} given_again ${i}`, value);
+      return {
+        given_at: milliseconds(copy, "given_at"),
+        session: copy.session("session"),
+        seq: count(copy, "seq"),
+      };
     }),
   };
 }
@@ -772,8 +731,19 @@ export function encodeSessionReceiptRequest(request: SessionReceiptRequest): str
     ["log_id", quoted(logId)],
     ["places", placesText(request.places, logId)],
     ["handled", handled === null ? "null" : handledText(handled, logId)],
-    ["gaps", list(request.gaps.map(gapText))],
-    ["given_again", list(request.given_again.map(quoted))],
+    ["gaps", list(request.gaps.map(receiptGapText))],
+    [
+      "given_again",
+      list(
+        request.given_again.map((copy) =>
+          objectText([
+            ["given_at", number(copy.given_at)],
+            ["session", quoted(copy.session)],
+            ["seq", number(copy.seq)],
+          ])
+        )
+      ),
+    ],
   ]);
   return checked(text, decodeSessionReceiptRequest);
 }

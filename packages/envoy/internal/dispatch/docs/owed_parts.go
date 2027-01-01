@@ -12,15 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A sender can leave the part that it keeps for good, and nothing else bounds what a document
-// stores to know such a part again.
 const (
 	maxOwedCells = 1 << 20
 	maxOwedBytes = 64 << 20
 )
 
-// The stored size of an owed range is its row's ten words, and each deletion of its message as JSON,
-// which every row of the message repeats.
 const (
 	owedRangeBytes    = 80
 	owedDeletionBytes = 64
@@ -28,8 +24,6 @@ const (
 
 type owedCost struct{ cells, bytes int64 }
 
-// owedPast stands for each cost whose exact value an int64 may not hold. It does not fit, and
-// neither does any sum that has it.
 var owedPast = owedCost{cells: maxOwedCells + 1, bytes: maxOwedBytes + 1}
 
 func owedCostOf(ranges, deletes int) owedCost {
@@ -39,7 +33,6 @@ func owedCostOf(ranges, deletes int) owedCost {
 	if ranges < 0 || ranges > maxOwedCells || deletes < 0 || deletes > maxOwedCells {
 		return owedPast
 	}
-	// With both at most 2^20, the largest value below is under 2^47.
 	return owedCost{
 		cells: 1 + int64(ranges) + int64(deletes),
 		bytes: int64(ranges) * (owedRangeBytes + owedDeletionBytes*int64(deletes)),
@@ -57,9 +50,6 @@ func (c owedCost) fits() bool {
 	return c.cells >= 0 && c.cells <= maxOwedCells && c.bytes >= 0 && c.bytes <= maxOwedBytes
 }
 
-// charge is what c takes of the limit on open documents, in stored bytes. roomCharge prices those at
-// roomHeapPerStoredByte each, for the structs that they decode to. A cell is a few ranges in memory,
-// and a load holds the stored rows and their decoded form together.
 func (c owedCost) charge() int64 { return 4*c.cells + c.bytes/32 }
 
 func owedCostSQL(where string) string {
@@ -93,7 +83,6 @@ func rangesOf(clocks map[crdt.ClientID][]crdt.ClockRange) []guardedRange {
 	return guardedRangesOf(ids)
 }
 
-// owes is the part of m's ranges that its sender keeps. No row and no queue holds their bytes.
 func (m waitingMessage) owes() []guardedRange {
 	if len(m.owed) == 0 {
 		return nil
@@ -145,15 +134,11 @@ func (r *roomRendering) replayInStages(doc *crdt.Doc) {
 	doc.SetGuardedRetry(r.retryGuarded)
 }
 
-// owedAnswer is what the document is told that a message's sender keeps, and the message's lists that
-// it was read from. A change of a message replaces the lists that it changes.
 type owedAnswer struct {
 	lists [4][]guardedRange
 	part  crdt.OwedPart
 }
 
-// owedPart keeps its answer: the document asks at each page's frame, under its write lock, and the
-// senders can keep parts of very many messages.
 func (m *waitingMessage) owedPart() crdt.OwedPart {
 	lists := [4][]guardedRange{m.ranges, m.owed, m.deletes, m.owedDeletes}
 	same := func(a, b []guardedRange) bool {
@@ -188,8 +173,6 @@ func (r *roomRendering) owedParts(any) []crdt.OwedPart {
 	return parts
 }
 
-// framePart is the part of a page's frame that view is of, and the message that the part continues:
-// nil for the first part of a message that is new to the room.
 func (r *roomRendering) framePart(origin any, view *crdt.ApplyView) (part crdt.FramePart, message *waitingMessage, staged bool) {
 	part, staged = view.FramePart()
 	if !staged {
@@ -217,8 +200,6 @@ func (r *roomRendering) judgePart(view *crdt.ApplyView, message *waitingMessage)
 	return r.judgeMessage(view, ids, []*waitingMessage{message})
 }
 
-// fitsOwed refuses a part whose rest the document cannot store the facts of. It runs before the part
-// commits: once a first part is saved, its rest must not come back as a new message.
 func (r *roomRendering) fitsOwed(origin any, view *crdt.ApplyView, part crdt.FramePart, message *waitingMessage) error {
 	if part.Ranges == 0 && part.Deletes == 0 {
 		return nil
@@ -266,19 +247,23 @@ func (r *roomRendering) fitsOwed(origin any, view *crdt.ApplyView, part crdt.Fra
 }
 
 func (r *roomRendering) frameContent(origin any) (content crdt.ContentIDs, listed bool, err error) {
-	if r.messages.pageApplies == nil {
-		return content, false, nil
-	}
-	raw, _ := r.messages.pageApplies.Load(origin)
-	update, listed := raw.([]byte)
-	if !listed {
+	update := r.frameUpdate(origin)
+	if update == nil {
 		return content, false, nil
 	}
 	content, err = crdt.ContentIDsFromUpdateV1(update)
 	return content, err == nil, err
 }
 
-// arrivingDeletes is the deletions of a page's frame that have not applied once view's commit stands.
+func (r *roomRendering) frameUpdate(origin any) []byte {
+	if r.messages.pageApplies == nil {
+		return nil
+	}
+	raw, _ := r.messages.pageApplies.Load(origin)
+	update, _ := raw.([]byte)
+	return update
+}
+
 func (r *roomRendering) arrivingDeletes(view *crdt.ApplyView, content crdt.ContentIDs, rest crdt.OwedPart, committed *crdt.IDSet) *crdt.IDSet {
 	deletes := idsForRanges(waitingRanges(view, guardedRangesOf(content.Deletes)))
 	add := func(ranges []guardedRange) {
@@ -297,8 +282,6 @@ func (r *roomRendering) arrivingDeletes(view *crdt.ApplyView, content crdt.Conte
 	return deletes
 }
 
-// decidedRefusal is the cause of a refusal of a message that the database holds a part of. A page
-// drops the edit that it is told of, so it is told only once stored has answered.
 type decidedRefusal struct {
 	error
 	stored <-chan error
@@ -306,8 +289,6 @@ type decidedRefusal struct {
 
 func (r *decidedRefusal) Unwrap() error { return r.error }
 
-// refuseWholeMessage makes a refusal of one part of a message a refusal of all that is left of it.
-// Otherwise a later and smaller part could pass on the sizes of the parts before it.
 func (s *Service) refuseWholeMessage(room string, judge *roomRendering, check func(any, *crdt.ApplyView) error) func(any, *crdt.ApplyView) error {
 	return func(origin any, view *crdt.ApplyView) error {
 		err := check(origin, view)
@@ -328,7 +309,6 @@ func (s *Service) refuseWholeMessage(room string, judge *roomRendering, check fu
 	}
 }
 
-// clocksBefore is the document's clocks without what the judged apply inserted.
 func clocksBefore(view *crdt.ApplyView) crdt.StateVector {
 	clocks := view.StateVector()
 	view.EachInserted(func(item crdt.InsertedItem) bool {
@@ -338,10 +318,6 @@ func clocksBefore(view *crdt.ApplyView) crdt.StateVector {
 	return clocks
 }
 
-// refusedBy is message, if it is not nil, and each other message that the refusal of items refuses
-// too: one that still has a part with its sender, or one that has later clocks of a refused client,
-// which cannot land without the refused ones. Of a complete message that has one of items, the
-// library keeps what passed the check.
 func (r *roomRendering) refusedBy(items []crdt.ID, message *waitingMessage) []*waitingMessage {
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
@@ -362,7 +338,8 @@ func (r *roomRendering) refusedBy(items []crdt.ID, message *waitingMessage) []*w
 			if !anyRefused(from, other.ranges) {
 				return false
 			}
-			if ids := idsForRanges(other.ranges); !other.unfinished() && slices.ContainsFunc(items, ids.HasID) {
+			held := guardedRangesOf(idsForRanges(other.ranges))
+			if !other.unfinished() && slices.ContainsFunc(items, func(item crdt.ID) bool { return hasClock(held, item) }) {
 				return false
 			}
 			take(other)
@@ -373,8 +350,6 @@ func (r *roomRendering) refusedBy(items []crdt.ID, message *waitingMessage) []*w
 	return refused
 }
 
-// refuseMessages refuses decision's items and all that waits of messages, and stores both as one
-// decision. What it returns answers once the database holds the decision.
 func (s *Service) refuseMessages(room string, judge *roomRendering, messages []*waitingMessage, decision refusalDecision) <-chan error {
 	var rest []crdt.ID
 	judge.messages.mu.Lock()
@@ -392,9 +367,9 @@ func (s *Service) refuseMessages(room string, judge *roomRendering, messages []*
 		if !anyRefused(from, message.ranges) {
 			continue
 		}
-		ids, version, holds := idsForRanges(message.ranges), message.record.version.Load(), false
+		held, version, holds := guardedRangesOf(idsForRanges(message.ranges)), message.record.version.Load(), false
 		for _, item := range decision.items {
-			if !ids.HasID(item) {
+			if !hasClock(held, item) {
 				continue
 			}
 			holds = true
@@ -409,7 +384,6 @@ func (s *Service) refuseMessages(room string, judge *roomRendering, messages []*
 		}
 	}
 	judge.messages.mu.Unlock()
-	// A frame that finds one of these clients refused has to find the write that it waits for too.
 	write := judge.instance.beginRefusal(slices.Concat(decision.items, rest))
 	judge.knowRefused(decision.items, decision.cause)
 	pairs := refusedClientClocks(decision.items)
@@ -418,14 +392,11 @@ func (s *Service) refuseMessages(room string, judge *roomRendering, messages []*
 	return s.storeRefusal(room, write, decision)
 }
 
-// landingLosses is what the attempts of one landing refuse beside the items that each names. The
-// library makes the next attempt in the same transaction, before it reports what the last one refused.
 type landingLosses struct {
 	landing  *crdt.GuardedLanding
 	messages map[*waitingMessage]*refusedSuffixError
 }
 
-// landingMessage is the waiting message that landing is of, and nil in a landing of all that is ready.
 func landingMessage(landing *crdt.GuardedLanding) *waitingMessage {
 	if landing.Message == nil {
 		return nil
@@ -472,9 +443,6 @@ type retriedFrame struct {
 	text      int
 }
 
-// retryGuarded lets a sender's frame offer the waiting messages again once for each state in which
-// the answer can differ. A deletion can make space for a message that was held for its size, and the
-// document's count of progress does not move for one.
 func (r *roomRendering) retryGuarded(origin any, progress uint64) bool {
 	if r.instance == nil {
 		return false
@@ -504,8 +472,6 @@ type blockedFrame struct {
 	deletions  waitingDeletions
 }
 
-// frameRefusal is the error that refuses a page's frame. The refusal of what a frame made ready is
-// not one of the frame.
 func frameRefusal(err error) error {
 	var partial *crdt.PartialApplyError
 	if !errors.As(err, &partial) {
@@ -526,12 +492,6 @@ func frameBlocked(err error) bool {
 	return errors.As(err, &partial) || errors.Is(err, crdt.ErrPendingCap)
 }
 
-// awaitProgress has the sender of a frame that was not applied whole send again once that can apply
-// more, and reports whether it asked at once. A page that is answered 0 keeps its edit and sends
-// nothing until the server asks. A frame that had no space is asked for once some space is free, and
-// one that the document stopped reading at once, since what it applied is not read again. Nothing
-// else asks here: a commit that frees nothing, or a reading that applied nothing, would get the same
-// answer.
 func (instance *roomInstance) awaitProgress(live *crdt.Doc, origin any, err error) (asked bool) {
 	if instance == nil {
 		return false
@@ -593,7 +553,6 @@ func (instance *roomInstance) progressed(shrank, freed bool) {
 	}
 }
 
-// reportProgress passes on what the last commit freed. The caller holds the document's lock.
 func (r *roomRendering) reportProgress() {
 	shrank, freed := r.messages.shrank, r.messages.freed
 	r.messages.shrank, r.messages.freed = false, false
@@ -606,8 +565,6 @@ func (a *messageAccounting) noteFreed(before, after waitingMessage) {
 	a.shrank = a.shrank || len(withoutRanges(withoutRanges(before.ranges, owed), after.ranges)) > 0
 }
 
-// fitsStoredOwed checks the limit again under the document's append lock, since another process can
-// have stored such facts after this one's check.
 func fitsStoredOwed(ctx context.Context, q store.Queryer, room string, through int64, arrivals []*storedArrival, partial []waitingMessage) error {
 	var total owedCost
 	changed := []int64{}
@@ -642,8 +599,6 @@ func fitsStoredOwed(ctx context.Context, q store.Queryer, room string, through i
 	return fmt.Errorf("%w: room %s stores no more of the parts that senders keep", ErrRoomBehindHead, room)
 }
 
-// continuedBy stores the row of a later part of a message, whose waiting ranges the message's first
-// row named as its sender's.
 func continuedBy(room string, version int64, update BrowserUpdate, arrivals []*storedArrival) ([]writeStatement, *storedArrival, error) {
 	moved := withoutRanges(update.guarded, update.refused)
 	if len(moved) == 0 {
@@ -673,7 +628,6 @@ func continuedBy(room string, version int64, update BrowserUpdate, arrivals []*s
 
 func rowsThrough(retained, version, original int64, owed bool) int64 {
 	if owed || original != version {
-		// Any later row of such a message can hold a deletion that still waits.
 		return math.MaxInt64
 	}
 	return max(retained, version)

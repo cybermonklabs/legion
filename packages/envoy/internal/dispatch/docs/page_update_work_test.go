@@ -1,6 +1,9 @@
+//go:build testhooks
+
 package docs
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -10,6 +13,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 )
 
@@ -27,7 +31,7 @@ func appendParagraphs(doc *crdt.Doc, texts ...string) func(*crdt.Transaction) {
 
 func requireRoomHolds(t *testing.T, s *Service, room string, page *statusFramePage) {
 	t.Helper()
-	if got, want := markdownOf(s.srv.GetDoc(room)), markdownOf(page.doc); got != want || got == "" {
+	if got, want := markdownIn(s.srv.GetDoc(room)), markdownIn(page.doc); got != want || got == "" {
 		t.Fatalf("the room holds %d bytes and the page %d, or they differ", len(got), len(want))
 	}
 }
@@ -89,8 +93,6 @@ func TestALongTextWrittenOfflineIsSavedBehindWhatOthersAdded(t *testing.T) {
 	requireRoomHolds(t, s, room, offline)
 }
 
-// paragraphsAfter is an update of client with n empty paragraphs, each right after the struct origin
-// and naming no right neighbour. The first has clock.
 func paragraphsAfter(client crdt.ClientID, clock uint64, origin crdt.ID, n int) []byte {
 	const typeWithOrigin, element = 0x80 | 7, 3
 	enc := encoding.NewEncoder()
@@ -108,8 +110,85 @@ func paragraphsAfter(client crdt.ClientID, clock uint64, origin crdt.ID, n int) 
 	return slices.Clone(enc.Bytes())
 }
 
+func requirePastWorkRefused(t *testing.T, s *Service, room string, page *statusFramePage, edit []byte, from uint64) {
+	t.Helper()
+	waitForLandedAppends(t, s, room)
+	before, rows := markdownIn(s.srv.GetDoc(room)), storedRows(t, s.store, room)
+	client := slices.Collect(maps.Keys(clockRangesOf(mustInsertedRanges(t, edit))))[0]
+	refusal := [][2]uint64{{uint64(client), from}}
+	page.sendSync(ygsync.EncodeUpdate(edit))
+	page.readUntil("the close after the edit past the bound", func() bool { return page.ended != nil })
+	requireSizeClose(t, page, "the edit past the bound", contracts.DocumentUpdateRefusedCloseReason, refusal)
+	requireRefusedClients(t, s.store, room, map[crdt.ClientID]uint64{client: from})
+
+	again := dialWritableStatusFramePage(t, page.serverURL, room)
+	again.handshake()
+	again.sendSync(ygsync.EncodeUpdate(edit))
+	again.readUntil("the close after the same edit", func() bool { return again.ended != nil })
+	requireSizeClose(t, again, "the same edit", contracts.DocumentUpdateRefusedCloseReason, refusal)
+	if after := markdownIn(s.srv.GetDoc(room)); after != before {
+		t.Fatalf("the refused edit changed the document's text: %d bytes before it, %d after", len(before), len(after))
+	}
+	requireRowsAsStored(t, s.store, room, rows)
+
+	next := dialWritableStatusFramePage(t, page.serverURL, room)
+	next.handshake()
+	requireSaved(t, next, "the next edit", docspeer.Transact(next.doc, appendParagraphs(next.doc, "Typed after the refusal.")))
+	requireRoomHolds(t, s, room, next)
+	if text := markdownIn(s.srv.GetDoc(room)); !strings.Contains(text, "Typed after the refusal.") {
+		t.Fatalf("the document of %d bytes lacks the text typed after the refusal", len(text))
+	}
+}
+
+func mustInsertedRanges(t *testing.T, update []byte) []guardedRange {
+	t.Helper()
+	ranges, err := insertedRanges(update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ranges
+}
+
+// A page that was away sends all that it did in one message.
+func TestAWordDeletedInEveryParagraphIsSavedWithTheTextTypedAfterIt(t *testing.T) {
+	t.Parallel()
+	const paragraphs = 25_000
+	s, room, writer, editor, _ := pageCheckRoom(t, "Seed.")
+	requireSaved(t, writer, "the document", docspeer.Transact(writer.doc, appendParagraphs(writer.doc, slices.Repeat([]string{"one two three"}, paragraphs)...)))
+	editor.readUntil("the document", func() bool { return editor.doc.StateVector()[writer.doc.ClientID()] > 0 })
+	blocks := editor.doc.GetXmlFragment(fragmentName).Children()
+	typed := appendParagraphs(editor.doc, "Typed after the deletion.")
+	requireSaved(t, editor, "the deletion and the text typed after it", docspeer.Transact(editor.doc, func(txn *crdt.Transaction) {
+		for _, block := range blocks[len(blocks)-paragraphs:] {
+			block.(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText).Delete(txn, 4, 4)
+		}
+		typed(txn)
+	}))
+	requireRoomHolds(t, s, room, editor)
+	text := markdownIn(s.srv.GetDoc(room))
+	if left := strings.Count(text, "one three"); left != paragraphs || !strings.Contains(text, "Typed after the deletion.") {
+		t.Fatalf("the document of %d bytes has %d paragraphs without the word, want %d and the text typed after the deletion", len(text), left, paragraphs)
+	}
+}
+
+func TestAWordReplacedInTooManyParagraphsIsRefusedAndTheNextEditSaved(t *testing.T) {
+	t.Parallel()
+	const paragraphs = 40_000
+	s, room, writer, editor, _ := pageCheckRoom(t, "Seed.")
+	requireSaved(t, writer, "the document", docspeer.Transact(writer.doc, appendParagraphs(writer.doc, slices.Repeat([]string{"one two three"}, paragraphs)...)))
+	editor.readUntil("the document", func() bool { return editor.doc.StateVector()[writer.doc.ClientID()] > 0 })
+	blocks := editor.doc.GetXmlFragment(fragmentName).Children()
+	requirePastWorkRefused(t, s, room, editor, docspeer.Transact(editor.doc, func(txn *crdt.Transaction) {
+		for _, block := range blocks[len(blocks)-paragraphs:] {
+			text := block.(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText)
+			text.Delete(txn, 4, 3)
+			text.Insert(txn, 4, "2", nil)
+		}
+	}), 0)
+}
+
 // Each of the inserts passes all that follows the place that it names.
-func TestAnEditThatSearchesPastTheBoundIsNotApplied(t *testing.T) {
+func TestAnEditThatSearchesPastTheBoundIsRefusedAndTheNextEditSaved(t *testing.T) {
 	t.Parallel()
 	const held = 5_000
 	s, room, page, other, _ := pageCheckRoom(t, "Seed.")
@@ -118,12 +197,5 @@ func TestAnEditThatSearchesPastTheBoundIsNotApplied(t *testing.T) {
 	requireRoomHolds(t, s, room, other)
 
 	requireSaved(t, page, "the edit within the bound", paragraphsAfter(math.MaxUint32, 0, first, 10))
-	before := s.srv.GetDoc(room).StateVector()
-	statuses := len(page.statuses)
-	page.sendSync(ygsync.EncodeUpdate(paragraphsAfter(math.MaxUint32, 10, first, maxSearched/held+10)))
-	page.awaitAnsweredZero(statuses, "the edit past the bound")
-	requirePageStillOpen(t, page)
-	if after := s.srv.GetDoc(room).StateVector(); after[math.MaxUint32] != before[math.MaxUint32] {
-		t.Fatalf("the room holds %d clocks of the refused edit's page, want %d", after[math.MaxUint32], before[math.MaxUint32])
-	}
+	requirePastWorkRefused(t, s, room, page, paragraphsAfter(math.MaxUint32, 10, first, maxSearched/held+10), 10)
 }

@@ -47,6 +47,7 @@ const (
 	parentWaitsHead       = "pw1"
 	parentWaitsChildHead  = "pw-child"
 	parentWaitsChildMerge = "pw-child-merge"
+	parentWaitsEntry      = 1
 )
 
 type parentWaitsLive struct {
@@ -63,7 +64,7 @@ func TestParentWaitsLive(t *testing.T) {
 	r := newParentWaitsLive(t)
 	r.step("step1-a-root-in-implementing-holds-a-slot-and-its-implementer-is-registered", r.rootHoldsASlot)
 	r.step("step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told", r.releaseMovesTheRoot)
-	r.step("step3-the-implementers-completion-of-the-ended-phase-is-refused", r.endedPhaseRefused)
+	r.step("step3-the-implementers-completion-after-the-release-is-refused-and-changes-nothing", r.completionRefused)
 }
 
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
@@ -80,9 +81,9 @@ func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 
 func (r *parentWaitsLive) seed() {
 	r.t.Helper()
-	r.seedGatedRoot(parentWaitsHead)
-	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer mid-launch serving run 1 and its architect mid-launch",
-		r.key, r.number, parentWaitsHead, parentWaitsBase)
+	r.seedGatedRoot(parentWaitsHead, parentWaitsEntry)
+	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer mid-launch serving run 1 on its entry %d of implementing, and its architect mid-launch",
+		r.key, r.number, parentWaitsHead, parentWaitsBase, parentWaitsEntry)
 }
 
 func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) {
@@ -114,10 +115,7 @@ func (r *parentWaitsLive) publishIssueBy(key, status, parent string, actor map[s
 func (r *parentWaitsLive) quoted(what string) api.State {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d %s, want 200", status, body)
-	}
+	body := r.d.stateBody()
 	var served struct {
 		Admission json.RawMessage `json:"admission"`
 	}
@@ -207,7 +205,7 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	for _, want := range []string{
 		r.key + ": the daemon ended your implementing phase, and the issue is in awaiting_children now",
 		r.child + " (todo)",
-		"A completion of implementing is refused (HANDOFF_NOT_CURRENT_PHASE).",
+		"A completion of implementing is refused.",
 		"The daemon gives the issue its next task once its children are finished.",
 	} {
 		if !strings.Contains(message, want) {
@@ -258,11 +256,13 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
 }
 
-func (r *parentWaitsLive) endedPhaseRefused() {
+func (r *parentWaitsLive) completionRefused() {
 	t := r.t
+	// The claim serves no imported launch, so the route refuses its completion whatever its phase
+	// (api/handoff.go); this step checks that the refusal leaves the parent in awaiting_children.
 	status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", r.imp.report("implement"))
-	if status != http.StatusConflict || failure.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-		t.Fatalf("the implementer's completion of implementing at %s with its report = %d %s %s, want 409 HANDOFF_NOT_CURRENT_PHASE",
+	if status != http.StatusConflict || failure.Code != "HANDOFF_NO_RUN" || !strings.Contains(failure.Error, "does not serve an imported launch") {
+		t.Fatalf("the implementer's completion at %s with its report = %d %s %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch",
 			parentWaitsHead, status, failure.Code, failure.Error)
 	}
 	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s with its implement report: %d %s — %s",

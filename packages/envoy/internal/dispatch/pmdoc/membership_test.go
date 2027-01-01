@@ -76,35 +76,32 @@ func TestEachBlockAdmitsItsContentAlphabet(t *testing.T) {
 	}
 }
 
-func TestNoDeclaredValueHasAFieldWithoutAName(t *testing.T) {
+func TestNoFixtureOfTheEditorHoldsAFieldWithoutAName(t *testing.T) {
 	t.Parallel()
-	doc := crdt.New()
-	fragment, fixture := doc.GetXmlFragment("prosemirror"), exchangeSchemaFixture(t)
-	if err := doc.TransactE(func(txn *crdt.Transaction) error { return UpdateHolding(txn, fragment, fixture, fixture) }); err != nil {
-		t.Fatal(err)
-	}
 	attributes, marks := 0, 0
-	page := crdt.New(crdt.WithApplyCheck(func(_ any, view *crdt.ApplyView) error {
-		view.EachInserted(func(item crdt.InsertedItem) bool {
-			value := item.Content
-			if format, ok := value.(*crdt.ContentFormat); ok {
-				value = format.Val
-				marks++
-			} else if item.Key != "" {
-				attributes++
-			}
-			if HasNamelessField(value) {
-				t.Errorf("%q holds a field without a name: %v", item.Key, value)
-			}
-			return true
-		})
-		return nil
-	}))
-	if err := crdt.ApplyUpdateV1(page, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
-		t.Fatal(err)
+	for _, fx := range loadFixtures(t) {
+		page := crdt.New(crdt.WithApplyCheck(func(_ any, view *crdt.ApplyView) error {
+			view.EachInserted(func(item crdt.InsertedItem) bool {
+				value := item.Content
+				if format, ok := value.(*crdt.ContentFormat); ok {
+					value = format.Val
+					marks++
+				} else if item.Key != "" {
+					attributes++
+				}
+				if HasNamelessField(value) {
+					t.Errorf("fixture %s: %q holds a field without a name: %v", fx.Name, item.Key, value)
+				}
+				return true
+			})
+			return nil
+		}))
+		if err := crdt.ApplyUpdateV1(page, fx.YjsUpdateV1, nil); err != nil {
+			t.Fatalf("fixture %s: %v", fx.Name, err)
+		}
 	}
 	if attributes == 0 || marks == 0 {
-		t.Fatalf("the fixture brought %d attributes and %d marks, want some of each", attributes, marks)
+		t.Fatalf("the fixtures brought %d attributes and %d marks, want some of each", attributes, marks)
 	}
 }
 

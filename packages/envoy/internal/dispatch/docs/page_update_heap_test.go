@@ -1,4 +1,4 @@
-//go:build !race
+//go:build !race && testhooks
 
 package docs
 
@@ -51,8 +51,6 @@ func TestARefusedPageUpdateLeavesNoMemoryInTheOpenDocument(t *testing.T) {
 	}
 }
 
-// heldAfterRefusal is what the heap holds more once a new room has refused an edit. The room stays
-// open until t ends, so a second call measures without what the process makes once.
 func heldAfterRefusal(t *testing.T, seed string, write func(*crdt.Transaction, *crdt.YXmlFragment), waits bool) int64 {
 	t.Helper()
 	s, room, page, other, _ := pageCheckRoom(t, seed)
@@ -73,7 +71,6 @@ func heldAfterRefusal(t *testing.T, seed string, write func(*crdt.Transaction, *
 			tooLarge(txn)
 		})
 	}()
-	// The room renders its document at the first edit that lands, and keeps what it rendered.
 	stranger := writerOf(808)
 	other.sendSync(ygsync.EncodeUpdate(docspeer.Transact(stranger, typeParagraph(stranger, "Elsewhere."))))
 	stranger.Destroy()
@@ -88,7 +85,7 @@ func heldAfterRefusal(t *testing.T, seed string, write func(*crdt.Transaction, *
 		reader.lines, reader.doc = nil, newDocumentCopy()
 		testcleanup.Add(t, reader.doc.Destroy)
 	}
-	before := settledHeap(t)
+	before := settledHeap(t, s)
 
 	page.sendSync(ygsync.EncodeUpdate(refused))
 	if waits {
@@ -106,7 +103,7 @@ func heldAfterRefusal(t *testing.T, seed string, write func(*crdt.Transaction, *
 	requirePageStillOpen(t, other)
 
 	page.lines, other.lines = nil, nil
-	held := heldHeap() - before
+	held := heldHeap(s) - before
 	t.Logf("%d bytes held after an edit of %d bytes was refused", held, len(refused))
 	if pending := s.srv.GetDoc(room).PendingStats(); pending.Guarded != 0 {
 		t.Fatalf("the refused edit still waits: %+v", pending)
@@ -117,13 +114,12 @@ func heldAfterRefusal(t *testing.T, seed string, write func(*crdt.Transaction, *
 	return held
 }
 
-// settledHeap is heldHeap once the rooms that ended earlier have given their memory back.
-func settledHeap(t *testing.T) int64 {
+func settledHeap(t *testing.T, s *Service) int64 {
 	t.Helper()
-	held := heldHeap()
+	held := heldHeap(s)
 	testwait.Eventually(t, "the heap stops shrinking", func() bool {
 		last := held
-		held = heldHeap()
+		held = heldHeap(s)
 		return last-held < 16<<10
 	})
 	return held

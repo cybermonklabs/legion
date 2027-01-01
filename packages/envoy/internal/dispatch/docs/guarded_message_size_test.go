@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -356,7 +358,7 @@ func TestALoadAppliesAHeldDeletionAndCreditsItsMessageOnce(t *testing.T) {
 
 func TestContradictoryFactsMakeADocumentUnloadable(t *testing.T) {
 	t.Parallel()
-	const noSizes = `text_growth = null, visible_bytes = null, hidden_bytes = null`
+	const noSizes = `text_growth = null, visible_bytes = null, hidden_bytes = null, repeated_bytes = null`
 	piece := func(f guardedHistory) []guardedRange {
 		return []guardedRange{{client: f.client, clock: f.clock, length: 3}}
 	}
@@ -375,6 +377,7 @@ func TestContradictoryFactsMakeADocumentUnloadable(t *testing.T) {
 		{"rows that disagree on the deletions", `waiting_deletes = '[[74, 2, 6, 0]]' where artifact_id = $1 and client = 72`},
 		{"facts in one row only", noSizes + `, waiting_deletes = null where artifact_id = $1 and client = 72`},
 		{"a part of the sizes", `hidden_bytes = null where artifact_id = $1`},
+		{"no size of what repeats", `repeated_bytes = null where artifact_id = $1`},
 		{"deletions without sizes", noSizes + ` where artifact_id = $1`},
 		{"a deletion of three numbers", `waiting_deletes = '[[74, 2, 5]]' where artifact_id = $1`},
 		{"a deletion with a null", `waiting_deletes = '[[74, null, 5, 0]]' where artifact_id = $1`},
@@ -687,7 +690,7 @@ func awaitStoredMessage(t *testing.T, r sizeRoom) {
 func closeWaitingRoom(t *testing.T, r sizeRoom) {
 	t.Helper()
 	waitForLandedAppends(t, r.service, r.room)
-	if err := r.service.srv.CloseRoom(r.room, true); err != nil {
+	if err := r.service.srv.Server.CloseRoom(r.room, true); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -745,7 +748,7 @@ func TestAMessageThatOnlyWaitsKeepsItsFactsWhenItsLandingIsStoredFirst(t *testin
 		t.Fatalf("the message is loaded through clock %d, want 3", got)
 	}
 	applyPredecessor(t, live, second)
-	if text := markdownOf(live); live.StateVector()[waitingClient] != 5 || !strings.Contains(text, "fffFirst.") || !strings.Contains(text, "ssSecond.") {
+	if text := markdownIn(live); live.StateVector()[waitingClient] != 5 || !strings.Contains(text, "fffFirst.") || !strings.Contains(text, "ssSecond.") {
 		t.Fatalf("the rest of the message left %q, want both its pieces", text)
 	}
 }
@@ -801,7 +804,7 @@ func TestAMessageStoredInOneBatchWithItsLandingKeepsNoLandedTextInItsRow(t *test
 				t.Fatal(err)
 			}
 			testcleanup.Add(t, loaded.Doc.Destroy)
-			if text := markdownOf(loaded.Doc); !strings.Contains(text, "nEarlier.") || !strings.Contains(text, "before"+" landed"[:length]) {
+			if text := markdownIn(loaded.Doc); !strings.Contains(text, "nEarlier.") || !strings.Contains(text, "before"+" landed"[:length]) {
 				t.Fatalf("the batch loads as %q, want the message's start and its landed text", text)
 			}
 		})
@@ -891,6 +894,10 @@ func TestACompactionIsDroppedWhenAWaitingMessageChangesUnderIt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			held, err := p.takeRoom(ctx, pool, room)
+			if err != nil {
+				t.Fatal(err)
+			}
 			var want []waitingMessage
 			if lands {
 				want = []waitingMessage{factsAfter(message, []guardedRange{{client: f.client, clock: f.clock, length: 3}}, messageSize{growth: -1, visible: 3})}
@@ -900,7 +907,7 @@ func TestACompactionIsDroppedWhenAWaitingMessageChangesUnderIt(t *testing.T) {
 			} else if _, _, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
 				t.Fatal(err)
 			}
-			result, err := p.writeCompaction(ctx, pool, room, true, folded)
+			result, err := p.writeCompaction(ctx, pool, room, true, held, folded)
 			if err != nil || result.outcome != compactDropped {
 				t.Fatalf("the compaction ended as %+v, %v, want it dropped", result, err)
 			}

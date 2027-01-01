@@ -8,13 +8,17 @@
 --   text_growth      the bytes by which the applied part changed the document's text, below zero
 --                    where it made the text shorter
 --   visible_bytes    the bytes the applied part inserted into the text
---   hidden_bytes     the bytes the applied part inserted that the text does not show
+--   hidden_bytes     the bytes the applied part inserted that the text does not show, without its
+--                    marks of authors and comments and its blocks' ids, and the first of each
+--                    different one of those marks, also where that mark still waits
+--   repeated_bytes   the bytes of all those marks and ids that the applied part inserted, less the
+--                    first ones that hidden_bytes has. It is below zero while such a first mark waits
 --   waiting_deletes  the deletions of the message that have not applied, as an array of
 --                    [client, clock, length, held] without any text, null where there are none.
 --                    held is 1 where the text to delete is stored, and 0 where it has not arrived
 --
--- A message has all three sizes or none, and waiting_deletes only beside the sizes. Every row of
--- one version holds the same four values. A reader refuses any other content as a history that
+-- A message has all four sizes or none, and waiting_deletes only beside the sizes. Every row of
+-- one version holds the same five values. A reader refuses any other content as a history that
 -- cannot load, since a message without sizes passes the size check.
 --
 -- A message whose rows all hold nulls is one that a server stored without sizes. It passes the size
@@ -29,12 +33,13 @@ alter table doc_guarded_ranges
     add column text_growth bigint,
     add column visible_bytes bigint,
     add column hidden_bytes bigint,
+    add column repeated_bytes bigint,
     add column waiting_deletes jsonb;
 
 do $$
 begin
     if exists (select 1 from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-        grant select (text_growth, visible_bytes, hidden_bytes, waiting_deletes)
+        grant select (text_growth, visible_bytes, hidden_bytes, repeated_bytes, waiting_deletes)
             on public.doc_guarded_ranges to dispatch_reader;
     end if;
 end

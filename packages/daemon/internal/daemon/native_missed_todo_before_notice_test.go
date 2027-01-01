@@ -52,7 +52,7 @@ func TestANativeNoticeAfterAMissedTodoHoldsTheChildTheTodoResumed(t *testing.T) 
 				1002: nativeParkMove(2, person, "backlog", ""), 1003: nativeParkMove(3, person, "todo", ""), 1004: notice})
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			queue := nativeStopQueue(t, pool, records, board, engine)
-			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2)); err != nil {
+			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2), queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			if got := readIssue(t, pool, nativeParkChild).StoppedBy; got != nativeParkChild {

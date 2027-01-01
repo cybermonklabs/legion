@@ -24,9 +24,12 @@ import (
 
 const referencesAccessConcurrentReads = 8
 
-type referencesAccessClient struct{ handler http.Handler }
+type referencesAccessClient struct {
+	handler http.Handler
+	agent   func(method, path string) http.Header
+}
 
-func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, login string, header http.Header) (int, []byte) {
+func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, login string, header http.Header) (int, bool, []byte) {
 	t.Helper()
 	var reader io.Reader = http.NoBody
 	switch body := body.(type) {
@@ -45,21 +48,26 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 	for name, values := range header {
 		request.Header[textproto.CanonicalMIMEHeaderKey(name)] = values
 	}
-	if login != "" {
+	switch login {
+	case "":
+	case apitest.ReferencesAccessAgentReader:
+		maps.Copy(request.Header, c.agent(method, path))
+	default:
 		request.Header.Set("X-Dispatch-User", login)
 	}
 	response := httptest.NewRecorder()
 	c.handler.ServeHTTP(response, request)
-	return response.Code, response.Body.Bytes()
+	return response.Code, response.Header().Get("ETag") != "", response.Body.Bytes()
 }
 
 // TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead is Part 1 of
 // c-access with a private project, over the nodes the second reader may read. Two servers, each on a
 // database of its own, take c-access's seed and the same seed without the rows the second reader may
 // not read, and each is sent its own world's whole reads, paired by name: every form of a read as the
-// second reader, one form for each node as the first, and those of X as the third. Each answer
-// of the second reader, normalized by its world, must be the same on both databases; the third
-// reader's answers 403 on both; and a read must not err alike on both. The first reader may read
+// second reader and as the agent whose token names the public project alone, one form for each node
+// as the first, and those of X as the third. Each answer of the second reader and of the agent,
+// normalized by its world, must be the same on both databases, and carry an ETag on both or on
+// neither; the third reader's answers 403 on both; and a read must not err alike on both. The first reader may read
 // every row, so her answers on the two databases differ: the comparison of hers must fail, or the
 // normalizer erases a difference. To stay within the 60 s of a small target, both databases are
 // seeded at once, eight reads go at a time and each connection keeps the plan of a statement
@@ -78,14 +86,20 @@ func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotR
 // TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead is Part 1 of
 // c-access with a private project, over the backlinks read of each issue: whole and by relation, and
 // of each but Y by its counts and by windows of one row too, a request for each offset. Each answer
-// of the second reader and of the third must be the same on both databases, and the second reader's
-// reads must hold every readable row.
+// of the second reader, of the agent and of the third must be the same on both databases, and the second reader's
+// reads must hold every readable row. On the full seed, whose rows include private, reserved and
+// deleted ones and then the rows of linkBothWays, the summary and the pages of its mentions must be
+// the parts of the whole lists, and the summary with mentions=false the one that a database without
+// a mention gives.
 //
 //nolint:paralleltest // its two databases and their reads already run side by side (withReferencesAccessArms) to end within a case's 60-second cap, and a test beside it would share their processors.
 func TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
 	withReferencesAccessArms(t, apitest.NewReferencesAccessWorld(), func(t *testing.T, full, without referencesAccessArm) {
 		compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return read.Backlinks })
 		requireReadableRows(t, full)
+		linkBothWays(t, full)
+		requireSummaryOfTheWholeList(t, full)
+		requireLinksOnPurposeAlone(t, full)
 	})
 }
 
@@ -106,7 +120,8 @@ func requireReadableRows(t *testing.T, full referencesAccessArm) {
 				t.Errorf("the seed sends no read %q as the second reader", name)
 				continue
 			}
-			answer := full.world.Normalize(read.Send(t, full.client))
+			status, _, body := read.Send(t, full.client)
+			answer := full.world.Normalize(status, body)
 			for _, row := range rows {
 				if !bytes.Contains(answer, []byte(row)) {
 					t.Errorf("%s leaves out %s, which links to %s and which its reader may read", read.Name, row, issue)
@@ -118,8 +133,8 @@ func requireReadableRows(t *testing.T, full referencesAccessArm) {
 
 // TestAReferencesReadOfANodeTheReaderMayNotReadAnswersAsOneNoNodeHolds is Part 1 of c-access with a
 // private project, over each node the second reader may not read: the full seed holds it and the
-// other database holds no node at its address. Every form of a read is sent as the second reader. One
-// form for each node as the first reader shows that the seed holds it, and the reads of one node as
+// other database holds no node at its address. Every form of a read is sent as the second reader and
+// as the agent. One form for each node as the first reader shows that the seed holds it, and the reads of one node as
 // the third show the refusal, which the route answers before it looks for a node.
 //
 //nolint:paralleltest // its two databases and their reads already run side by side (withReferencesAccessArms) to end within a case's 60-second cap, and a test beside it would share their processors.
@@ -153,7 +168,7 @@ func referencesAccessTimestampSwap(t *testing.T, world *apitest.ReferencesAccess
 	if path == "" {
 		t.Fatal("the seed has no first-reader read of X")
 	}
-	status, raw := client.Do(t, http.MethodGet, path, nil, apitest.ReferencesAccessFirstReader, nil)
+	status, _, raw := client.Do(t, http.MethodGet, path, nil, apitest.ReferencesAccessFirstReader, nil)
 	if status != http.StatusOK {
 		t.Fatalf("read X for the timestamp substitution: %d %s", status, raw)
 	}
@@ -207,8 +222,9 @@ func referencesAccessTimestampSwap(t *testing.T, world *apitest.ReferencesAccess
 }
 
 type referencesAccessArm struct {
-	world  *apitest.ReferencesAccessWorld
-	client referencesAccessClient
+	world    *apitest.ReferencesAccessWorld
+	client   referencesAccessClient
+	database apitest.ReferencesAccessDatabase
 }
 
 func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld, compare func(t *testing.T, full, without referencesAccessArm)) {
@@ -221,7 +237,7 @@ func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld
 		defer close(served)
 		t.Run("the full seed", func(t *testing.T) {
 			database, client := referencesAccessServer(t)
-			served <- referencesAccessArm{world: world, client: client}
+			served <- referencesAccessArm{world: world, client: client, database: database}
 			world.Seed(t, client, database)
 			<-compared
 		})
@@ -233,7 +249,7 @@ func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld
 		if !held {
 			t.Fatal("the full seed has no server")
 		}
-		without := referencesAccessArm{world: world.Without(), client: client}
+		without := referencesAccessArm{world: world.Without(), client: client, database: database}
 		without.world.Seed(t, client, database)
 		apitest.PrepareReferencesAccessScalars(t, full.world, without.world)
 		compare(t, full, without)
@@ -246,8 +262,14 @@ func referencesAccessServer(t *testing.T) (apitest.ReferencesAccessDatabase, ref
 	t.Helper()
 	database := storetest.Open(t)
 	database = apitest.PlanCacheStore(t, database, "force_generic_plan", 2)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
-	return database.Pool, referencesAccessClient{handler: handler}
+	rig, agent := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database}), testserver.NewBrokerCaller(t)
+	const token = "a token that names PUB"
+	held := apitest.LiveNamedToken(agent.Jkt)
+	held.Person, held.Projects = apitest.ReferencesAccessAgentPerson, []string{apitest.ReferencesAccessPublicProject}
+	rig.Broker.Says(token, held)
+	return database.Pool, referencesAccessClient{handler: rig.Handler, agent: func(method, path string) http.Header {
+		return agent.Presenting(t, method, path, token, nil).Header
+	}}
 }
 
 func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, compares func(apitest.ReferencesAccessRead) bool) {
@@ -289,14 +311,15 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 	}
 	type answer struct {
 		status     int
+		tagged     bool
 		normalized []byte
 	}
 	type answerPair struct{ full, without answer }
 	answered := make([]answerPair, len(pairs))
 	send := func(read apitest.ReferencesAccessRead, arm referencesAccessArm, into *answer) func() {
 		return func() {
-			status, body := read.Send(t, arm.client)
-			*into = answer{status, arm.world.Normalize(status, body)}
+			status, tagged, body := read.Send(t, arm.client)
+			*into = answer{status, tagged, arm.world.Normalize(status, body)}
 		}
 	}
 	next := make(chan func(), 2*len(pairs))
@@ -321,26 +344,33 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 	for index, pair := range pairs {
 		read := pair.full
 		fullStatus, withoutStatus := answered[index].full.status, answered[index].without.status
+		fullTagged, withoutTagged := answered[index].full.tagged, answered[index].without.tagged
 		fullAnswer, withoutAnswer := answered[index].full.normalized, answered[index].without.normalized
 		for _, answer := range [][]byte{fullAnswer, withoutAnswer} {
 			if bytes.Contains(answer, []byte("{UNLABELLED")) {
 				t.Errorf("%s: the answer names a value no seed label names: %s", read.Name, answer)
 			}
 		}
-		alike := bytes.Equal(fullAnswer, withoutAnswer)
+		alike := fullTagged == withoutTagged && bytes.Equal(fullAnswer, withoutAnswer)
 		switch {
 		case read.Login == apitest.ReferencesAccessFirstReader:
 			if fullStatus != read.FirstReaderStatus {
 				t.Errorf("%s answers the first reader %d on the seed, want %d: %s", read.Name, fullStatus, read.FirstReaderStatus, fullAnswer)
 			}
+			if fullTagged != read.FirstReaderTagged {
+				t.Errorf("%s answers the first reader with an ETag: %t on the seed, want %t", read.Name, fullTagged, read.FirstReaderTagged)
+			}
 			firstReaderReads++
-			if !alike {
+			_, fullBody, _ := bytes.Cut(fullAnswer, []byte(" "))
+			_, withoutBody, _ := bytes.Cut(withoutAnswer, []byte(" "))
+			if !bytes.Equal(fullBody, withoutBody) {
 				firstReaderDiffers++
 			}
 			continue
 		case read.Login == apitest.ReferencesAccessThirdReader && !read.Backlinks:
-			if fullStatus != http.StatusForbidden || withoutStatus != http.StatusForbidden {
-				t.Errorf("%s answers %d on the seed and %d without the second reader's rows, want 403 on both", read.Name, fullStatus, withoutStatus)
+			if fullStatus != http.StatusForbidden || withoutStatus != http.StatusForbidden || fullTagged || withoutTagged {
+				t.Errorf("%s answers %d (an ETag: %t) on the seed and %d (%t) without the second reader's rows, want 403 and no ETag on both",
+					read.Name, fullStatus, fullTagged, withoutStatus, withoutTagged)
 			}
 			continue
 		case alike && read.Readable && (fullStatus < 200 || fullStatus > 299):
@@ -348,6 +378,9 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 		}
 		if !alike {
 			differs[read.Name] = referencesAccessDifference(fullAnswer, withoutAnswer)
+			if fullTagged != withoutTagged {
+				differs[read.Name] = fmt.Sprintf("an ETag: %t on the seed, %t without", fullTagged, withoutTagged)
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(paired)) {

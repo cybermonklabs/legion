@@ -1,0 +1,39 @@
+kind: Added
+body: |-
+  The resource `envoy-infra:index:AccountGate` fails a deploy in which a server of a clustered hub
+  does not run the accounts of the hub's file, or in which a server runs that the hub's StatefulSet
+  does not declare, also a second one under the name of a declared server. Place it after the hub and
+  before the Job that makes the stores: then a deploy that compares opens no store in a new account,
+  and gives no store a new subject, before every server is shown to run that file. It starts one Job
+  where the proof is missing, where the hub's StatefulSet or the stores' Job changed since the last
+  comparison that passed, or where the stores' Job has not succeeded, and starts none in a preview or
+  where nothing changed. While `rollPartition` or an entry in `envoy-lacking-servers` holds the roll
+  half way, it passes, compares nothing and names the servers that wait. The Job that makes the stores
+  still runs then. `AccountGate` waits, 100 minutes at most, for each server that the StatefulSet
+  still gives its pod template, and for the end of a pod that the StatefulSet still counts and no
+  longer declares. The comparison asks a server that still restores its stores again, for five minutes
+  at most. It fails where the StatefulSet names another file than this deploy gave it: a deploy that
+  did not end can have written it, and a refresh of the StatefulSet brings Pulumi's record back in
+  line. The first deploy of a new hub with accounts makes the servers, waits for them, compares them
+  and then starts the Job that makes the stores. On a hub whose file declares no accounts,
+  `AccountGate` asks nothing and touches no proof. The comparison's Job runs the new command
+  `envoy-infra accounts-compare`, which reads the servers' monitoring ports and signs in nowhere. Give
+  `AccountGate` the new outputs of `gcp:ClusteredNatsHub`: `accounts`, which is `none` for a hub whose
+  file declares no accounts, and else the digest of the accounts, and `fileConfigMapName`, the name of
+  the ConfigMap that holds the file. Your stack makes the ConfigMap `envoy-deny-proofs`, empty, and
+  `AccountGate` depends on it. Pin the image of `compareJob` by its digest. **A
+  `gcp:ClusteredNatsHub` with `accountLayout` takes the key `layout` out of the ConfigMap
+  `envoy-deny-proofs` before each write of its StatefulSet,** with a Pulumi resource hook. A hub
+  without `accountLayout` has no hook. The hook asks with the kubeconfig of the component's own
+  providers. So a `kubeconfig` that a stack gives such a hub holds the text of the file: a path, which
+  Pulumi's Kubernetes provider also takes, fails the write. With `gkeCluster`, the hook runs
+  `gke-gcloud-auth-plugin`. A deploy stops before the write where its account may not `get` that
+  ConfigMap, where it may not `update` it while the key stands or once a comparison has begun there,
+  and where the Pulumi CLI has no resource hooks. **A transform of your stack that returns options for
+  the StatefulSet passes `args.Opts` on,** or it drops the hook. **A hub with `accountLayout` refuses
+  `listener`, `tailnet` and `bucketProvisioning`,** since the hub's own session listener and the Job
+  that makes buckets run inside the hub component, before `AccountGate` can compare. `websocket` works
+  without them.
+time: 2026-12-30T16:30:00Z
+custom:
+  Issue: INFRA-9582

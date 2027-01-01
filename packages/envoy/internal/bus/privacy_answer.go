@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -50,7 +51,7 @@ func readPrivacyAnswer(ctx context.Context, client *Client, replies replyPrefix)
 	switch {
 	case errors.Is(err, nats.ErrStreamNotFound):
 		return LeaderEntry{Kind: LeaderAbsent}, nil
-	case errors.Is(err, nats.ErrMsgNotFound):
+	case LeaderReturnedNoMessage(err):
 		listed, listErr := ReadSubject(ctx, JetStreamAPI{Requests: wholeListRequests{ownReplyRequests{client: client, replies: replies}}}, privacyAnswerStream, privacyAnswerSubject, "")
 		switch {
 		case listErr != nil:
@@ -84,13 +85,8 @@ func readPrivacyAnswerOnce(ctx context.Context, client *Client, replies replyPre
 	if stored.Subject != privacyAnswerSubject {
 		return LeaderEntry{}, fmt.Errorf("the server answered with a message of %q", stored.Subject)
 	}
-	var header nats.Header
-	if len(stored.Header) != 0 {
-		if header, err = nats.DecodeHeadersMsg(stored.Header); err != nil {
-			return LeaderEntry{}, fmt.Errorf("its headers: %w", err)
-		}
-	}
-	return leaderEntryOf(kvOperation(header), header, stored.Sequence, stored.Data), nil
+	header, servers := readStoredHeaders(stored.Header)
+	return leaderEntryOf(kvOperation(header), header, servers, stored.Sequence, stored.Data), nil
 }
 
 type ownReplyRequests struct {
@@ -102,16 +98,15 @@ func (r ownReplyRequests) RequestWithContext(ctx context.Context, subject string
 	return askOnOwnReply(ctx, r.client, r.replies, &nats.Msg{Subject: subject, Data: data})
 }
 
-// wholeListRequests refuses a leader's list of subjects that holds fewer than the leader counts. ReadSubject would take
-// such a list for one without the answer.
 type wholeListRequests struct{ ownReplyRequests }
 
 func (r wholeListRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	answer, err := r.ownReplyRequests.RequestWithContext(ctx, subject, data)
-	if err != nil || subject != jsAPI("STREAM.INFO", privacyAnswerStream) {
+	stream, listed := strings.CutPrefix(subject, jsAPI("STREAM.INFO", ""))
+	if err != nil || !listed {
 		return answer, err
 	}
-	page, err := decodeSubjectsPage(answer.Data)
+	page, err := decodeSubjectsPage(answer.Data, stream)
 	eventline.APIError("wholeListRequests.RequestWithContext", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err

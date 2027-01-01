@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func (rig *PrivateProjectRig) UnreadableRowSession(session string) apitest.UnreadableRowCaller {
@@ -18,6 +20,20 @@ func (rig *PrivateProjectRig) UnreadableRowSession(session string) apitest.Unrea
 	token := "the broker token of session " + session
 	rig.Broker.Says(token, answer)
 	return apitest.UnreadableRowCaller{Name: token, Request: UnreadableStatePresenting(rig.Caller, token)}
+}
+
+func (rig *PrivateProjectRig) HandlerWithNoGate(t *testing.T, route core.ApiRouteForTest) http.Handler {
+	t.Helper()
+	route.Sight = core.SightFilteredForTest
+	if api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route) {
+		ids := *route.IDs
+		ids.Kind = ""
+		route.IDs = &ids
+	}
+	if api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route) {
+		t.Fatalf("the hidden-target check still holds %s %s", route.Method, route.Pattern)
+	}
+	return api.ServerRouteHandlerForTest(rig.Served, route)
 }
 
 type UnreadableRowSender struct {
@@ -39,7 +55,7 @@ func (s *UnreadableRowSender) SendWith(t *testing.T, caller apitest.UnreadableRo
 		}
 		sent = named
 	}
-	request := caller.Request(t, write.Method, strings.Replace(write.Path, "{id}", id, 1), sent)
+	request := caller.Request(t, write.Method, strings.NewReplacer("{id}", id, "{key}", id).Replace(write.Path), sent)
 	for name, values := range header {
 		request.Header[name] = values
 	}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -13,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// writeAndThin types a paragraph into the page and then deletes every second character of it.
 func (s *statusFramePage) writeAndThin(deletions int) (text, deletion []byte) {
 	s.t.Helper()
 	text = docspeer.Transact(s.doc, typeParagraph(s.doc, strings.Repeat("xy", deletions)))

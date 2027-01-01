@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -757,13 +758,9 @@ func (r *Runtime) recordAdoption(ctx context.Context, s *sandbox, l launch) erro
 // gh files from its role Secret, each gh file at the path the issue pod's gh volume projects it to
 // (ghItemsOf). Only the roles the pod runs are read, and only Secrets s owns.
 func (r *Runtime) adoptionFrame(ctx context.Context, s *sandbox, pod *corev1.Pod) (shimwire.LauncherAdopt, error) {
-	boot, err := r.adoptionSecret(ctx, s.Name, s.UID, secretName(s.Name))
+	boot, record, err := r.adoptionOf(ctx, s)
 	if err != nil {
 		return shimwire.LauncherAdopt{}, err
-	}
-	var record adoptionRecord
-	if err := json.Unmarshal([]byte(boot.Annotations[adoptionRecordAnnotation]), &record); err != nil {
-		return shimwire.LauncherAdopt{}, fmt.Errorf("read the adoption record of %s: %w", s.Name, err)
 	}
 	frame := shimwire.LauncherAdopt{
 		Issue: record.Issue, Repo: record.Repo, DefaultBranch: record.DefaultBranch, Workspace: record.Workspace,
@@ -794,6 +791,31 @@ func (r *Runtime) adoptionFrame(ctx context.Context, s *sandbox, pod *corev1.Pod
 		}
 	}
 	return frame, nil
+}
+
+func (r *Runtime) adoptionOf(ctx context.Context, s *sandbox) (*corev1.Secret, adoptionRecord, error) {
+	boot, err := r.adoptionSecret(ctx, s.Name, s.UID, secretName(s.Name))
+	if err != nil {
+		return nil, adoptionRecord{}, err
+	}
+	var record adoptionRecord
+	if err := json.Unmarshal([]byte(boot.Annotations[adoptionRecordAnnotation]), &record); err != nil {
+		return nil, adoptionRecord{}, fmt.Errorf("read the adoption record of %s: %w", s.Name, err)
+	}
+	return boot, record, nil
+}
+
+func (r *Runtime) checkoutRepository(ctx context.Context, s *sandbox, pod *corev1.Pod) (ghrepo.Repository, bool, error) {
+	if !poolGuestSpec(pod.Spec) {
+		repo, named := fetchRepository(pod)
+		return repo, named, nil
+	}
+	_, record, err := r.adoptionOf(ctx, s)
+	if err != nil {
+		return ghrepo.Repository{}, false, err
+	}
+	repo, err := ghrepo.Parse("the repository of its adoption", record.Repo)
+	return repo, err == nil, err
 }
 
 func (r *Runtime) adoptionSecret(ctx context.Context, sandbox string, uid types.UID, name string) (*corev1.Secret, error) {
@@ -886,22 +908,19 @@ func (r *Runtime) pushAdoptions(ctx context.Context) {
 }
 
 func (r *Runtime) refreshSlotGitHub(ctx context.Context) {
-	r.launchers.mu.Lock()
-	sessions := slices.Collect(maps.Values(r.launchers.sessions))
-	r.launchers.mu.Unlock()
-	for _, session := range sessions {
-		if session.issue == "" {
+	for _, session := range r.launchers.Sessions() {
+		if session.Issue == "" {
 			continue
 		}
-		pod := r.storedPod(r.sandboxOf(session.token))
-		if pod == nil || string(pod.UID) != session.podUID || !refreshable(pod) {
+		pod := r.storedPod(r.sandboxOf(session.Token))
+		if pod == nil || string(pod.UID) != session.PodUID || !refreshable(pod) {
 			continue
 		}
-		slot, ok := session.token.Slot()
+		slot, ok := session.Token.Slot()
 		if !ok || slotSecretProjection(pod, launcherOf(slot)) == nil {
 			continue
 		}
-		if state, connected := r.launchers.state(session.token, session.podUID); !connected || state.Child == nil {
+		if state, connected := r.launchers.State(session.Token, session.PodUID); !connected || state.Child == nil {
 			continue
 		}
 		commit := r.slotRefresh(slotKey{sandbox: pod.Name, slot: slot})
@@ -917,8 +936,8 @@ func (r *Runtime) refreshSlotGitHub(ctx context.Context) {
 	}
 }
 
-func (r *Runtime) pushSlotGitHub(ctx context.Context, pod *corev1.Pod, session *launcherSession) error {
-	agent, _ := session.token.Slot()
+func (r *Runtime) pushSlotGitHub(ctx context.Context, pod *corev1.Pod, session *launcherconn.Session) error {
+	agent, _ := session.Token.Slot()
 	slot := launcherOf(agent)
 	owner := metav1.GetControllerOf(pod)
 	if owner == nil {
@@ -931,7 +950,7 @@ func (r *Runtime) pushSlotGitHub(ctx context.Context, pod *corev1.Pod, session *
 	}
 	projected, _ := ghProjectionOf(pod, slot)
 	frame := shimwire.LauncherRefreshGitHub{ID: rand.Text(), GH: secretGitHubFiles(secret, ghItemsOf(projected.dirs))}
-	answer, _, err := r.launchers.requestSession(ctx, session, frame, frame.ID)
+	answer, _, err := r.launchers.RequestSession(ctx, session, frame, frame.ID)
 	if err != nil {
 		return err
 	}
