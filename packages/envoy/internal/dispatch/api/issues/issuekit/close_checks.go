@@ -161,7 +161,12 @@ func (s *Server) readCloseCheckInputs(ctx context.Context, q core.Queryer, key s
 func (s *Server) closeCheckInputsFor(ctx context.Context, q core.Queryer, key string, verified bool) (core.CloseCheckInputs, model.Artifact, error) {
 	basis, err := s.readCloseCheckBasis(ctx, q, key, verified)
 	inputs := core.CloseCheckInputs{Basis: basis}
-	if err != nil || (!verified && !basis.Merged) {
+	if err == nil && !verified && !basis.Merged {
+		// With no merged pull request attributed to the issue, an ordinary close still owes the checks of each
+		// merge that a task of the issue's workflow delivered (INFRA-10393).
+		inputs.Deliveries, err = readCloseCheckDeliveries(ctx, q, key)
+	}
+	if err != nil || (!verified && !basis.Merged && len(inputs.Deliveries) == 0) {
 		return inputs, model.Artifact{}, err
 	}
 	artifact, held, err := checkkit.Of(s.Server).VerificationDocument(ctx, q, key, "")
@@ -189,6 +194,50 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q core.Queryer, key st
 		 where result.check_artifact_id = $1
 	`, artifact.ID, !verified || inputs.ApprovedVersion == 0).Scan(&inputs.Version, &inputs.Update, &inputs.Results, &inputs.Retractions, &inputs.Supersessions)
 	return inputs, artifact, err
+}
+
+func readCloseCheckDeliveries(ctx context.Context, q core.Queryer, key string) ([]core.CloseCheckDelivery, error) {
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, q, key)
+	if err != nil {
+		return nil, fmt.Errorf("read the delivered merges of %s: %w", key, err)
+	}
+	var deliveries []core.CloseCheckDelivery
+	for _, merge := range selectedCloseCheckMerges(workflow, workflow.TaskCloseMerge) {
+		deliveries = append(deliveries, core.CloseCheckDelivery{Repository: merge.repository, Branch: merge.branch, Merge: merge.commit, Pull: merge.pull})
+	}
+	return deliveries, nil
+}
+
+// judgeChecksAtDeliveries judges each after_merge and default_branch check at the merges that the issue's
+// tasks delivered, as a verified close does (closeCheckVerdicts): such a check passes only with a standing
+// pass on a build proved to contain each of those merges. An ordinary close calls it when no merged pull
+// request is attributed to the issue, so the checks' own answers have no merge to compare with.
+func judgeChecksAtDeliveries(ctx context.Context, reader *checkkit.ComparisonReader, checks []displaymodel.CheckBlock, deliveries []core.CloseCheckDelivery) {
+	merges := make([]closeCheckMerge, len(deliveries))
+	for i, delivered := range deliveries {
+		merges[i] = closeCheckMerge{repository: delivered.Repository, branch: delivered.Branch, commit: delivered.Merge, pull: delivered.Pull}
+	}
+	var holds map[[3]string]core.HoldRead
+	if reader != nil {
+		for _, check := range checks {
+			for _, merge := range mergesJudging(check, merges) {
+				reader.ReadCloseDeliveryCoverage(ctx, check, merge.repository, merge.commit)
+			}
+		}
+		holds = reader.HoldAnswers
+	}
+	for i := range checks {
+		for _, merge := range mergesJudging(checks[i], merges) {
+			if checkkit.CloseDeliveryCoverageError(checks[i], merge.repository, merge.commit, holds) != nil {
+				checks[i].PassStands = displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+				break
+			}
+			checks[i].PassStands = checkkit.ClosePassAtDelivery(checks[i], merge.repository, merge.branch, merge.commit, holds)
+			if checks[i].PassStands.Answer != model.PassStandsYes {
+				break
+			}
+		}
+	}
 }
 
 func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *core.CloseBasisEdit, readOnly bool) (*core.CloseCheckRead, error) {
@@ -237,6 +286,9 @@ func (s *Server) readCloseChecksUnderSchema(
 		}
 	}
 	results, reader, err := checkkit.Of(s.Server).DiscoverIssueChecks(ctx, key, checkkit.NoCommitNamed, readOnly, nil, nil, checkkit.ResultsView{EveryResult: true}, projection)
+	if err == nil && len(read.Inputs.Deliveries) != 0 {
+		judgeChecksAtDeliveries(ctx, reader, results.Checks, read.Inputs.Deliveries)
+	}
 	if reader != nil && len(reader.WholeReads) > 0 {
 		flushErr := func() error {
 			tx, beginErr := pool.Begin(ctx)
