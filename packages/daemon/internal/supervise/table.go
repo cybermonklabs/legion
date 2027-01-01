@@ -2246,6 +2246,10 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.ProjectReleased() {
 		m.log.Info("supervise: the project release's end already stopped the claim's session; the stop ends it as stopped and reaches no runtime",
 			"by", string(by))
+		// The stop goes past Machine.end, so it drops the start asked of the task roster here: the project releaser
+		// stops each claim it holds with the daemon's stop, which writes no stop mark, and a start asked after the
+		// release's end would otherwise stand, and the roster's answer would start the stopped claim.
+		m.dropTaskStartAsk("a stop of the claim whose session the project release ended")
 		return m.ended(ctx, kind, stopMade)
 	}
 	return m.end(ctx, kind)
