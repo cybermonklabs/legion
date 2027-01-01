@@ -38,6 +38,7 @@ go_library(
         "going_plan_beside.go",
         "going_plan_caller.go",
         "going_plan_calls.go",
+        "going_plan_earlier.go",
         "going_plan_lookups.go",
         "going_plan_review.go",
         "going_plan_undo.go",
