@@ -7,13 +7,11 @@ go_library(
         "create.go",
         "lock.go",
         "plan.go",
-        "probe.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/boardrank",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",

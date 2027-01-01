@@ -145,7 +145,6 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testnatsstream",
-        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
