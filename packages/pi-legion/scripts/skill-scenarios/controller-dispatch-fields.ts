@@ -56,9 +56,10 @@ const BODY = exclusions(
     "references to other records",
   ],
   [
-    "anchor.artifact anchor.mark_id anchor.quote blocks.[].id in_reply_to in_reply_to_block quote rank.after rank.before reply_to reply_to_block",
+    "anchor.artifact anchor.block_range.block_id anchor.block_range.quote anchor.mark_id anchor.quote blocks.[].id in_reply_to in_reply_to_block quote rank.after rank.before reply_to reply_to_block",
     "existing text and positions used to address a passage",
   ],
+  ["anchor.source_snapshot", "encoded document state at selection"],
   [
     "branch commit default_repository end_commit external external_links.[].kind external_links.[].url program repo repos.[] run_branch screenshots.[] start_commit url",
     "references to code, deployments or attachments",
@@ -215,7 +216,7 @@ const SCOPED_BODY = [
         "references to other records",
       ],
       [
-        "production_check_role tasks.[].agent tasks.[].model tasks.[].role tasks.[].type",
+        "tasks.[].agent tasks.[].model tasks.[].role tasks.[].type",
         "agent, model and role selectors",
       ],
       ["plan_group tasks.[].workspace", "state or routing tags"],
@@ -242,7 +243,6 @@ const SCOPED_BODY = [
         "state or routing tags",
       ],
       ["notices.[].owed_at waits.[].wake_at", "timestamps and cursors"],
-      ["plan.production_check_role", "agent, model and role selectors"],
       [under("plan.tasks.[]", "agent model role type"), "agent, model and role selectors"],
       [
         under(
@@ -278,7 +278,8 @@ const SCOPED_BODY = [
       [under("task_wait", "attempt binding_id task_key team_run"), "references to other records"],
       ["task_wait.session", "attribution or recipients"],
       ["deadline task_wait.wake_at", "timestamps and cursors"],
-      ["disposition", "state or routing tags (received or superseded)"]
+      ["disposition", "state or routing tags (received or superseded)"],
+      ["task_wait.end_reason", "state or routing tags (deadline, matched, interrupted or agent_ended)"]
     ),
   },
   {

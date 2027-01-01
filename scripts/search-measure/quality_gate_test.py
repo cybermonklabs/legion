@@ -5,20 +5,19 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from measure_test import FakeClock
-from quality_judge_test import publish_prompt
+from quality_judge_test import IN_PROCESS_RESAMPLES, publish_prompt
 from quality_outcome_test import baseline_row
 from quality_run import MODES, write_saved_run
-from quality_run_test import SearchHandler, write_rows
-from quality_score_test import answer
+from quality_run_test import search_server, write_rows
+from quality_score_test import answer, run_main
 from quality_set import REFERENCE_SET_ISSUE
 from quality_set_test import ISSUE, ITEM, agent, context, data, header, sourced
 from score_set import main
-from stand_in_dispatch import V2Reads, file_path, file_row, serving
+from stand_in_dispatch import V2Reads, file_path, file_row
 
 CHANGE = "ACME-100"
 DRY_ISSUE = "ACME-101"
@@ -43,10 +42,30 @@ class DispatchFixture(V2Reads):
                 meta=header(version, frozen=version != 3))
 
 
+class GateRun:
+    """A test that runs the gate in process against self.client: each artifact the gate writes is kept
+    in self.records, and each bootstrap takes IN_PROCESS_RESAMPLES resamples."""
+
+    def patch_gate(self, enter):
+        def write_artifact(issue, name, path, **_):
+            self.records.setdefault((issue, name), []).append(Path(path).read_bytes())
+
+        enter(patch("quality_score.BOOTSTRAP_RESAMPLES", IN_PROCESS_RESAMPLES))
+        for target in ("score_set.ReadOnlyDispatch", "quality_gate.ReadOnlyDispatch"):
+            enter(patch(target, return_value=self.client))
+        for target in ("quality_gate.write_artifact", "score_set.write_artifact", "quality_judge.write_artifact"):
+            enter(patch(target, side_effect=write_artifact))
+
+    def run_gate(self, commit, *args, status=0):
+        argv = ["gate", "--issue", CHANGE, "--commit", commit, "--set-issue", ISSUE,
+                "--cache", str(self.root / "cache"), "--model-under-test", "none", "--aim", "short", *args]
+        return run_main(self, argv, status)
+
+
 class EarlyRefusalTest(unittest.TestCase):
     def test_bad_inputs_refuse_before_search_item_reads_or_writes(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        server = serving(self, HTTPServer(("127.0.0.1", 0), SearchHandler))
+        server = search_server(self, [])
         url = f"http://127.0.0.1:{server.server_port}"
 
         qid = "A001"
@@ -158,7 +177,6 @@ class EarlyRefusalTest(unittest.TestCase):
                               if path.startswith(item_path) or path in (item_issue, owner_root)]
                 self.assertEqual(item_reads, [])
                 self.assertFalse(case_cache.exists())
-
 
     def test_scorer_commands_refuse_invalid_args_without_echo_or_effects(self):
         hidden = "synthetic private command value"

@@ -161,7 +161,9 @@ func (l *lease) releaseTurn(now time.Time, mail leaseMail) (turn leaseTurn) {
 		if turn.is = l.isAdrift() && !isEnding; !turn.is {
 			return turn
 		}
-		isAtOnce = true
+		if isAtOnce = true; mail.owed {
+			turn.at = l.link.at.Add(l.times.Repeat)
+		}
 	case live == 0:
 		if turn.is = l.isRestoredHeld(); !turn.is {
 			return turn
@@ -401,6 +403,12 @@ func (l *lease) forceLook(now time.Time) (q leaseQuestion, is bool) {
 	return l.asks(since), true
 }
 
+func (l *lease) lastBeat() moment { return l.link.newest(l.beat) }
+
+func (l *lease) isUnseen() bool {
+	return l.claimed.order != 0 && !l.mayArrive() && !l.lastBeat().at.Before(l.looked.at.Add(l.times.LookAgain))
+}
+
 func (l *lease) mayArrive() bool {
 	return l.claimed.order != 0 && l.looked.at.Before(l.claimed.at.Add(l.times.ClaimLate))
 }
@@ -479,6 +487,9 @@ func (l *lease) lookTurn(now time.Time, mail leaseMail) (turn leaseTurn) {
 	isWaiting := isReleasing || l.isWanted() && l.waitUntil(native.RoleCallVerbClaim).After(now)
 	needs((isAway && l.mayArrive() || isReleasing) && l.link.at.Sub(l.said) >= l.times.Repeat, l.link)
 	needs((live || isWaiting || l.mayArrive()) && !(l.isRenewing() && l.isRenewedNow(now)) && l.beat.at.Sub(l.said) >= l.times.Repeat, l.beat)
+	if r := l.latest(native.RoleCallVerbRead); !turn.is && isAway && !live && l.isUnseen() && (r == nil || r.order < l.lastBeat().order) {
+		turn.at, turn.is, turn.call.isSlow = l.lastBeat().at, true, true
+	}
 	return turn
 }
 

@@ -416,7 +416,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			boot.RetiredIndexes = entries
 		}
 	}
-	grace := shutdownGrace(boot)
+	grace := shutdownGrace(boot.StopGrace)
 	if grace > stopGrace || grace <= shutdownAfterDrain {
 		problems.invalid("DISPATCH_TEST_STOP_GRACE", fmt.Errorf("DISPATCH_TEST_STOP_GRACE=%q (expected more than %s, the document service's %s budget and the %s exit reserve, and at most %s, a deployment's stop grace)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_STOP_GRACE")), shutdownAfterDrain, documentShutdownTimeout, shutdownExitReserve, stopGrace))

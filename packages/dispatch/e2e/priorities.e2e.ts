@@ -64,7 +64,6 @@ const BACKLOG_COLUMNS = ["Advances", "Moved there"] as const;
 const HIDDEN_COLUMNS = [
   "Priority",
   "Queue",
-  "Epic",
   "Assignee",
   "Created by",
   "Labels",

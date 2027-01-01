@@ -39,10 +39,6 @@ var ServerDrainBeforeAnswerForTest = func(s *server, route apicore.ApiRoute, han
 	return requestkit.Of(s.Server).DrainBeforeAnswer(route, handler)
 }
 
-var ServerFindArtifactByNameOrSlugForTest = func(s *server, ctx context.Context, q core.Queryer, target core.ArtifactTarget, name string) (model.Artifact, error) {
-	return documentkit.Of(s.Server).FindArtifactByNameOrSlug(ctx, q, target, name)
-}
-
 var ServerLimitedTokenMessagesForTest = (*server).LimitedTokenMessages
 
 var ServerLoadAnchorArtifactForTest = func(s *server, ctx context.Context, q core.Queryer, owner core.Owner, artifactRef string) (model.Artifact, error) {

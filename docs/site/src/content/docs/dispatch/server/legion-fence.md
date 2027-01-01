@@ -27,7 +27,7 @@ A close that the fence refuses in one of its steps can answer `409 ISSUE_CHANGED
 A Rewrite of a decision can keep words that its document lost because its save failed.
 So stop every Legion daemon that names an epoch before such a roll back.
 
-Finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)) before this release's migrations first run, as that section requires.
+Finish the one-time fills of an older database before `legion-envoy-v59.0.0` or a later release first runs on it, as [Migrations](/legion/dispatch/running-dispatch/#migrations) requires.
 Once a fence stands it is too late: `legion-envoy-v51.1.1`, which runs the fills, cannot start then.
 
 ## A raise waits for every server process

@@ -272,11 +272,8 @@
 ["TestHardBreaksWeighAsTheirTextAndABlock"]	300
 ["TestHeavyBodiesCountedHelper"]	300
 ["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300
-["TestIncrementalRenderGuards"]	300
-["TestIncrementalRenderLayoutRecordsBlocksAndSize"]	300
 ["TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument"]	300
 ["TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures"]	300
-["TestIncrementalRenderReadsBlocksAsTheWholeRead"]	300
 ["TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps"]	300
 ["TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs"]	300
 ["TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs"]	300
