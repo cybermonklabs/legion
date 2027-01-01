@@ -22,6 +22,13 @@ import (
 type windowHooks struct {
 	waiting          func(at time.Time, ok bool)
 	waitingReadiness func()
+	readinessAsked   func(number int, from time.Time)
+}
+
+func (h *windowHooks) heardReadinessAsked(number int, from time.Time) {
+	if h.readinessAsked != nil {
+		h.readinessAsked(number, from)
+	}
 }
 
 func (h *windowHooks) passLoopHooks() duty.WokenHooks { return duty.WokenHooks{Waiting: h.waiting} }

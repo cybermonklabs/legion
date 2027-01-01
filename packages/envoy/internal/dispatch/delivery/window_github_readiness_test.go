@@ -34,6 +34,7 @@ func newReadinessTestReconcileWithClock(t *testing.T, clock clock.Clock, repos .
 	r, fake := newWindowTestReconcileWithClock(t, &windowTestCI{}, clock, repos...)
 	r.WithGitHubReadiness([]string{"acme/widgets"}, nil)
 	fake.readinessRepos = map[string]bool{"acme/widgets": true}
+	hearReadinessAsked(t, r)
 	return r, fake
 }
 
@@ -76,6 +77,28 @@ func TestGitHubReadinessEmptyCensusLeavesCoverageUnread(t *testing.T) {
 	}
 	if fake.listReads != listed+1 {
 		t.Errorf("the same empty scope was listed again")
+	}
+}
+
+// An empty listing names every open pull request there is, so the window counts the repository as
+// read (GitHubReadinessCompleteAt), although the census's own coverage clock stays where it was.
+//
+// Fails where the window reads the coverage clock alone: after an empty first listing a pull request
+// that opens stays unread with the whole repository until a later listing names it.
+func TestTheWindowCountsAnEmptyListingAsARead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = nil
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.readGitHubReadinessScope(ctx, windowReadinessScope{repo: "acme/widgets"}, "test census"); err != nil {
+		t.Fatal(err)
+	}
+	repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
+	if err != nil || repository == nil || repository.GitHubReadinessCompleteAt == nil {
+		t.Fatalf("after an empty listing the window read the repository as %+v (%v); want it read", repository, err)
 	}
 }
 

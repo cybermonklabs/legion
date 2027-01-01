@@ -1305,6 +1305,10 @@ func newPushCensusFixture(t *testing.T, branch string, pulls int) *pushCensusFix
 	clock := clocktest.New(windowTestStart)
 	r, fake := newReadinessTestReconcileWithClock(t, censusPacingClock{clock})
 	seedWindowRepository(t, t.Context(), r.pool)
+	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set github_readiness_complete_at = null
+		where repo = $1`, pushCensusRepo); err != nil {
+		t.Fatal(err)
+	}
 	f := &pushCensusFixture{r: r, fake: fake, clock: clock, branch: branch, pulls: pulls,
 		in: &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{pushCensusRepo},
 			heldDurable: heldDurable{tuning: tuningFor(t)}}}

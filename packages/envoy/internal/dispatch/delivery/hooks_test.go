@@ -80,6 +80,10 @@ func setWaitingReadiness(_ testing.TB, r *WindowReconcile, hook func()) {
 	r.waitingReadiness = hook
 }
 
+func setReadinessAsked(_ testing.TB, r *WindowReconcile, hook func(int, time.Time)) {
+	r.readinessAsked = hook
+}
+
 func setLoopWaiting(_ testing.TB, loop *duty.WokenLoop, hook func(time.Time, bool)) {
 	loop.Hooks.Waiting = hook
 }

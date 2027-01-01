@@ -4,8 +4,11 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -18,13 +21,83 @@ func readinessReadsOfSeven(fake *windowTestGitHub) int {
 	return fake.initialReads[7]
 }
 
-func readinessAskedAt(t *testing.T, r *WindowReconcile) time.Time {
+type readinessAnchor struct {
+	stored, at time.Time
+}
+
+type readinessAnchors struct {
+	mu   sync.Mutex
+	rows map[int]readinessAnchor
+}
+
+var readinessAnchorsOf sync.Map
+
+func hearReadinessAsked(t *testing.T, r *WindowReconcile) {
 	t.Helper()
-	next, err := r.nextPendingGitHubReadiness(t.Context())
+	anchors := &readinessAnchors{rows: map[int]readinessAnchor{}}
+	readinessAnchorsOf.Store(r, anchors)
+	t.Cleanup(func() { readinessAnchorsOf.Delete(r) })
+	setReadinessAsked(t, r, func(number int, stored time.Time) {
+		anchors.mu.Lock()
+		defer anchors.mu.Unlock()
+		anchors.rows[number] = readinessAnchor{stored, r.clock.Now()}
+	})
+}
+
+func readinessAnchorsFor(r *WindowReconcile) *readinessAnchors {
+	if anchors, ok := readinessAnchorsOf.Load(r); ok {
+		return anchors.(*readinessAnchors)
+	}
+	return &readinessAnchors{}
+}
+
+func readinessRefresh(t *testing.T, r *WindowReconcile) (time.Time, error) {
+	t.Helper()
+	next, err := r.refreshGitHubReadiness(t.Context())
+	type dueRow struct {
+		number int
+		due    *time.Time
+		now    time.Time
+	}
+	rows, queryErr := r.pool.Query(t.Context(), windowReadinessDue+`
+		select number, nullif(due_at, '-infinity'), clock_timestamp() from due where due_at is not null`,
+		r.readiness, windowReadinessRetry, windowReadinessRefusedRetry, windowColdReadAge)
+	if queryErr != nil {
+		t.Fatal(queryErr)
+	}
+	due, queryErr := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dueRow, error) {
+		var d dueRow
+		return d, row.Scan(&d.number, &d.due, &d.now)
+	})
+	if queryErr != nil {
+		t.Fatal(queryErr)
+	}
+	anchors := readinessAnchorsFor(r)
+	anchors.mu.Lock()
+	defer anchors.mu.Unlock()
+	for _, d := range due {
+		asked := r.clock.Now()
+		if d.due != nil {
+			from, ok := anchors.rows[d.number]
+			if !ok {
+				from = readinessAnchor{d.now, r.clock.Now()}
+			}
+			asked = from.at.Add(d.due.Sub(from.stored))
+		}
+		if next.IsZero() || asked.Before(next) {
+			next = asked
+		}
+	}
+	return next, err
+}
+
+func readinessDatabaseTime(t *testing.T, r *WindowReconcile, at time.Time) time.Time {
+	t.Helper()
+	now, err := r.windowClock(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return next
+	return now.Add(at.Sub(r.clock.Now()))
 }
 
 func readinessPassTime(t *testing.T, r *WindowReconcile, clk *clocktest.Fake, d time.Duration) {
@@ -61,11 +134,20 @@ func readinessShiftTimes(t *testing.T, r *WindowReconcile, d time.Duration) bool
 				|| case when github_readiness_fence ? 'retry_at' then jsonb_build_object('retry_at',
 					(github_readiness_fence->>'retry_at')::timestamptz - $1::interval) else '{}'::jsonb end
 				|| case when github_readiness_fence ? 'head_repair_at' then jsonb_build_object('head_repair_at',
-					(github_readiness_fence->>'head_repair_at')::timestamptz - $1::interval) else '{}'::jsonb end,
+					(github_readiness_fence->>'head_repair_at')::timestamptz - $1::interval) else '{}'::jsonb end
+				|| case when github_readiness_fence ? 'head_repair_held_at' then jsonb_build_object('head_repair_held_at',
+					(github_readiness_fence->>'head_repair_held_at')::timestamptz - $1::interval) else '{}'::jsonb end,
 			github_readiness_invalidated_at = github_readiness_invalidated_at - $1::interval
 		where repo = 'acme/widgets'`, d); err != nil {
 		t.Error(err)
 		return false
+	}
+	anchors := readinessAnchorsFor(r)
+	anchors.mu.Lock()
+	defer anchors.mu.Unlock()
+	for number, a := range anchors.rows {
+		a.stored = a.stored.Add(-d)
+		anchors.rows[number] = a
 	}
 	return true
 }
@@ -96,8 +178,7 @@ func TestReadinessRepairReadsAgainAfterAWakesReadAnsweredAnotherCommitsChecks(t 
 	fake.mu.Lock()
 	pull["statusCheckRollup"] = readinessCheckRollup("head-6", "ci-ok", "COMPLETED", "SUCCESS", 1)
 	fake.mu.Unlock()
-	_, _ = r.refreshGitHubReadiness(ctx)
-	next := readinessAskedAt(t, r)
+	next, _ := readinessRefresh(t, r)
 	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-ok"}) {
 		t.Fatalf("setup: the read whose check rollup answered another commit stored the rules %v, want [ci-ok]", required)
 	}
@@ -148,15 +229,14 @@ func TestReadinessRepairWaitsLongerAfterEachUncoveredReadInARow(t *testing.T) {
 	for run := range want {
 		readinessPassTime(t, r, clk, due.Sub(clk.Now()))
 		reads := readinessReadsOfSeven(fake)
-		_, _ = r.refreshGitHubReadiness(ctx)
-		next := readinessAskedAt(t, r)
+		next, _ := readinessRefresh(t, r)
 		if readinessReadsOfSeven(fake) == reads {
 			t.Fatalf("run %d of the repair, at %v, did not read #7, whose facts stay owed", run+1, due)
 		}
 		if !next.After(due) {
 			t.Fatalf("run %d of the repair left #7 uncovered and asked to run again at %v, not after %v", run+1, next, due)
 		}
-		waits = append(waits, next.Sub(due).Round(time.Second))
+		waits = append(waits, next.Sub(due))
 		due = next
 	}
 	if !slices.Equal(waits, want) {
@@ -196,11 +276,7 @@ func TestReadinessRepairAsksForARetryTimeThatFallsDuringItsRun(t *testing.T) {
 		values ('acme/widgets', 8, 'head-8') on conflict do nothing`); err != nil {
 		t.Fatalf("setup: a facts row of #8: %v", err)
 	}
-	now, err := r.windowClock(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := clk.Now()
+	now := clk.Now()
 	asked := now.Add(10 * time.Second)
 	tag, err := r.pool.Exec(ctx, `update pull_request_window_facts f set github_readiness = s.github_readiness,
 			github_readiness_invalidated_at = null,
@@ -209,7 +285,7 @@ func TestReadinessRepairAsksForARetryTimeThatFallsDuringItsRun(t *testing.T) {
 		from pull_request_window_facts s
 		where f.repo = 'acme/widgets' and f.number in (7, 8) and s.repo = f.repo and s.number = 7
 			and exists (select from pull_request_heads h where lower(h.repo) = f.repo and h.number = f.number and h.state = 'open')`,
-		now, asked)
+		readinessDatabaseTime(t, r, now), readinessDatabaseTime(t, r, asked))
 	if err != nil || tag.RowsAffected() != 2 {
 		t.Fatalf("setup: owe #7 a retry now and #8 one at %v: %v (%d open rows)", asked, err, tag.RowsAffected())
 	}
@@ -220,12 +296,11 @@ func TestReadinessRepairAsksForARetryTimeThatFallsDuringItsRun(t *testing.T) {
 	}
 	fake.mu.Unlock()
 	reads := readinessReadsOfSeven(fake)
-	_, _ = r.refreshGitHubReadiness(ctx)
-	next := readinessAskedAt(t, r)
+	next, _ := readinessRefresh(t, r)
 	if readinessReadsOfSeven(fake) == reads {
 		t.Fatalf("setup: the repair at %v did not read #7, due then", now)
 	}
-	if next.IsZero() || next.Sub(clk.Now()) > max(asked.Sub(now)-clk.Now().Sub(start), windowWakeGap) {
+	if next.IsZero() || next.After(asked) {
 		t.Fatalf("the repair that started at %v and read the rules until %v asked to run again at %v, not by #8's asked time %v", now, clk.Now(), next, asked)
 	}
 }
@@ -251,8 +326,7 @@ func TestReadinessRepairAsksAgainAfterAnOwedReadThatStoredNothing(t *testing.T) 
 	fake.mu.Unlock()
 	reads := readinessReadsOfSeven(fake)
 	before := clk.Now()
-	_, err := r.refreshGitHubReadiness(ctx)
-	next := readinessAskedAt(t, r)
+	next, err := readinessRefresh(t, r)
 	if readinessReadsOfSeven(fake) == reads {
 		t.Fatalf("setup: the repair at %v did not ask GitHub for #7, owed by the wake", before)
 	}
@@ -261,16 +335,48 @@ func TestReadinessRepairAsksAgainAfterAnOwedReadThatStoredNothing(t *testing.T) 
 	}
 }
 
+// A read the readiness repair owes that GitHub's batch leaves unanswered is asked for again a minute
+// after the batch ends, as where the repair asks to run again once it has read the batch.
+//
+// Fails where the minute counts from the start of the read: a batch that takes a while brings the
+// next read of the unanswered pull request closer by as long as it took.
+func TestReadinessRepairAsksAgainAMinuteAfterTheUnansweredBatchEnds(t *testing.T) {
+	t.Parallel()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	primeReadiness(t, r)
+	deliverRulesetWake(t, r)
+	settleRulesetWake(t, r)
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	fake.beforeDirect = func() {
+		clk.Advance(20 * time.Second)
+		readinessShiftTimes(t, r, 20*time.Second)
+	}
+	fake.mu.Unlock()
+	reads := readinessReadsOfSeven(fake)
+	next, err := readinessRefresh(t, r)
+	if readinessReadsOfSeven(fake) == reads {
+		t.Fatal("setup: the repair did not ask GitHub for #7, owed by the wake")
+	}
+	if want := clk.Now().Add(windowReadinessRetryAfter); next.Before(want) {
+		t.Fatalf("after a batch that ended at %v without #7's answer (%v) the repair asked to run again at %v; want no sooner than %v",
+			clk.Now(), err, next, want)
+	}
+}
+
 func readinessConflictAsked(t *testing.T, r *WindowReconcile, clk *clocktest.Fake) time.Duration {
 	t.Helper()
-	if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
+	next, err := readinessRefresh(t, r)
+	if err != nil {
 		t.Fatal(err)
 	}
-	next := readinessAskedAt(t, r)
 	if next.IsZero() {
 		return 0
 	}
-	return next.Sub(clk.Now()).Round(time.Second)
+	return next.Sub(clk.Now())
 }
 
 // GitHub computes a conflict result only once it is asked, and answers UNKNOWN until then. A sweep

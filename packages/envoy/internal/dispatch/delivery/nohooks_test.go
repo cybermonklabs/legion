@@ -110,6 +110,8 @@ func setWaitingReadiness(t testing.TB, _ *WindowReconcile, _ func()) {
 	t.Fatal(needsHooks)
 }
 
+func setReadinessAsked(testing.TB, *WindowReconcile, func(int, time.Time)) {}
+
 func setLoopWaiting(t testing.TB, _ *duty.WokenLoop, _ func(time.Time, bool)) {
 	t.Helper()
 	t.Fatal(needsHooks)

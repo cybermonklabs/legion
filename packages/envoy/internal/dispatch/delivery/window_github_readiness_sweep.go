@@ -1143,6 +1143,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			}
 			fence.Retries++
 			fence.RetryAt = stored.Add(wait.Ceiling(fence.Retries)).Truncate(time.Microsecond)
+			r.heardReadinessAsked(p.Number, stored)
 		case fence.Retry:
 			fence.RetryAt = time.Time{}
 		default:
@@ -1151,14 +1152,14 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		if repairing && !covered && !interrupted && !newerHeld && p.State == "OPEN" &&
 			(fence.HeadRepairAt == nil || started.After(*fence.HeadRepairAt)) {
 			fence.HeadRepairAt, fence.HeadRepairHead, fence.HeadRepairBaseRef = &started, p.Head, p.BaseRef
-			fence.HeadRepairBaseSHA, fence.HeadRepairSent = nil, false
+			fence.HeadRepairBaseSHA, fence.HeadRepairSent, fence.HeadRepairHeldAt = nil, false, nil
 			if repair.baseRef == p.BaseRef {
 				fence.HeadRepairBaseSHA = &repair.baseSHA
 			}
 		}
 		if (covered || interrupted) && fence.HeadRepairAt != nil && !fence.HeadRepairAt.After(started) {
 			fence.HeadRepairAt, fence.HeadRepairHead, fence.HeadRepairBaseRef = nil, "", ""
-			fence.HeadRepairBaseSHA, fence.HeadRepairSent = nil, false
+			fence.HeadRepairBaseSHA, fence.HeadRepairSent, fence.HeadRepairHeldAt = nil, false, nil
 		}
 	}
 	if p.State == "OPEN" && o != nil && o.BaseRef != "" && baseTip != "" {

@@ -590,8 +590,9 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	err = writeRepositoryBranch(ctx, r.pool, r.broker, full, queue.branch, queue.started, func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
 		var previousBase *string
 		if slices.Contains(r.readiness, full) {
-			err := tx.QueryRow(writeCtx, `select base_sha from merge_window_repositories where repo = $1 for no key update`, full).Scan(&previousBase)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			if err := store.ReadLockedRows(writeCtx, tx, func(row pgx.CollectableRow) error {
+				return row.Scan(&previousBase)
+			}, `select base_sha from merge_window_repositories where repo = $1 for no key update`, full); err != nil {
 				return false, err
 			}
 		}

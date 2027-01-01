@@ -216,12 +216,12 @@ It reads that pull request again five minutes after the event if the earlier rea
 The repair also reads open pull requests with missing or incomplete evidence or with evidence for an earlier head or target branch.
 GitHub computes a conflict result only once it is asked, and answers `UNKNOWN` until then.
 A pull request eligible for a full readiness read whose conflict result GitHub has not computed is read again 5 seconds later with no event to come, and after each such read in a row twice as long as before, up to five minutes, until GitHub answers; a read at a new base starts the waits again.
-A sweep that leaves such a retry wakes the readiness repair, which can run in another process and sleeps while nothing is owed; a sweep that got every answer wakes nobody.
+A sweep that leaves such a retry wakes the readiness repair, which can run in another process and sends GitHub no request while nothing is owed; a sweep that got every answer wakes nobody.
 A pull request ineligible for a full read needs no conflict result and gets no such retry, unless it lands with unknown mergeability.
 A base move makes a pull in a passed or landing staging run due immediately, even when an earlier head read failed for another base.
-A landing pull targeting the default branch remains due while mergeability is unknown, subject to the repair worker's minimum interval and any retry delay for the same base.
+A landing pull targeting the default branch remains due while mergeability is unknown or GitHub's test merge stands on an older commit of the default branch, subject to the repair worker's minimum interval; a retry time does not delay it.
 A landing pull targeting another branch is due at once when a push marks its mergeability unknown.
-Any other unknown mergeability of a landing pull, such as GitHub's own unknown answer or a test merge that stands on an older commit, is read again five minutes after the last read.
+Any other unknown mergeability of a landing pull, such as GitHub's own unknown answer for another target branch, is read again five minutes after the last read.
 When a repository spends the repair pass's budget, other eligible repositories get a turn before its next retry.
 The exhausted repository can retry as soon as those repositories have no more work in that pass, or after five minutes.
 If a by-number answer disagrees with the stored open state, head, or target branch, Dispatch confirms it through the normal pull request head read.
@@ -256,7 +256,7 @@ Workers share the five-minute census retry deadline after a request fails.
 A finished listing that leaves a pull request uncovered waits five minutes before another census.
 The repair can still read that pull request by number.
 Each listing logs its start, end, and number of pull requests read.
-An empty listing reports `UNKNOWN` and leaves the coverage timestamp unchanged.
+An empty listing reports `UNKNOWN` and leaves the coverage timestamp unchanged, but the merge window counts the repository as read, as after a listing that names every open pull request.
 If the repository owes no census or the census request failed, the empty listing makes known open pull requests due for a by-number read if their evidence predates the listing.
 A gap remains due until a census started after the gap returns complete coverage or two censuses started after the gap return empty.
 A gap census starts at least five minutes after the start of the last census attempt, however often gaps are recorded; a push census that is owed sooner is not delayed.
@@ -267,8 +267,8 @@ At start, Dispatch lists every readiness repository once, and tries again after 
 The first listing that names every open pull request records the repository's coverage also where GitHub's answer left a pull request out.
 For such a pull request, that listing removes the positive evidence from an observation older than the listing (its review, conflict result and check sets), so the pull request stays unread until a read answers it.
 A read after an invalidation that still leaves the pull request uncovered asks for another read later each time: one minute after the first such read, doubling up to an hour.
-The repair reads such a pull request at that time: the five-minute reads of incomplete evidence and after an event do not apply to it.
-A read the repair owes after an invalidation or a ruleset wake, or at a retry time, that GitHub leaves unanswered is tried again after one minute; a by-number answer that Dispatch confirms through REST keeps the five-minute wait above.
+The repair reads such a pull request again at that time, unless a new event or a landing reason above makes it due sooner: the five-minute reads of incomplete evidence, after an event, and of a pull request that waits for a required review do not apply to it.
+A read the repair owes after an invalidation or a ruleset wake, or at a retry time, that GitHub leaves unanswered is tried again one minute after the read ends; a by-number answer that Dispatch confirms through REST keeps the five-minute wait above.
 A ruleset wake makes the facts of the repository's pull requests due, and the repair reads none of them until 10 seconds after the wake, since GitHub's rules endpoint can answer the old rules for a while.
 
 ### The `merge-window` check run

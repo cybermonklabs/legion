@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
@@ -248,6 +249,7 @@ type windowReadinessFence struct {
 	HeadRepairBaseRef string                         `json:"head_repair_base_ref,omitempty"`
 	HeadRepairBaseSHA *string                        `json:"head_repair_base_sha,omitempty"`
 	HeadRepairSent    bool                           `json:"head_repair_sent,omitempty"`
+	HeadRepairHeldAt  *time.Time                     `json:"head_repair_held_at,omitempty"`
 	RefusedAt         *time.Time                     `json:"refused_at,omitempty"`
 	RefusedHead       string                         `json:"refused_head,omitempty"`
 	RefusedBase       string                         `json:"refused_base,omitempty"`
@@ -440,6 +442,9 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		after := p["after"]
 		if commitid.Zero(after) {
 			after = ""
+		}
+		if _, err := store.LockRows(ctx, tx, `select from merge_window_repositories where repo = $1 for no key update`, source.repo); err != nil {
+			return err
 		}
 		priorSHA, priorAt, err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"]))
 		if err != nil {

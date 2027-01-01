@@ -163,8 +163,8 @@ func TestWindowReadinessRepairReportsGitHubRequests(t *testing.T) {
 			if (err != nil) != (tc.failed > 0) {
 				t.Fatalf("readiness repair returned %v, want %d failures", err, tc.failed)
 			}
-			if got := fake.requests.Load() - before; got != 1 {
-				t.Fatalf("readiness repair made %d GitHub requests, want 1", got)
+			if got := fake.requests.Load() - before; got != 2 {
+				t.Fatalf("readiness repair made %d GitHub requests, want 2: the trunk's rules and the batch", got)
 			}
 			if tc.status == http.StatusOK {
 				if got := readGitHubReadinessTest(t, r)["review"]; got != "CHANGES_REQUESTED" {
@@ -186,10 +186,15 @@ func TestWindowReadinessRepairReportsGitHubRequests(t *testing.T) {
 				t.Fatalf("want one query with %d points and %d failures, got %v", tc.points, tc.failed, receipt)
 			}
 			requests, ok := receipt["requests"].([]any)
-			if !ok || len(requests) != 1 {
-				t.Fatalf("want one request receipt, got %v", receipt)
+			if !ok || len(requests) != 2 {
+				t.Fatalf("want two request receipts, the rules read's and the batch's, got %v", receipt)
 			}
-			request, ok := requests[0].(map[string]any)
+			rules, ok := requests[0].(map[string]any)
+			if !ok || rules["endpoint"] != "GET /repos/{owner}/{repo}/rules/branches/{branch}" || rules["repository"] != "acme/widgets" ||
+				rules["answer"] != float64(http.StatusOK) || rules["count"] != float64(1) {
+				t.Fatalf("want the rules read's receipt first, got %v", requests)
+			}
+			request, ok := requests[1].(map[string]any)
 			if !ok || request["endpoint"] != "POST /graphql" || request["repository"] != "acme/widgets" ||
 				request["answer"] != float64(tc.status) || request["count"] != float64(1) ||
 				request["installation"] != strconv.FormatInt(fake.app.installID, 10) {
