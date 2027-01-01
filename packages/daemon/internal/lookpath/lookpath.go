@@ -122,26 +122,15 @@ func ResolveSessionAgent(path string) (string, error) {
 // ResolveSessionAgentLaunch is ResolveSessionAgent that also says when the program is the omp.real
 // beside path, which is the double-wrapper layout.
 func ResolveSessionAgentLaunch(path string) (agent string, launched bool, err error) {
-	return resolveSessionAgent(path, false)
-}
-
-// ResolveLegacySessionAgent returns the launcher's identity input for an installation without launch reporting.
-func ResolveLegacySessionAgent(path string) (string, error) {
-	resolved, _, err := resolveSessionAgent(path, true)
-	return resolved, err
-}
-
-// resolveSessionAgent checks path again after a replacement, up to resolveAttempts checks in all.
-func resolveSessionAgent(path string, keepAdjacent bool) (agent string, launched bool, err error) {
 	for range resolveAttempts {
-		if agent, launched, err = resolveSessionAgentOnce(path, keepAdjacent); !errors.Is(err, ErrReplaced) {
+		if agent, launched, err = resolveSessionAgentOnce(path); !errors.Is(err, ErrReplaced) {
 			return agent, launched, err
 		}
 	}
 	return "", false, err
 }
 
-func resolveSessionAgentOnce(path string, keepAdjacent bool) (agent string, launched bool, err error) {
+func resolveSessionAgentOnce(path string) (agent string, launched bool, err error) {
 	if _, err := os.Stat(path); err != nil {
 		return "", false, err
 	}
@@ -173,11 +162,7 @@ func resolveSessionAgentOnce(path string, keepAdjacent bool) (agent string, laun
 		return agent, false, nil
 	}
 	runs := agent + ".real"
-	mode := firstCompiledBacking
-	if keepAdjacent {
-		mode = adjacentBacking
-	}
-	switch selected, err := inspectBacking(agent, wrapper, runs, mode); {
+	switch selected, err := inspectBacking(agent, wrapper, runs, true); {
 	case err != nil:
 		return "", false, err
 	case selected:
@@ -189,7 +174,7 @@ func resolveSessionAgentOnce(path string, keepAdjacent bool) (agent string, laun
 		return "", false, err
 	}
 	if beside := filepath.Join(dir, "omp.real"); beside != runs {
-		switch selected, err := inspectBacking(agent, wrapper, beside, compiledBacking); {
+		switch selected, err := inspectBacking(agent, wrapper, beside, false); {
 		case selected:
 			return beside, true, nil
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
@@ -199,15 +184,7 @@ func resolveSessionAgentOnce(path string, keepAdjacent bool) (agent string, laun
 	return "", false, fmt.Errorf("installed OMP wrapper %s runs %s, which is not a compiled executable, and the entry %s has no compiled omp.real beside it", agent, runs, path)
 }
 
-type backingMode uint8
-
-const (
-	compiledBacking backingMode = iota
-	firstCompiledBacking
-	adjacentBacking
-)
-
-func inspectBacking(agent string, wrapper os.FileInfo, backing string, mode backingMode) (bool, error) {
+func inspectBacking(agent string, wrapper os.FileInfo, backing string, legacy bool) (bool, error) {
 	snap, err := os.Lstat(backing)
 	if err != nil {
 		return false, err
@@ -235,23 +212,22 @@ func inspectBacking(agent string, wrapper os.FileInfo, backing string, mode back
 	if err := checkBacking(agent, wrapper, backing, held); err != nil {
 		return false, err
 	}
-	selected := true
-	if mode != adjacentBacking {
-		backingStage("held", backing)
-		data, err := openHeldData(descriptor)
-		switch {
-		case err == nil:
-			if data != descriptor {
-				defer data.Close()
-			}
-			backingStage("read", backing)
-			if _, selected, err = kindOf(data); err != nil {
-				return false, err
-			}
-		case mode == firstCompiledBacking && (errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)) && executeOnly(held):
-		default:
+	backingStage("held", backing)
+	data, err := openHeldData(descriptor)
+	var selected bool
+	switch {
+	case err == nil:
+		if data != descriptor {
+			defer data.Close()
+		}
+		backingStage("read", backing)
+		if _, selected, err = kindOf(data); err != nil {
 			return false, err
 		}
+	case legacy && (errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)) && executeOnly(held):
+		selected = true
+	default:
+		return false, err
 	}
 	backingStage("final", backing)
 	current, err := os.Lstat(backing)

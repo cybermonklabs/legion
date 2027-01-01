@@ -242,9 +242,13 @@ func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing
 	}
 }
 
-func TestTheLegacySessionPeerUsesTheWrapperAdjacentExecutable(t *testing.T) {
+// TestTheLegacySessionPeerTakesTheCompiledExecutableBesideTheEntry checks the rule of a start without
+// launch reporting behind an image that wraps Oh My Pi twice: the agent is the compiled omp.real beside
+// the entry the start names, never the second wrapper script beside the marked wrapper, and where
+// neither file is compiled the start names no agent, so its check is refused.
+func TestTheLegacySessionPeerTakesTheCompiledExecutableBesideTheEntry(t *testing.T) {
 	t.Parallel()
-	for _, row := range []string{"double-wrapper", "no-compiled-fallback"} {
+	for _, row := range []string{"double-wrapper", "no-compiled"} {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
 			r := newPeerRig(t)
@@ -261,22 +265,39 @@ func TestTheLegacySessionPeerUsesTheWrapperAdjacentExecutable(t *testing.T) {
 			if err := os.Symlink(wrapper, entry); err != nil {
 				t.Fatal(err)
 			}
-			if row == "double-wrapper" {
-				binary, err := os.ReadFile(launcherExe(t))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := testexec.WriteFile(entry+".real", binary, 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
 			r.start.AgentExecutable = entry
-			r.pod.add(guardProcess{
-				pid: peerAgent, ppid: peerShim, exe: wrapper + ".real",
-				args: []string{wrapper + ".real", "--mode", "rpc"}, ns: testerNamespace,
-			})
-			if err := r.check(t).admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
-				t.Fatalf("the legacy peer did not admit the wrapper-adjacent identity: %v", err)
+			if row == "no-compiled" {
+				if _, err := newSessionPeer(r.manager, r.start, nil); err == nil || !strings.Contains(err.Error(), "which is not a compiled executable") {
+					t.Fatalf("the check of a start whose omp.real files are both scripts = %v, want a refusal that names the script", err)
+				}
+				return
+			}
+			binary, err := os.ReadFile(launcherExe(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := testexec.WriteFile(entry+".real", binary, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := filepath.EvalSymlinks(filepath.Dir(entry))
+			if err != nil {
+				t.Fatal(err)
+			}
+			compiled := filepath.Join(dir, "omp.real")
+			script, err := filepath.EvalSymlinks(wrapper + ".real")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.pod.add(
+				guardProcess{pid: peerAgent, ppid: peerShim, exe: compiled, args: []string{compiled, "--mode", "rpc"}, ns: testerNamespace},
+				guardProcess{pid: peerAgentCopy, ppid: peerShim, exe: script, args: []string{script, "--mode", "rpc"}, ns: testerNamespace},
+			)
+			check := r.check(t)
+			if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
+				t.Fatalf("the process that runs the compiled omp.real beside the entry was refused: %v", err)
+			}
+			if err := check.admit(sessionproxy.Peer{PID: peerAgentCopy}); err == nil {
+				t.Fatal("the process that runs the second wrapper script beside the marked wrapper was admitted")
 			}
 		})
 	}

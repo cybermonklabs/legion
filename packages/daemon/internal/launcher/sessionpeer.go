@@ -104,7 +104,7 @@ func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (strin
 	case !filepath.IsAbs(command.AgentExecutable):
 		return "", fmt.Errorf("the agent's executable %q is not an absolute path", command.AgentExecutable)
 	}
-	agent, err := lookpath.ResolveLegacySessionAgent(command.AgentExecutable)
+	agent, err := lookpath.ResolveSessionAgent(command.AgentExecutable)
 	if err != nil {
 		return "", fmt.Errorf("resolve the agent's executable: %v", err)
 	}

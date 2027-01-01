@@ -212,12 +212,9 @@ func (c Config) launchReporter(entry string) (string, bool, error) {
 	return installedLaunchReporter(entry)
 }
 
-// resolveAgentLaunch is the mode-aware identity input: a reporting start's fixed compiled executable,
-// or the merge-base launch resolver's choice for a legacy one.
-func resolveAgentLaunch(command shimwire.LauncherStart, env []string, reporting bool) (string, error) {
-	if !reporting {
-		return resolveAgentExecutable(command, env)
-	}
+// resolveReportingAgent is a reporting start's identity input: the compiled executable the installed
+// wrapper runs, by the same resolver a start without reporting uses (resolveAgentExecutable).
+func resolveReportingAgent(command shimwire.LauncherStart) (string, error) {
 	agent, err := lookpath.ResolveSessionAgent(command.AgentExecutable)
 	if err != nil {
 		return "", fmt.Errorf("resolve the agent's executable: %v", err)
@@ -263,7 +260,7 @@ func (m *manager) planLaunch(ctx context.Context, command shimwire.LauncherStart
 		return legacy()
 	}
 	plan := launchPlan{reporting: true, entry: command.AgentExecutable, outer: outer}
-	plan.agent, plan.agentErr = resolveAgentLaunch(command, env, true)
+	plan.agent, plan.agentErr = resolveReportingAgent(command)
 	if recorded == nil {
 		return plan, nil
 	}
