@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The goal check's critical-path skeptic also asks which one item the most open tasks or task parts wait for, counted in one unit, and how many waited at the last goal check, or that this is unknown.
+  If no fewer wait, even while a worker has the item, it asks whether a smaller or narrower result would free them now, and proposes an untried one as the next work for a fresh worker beside the present one.
+time: 2027-01-01T01:29:09Z
+custom:
+  Issue: INFRA-9410

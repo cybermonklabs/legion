@@ -8,7 +8,6 @@ metadata:
 # Goal check
 
 The council offers outside perspectives to help your team work more effectively and deliver the approved outcomes sooner.
-The council studies the plan Legion runs, not a draft.
 
 **Done when:** both rounds are complete, Dispatch has saved a new `goal-check.md` version, and any plan change has a registration result.
 
@@ -37,7 +36,6 @@ The council studies the plan Legion runs, not a draft.
    List each issue by key with its running plan document and version, confirmed default task, or unavailable plan record.
    Include the task and worker states from `read_record`.
    Include the pull request step and the member's perspective.
-   The records let each member judge the work rather than the wording of a status summary.
    Use `wait` until all three return findings.
 
    - **Read pull requests in both rounds.**
@@ -48,6 +46,10 @@ The council studies the plan Legion runs, not a draft.
      What is the smallest result someone can use next that serves the goal?
      Which work could you remove, combine or run in parallel while delivering every approved outcome?
      Name the wait that most delays the result, the evidence for that dependency, and what can proceed before it clears.
+     Which one item do the most open tasks or task parts wait for, counted in one unit?
+     How many waited at the last goal check, or is that unknown?
+     If no fewer wait, even while a worker has it: would a smaller or narrower result free them now?
+     If nobody has tried one, propose it as the next work for a fresh worker beside the present one.
      Which `needs` entries lack evidence of a dependency?
 
    - **Dropped-work check.**
