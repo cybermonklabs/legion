@@ -310,6 +310,9 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	// This is set before the send, so a report or the end of a pause that comes while the send is out stands.
 	state.sent, state.taken, state.triedAt = true, false, n.now()
 	cause := cmp.Or(state.cause, "the daemon has not sent it since it started")
+	if state.cause != "" {
+		key = fmt.Sprintf("%s/again/%d", key, state.triedAt.UnixMilli())
+	}
 	if !state.reached.IsZero() {
 		key = fmt.Sprintf("%s/reached/%d", key, state.reached.UnixMilli())
 	}
