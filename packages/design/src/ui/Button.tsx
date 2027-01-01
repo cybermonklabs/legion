@@ -112,18 +112,16 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly corner?: never;
         readonly type?: "button" | "submit";
       } & SquareLook)
-    | ({
+    | {
         readonly square: false;
+        readonly variant?: SharedLook | OwnLookVariant;
         readonly fill?: never;
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: boolean | "over-a-note";
         readonly corner?: never;
         readonly type?: "button" | "submit";
-      } & (
-        | { readonly variant?: StandardButtonVariant; readonly size?: "compact" }
-        | { readonly variant: "plain" | OwnLookVariant; readonly size?: never }
-      ))
+      }
     | {
         readonly square: false;
         readonly variant: TextVariant;
