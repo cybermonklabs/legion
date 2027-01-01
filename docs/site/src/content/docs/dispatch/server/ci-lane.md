@@ -217,7 +217,11 @@ When the copies are to carry every delivery again, and every Dispatch process ru
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
 
-7. In the first full hour after `ci-lane serve`, read in Cloud SQL's Query Insights how long the database works on each of the CI intake's own writes, and compare it with the time calculated for that write before the serve.
+7. Run [`ci-backfill --needed`](/legion/dispatch/server/ci-backfill/#the-commits-that-issues-need) once an hour from then on.
+   It reads a commit from before the activation that an issue comes to need later, and nothing else does.
+   Run `ci-backfill --needed=all` once, for the closed issues: until then a check that CI proves there can read unread.
+
+8. In the first full hour after `ci-lane serve`, read in Cloud SQL's Query Insights how long the database works on each of the CI intake's own writes, and compare it with the time calculated for that write before the serve.
    If a write is slower than calculated, say so on the issue that tracks the switch.
 
 ## Before the first serve

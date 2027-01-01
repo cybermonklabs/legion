@@ -33,11 +33,7 @@ var meaningFilteredBudgets = map[string]core.MeaningFilteredBudget{
 }
 
 func (s *Server) meaningFilteredBudgetOf(arm *meaningVectorArmKind) core.MeaningFilteredBudget {
-	budget := meaningFilteredBudgets[arm.graph.Key]
-	if s.MeaningFilteredTuning != nil {
-		budget = s.MeaningFilteredTuning(arm.graph.Key, budget)
-	}
-	return budget
+	return s.aroundMeaningFilteredBudget(arm.graph.Key, meaningFilteredBudgets[arm.graph.Key])
 }
 
 const (
@@ -207,9 +203,7 @@ func (q *meaningQueue) endPass(arm *meaningVectorArmKind, pass *meaningFilteredP
 	if !pass.started.IsZero() {
 		pass.preparation = q.clock.Now().Sub(pass.started)
 	}
-	if hook := q.s.MeaningFilteredSeen; hook != nil {
-		hook(core.MeaningFilteredEvent{Graph: pass.graph, Path: meaningFilteredPass, Preparation: pass.preparation, Outcome: pass.outcome})
-	}
+	q.afterFilteredPass(pass)
 	q.queueDependents(arm, pass)
 }
 

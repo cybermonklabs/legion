@@ -6,7 +6,8 @@ import { ApiError } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import "../writes/kinds";
-import { plainWrite, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
 import { nodeOperationsRequest } from "./conversation-wire";
 import {
   keptLinesEntry,

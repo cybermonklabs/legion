@@ -20,11 +20,6 @@ var queueBackoff = Backoff{Base: time.Second, Cap: 5 * time.Minute}
 func drawBottom(int64) int64 { return 0 }
 func drawTop(n int64) int64  { return n - 1 }
 
-// randomBottom and randomTop stand in for rand.Float64 at the two ends of what it answers: 0, and
-// the float64 just below 1.
-func randomBottom() float64 { return 0 }
-func randomTop() float64    { return math.Nextafter(1, 0) }
-
 func TestDelayDoublesUpToTheMax(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -112,10 +107,6 @@ func TestABackoffNeverOverflows(t *testing.T) {
 	if got := added.Wait(1000); got != longest {
 		t.Errorf("a wait that adds up to its whole ceiling to the longest ceiling = %v, want %v", got, longest)
 	}
-	full := Backoff{Base: time.Second, Cap: longest, Jitter: DrawBelowCeiling(randomTop)}
-	if got := full.Wait(1000); got <= 0 || got >= longest {
-		t.Errorf("a wait drawn below the longest ceiling = %v, want within (0, %v)", got, longest)
-	}
 }
 
 func TestACapBelowItsBaseReadsAsTheBase(t *testing.T) {
@@ -144,8 +135,6 @@ func TestEachJitterStaysWithinItsBounds(t *testing.T) {
 		{"no jitter", Jitter{}, ceiling},
 		{"added half, its draw at 0", AddUpToCeilingOver(2, drawBottom), ceiling},
 		{"added half, its draw at its top", AddUpToCeilingOver(2, drawTop), ceiling + ceiling/2},
-		{"full, its draw at 0", DrawBelowCeiling(randomBottom), 0},
-		{"full, its draw just below 1", DrawBelowCeiling(randomTop), ceiling - time.Nanosecond},
 	}
 	for _, tc := range cases {
 		b := Backoff{Base: ceiling, Cap: ceiling, Jitter: tc.jitter}

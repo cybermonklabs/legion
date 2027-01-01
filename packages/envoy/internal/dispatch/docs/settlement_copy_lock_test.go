@@ -487,7 +487,9 @@ func TestARestartedSettlementStopsShortOnItsOwnState(t *testing.T) {
 	`, document); err != nil {
 		t.Fatalf("remove the document: %v", err)
 	}
-	attempt := &settlement{settledRoom: settledRoom{service: service, room: document, parent: ctx}, tx: first}
+	_, limit := service.limitSettlement(ctx)
+	defer limit.close()
+	attempt := &settlement{settledRoom: settledRoom{service: service, room: document, parent: ctx, limit: limit}, tx: first}
 	if outcome := attempt.again().stoppedShort(errors.New("begin document transaction: refused")); outcome.next != settleEnded || outcome.err != nil {
 		t.Fatalf("the restart of a removed document's settlement stopped with next %v and error %v, want it ended", outcome.next, outcome.err)
 	}

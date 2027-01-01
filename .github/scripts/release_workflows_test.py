@@ -14,6 +14,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -447,6 +448,11 @@ case $program in
     mkdir -p assets out; echo "$1" > out/target; echo "plugin $1" > "assets/pulumi-resource-envoy-infra-v$VERSION-${1/\//-}.tar.gz"
     echo "cli $1" > "assets/envoy-infra-${1/\//-}.tar.gz" ;;
   release-smoke-envoy-infra.sh) event consume envoy-infra-smoke "$(<out/target)" "$VERSION" ;;
+  worker-image-check.sh)
+    test -f packages/daemon/docker/tool-namespace-check.py
+    test "$(<.fixture-revision)" = "$GITHUB_SHA"
+    [[ $# == 1 && $1 == "$RUNNER_TEMP/worker.oci.tar" && -s $1 ]]
+    event worker-probe "$1" ;;
   check-loadtest-image.sh)
     grep -Fxq -- "$1" "$RUNNER_TEMP/loaded-images"
     root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -566,17 +572,13 @@ case $program in
         draft=false prerelease=false
         [ ! -e "$RELEASES/$tag.draft" ] || draft=true
         [ ! -e "$RELEASES/$tag.prerelease" ] || prerelease=true
-        case ${4:-} in
-          .draft) echo "$draft" ;;
-          '.draft == false and .prerelease == false')
-            if $draft || $prerelease; then echo false; else echo true; fi ;;
-          *)
-            if [ "${3:-}" = --jq ]; then
-              if $draft || $prerelease; then echo unpublished; else echo public; fi
-            else
-              printf '{"draft":%s,"prerelease":%s,"assets":[]}\n' "$draft" "$prerelease"
-            fi ;;
-        esac ;;
+        release=$(jq -nc --argjson draft "$draft" --argjson prerelease "$prerelease" \
+          '{draft: $draft, prerelease: $prerelease, published_at: (now | todateiso8601), assets: []}')
+        if [ "${3:-}" = --jq ]; then
+          jq -r "$4" <<< "$release"
+        else
+          echo "$release"
+        fi ;;
       'api graphql')
         query=''
         shift 2
@@ -590,7 +592,7 @@ case $program in
           esac
           shift 2
         done
-        lookup='(r[0-9]+): release\(tagName: "([^"]+)"\) \{ isDraft isPrerelease \}'
+        lookup='(r[0-9]+): release\(tagName: "([^"]+)"\) \{ isDraft isPrerelease publishedAt \}'
         answer=''
         while [[ $query =~ $lookup ]]; do
           tag=${BASH_REMATCH[2]} release=null
@@ -598,7 +600,8 @@ case $program in
             draft=false prerelease=false
             [ ! -e "$RELEASES/$tag.draft" ] || draft=true
             [ ! -e "$RELEASES/$tag.prerelease" ] || prerelease=true
-            release="{\"isDraft\":$draft,\"isPrerelease\":$prerelease}"
+            release=$(jq -nc --argjson draft "$draft" --argjson prerelease "$prerelease" \
+              '{isDraft: $draft, isPrerelease: $prerelease, publishedAt: (now | todateiso8601)}')
           fi
           answer+="${answer:+,}\"${BASH_REMATCH[1]}\":$release"
           query=${query#*"${BASH_REMATCH[0]}"}
@@ -705,7 +708,7 @@ class ReleaseFixtures:
             "build-agent-secrets", "build-envoy-infra", "smoke-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pack-decision",
             "pi-dispatch-manifest", "cipher-manifest", "dispatch-host-manifest",
             "check-daemon-rollback", "rollback-target",
-        )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh", dist_archive] + [
+        )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", scripts / "worker-image-check.sh", provider / "build.sh", dist_archive] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
         ]:
             path.write_text(FIXTURE_PROGRAM)
@@ -772,6 +775,9 @@ class ReleaseFixtures:
                 action = repo / ".github/actions" / name
                 action.mkdir(parents=True, exist_ok=True)
                 (action / "action.yml").write_text("{}\n")
+        probe = repo / "packages/daemon/docker/tool-namespace-check.py"
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        probe.touch()
         self.files = tuple(sorted(str(path.relative_to(repo)) for path in repo.rglob("*") if path.is_file()))
         self.jobs = {}
         self.guards = {}
@@ -1168,6 +1174,10 @@ class WorkflowRun:
         patterns = str(options.get("sparse-checkout", "")).split()
         cone = options.get("sparse-checkout-cone-mode", True)
         for path in self.world.fixtures.files:
+            if revision != ctx["github"]["workflow_sha"] and path in (
+                ".github/scripts/worker-image-check.sh", "packages/daemon/docker/tool-namespace-check.py"
+            ):
+                continue
             if path not in self.world.missing.get(revision, ()) and sparse_match(path, patterns, cone):
                 destination = target / path
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -1198,6 +1208,7 @@ class WorkflowRun:
             if not files:
                 raise AssertionError((self.name, scoped, "uploads no file", options))
             self.artifacts[options["name"]] = files
+            self.record("upload", scoped, options["name"], str(path))
         elif action == "actions/download-artifact":
             pattern = options.get("name", options.get("pattern", options.get("artifact")))
             found = [name for name in self.artifacts if fnmatch.fnmatchcase(name, pattern)]
@@ -2044,6 +2055,14 @@ def check_listener_smoke_source(workflows, work):
         selected, "test -stamp-of-the-selected-tree -tags smoke,testhooks -v -timeout 5m ./internal/smoke/"], result
 
 
+WORKER_PROBE_CHANGES = {
+    "disabled": (lambda steps, probe: [*steps[:probe], steps[probe] | {"if": "${{ false }}"}, *steps[probe + 1:]],
+                 "passed the tool-shutdown probe 0 times"),
+    "after upload": (lambda steps, probe: [*steps[:probe], *steps[probe + 1:], steps[probe]],
+                     "uploaded the worker archive before it passed the tool-shutdown probe"),
+}
+
+
 class ReleaseWorkflowTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -2072,16 +2091,45 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
         )))
         self.assertEqual(notes.count("Frozen"), planned.count("Frozen"))
 
+    def assert_probed_before_upload(self, run, job):
+        archive = str(run.root / job / "temp" / "worker.oci.tar")
+        rows = run.ledger()
+        probes = [index for index, row in enumerate(rows) if row == ("worker-probe", archive)]
+        uploads = [index for index, row in enumerate(rows) if row[:3] == ("upload", job, "worker-oci")]
+        self.assertEqual((len(probes), len(uploads)), (1, 1), f"{run.name}: {job} passed the tool-shutdown probe {len(probes)} times "
+                         f"and uploaded the worker archive {len(uploads)} times, want once each")
+        self.assertLess(probes[0], uploads[0], f"{run.name}: {job} uploaded the worker archive before it passed the tool-shutdown probe")
+
+    def run_changing_worker_probe(self, name, job, change, **options):
+        original = load_workflow
+
+        def load(filename):
+            document = copy.deepcopy(original(filename))
+            if filename == "release.yaml":
+                steps = list(document["jobs"][job]["steps"])
+                [probe] = [index for index, step in enumerate(steps) if "worker-image-check.sh" in step.get("run", "")]
+                document["jobs"][job]["steps"] = change(steps, probe)
+            return document
+        with mock.patch(f"{__name__}.load_workflow", load):
+            return WorkflowRun(name, self.world(name), **options)
+
+    def assert_probe_changes_refused(self, job, changes, **options):
+        for change in changes:
+            with self.subTest(probe=change):
+                alter, refusal = WORKER_PROBE_CHANGES[change]
+                run = self.run_changing_worker_probe(f"{job}-probe-{change.replace(' ', '-')}", job, alter, **options)
+                with self.assertRaisesRegex(AssertionError, refusal):
+                    self.assert_probed_before_upload(run, job)
+
 
 class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
     def test_frozen_plan_order_and_artifact_isolation(self):
         world = self.world("frozen")
         replaced = b'#!/bin/sh\nprintf "replaced\\t%s\\n" "$1" >> "$EVENTS"\n'
-        run = WorkflowRun("all-reserved", world, plant={
-            name: lambda files: files | {".github/scripts/release-create.sh": replaced}
-            for name in ("nats-hub-oci", "postgres-fixture-oci")
-        })
+        plant = {name: lambda files: files | {".github/scripts/release-create.sh": replaced} for name in ("nats-hub-oci", "postgres-fixture-oci")}
+        run = WorkflowRun("all-reserved", world, plant=plant)
         run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
+        self.assert_probed_before_upload(run, "worker_image")
         image = "ghcr.io/cybermonklabs/legion/ci"
         self.assertEqual(run.ledger("inspect"), [("inspect", f"docker://{image}:postgres-fixture-sha-{run.sha}"),
                                                   ("inspect", f"docker://{image}@{POSTGRES_DIGEST}")])
@@ -2190,6 +2238,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertIn(dist_read, retried)
         self.assertNotIn(("attest", DIST_IMAGE), retried)
         self.assertNotIn(("image", dist_tag), retried)
+        self.assert_probe_changes_refused("worker_image", WORKER_PROBE_CHANGES, plant=plant)
 
     def test_nats_attestation_does_not_hide_a_missing_source_tag(self):
         def already_attested(run):

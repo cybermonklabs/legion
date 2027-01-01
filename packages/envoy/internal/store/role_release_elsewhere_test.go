@@ -130,7 +130,7 @@ func TestARemovalOfAllNamesTheRoleThatStopsItOnlyToACallerWhoMayKnowOfIt(t *test
 				if named := strings.Contains(err.Error(), role); named != row.named {
 					t.Errorf("answered %q, want the role named: %t", err, row.named)
 				}
-				if !row.named && err.Error() != "one of the session's roles cannot be released now" {
+				if !row.named && err.Error() != "one of the session's roles cannot be checked or released now" {
 					t.Errorf("answered %q, want nothing but that a role cannot be released now", err)
 				}
 			})
@@ -211,7 +211,7 @@ func TestARemovalOfAllThatIsRefusedChangesNothingOrSaysThatItHadBegun(t *testing
 	}
 }
 
-func TestAReleaseByNameThatFailsOnceTheRoleIsFreeSaysThatItHadBegun(t *testing.T) {
+func TestAReleaseByNameThatFailsOnceTheRoleIsFreeSaysThatItHadBegunAndNamesNoOtherRole(t *testing.T) {
 	t.Parallel()
 	const role, holder, machine, project = "INFRA.named", "ses_release_named", "example-host", "example"
 	controller, lane := contracts.ControllerRoleToken(project), contracts.LegionNoticeTopicPrefix+project+contracts.ControllerNoticeSuffix
@@ -223,7 +223,7 @@ func TestAReleaseByNameThatFailsOnceTheRoleIsFreeSaysThatItHadBegun(t *testing.T
 	if row := registeredRow(t, reg, holder); !slices.Contains(row.Topics, lane) {
 		t.Fatalf("UNKNOWN: the row holds %v and not the notice lane %s, whose holder a write of the row reads", row.Topics, lane)
 	}
-	notNow := errors.New("not now")
+	notNow := errors.New("role " + controller + " is moving")
 	var asked atomic.Int32
 	reg.GuardRoles(func(of string) error {
 		if of == controller && asked.Add(1) > 1 {
@@ -231,10 +231,15 @@ func TestAReleaseByNameThatFailsOnceTheRoleIsFreeSaysThatItHadBegun(t *testing.T
 		}
 		return nil
 	}, nil)
-	_, err := reg.Remove(t.Context(), holder, []string{contracts.RoleTopicPrefix + role}, releasedByItsProcess, nil)
+	release := releasedByItsProcess
+	release.Rule = func(of string) (bool, error) { return of != controller, nil }
+	_, err := reg.Remove(t.Context(), holder, []string{contracts.RoleTopicPrefix + role}, release, nil)
 	reg.GuardRoles(nil, nil)
 	if !errors.Is(err, notNow) || !errors.Is(err, ErrReleasedInPart) {
-		t.Errorf("answered %v, want %v, and that the release had begun", err, notNow)
+		t.Fatalf("answered %v, want %v, and that the release had begun", err, notNow)
+	}
+	if strings.Contains(err.Error(), controller) {
+		t.Errorf("answered %q to a caller who may not know of the role %s, want it unnamed", err, controller)
 	}
 	assertClaimFreed(t, reg, role)
 }
