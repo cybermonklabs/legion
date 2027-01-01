@@ -29,18 +29,20 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 	if _, err := w.catchUpListedOwnWrites(ctx, listed); err != nil {
 		return err
 	}
+	// The refill mirrors the full listing even when admission cannot read an issue's row.
+	bootListing := listed
 	reads := map[string]intake.DispatchIssue{}
 	listed, err = w.readListedMoves(ctx, "boot", listed, reads, w.wakeIssueReconcile)
 	if err != nil {
 		return fmt.Errorf("read the rows of the issues the boot's listing moves: %w", err)
 	}
-	if err := w.reconcileReadTaskAdmission(ctx, listed, reads, true, w.wakeIssueReconcile); err != nil {
+	if err := w.reconcileReadTaskAdmission(ctx, listed, reads, true, bootListing, w.wakeIssueReconcile); err != nil {
 		return err
 	}
 	return w.readRankOrder(ctx)
 }
 
-func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, reads map[string]intake.DispatchIssue, boot bool, owe func(string)) error {
+func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, reads map[string]intake.DispatchIssue, boot bool, bootListing []dispatch.IssueSummary, owe func(string)) error {
 	reads = maps.Clone(reads)
 	listed = slices.Clone(listed)
 	versions := make(map[string]record.PullRequestLinkVersions, len(reads))
@@ -310,12 +312,12 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 	apply := func(ctx context.Context, tx pgx.Tx) error {
 		mirrored := summaries
 		if boot {
-			refilled, err := w.takeDispatchRefill(ctx, tx, listed)
+			refilled, err := w.takeDispatchRefill(ctx, tx, bootListing)
 			if err != nil {
 				return err
 			}
 			if refilled {
-				mirrored = listed
+				mirrored = bootListing
 			}
 		}
 		// UsesTypedAdmission reads an issue this pass did not ask Dispatch about as native, which is
@@ -361,7 +363,6 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 		owe(key)
 		delete(reads, key)
 		delete(keys, key)
-		listed = slices.DeleteFunc(listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
 		summaries = slices.DeleteFunc(summaries, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
 		candidates = slices.DeleteFunc(candidates, func(fact intake.DispatchIssue) bool { return fact.Key == key })
 		retained = slices.DeleteFunc(retained, func(fact intake.DispatchIssue) bool { return fact.Key == key })

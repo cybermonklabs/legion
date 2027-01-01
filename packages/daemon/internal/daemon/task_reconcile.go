@@ -1318,7 +1318,7 @@ func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.Issue
 		q.work.log.Warn("issue worker: could not read the row of an issue whose links an event changed; the issue reconcile reads it",
 			"issue", hint.Issue, "seq", hint.Revision, "event_id", intake.DispatchEventID(hint.Event), "error", err)
 		q.work.wakeIssueReconcile(hint.Issue)
-		return nil
+		return err
 	}
 	ctx = record.WithPullRequestLinkVersions(ctx, map[string]record.PullRequestLinkVersions{hint.Issue: versions})
 	err = store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1327,7 +1327,6 @@ func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.Issue
 	var changed *record.PullRequestLinkOwnershipChanged
 	if errors.As(err, &changed) {
 		q.work.wakeIssueReconcile(hint.Issue)
-		return nil
 	}
 	return err
 }

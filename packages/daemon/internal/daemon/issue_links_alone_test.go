@@ -224,8 +224,9 @@ func checkDelayedLinkRead(t *testing.T, pauseAt int32) {
 	want := linkedPull{Repo: "acme/widgets", Number: 8}
 	linked(t, rig, b, "the new owner's event while the old read is paused", want)
 	close(wrapped.resume)
-	if err := testwait.Receive(t, "the first owner's event to finish", done); err != nil {
-		t.Fatalf("the first owner's event: %v", err)
+	var changed *record.PullRequestLinkOwnershipChanged
+	if err := testwait.Receive(t, "the first owner's event to finish", done); !errors.As(err, &changed) || changed.Issue != a {
+		t.Errorf("the first owner's event returned %v, want a retry after ownership changed", err)
 	}
 	linked(t, rig, b, "the first owner's delayed read", want)
 	linkedAll(t, rig, a, "the first owner's delayed read")
@@ -275,8 +276,9 @@ func TestADelayedLinkReadDoesNotRestoreARemovedLink(t *testing.T) {
 	linkedAll(t, rig, a, "after the new owner removes the link and before the former read resumes")
 
 	close(wrapped.resume)
-	if err := testwait.Receive(t, "the former owner's confirming read to finish", done); err != nil {
-		t.Fatalf("the former owner's confirming read: %v", err)
+	var changed *record.PullRequestLinkOwnershipChanged
+	if err := testwait.Receive(t, "the former owner's confirming read to finish", done); !errors.As(err, &changed) || changed.Issue != a {
+		t.Errorf("the former owner's confirming read returned %v, want a retry after ownership changed", err)
 	}
 	if got := linksOf(t, rig, a); len(got) != 0 {
 		t.Errorf("the former owner's delayed confirmation restored links %+v after the new owner removed them", got)
@@ -392,4 +394,77 @@ func TestAFailedLinkReadDoesNotHoldOrUndoUnrelatedAdmission(t *testing.T) {
 	}
 	linked(t, rig, b, "the other issue's failed link read", linkedPull{Repo: "acme/widgets", Number: 9})
 	linkedAll(t, rig, a, "its failed confirmation")
+}
+
+func TestAFailedLinkReadLeavesTheNativeNotificationForRetry(t *testing.T) {
+	rig := newIssueReconcileRig(t)
+	rig.useTaskIssueWorker(t)
+	key := reconcileRunning
+	event := rig.client.linkPullRequest(t, key, aloneLinkURL)
+	unavailable := errors.New("Dispatch could not read the issue")
+	rig.client.mu.Lock()
+	rig.client.rowErrs = map[string]error{key: unavailable}
+	rig.client.mu.Unlock()
+
+	done := make(chan error, 1)
+	hint := intake.IssueHint{Issue: key, Revision: event.Seq, Event: 1000 + event.Seq, Kind: "issue.updated", Links: true}
+	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
+		t.Fatal("the native issue worker refused to queue the link event")
+	}
+	if err := testwait.Receive(t, "the failed issue read to return to intake", done); !errors.Is(err, unavailable) {
+		t.Errorf("the native worker completed a link notification with %v after its source read failed, want the read error so intake retries it", err)
+	}
+	linkedAll(t, rig, key, "Dispatch's failed read")
+
+	rig.client.mu.Lock()
+	delete(rig.client.rowErrs, key)
+	rig.client.mu.Unlock()
+	rig.receiveWithTaskWorker(t, event)
+	linked(t, rig, key, "retrying the same notification", linkedPull{Repo: "acme/widgets", Number: 8})
+}
+
+func TestABootRefillKeepsAnIssueWhoseLinkReadFails(t *testing.T) {
+	rig := newIssueReconcileRig(t)
+	rig.useTaskIssueWorker(t)
+	key := reconcileRunning
+	event := rig.client.move(t, key, "status", func(issue *dispatch.IssueSummary) { issue.Status = "todo" })
+	rig.client.mu.Lock()
+	rig.client.rowErrs = map[string]error{key: errors.New("Dispatch could not return the listed issue")}
+	rig.client.mu.Unlock()
+	seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: rig.w.dispatchProject, Seq: event.Seq - 1, Status: record.Carry("in_progress")}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into dispatch_issue_refills (project) values ($1)
+			on conflict (project) do update set refilled_at = null`, rig.w.dispatchProject)
+		return err
+	})
+	if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
+		t.Fatalf("the boot's listing: %v", err)
+	}
+	if got := readIssue(t, rig.w.pool, key); got == nil || got.LastDispatchSeq != event.Seq-1 {
+		t.Fatalf("the unread issue advanced through admission: %+v", got)
+	}
+	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var refilled bool
+		if err := tx.QueryRow(ctx, `select refilled_at is not null from dispatch_issue_refills where project = $1`, rig.w.dispatchProject).Scan(&refilled); err != nil {
+			return err
+		}
+		if !refilled {
+			t.Error("boot did not take the pending refill")
+		}
+		rows, err := rig.w.records.DispatchIssues(ctx, tx, rig.w.dispatchProject)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Key == key && row.Seq == event.Seq && row.Status == "todo" {
+				return nil
+			}
+		}
+		t.Errorf("the refilled Dispatch mirror lost listed issue %s at sequence %d: %+v", key, event.Seq, rows)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

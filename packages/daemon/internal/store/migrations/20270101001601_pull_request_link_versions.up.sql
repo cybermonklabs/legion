@@ -17,6 +17,14 @@ create table pull_request_link_versions (
     primary key (repo, number)
 );
 
+-- A version can outlive its link and can move between trees, so no one tree owns its row.
+create trigger pull_request_link_versions_tree_fence
+    after insert or update or delete on pull_request_link_versions
+    for each row execute function legion_tree_fence('exclusive');
+create trigger pull_request_link_versions_truncate_fence
+    before truncate on pull_request_link_versions
+    for each statement execute function legion_tree_fence();
+
 create function legion_advance_pull_request_link_version() returns trigger language plpgsql as $$
 declare
     old_repo text;
