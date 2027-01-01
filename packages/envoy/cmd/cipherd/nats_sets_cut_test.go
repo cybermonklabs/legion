@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,6 +29,7 @@ func TestTodaysServersAloneFinishNothing(t *testing.T) {
 				settings[process] = append(settings[process], "BROKER_NATIVE_NATS_URLS="+native.url())
 			}
 			s.startCutting(t, settings...)
+			s.brokers[0].AwaitRecord(t, cutAsksTodaysAlone, map[string]any{"unset": config.NativeNATSServerNamesVariable})
 			url := s.hubs[0].URL()
 
 			moving := s.session(t, "ses_moving")
