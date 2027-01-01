@@ -57,13 +57,13 @@ type operatorCall struct {
 }
 
 func (s *Service) operatorCalls() (served []servedCall) {
-	places := make(chan struct{}, operatorCallsAtOnce)
+	turns := newFewCalls(operatorCallsAtOnce)
 	for _, call := range []operatorCall{
 		{verbReport, native.CatchupOperatorReportSubject, operatorRequest.namesSession, s.carryOutReport},
 		{verbGiveAgain, native.CatchupOperatorGiveAgainSubject, operatorRequest.namesMail, s.carryOutGiveAgain},
 		{verbSetPlace, native.CatchupOperatorSetPlaceSubject, operatorRequest.namesSession, s.carryOutSetPlace},
 	} {
-		served = append(served, s.inTurn(call.verb, call.subject, places, func(ctx context.Context, p *logins, msg *nats.Msg) string {
+		served = append(served, s.inTime(call.verb, call.subject, turns, func(ctx context.Context, p *logins, msg *nats.Msg) string {
 			return s.serveOperator(ctx, p, msg, call)
 		}))
 	}
@@ -122,6 +122,9 @@ func (s *Service) serveOperator(ctx context.Context, p *logins, msg *nats.Msg, c
 }
 
 func (s *Service) carryOutReport(ctx context.Context, p *logins, request operatorRequest) (any, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	stopped := s.stopsMail(ctx, p)
 	report, err := unlessEnded(ctx, func() (calls.Report, error) {
 		return s.calls.Report(ctx, p.conns(), request.Session, stopped)
