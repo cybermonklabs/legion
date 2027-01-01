@@ -666,7 +666,7 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 			return rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "needs_review" })
 		},
 	}
-	passed := func(t *testing.T, rig *issueReconcileRig, read, what string) {
+	passed := func(t *testing.T, rig *issueReconcileRig, read, what string) int64 {
 		t.Helper()
 		got := readIssue(t, rig.w.pool, reconcileRunning)
 		if got == nil {
@@ -675,6 +675,7 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 		if read == "stale" && got.LastDispatchSeq != 3 {
 			t.Fatalf("%s after %s = %+v, want the row's sequence 3 recorded", reconcileRunning, what, got)
 		}
+		return got.LastDispatchSeq
 	}
 	for _, read := range []string{"level", "stale"} {
 		t.Run("the replay after a "+read+" give-up's read", func(t *testing.T) {
@@ -692,8 +693,11 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 			rig.giveUp(t, later[read](t, rig), 12)
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 			rig.settleTaskAdmission(t)
-			passed(t, rig, read, "the give-up's read")
+			seq := passed(t, rig, read, "the give-up's read")
 			linked(t, rig, reconcileRunning, "the give-up's read before replay", want)
+			if read == "stale" {
+				t.Logf("before replay, %s recorded Dispatch sequence %d and held %s#%d", reconcileRunning, seq, want.Repo, want.Number)
+			}
 			rig.replay(t, given)
 			linked(t, rig, reconcileRunning, "the give-up's read and the link's replay", want)
 		})
@@ -713,9 +717,10 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 			laterEvent := later[read](t, rig)
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
 			rig.settleTaskAdmission(t)
-			passed(t, rig, read, "the gap's read")
+			seq := passed(t, rig, read, "the gap's read")
 			if read == "stale" {
 				linked(t, rig, reconcileRunning, "the stale gap's read before delivery", want)
+				t.Logf("before delivery, %s recorded Dispatch sequence %d and held %s#%d", reconcileRunning, seq, want.Repo, want.Number)
 			}
 			rig.receiveWithTaskWorker(t, linkEvent)
 			rig.receiveWithTaskWorker(t, laterEvent)

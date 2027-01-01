@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const issueLinksSeqVersion = 20261230225947
+const issueLinksSeqVersion = 20270101062026
 
 const issueLinksSeqRelease = "the release that records the sequence of an issue's links"
 
@@ -51,7 +51,7 @@ func TestABrokenWayBackOfTheIssueLinksSeqMigrationIsSeen(t *testing.T) {
 
 func TestThePullRequestLinkVersionsMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
-	const version = 20270101001601
+	const version = 20270101062027
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, dispatch_status, rank, last_dispatch_seq)

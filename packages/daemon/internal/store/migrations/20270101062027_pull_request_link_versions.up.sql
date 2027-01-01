@@ -8,7 +8,7 @@
 -- drop trigger if exists pull_request_link_version on pull_request_links;
 -- drop function if exists legion_advance_pull_request_link_version();
 -- drop table if exists pull_request_link_versions;
--- delete from schema_version where version = 20270101001601;
+-- delete from schema_version where version = 20270101062027;
 -- commit;
 create table pull_request_link_versions (
     repo text not null,

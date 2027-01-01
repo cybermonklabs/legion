@@ -55,9 +55,9 @@ var acceptedMigrations = []acceptedMigration{{
 		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
 }, {
-	version:    20270101001601,
-	path:       daemon + "/internal/store/migrations/20270101001601_pull_request_link_versions.up.sql",
-	fileSHA256: "8d4d9506973c6442f14b73feeeeca65d718a5a7fb4426fb1e059b9af3b941cdc",
+	version:    20270101062027,
+	path:       daemon + "/internal/store/migrations/20270101062027_pull_request_link_versions.up.sql",
+	fileSHA256: "c36a506f1067143a9ca61564bfa642ced306e85dd4fb1bf50543da9d5ca5b217",
 	previous:   []string{"455f47731aee9c9fc04869f7570f4304b194dfd0", "2f7abf5fe083924b508b13a51b4e4392a1405da6"},
 	findings: []string{
 		"CREATE TRIGGER pull_request_link_versions_tree_fence ON public.pull_request_link_versions",

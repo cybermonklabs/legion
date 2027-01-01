@@ -1,4 +1,4 @@
--- 20261230225947_issue_links_seq.up.sql — the Dispatch sequence of the links an issue holds
+-- 20270101062026_issue_links_seq.up.sql — the Dispatch sequence of the links an issue holds
 -- (record.Issue.LinksSeq).
 --
 -- issues.links_seq holds the sequence, in the issue's Dispatch event log, of the newest fact whose
@@ -21,6 +21,6 @@
 --
 -- begin;
 -- alter table issues drop column if exists links_seq;
--- delete from schema_version where version = 20261230225947;
+-- delete from schema_version where version = 20270101062026;
 -- commit;
 alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0);

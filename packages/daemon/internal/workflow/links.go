@@ -75,7 +75,9 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 	}
 	if len(removed) == 0 && len(added) == 0 {
-		return false, nil
+		if expected, _ := record.ConfirmedPullRequestLinkVersions(ctx, issue.Key); len(expected) == 0 {
+			return false, nil
+		}
 	}
 	if err := e.store.ReplacePullRequestLinks(ctx, tx, issue.Key, given); err != nil {
 		return false, err

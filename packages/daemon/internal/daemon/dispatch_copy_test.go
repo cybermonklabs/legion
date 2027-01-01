@@ -114,6 +114,9 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 			boardSummary(typed, "todo", 3, []string{"legion"}, "D", blocker),
 			boardSummary(blocker, "in_progress", 6, []string{}, "B"),
 			boardSummary(other, "done", 5, []string{}, "C", "OTHER-1"),
+		}, issues: map[string]map[string]any{
+			waiter: boardIssue(waiter, "todo", 4, []string{"legion"}, "A", blocker),
+			typed:  boardIssue(typed, "todo", 3, []string{"legion"}, "D", blocker),
 		}, workflows: map[string]map[string]any{typed: {
 			"issue": typed, "project": "CAPTURE", "revision": 3, "open": true, "labeled": true, "status": "todo",
 			"admission": map[string]any{"eligible": false, "blocked_by": []string{blocker}},

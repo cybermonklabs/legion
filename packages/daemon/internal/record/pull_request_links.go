@@ -27,6 +27,13 @@ func WithPullRequestLinkVersions(ctx context.Context, versions map[string]PullRe
 	return context.WithValue(ctx, pullRequestLinkVersionsKey{}, versions)
 }
 
+// ConfirmedPullRequestLinkVersions gives the versions sampled before this issue's confirmation.
+func ConfirmedPullRequestLinkVersions(ctx context.Context, issue string) (PullRequestLinkVersions, bool) {
+	confirmed, _ := ctx.Value(pullRequestLinkVersionsKey{}).(map[string]PullRequestLinkVersions)
+	expected, guarded := confirmed[issue]
+	return expected, guarded
+}
+
 // PullRequestLinkOwnershipChanged asks reconciliation to read the affected issue again.
 type PullRequestLinkOwnershipChanged struct{ Issue string }
 
@@ -74,8 +81,7 @@ func readPullRequestLinkVersions(ctx context.Context, tx pgx.Tx, data []byte) (P
 
 func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink) error {
 	describe := fmt.Sprintf("replace the links of %s to pull requests", issue)
-	confirmed, _ := ctx.Value(pullRequestLinkVersionsKey{}).(map[string]PullRequestLinkVersions)
-	expected, guarded := confirmed[issue]
+	expected, guarded := ConfirmedPullRequestLinkVersions(ctx, issue)
 	given := make([]namedPullRequestLink, len(links))
 	for at, link := range links {
 		if link.Repo == "" || link.Number < 1 {
@@ -88,7 +94,7 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	var changed int
-	var written []namedPullRequestLink
+	var writtenJSON []byte
 	if err := tx.QueryRow(ctx, `with given as (
 			select distinct on (lower(repo), number) repo, number
 			from jsonb_to_recordset($2::jsonb) as link(repo text, number integer) order by lower(repo), number, repo),
@@ -103,21 +109,40 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 			where pull_request_links.issue <> excluded.issue
 			returning lower(repo) as repo, number)
 		select (select count(*) from gone) + count(*), coalesce(jsonb_agg(written), '[]'::jsonb)
-		from written`, issue, encoded).Scan(&changed, &written); err != nil {
+		from written`, issue, encoded).Scan(&changed, &writtenJSON); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	if guarded {
-		// The link write holds the desired rows and has fired the version trigger. Read
-		// the versions in a new statement, then subtract our own ownership changes.
+		// The link write locks every desired row, even where its owner stays the same.
+		// Read the versions in a new statement, then subtract our own ownership changes.
 		current, err := readPullRequestLinkVersions(ctx, tx, encoded)
 		if err != nil {
 			return err
+		}
+		var written []namedPullRequestLink
+		if err := json.Unmarshal(writtenJSON, &written); err != nil {
+			return fmt.Errorf("%s: read the keys it wrote: %w", describe, err)
 		}
 		for _, link := range written {
 			current[pullRequestLinkKey{repo: link.Repo, number: link.Number}]--
 		}
 		if !maps.Equal(current, expected) {
 			return &PullRequestLinkOwnershipChanged{Issue: issue}
+		}
+		// A later confirmation also invalidates an older read if the owner stays the same.
+		// The ownership trigger already advanced the other keys.
+		if len(written) < len(current) {
+			if _, err := tx.Exec(ctx, `insert into pull_request_link_versions (repo, number, version)
+				select distinct lower(wanted.repo), wanted.number, 1
+				from jsonb_to_recordset($1::jsonb) wanted(repo text, number integer)
+				left join jsonb_to_recordset($2::jsonb) written(repo text, number integer)
+					on written.repo = lower(wanted.repo) and written.number = wanted.number
+				where written.repo is null
+				order by lower(wanted.repo), wanted.number
+				on conflict (repo, number) do update set version = pull_request_link_versions.version + 1`,
+				encoded, writtenJSON); err != nil {
+				return fmt.Errorf("%s: record unchanged confirmations: %w", describe, err)
+			}
 		}
 	}
 	if changed > 0 {

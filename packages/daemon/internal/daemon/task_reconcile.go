@@ -493,6 +493,8 @@ func (q *taskIssueQueue) applyTaskTreeEvidence(ctx context.Context, snapshot dis
 	if fact, err = q.work.withCurrentAncestors(ctx, *recorded, fact); err != nil {
 		return err
 	}
+	// Parent evidence comes from the stored event. Link notifications read the current row.
+	fact.Links, fact.LinksKnown = nil, false
 	if change.ParentChanged && !fact.StatusChanged {
 		if !snapshot.PositionalPlan() {
 			fact.Blockers = nil
