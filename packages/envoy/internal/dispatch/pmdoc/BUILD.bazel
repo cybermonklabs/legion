@@ -404,6 +404,7 @@ go_test(
         "task_form_test.go",
         "tasks_test.go",
         "title_lines_test.go",
+        "token_stream_test.go",
         "token_test.go",
         "typed_block_parity_test.go",
         "typed_blocks_hooks_test.go",
