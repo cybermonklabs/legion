@@ -244,7 +244,7 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 		t.Fatal("the fork holds no paragraph to write into")
 	}
 	write.updates = append(write.updates, typed(t, fork))
-	rebuilt, err := service.rebuildFork(context.Background(), write, nil)
+	rebuilt, err := service.rebuildFork(context.Background(), write)
 	if err != nil {
 		t.Fatalf("rebuild the write's fork: %v", err)
 	}

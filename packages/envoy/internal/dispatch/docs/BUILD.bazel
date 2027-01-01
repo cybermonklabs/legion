@@ -320,6 +320,7 @@ _EDIT_REBUILD = [
     "TestAnEditPastTheDecodeCapRebuildsTheDocument",
     "TestAnEditThatKeepsTheTextOwesASettlementWhereItRebuildsTheHistory",
     "TestTheColdCapFallbackKeepsARefusalWithParkedItems",
+    "TestWhatAPageTypedAfterAnEditsCopyIsJoinedBeforeItsItemsAreCounted",
 ]
 
 # keep

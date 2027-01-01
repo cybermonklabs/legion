@@ -47,8 +47,8 @@ const (
 	// EditUnstoredText: the edit's copy of the open document holds a page's text that the store refused
 	// or lost, or a repair by the server that is not stored yet.
 	EditUnstoredText EditCase = "unstored_text"
-	// EditUnfitUpdate: an update that was stored after the edit's load waits for a missing one, or that
-	// update or the edit's own text takes the document past its limit of items.
+	// EditUnfitUpdate: an update that was stored after the edit's load waits for a missing one, or takes
+	// the document past its limit of items.
 	EditUnfitUpdate EditCase = "unfit_update"
 )
 

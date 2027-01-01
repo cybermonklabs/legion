@@ -1224,8 +1224,9 @@ The four share one module, which pins their dependency versions, and one image; 
   That difference and the position are two reads of the document, so the edit follows the commits between them and applies those too.
   A document that holds an update which waits for a missing one gives no difference: the edit copies it under the lock.
   The edit reads the position of the text's authors under the lock, before it takes the later changes, because text typed after its copy must still be credited to the person who typed it.
-  If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
-  Where an open document has taken over such a copy, the edit copies that document for this decision instead.
+  An edit that takes its document past the number of items which one update can hold is judged on a clone of its own document (`liveWrite.joinTypedText`).
+  A document that took in text one letter at a time holds one item for each letter, and its clone holds one for the whole text, as its stored form does.
+  So neither a load nor another copy of the open document is needed for that decision, and what a page typed after the edit's copy does not get the edit refused.
   A committed fork supplies a loss verdict only when no room shadow measured an update on it, none can any more, and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
   A shadow that measured an update stays recorded as such even when a failed apply or release clears its document, since earlier unstored page updates may already have changed the fork.
 

@@ -152,7 +152,7 @@ The line of a `POST` to a document's `edits` route also has these fields:
 
   - `unstored_text`: the edit had copied text that the database then refused or lost, or a repair by the server that was not stored yet.
 
-  - `unfit_update`: an update that was stored after the edit's load waits for a missing one, or that update or the edit's own text takes the document past the number of items that an edit can hold.
+  - `unfit_update`: an update that was stored after the edit's load waits for a missing one, or takes the document past the number of items that an edit can hold.
 
 - `edit_loaded_twice`: `true` where the edit loaded its document two times or more under the lock.
   This happens where a second case or a second install follows the first, and after `replaced_history` or `compacted_history` where the new history itself holds an update that waits for a missing one, or too many items.

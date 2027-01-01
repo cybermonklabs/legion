@@ -1589,8 +1589,8 @@ func TestAnEditsRequestLineCountsTheLoadOfACopyItMakesAgain(t *testing.T) {
 		name string
 		fork func(context.Context, *liveWrite) (*crdt.Doc, error)
 	}{
-		{"to judge its size near the decode limit", func(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
-			return service.rebuildFork(ctx, write, nil)
+		{"after the edit gave its copy up", func(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+			return service.rebuildFork(ctx, write)
 		}},
 		{"after the document closed", service.forkFromTransaction},
 	} {

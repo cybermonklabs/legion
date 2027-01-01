@@ -26,7 +26,6 @@ type preloadedEdit struct {
 	rendered   *pmdoc.RenderedDocument
 	unstored   roomPoint
 	foldFirst  bool
-	fromStore  bool
 	again      accesslog.EditCase
 }
 
@@ -105,7 +104,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
 			if err != nil {
 				return s.failedBeforeLock(ctx, artifactID, err)
 			}
-			edit.loaded, edit.fromStore = loaded, true
+			edit.loaded = loaded
 			s.readPreloaded(edit)
 			return nil
 		},

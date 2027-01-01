@@ -63,7 +63,7 @@ func TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it retains a million-struct history and its canonical replay; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
+//nolint:paralleltest // it retains a million-struct history and its clone; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
 func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 	const strokes = 32
 	for _, row := range []struct {
@@ -114,6 +114,7 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 			var finalCount int
 			var ledger *Ledger
 			service.beforePublish = func(write *liveWrite) { finalCount = write.fork.StructCount() }
+			before := loads.loads.Load()
 			edits := func(joined context.Context) error {
 				ledger = ledgerFrom(joined)
 				ops := []model.EditOp{{Op: "insert", After: "end", Markdown: "Added paragraph.\n"}}
@@ -155,10 +156,10 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 					t.Fatalf("the edit writes to a stored document that is not open: %t, want %t", write.cold, !row.opens)
 				}
 				if !needsDecodeCapCheck(preload) {
-					t.Fatal("the sequential post-edit fork did not cross the cap, so the folded fallback was not exercised")
+					t.Fatal("the sequential post-edit fork did not cross the cap, so the edit did not join its text")
 				}
 				if write.clientID != preload.ClientID() || write.fork.ClientID() != preload.ClientID() {
-					t.Fatal("the folded fallback changed the edit's authored client")
+					t.Fatal("the joined copy changed the edit's authored client")
 				}
 				delta := write.updates[len(write.updates)-1]
 				if err := crdt.ApplyUpdateV1(canonical, delta, nil); err != nil {
@@ -169,11 +170,11 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 				}
 				if prior {
 					if kept, _ := write.fork.GetMap("prior").Get("kept"); kept != true {
-						t.Fatal("the folded fallback dropped the transaction's earlier operation")
+						t.Fatal("the joined copy dropped the transaction's earlier operation")
 					}
 				}
 				if write.loss == nil || write.loss.client != preload.ClientID() {
-					t.Fatal("the folded fallback lost its inserted text's original client attribution")
+					t.Fatal("the joined copy lost its inserted text's original client attribution")
 				}
 				if prior {
 					before := write.fork.StateVector()[write.clientID]
@@ -181,14 +182,17 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 						return err
 					}
 					if after := write.fork.StateVector()[write.clientID]; after <= before {
-						t.Fatalf("the operation after the fallback advanced its client from clock %d to %d, want a later clock", before, after)
+						t.Fatalf("the operation after the join advanced its client from clock %d to %d, want a later clock", before, after)
 					}
 					if write.clientID != preload.ClientID() || write.loss == nil || write.loss.client != preload.ClientID() {
-						t.Fatal("the operation after the fallback changed its authored-loss attribution")
+						t.Fatal("the operation after the join changed its authored-loss attribution")
 					}
 					if err := crdt.ApplyUpdateV1(canonical, write.updates[len(write.updates)-1], nil); err != nil {
 						return err
 					}
+				}
+				if now := loads.loads.Load(); now != before {
+					t.Errorf("under its lock the edit loaded its document %d times, want none", now-before)
 				}
 				return nil
 			}
@@ -199,11 +203,11 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the near-cap edit: %v", err)
 			}
-			if !strings.Contains(line, "edit_again_under_lock=unfit_update") {
-				t.Errorf("the request line does not name the load that the edit's own text needed:\n%s", line)
+			if strings.Contains(line, "edit_again_under_lock=") {
+				t.Errorf("the edit copied or loaded its document again under its lock:\n%s", line)
 			}
 			if lost, known := ledger.LostOps(artifactID); !known || len(lost) != 0 {
-				t.Fatalf("the edit after the folded fallback published lost operations %v (known=%t), want none", lost, known)
+				t.Fatalf("the edit after the join published lost operations %v (known=%t), want none", lost, known)
 			}
 			appends := 1
 			if prior {
@@ -212,8 +216,8 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 			if now := historyCountOf(t, service, artifactID); now.rows != history.rows+appends || now.head != history.head+int64(appends) {
 				t.Fatalf("the near-cap edit left history %+v, want %d appends after %+v without a rebuild", now, appends, history)
 			}
-			if finalCount != canonical.StructCount() {
-				t.Fatalf("the edit's fork holds %d structs, main's folded baseline plus identical deltas holds %d", finalCount, canonical.StructCount())
+			if finalCount > canonical.StructCount() {
+				t.Fatalf("the edit's fork holds %d structs, more than the %d of main's folded baseline plus identical deltas", finalCount, canonical.StructCount())
 			}
 			want := preloadedText + "\nAdded paragraph.\n"
 			if prior {
@@ -223,6 +227,47 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 				t.Fatalf("the near-cap edit stored %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it holds a million-struct document open and its copy; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
+func TestWhatAPageTypedAfterAnEditsCopyIsJoinedBeforeItsItemsAreCounted(t *testing.T) {
+	const strokes = 32
+	service, database, loads, artifactID := newPreloadService(t, preloadedText)
+	service.leaveOwedOnStop = true
+	appendStructsUpTo(t, loads.VersionedStore.(*PgVersioned), artifactID, maxUpdateItems-strokes-1)
+	live := openByRead(t, service, artifactID)
+	loaded, err := loadEdit(context.Background(), service, artifactID)
+	if err != nil {
+		t.Fatalf("copy the open document before the lock: %v", err)
+	}
+	copied := loaded.Value(preloadedEditKey{}).(*preloadedEdit).loaded.Doc
+	run := live.GetText("keystrokes")
+	for range strokes {
+		live.Transact(func(txn *crdt.Transaction) { run.Insert(txn, run.Len(), "x", nil) })
+	}
+	before := loads.loads.Load()
+	line := editRequestLine(t, clocktest.New(time.Now()), func(request context.Context) error {
+		err = joinedWriteContext(context.WithValue(request, preloadedEditKey{}, loaded.Value(preloadedEditKey{})), service, func(joined context.Context) error {
+			_, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "Added paragraph.\n"}}, preloadedAgent, nil)
+			if now := loads.loads.Load(); now != before {
+				t.Errorf("under its lock the edit loaded its document %d times, want none", now-before)
+			}
+			return err
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("the edit after the page's typing: %v", err)
+	}
+	if !needsDecodeCapCheck(copied) {
+		t.Fatalf("the edit's copy holds %d structs, want it past the cap of %d, so nothing was joined", copied.StructCount(), maxUpdateItems)
+	}
+	if strings.Contains(line, "edit_again_under_lock=") {
+		t.Errorf("the edit copied or loaded its document again under its lock:\n%s", line)
+	}
+	if got, want := storedMarkdown(t, database, artifactID), preloadedText+"\nAdded paragraph.\n"; got != want {
+		t.Fatalf("the edit stored %q, want %q", got, want)
 	}
 }
 
@@ -266,7 +311,7 @@ func TestATablesRowIsDeletedUnderATokenWhereTheDecodeCapKeepsACopysMark(t *testi
 	stored.requireMarkedBlocks(t, "after the delete", 1)
 }
 
-//nolint:paralleltest // it holds a million-struct history and its folded retry; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
+//nolint:paralleltest // it holds a million-struct history and its clone; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
 func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 	service, _, loads, artifactID := newPreloadService(t, preloadedText)
 	service.leaveOwedOnStop = true
@@ -300,7 +345,7 @@ func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 		return service.recordLiveOperation(joined, &op, preloadedAgent, &pmdoc.RenderedDocument{}, false, publishedRendering{})
 	})
 	if !errors.Is(err, ErrDocumentTooLarge) {
-		t.Fatalf("the folded cap fallback with one parked item returned %v, want ErrDocumentTooLarge", err)
+		t.Fatalf("the joined copy with one parked item returned %v, want ErrDocumentTooLarge", err)
 	}
 	if now := historyCountOf(t, service, artifactID); now != history {
 		t.Fatalf("the refused parked update changed history from %+v to %+v", history, now)

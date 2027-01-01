@@ -314,7 +314,7 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	case len(write.updates) == 0:
 		fork, err = s.readFork(ctx, write)
 	default:
-		fork, err = s.rebuildFork(ctx, write, nil)
+		fork, err = s.rebuildFork(ctx, write)
 	}
 	if err != nil {
 		return nil, err
@@ -329,7 +329,7 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 
 var errForkReleased = fmt.Errorf("%w: the transaction can no longer write this document: the write has ended, or an operation failed after it changed the document and the document has changed since", ErrServiceUnavailable)
 
-func (s *Service) rebuildFork(ctx context.Context, write *liveWrite, pending [][]byte) (*crdt.Doc, error) {
+func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	var fork *crdt.Doc
 	updates, generation := write.updates, write.generation
 	switch {
@@ -352,7 +352,7 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite, pending [][
 			return nil, err
 		}
 	}
-	return write.continueFork(fork, generation, updates, pending)
+	return write.continueFork(fork, generation, updates)
 }
 
 func (s *Service) forkFromTransaction(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
@@ -361,7 +361,7 @@ func (s *Service) forkFromTransaction(ctx context.Context, write *liveWrite) (*c
 	if err != nil {
 		return nil, err
 	}
-	return write.continueFork(fork, write.generation, write.withFlushed(write.updates), nil)
+	return write.continueFork(fork, write.generation, write.withFlushed(write.updates))
 }
 
 func (w *liveWrite) withFlushed(own [][]byte) [][]byte {
@@ -390,16 +390,18 @@ func (s *Service) storedFork(ctx context.Context, write *liveWrite) (*crdt.Doc, 
 	return fork, loaded.Generation, nil
 }
 
-func (w *liveWrite) continueFork(fork *crdt.Doc, generation int64, updates, pending [][]byte) (*crdt.Doc, error) {
-	for _, run := range [][][]byte{updates, pending} {
-		for _, update := range run {
-			if err := crdt.ApplyUpdateV1(fork, update, nil); err != nil {
-				return nil, fmt.Errorf("fork live document with transaction writes: %w", err)
-			}
+func (w *liveWrite) joinTypedText() *crdt.Doc {
+	joined := w.fork.Clone(forkOptions(w.clientID)...)
+	crdt.WithClientID(w.clientID)(joined)
+	w.fork, w.copied, w.forkRendering = joined, preloadedEdit{}, nil
+	return joined
+}
+
+func (w *liveWrite) continueFork(fork *crdt.Doc, generation int64, updates [][]byte) (*crdt.Doc, error) {
+	for _, update := range updates {
+		if err := crdt.ApplyUpdateV1(fork, update, nil); err != nil {
+			return nil, fmt.Errorf("fork live document with transaction writes: %w", err)
 		}
-	}
-	if pending != nil {
-		crdt.WithClientID(w.clientID)(fork)
 	}
 	w.clientID = fork.ClientID()
 	w.fork, w.copied, w.forkRendering = fork, preloadedEdit{}, nil
@@ -589,7 +591,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite, edit *prel
 			return preloadedEdit{}, fmt.Errorf("add the text that the transaction stored to the stored document: %w", err)
 		}
 	}
-	copied := preloadedEdit{artifactID: write.artifactID, loaded: document, fromStore: true}
+	copied := preloadedEdit{artifactID: write.artifactID, loaded: document}
 	if prepared := preloadedEditOf(ctx, write.artifactID); prepared != nil {
 		copied.foldFirst = prepared.foldFirst
 	}
