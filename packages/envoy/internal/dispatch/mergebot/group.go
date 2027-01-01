@@ -45,7 +45,7 @@ func Build(in Input) Group {
 	for _, p := range in.Snapshot.PullRequests {
 		prs[p.Number] = p
 	}
-	ordered := Order(in.Evaluation.Admissions, in.Snapshot.PullRequests)
+	ordered := Order(windowAdmissions(in.Snapshot, in.Evaluation), in.Snapshot.PullRequests)
 	admitted := make(map[int]mergewindow.Admission, len(ordered))
 	for _, a := range ordered {
 		admitted[a.Number] = a

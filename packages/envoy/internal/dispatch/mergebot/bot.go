@@ -519,7 +519,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 	}
 	results := map[int]IssueResults{}
 	bases := mergewindow.BaseHeads(seen.snapshot)
-	for _, admission := range seen.evaluation.Admissions {
+	for _, admission := range windowAdmissions(judged, seen.evaluation) {
 		pr, held := prs[admission.Number]
 		if !held {
 			continue

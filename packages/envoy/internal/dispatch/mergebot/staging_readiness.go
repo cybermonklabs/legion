@@ -105,7 +105,8 @@ func readinessFact(r Readiness) (fact string, named []int) {
 	return fact, []int{}
 }
 
-func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewindow.Admission, bool) {
+func memberAdmission(s mergewindow.Snapshot, e mergewindow.Evaluation, pr mergewindow.PullRequest, member Member, base string) (mergewindow.Admission, bool) {
+	number, head := member.Number, member.Head
 	if i := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == number && a.Head == head }); i >= 0 {
 		return e.Admissions[i], true
 	}
@@ -119,13 +120,49 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 			}
 		}
 	}
+	if pr.Number != number || pr.Head != head {
+		return mergewindow.Admission{}, false
+	}
+	return awaitingStackAdmission(s, e, pr, base)
+}
+
+func awaitingStackAdmission(s mergewindow.Snapshot, e mergewindow.Evaluation, pr mergewindow.PullRequest, base string) (mergewindow.Admission, bool) {
+	producer := CheckProducer()
+	producer.DispatchApp = s.Producer.DispatchApp
+	if !mergewindow.GitHubAdmission(pr, base, producer, mergewindow.RequireHeadCIOK).AwaitsGitHubStack {
+		return mergewindow.Admission{}, false
+	}
+	for _, h := range e.Heads {
+		if h.Head != pr.Head {
+			continue
+		}
+		for _, v := range h.PullRequests {
+			if v.Number == pr.Number && v.Kind == mergewindow.NotJudged {
+				return mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.NotJudged, Reason: v.Line}, true
+			}
+		}
+	}
 	return mergewindow.Admission{}, false
+}
+
+func windowAdmissions(s mergewindow.Snapshot, e mergewindow.Evaluation) []mergewindow.Admission {
+	admissions := slices.Clip(e.Admissions)
+	bases := mergewindow.BaseHeads(s)
+	for _, pr := range s.PullRequests {
+		if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == pr.Number }) {
+			continue
+		}
+		if a, awaits := awaitingStackAdmission(s, e, pr, bases[pr.BaseRef]); awaits {
+			admissions = append(admissions, a)
+		}
+	}
+	return admissions
 }
 
 var errNoWindowAdmission = errors.New("no merge window admission at this head")
 
 func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string) (Readiness, []GroupTargetCheck, error) {
-	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
+	admission, found := memberAdmission(seen.snapshot, seen.evaluation, pr, member, base)
 	peerPending := (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now)
 	var gate *mergewindow.Admission
 	if found && !peerPending {
