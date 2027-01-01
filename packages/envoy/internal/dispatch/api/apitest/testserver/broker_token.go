@@ -87,13 +87,19 @@ func NewBrokerTokenRig(t *testing.T, options ...func(*ciphertoken.Options)) *Bro
 
 func NewBrokerTokenRigOn(t *testing.T, serving TestServerOptions, options ...func(*ciphertoken.Options)) *BrokerTokenRig {
 	t.Helper()
+	serving, broker := withStubBroker(t, serving, options...)
+	handler, database, deps, served := NewRegisteredTestServer(t, serving)
+	return &BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker, Served: served}
+}
+
+func withStubBroker(t *testing.T, serving TestServerOptions, options ...func(*ciphertoken.Options)) (TestServerOptions, *ciphertokentest.StubBroker) {
+	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
 	options = append([]func(*ciphertoken.Options){func(opts *ciphertoken.Options) {
 		opts.Origins = slices.Concat(opts.Origins, serving.ServedOrigins)
 	}}, options...)
 	serving.BrokerTokens = apitest.StubBrokerTokens(t, broker, options...)
-	handler, database, deps, served := NewRegisteredTestServer(t, serving)
-	return &BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker, Served: served}
+	return serving, broker
 }
 
 // AgentOf gives the requests of an agent that acts for person, with a token of the secrets broker that
