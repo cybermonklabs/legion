@@ -84,6 +84,7 @@ interface WithdrawnFrame extends StoppedFrame {
 interface HeldNotice extends HeldReplayNotice {
   readonly sessionID: string;
   recorded: boolean;
+  pending: boolean;
 }
 
 export interface UnwrittenFramesHost {
@@ -101,7 +102,7 @@ export interface UnwrittenFramesHost {
     tag: string | undefined
   ): void;
   cardNotShown(sessionID: string, identity: HandledIdentity): void;
-  handNotice(notice: HeldReplayNotice): void;
+  handNotice(notice: HeldReplayNotice): void | PromiseLike<void>;
   cardOf(message: unknown): HandledIdentity | undefined;
   matchTurn(message: unknown): string | undefined;
   written(identity: HandledIdentity): Promise<HandledOutcome>;
@@ -198,7 +199,14 @@ export class UnwrittenFrames {
     if (this.#handedNotices.has(noticeKey(sessionID, id))) return "stored";
     let notice = this.#heldNotice(sessionID, id);
     if (notice === undefined) {
-      notice = { id, sessionID, content, once: onceAs !== undefined, recorded: false };
+      notice = {
+        id,
+        sessionID,
+        content,
+        once: onceAs !== undefined,
+        recorded: false,
+        pending: false,
+      };
       this.#notices.push(notice);
     }
     if (onceAs !== undefined) this.#saveNotice(notice);
@@ -214,7 +222,7 @@ export class UnwrittenFrames {
     for (const { id, content, once } of held) {
       if (this.#handedNotices.has(noticeKey(sessionID, id))) continue;
       if (this.#heldNotice(sessionID, id) !== undefined) continue;
-      this.#notices.push({ id, sessionID, content, once, recorded: true });
+      this.#notices.push({ id, sessionID, content, once, recorded: true, pending: false });
     }
     this.#syncHandBack();
   }
@@ -566,7 +574,7 @@ export class UnwrittenFrames {
     const sessionID = this.#host.sessionID();
     for (let index = 0; index < this.#notices.length; ) {
       const notice = this.#notices[index];
-      if (notice === undefined || notice.sessionID !== sessionID) {
+      if (notice === undefined || notice.sessionID !== sessionID || notice.pending) {
         index += 1;
         continue;
       }
@@ -576,12 +584,38 @@ export class UnwrittenFrames {
         continue;
       }
       if (notice.once) this.#unwrittenNotices.add(key);
+      let result: void | PromiseLike<void>;
       try {
-        this.#host.handNotice(notice);
+        result = this.#host.handNotice(notice);
       } catch (error) {
         this.#unwrittenNotices.delete(key);
         this.#host.handNoticeFailed(error);
         return;
+      }
+      if (result !== undefined && typeof (result as PromiseLike<void>).then === "function") {
+        notice.pending = true;
+        (result as PromiseLike<void>).then(
+          () => {
+            const at = this.#notices.indexOf(notice);
+            if (at < 0) return;
+            if (!this.#host.hostIsOn(notice.sessionID)) return;
+            notice.pending = false;
+            if (notice.once) return;
+            this.#notices.splice(at, 1);
+            if (notice.recorded) {
+              this.#handedNotices.add(key);
+              this.#recordHanded(notice.id);
+            }
+          },
+          (error: unknown) => {
+            if (!this.#notices.includes(notice)) return;
+            notice.pending = false;
+            this.#unwrittenNotices.delete(key);
+            this.#host.handNoticeFailed(error);
+          }
+        );
+        index += 1;
+        continue;
       }
       if (notice.once) {
         index += 1;

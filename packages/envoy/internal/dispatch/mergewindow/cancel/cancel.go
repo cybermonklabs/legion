@@ -27,13 +27,24 @@ const (
 	Destroyed       Action = "destroyed"
 )
 
+// Outcome is a pass's decision of an event. A repeat of its delivery reopens a failed event at
+// the stored issuance or a later one, a handed-off event only at a later issuance, and a
+// cancelled or kept event never (RecordEvent).
 type Outcome string
 
 const (
+	// OutcomeCancelled is an event whose every force-cancel was accepted.
 	OutcomeCancelled Outcome = "cancelled"
-	OutcomeKept      Outcome = "kept"
+	// OutcomeKept is an event whose decision cancels no run.
+	OutcomeKept Outcome = "kept"
+	// OutcomeHandedOff is an event that complete reads, the event itself or the settings leave to
+	// CI's own act: the asking run not listed by the bound, no base ref in the event, no
+	// actions: write grant, or no setting that covers the event.
 	OutcomeHandedOff Outcome = "handed_off"
-	OutcomeFailed    Outcome = "failed"
+	// OutcomeFailed is an event whose pass ended before it could decide on complete reads or
+	// before every force-cancel was accepted: a failed or rate-limited request, a snapshot that
+	// read no base, a refused force-cancel, or a bound or the deadline passed first.
+	OutcomeFailed Outcome = "failed"
 )
 
 func (o Outcome) valid() bool {
