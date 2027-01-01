@@ -66,6 +66,35 @@ func StoreViewerOf(viewer model.Viewer) store.Viewer {
 	return store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open}
 }
 
+// SnapshotViewerOf reads in q what the caller of a request may see, and returns it with a context that
+// carries it for the reads that follow in q. A list over several projects calls it in the transaction that
+// reads its rows, so that the rows and the right to see them are of one moment:
+//
+//	query := core.V2Query[votesQuery](r)
+//	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+//		ctx, viewer, err := core.SnapshotViewerOf(r.Context(), tx)
+//		if err != nil {
+//			return err
+//		}
+//		if query.Issue != "" {
+//			named := core.StepPath{"key": query.Issue}
+//			found, sees, err := core.ReadCallerRow(ctx, tx, routing.ProjectPathIssue, named, viewer)
+//			if err != nil {
+//				return err
+//			}
+//			if !found || !sees {
+//				return core.IssueNotFoundV2(query.Issue)
+//			}
+//		}
+//		rows, err := tx.Query(ctx, `select v.id, v.issue from votes v
+//			where `+access.ProjectClause("v.project_key", "$1")+` and ($2 = '' or v.issue = $2)
+//			order by v.created_at desc, v.id`,
+//			access.VisibilityArgument(viewer), query.Issue)
+//
+// The filter for one issue answers 404 in the same words for an issue that does not exist and for one that
+// the caller may not see. A filter that takes several issues leaves both out, since no row of them comes back.
+//
+// A list that can grow takes its pages from package platform/keyset.
 func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
 	return snapshotViewerBy(ctx, func(caller model.Actor) (model.Viewer, error) {
 		read, err := access.Resolve(asof.WithoutCut(ctx), q, caller)
