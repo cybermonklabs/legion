@@ -124,6 +124,7 @@ A window in which the listener's CI copies are off (the listener setting `ENVOY_
 the stream lost nothing, so no gap row records it, and none is written by hand.
 The lane's activations and suspensions record it instead ([CI lane](/legion/dispatch/server/ci-lane/)):
 suspend the lane with `envoy-dispatch ci-lane suspend` before the copies go off, and record a new activation with `envoy-dispatch ci-lane activate` once every serving replica copies again.
+The copies go on, and an activation is recorded, only from the release that [searches needs by changed commits](/legion/dispatch/server/ci-lane/#needs-by-changed-commits) on.
 While suspended, and before the first activation, the record reads no head whole;
 after an activation, a fact whose GitHub time is not more than 5 minutes past it holds its name, and its head, until a full backfill read covers the head ([CI backfill](/legion/dispatch/server/ci-backfill/)).
 Then run the full CI backfill, not its statuses-only form, more than 10 minutes after the activation:

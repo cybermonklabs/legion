@@ -393,7 +393,7 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 - `envoy_dispatch_ci_repair_needs_read_timeouts_total{read}`: how often that line was written, for each `read`.
   While it rises for `due` in every pass, no object that the record proves owed is read, and heads that lack one stay not whole.
   The lost objects are still read and the stored answers are still published.
-  Run no full CI backfill on this release ([needs by changed commits](/legion/dispatch/server/ci-lane/#needs-by-changed-commits)): it gives every commit in the repair's scope rows, and the reads of the view then take longer.
+  On this release, leave the CI copies off and run no full CI backfill ([needs by changed commits](/legion/dispatch/server/ci-lane/#needs-by-changed-commits)): both give commits in the repair's scope rows, and the reads of the view then take longer.
 
 - `dispatch ci repair: the stream of the answers is too full, so these reads stop for this pass` (WARNING): once in a pass for each stop, with `reads` (`lost` or `owed`), the bytes that the stream holds (`stream_bytes`), its limit (`stream_limit`) and the share in percent (`stop_percent`).
   The gauge `envoy_dispatch_ci_repair_stream_stop` is 1 for each `reads` that the last pass stopped, else 0.

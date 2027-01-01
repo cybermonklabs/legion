@@ -17,7 +17,7 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 - The CI lane: the subjects of the NATS stream `ENVOY_CI_COPIES`, on which each listener replica that takes GitHub's webhooks publishes a copy of each CI delivery (of commit statuses, only those that the webhook of the App in `ENVOY_MERGE_WINDOW_APP_ID` delivers).
 
 - The copies: those published deliveries.
-  A listener replica publishes them only where its setting `ENVOY_GITHUB_CI_COPIES` is on.
+  A listener replica publishes them only where its setting `ENVOY_GITHUB_CI_COPIES` is on, and it stays off until the release that [searches needs by changed commits](#needs-by-changed-commits).
 
 - The CI intake: the part of the Dispatch server that reads the lane and alone writes the CI record.
 
@@ -32,12 +32,13 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
   The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
 
 Spec-file result writes use Dispatch's recorded check runs in both serving modes.
-To record new check runs, enable copies on every listener that receives the webhooks and run Dispatch's CI intake.
+New check runs are recorded once copies are on at every listener that receives the webhooks and Dispatch's CI intake runs.
+Turn the copies on only from the release that [searches needs by changed commits](#needs-by-changed-commits) on: until then, Dispatch cannot store spec-file results of new check runs.
 
 ## Activations and suspensions
 
 An activation is the moment from which every listener replica that takes GitHub's webhooks publishes the copies, and the CI intake reads them.
-You record it with `ci-lane activate` once that holds.
+You record it with `ci-lane activate` once that holds, and not before the release that [searches needs by changed commits](#needs-by-changed-commits).
 Until the first activation is recorded, the CI record reads no head whole (gap `lane_not_active`).
 After each activation, a stored fact that the record cannot prove was made after the activation reads `before_activation`, and its head is held as a whole (`head_before_activation`) until a full backfill run made after the activation covers it ([CI backfill](/legion/dispatch/server/ci-backfill/) says which times prove it).
 
@@ -77,6 +78,8 @@ The state is `not active` where no control is recorded, `active since generation
 envoy-dispatch ci-lane suspend --generation <N> --id <id> [--wait 2m]
 envoy-dispatch ci-lane activate --generation <N> --id <id> --evidence <file> [--wait 2m]
 ```
+
+Run no `activate` before the release that [searches needs by changed commits](#needs-by-changed-commits).
 
 Each does these steps, in order:
 
@@ -182,7 +185,7 @@ With copies off, a spec-file result write for an unrecorded check run returns `5
 
 ## Recovery
 
-When the copies are to carry every delivery again:
+When the copies are to carry every delivery again, and every Dispatch process runs the release that [searches needs by changed commits](#needs-by-changed-commits):
 
 1. Where `ci-lane status` still shows the lane active, run `ci-lane suspend --generation <N> --id <id>` first, because an activation follows a suspension.
    If the lane was serving, set `ENVOY_CI_VERIFY=on` again on every serving listener.
@@ -192,7 +195,6 @@ When the copies are to carry every delivery again:
 3. Write your evidence record from those reads, then run `ci-lane activate --generation <N> --id <id> --evidence <file>`, with the next generation, and wait for it to exit 0.
 
 4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
-   Every Dispatch process runs the release that [searches needs by changed commits](#needs-by-changed-commits) before this step.
    Heads with older facts stay held (`head_before_activation`) until a full run covers them.
    Run it again until it exits 0 and its last line shows `0 heads still not whole`, `0 open heads still held`, `0 status contexts the list did not reach` and `0 heads whose status list stopped`, with a nonempty scope.
    A head with facts from before the activation whose status list passes 10 pages is cut on every run, so the lane cannot serve while a run lists it: until its pull request closes, or, for the last head of a merged one, 30 days after the merge.
@@ -211,9 +213,9 @@ When the copies are to carry every delivery again:
 
 ## Before the first serve
 
-<a id="needs-by-changed-commits"></a>Run no full CI backfill and no `ci-lane serve` until every Dispatch process runs a release whose changelog says that the repair searches its needs by changed commits.
+<a id="needs-by-changed-commits"></a>Until every Dispatch process runs a release whose changelog says that the repair searches its needs by changed commits, turn `ENVOY_GITHUB_CI_COPIES` on at no listener, and run no `ci-lane activate`, no full CI backfill and no `ci-lane serve`.
+The copies alone fill the CI record, and from about 31,000 commits the repair's search ends at its limit and reads no incomplete object.
 Before that release, each pass of the repair looks for needs at every commit in its scope, and a full backfill gives all of these commits rows.
-The look can then take longer than its time limit in every pass, and what the record lacks stays unread.
 
 A CI copy expires 12 hours after the hub stores it (`ENVOY_CI_COPIES`, `MaxAge`), whether or not Dispatch has read it, and `ci-lane serve` stops the legacy polling loops.
 So before the first serve in a deployment, and before any release that deletes those loops, both of these proofs pass, each recorded with its run where the deployment tracks the switch.
