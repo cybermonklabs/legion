@@ -13,12 +13,14 @@ GRAPH_GAPS.
 
 import ast
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
@@ -132,7 +134,7 @@ GRAPH_GAPS = {
     # //bazel/go:nogo vets each Go package that a test builds, and only rules_go's toolchain reads it.
     ('bazel/go', None): None,
 }
-DISPATCH_GRAPH_VERSION = 4
+DISPATCH_GRAPH_VERSION = 5
 DISPATCH_GRAPH_QUERY = (f'let tests = attr(size, "^small$", kind(".*_test rule$", //{DISPATCH_WEB}:* + '
                         f'set({" ".join(sorted(GRAPH_TESTS))}))) in '
                         'let inputs = deps($tests) in ($inputs intersect //...:*) + buildfiles($inputs)')
@@ -147,6 +149,11 @@ GRAPH_KEY_NAMES = frozenset({
     'WORKSPACE.bzlmod', '.bazelrc', '.bazelversion', '.bazelignore', 'go.mod', 'go.sum', 'go.work', 'go.work.sum',
 })
 GRAPH_KEY_SUFFIXES = ('.bzl', '.scl', '.MODULE.bazel', '.bazelrc')
+# bazel/go/vet_tags_repository.bzl reads each Go file of the repository, but its output takes a Go file only through the
+# build constraint that bazel/go/vet_tag_matrix.py reads in it. So a graph counts a Go file that only this repository
+# read by that constraint, and a change of the file's code keeps the graph.
+VET_TAGS_REPOSITORY = 'legion_vet_tags'
+VET_TAG_MATRIX = 'bazel/go/vet_tag_matrix.py'
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -629,17 +636,23 @@ def query_rows(query, *, cwd=None, attrs='', rule_inputs=False, flags=()):
     return [(row, json.loads(row)) for row in rows.splitlines()]
 
 
-def blob_texts(objects):
-    """The text of each blob, in one git cat-file --batch."""
+def blob_contents(objects):
+    """The content of each blob, in one git cat-file --batch."""
+    objects = list(objects)
     out = subprocess.run(['git', 'cat-file', '--batch'], input=''.join(f'{oid}\n' for oid in objects).encode(),
                          stdout=subprocess.PIPE, check=True).stdout
-    texts, at = {}, 0
+    contents, at = {}, 0
     for oid in objects:
         header = out.index(b'\n', at)
         size = int(out[at:header].split()[2])
-        texts[oid] = out[header + 1:header + 1 + size].decode('utf-8', 'surrogateescape')
+        contents[oid] = out[header + 1:header + 1 + size]
         at = header + 2 + size
-    return texts
+    return contents
+
+
+def blob_texts(objects):
+    """The text of each blob, in one git cat-file --batch."""
+    return {oid: data.decode('utf-8', 'surrogateescape') for oid, data in blob_contents(objects).items()}
 
 
 def graph_inputs(commit):
@@ -671,8 +684,9 @@ def graph_inputs(commit):
 
 
 def repository_reads(workspace, entries):
-    """Each file of this repository that a repository rule read while Bazel read the graph. Bazel records these reads in
-    the marker file of each repository that it fetched."""
+    """Each file of this repository that a repository rule read while Bazel read the graph, and of them the Go files
+    that only VET_TAGS_REPOSITORY read. Bazel records these reads in the marker file of each repository that it
+    fetched."""
     bazel = os.environ.get('LEGION_TARGET_BAZEL') or os.environ.get('BAZEL') or 'bazel'
     external = Path(subprocess.check_output([bazel, 'info', 'output_base'], cwd=workspace, text=True).strip(),
                     'external')
@@ -680,34 +694,101 @@ def repository_reads(workspace, entries):
     if not markers:
         sys.exit(f'Bazel left no repository marker in {external}, so the graph cannot name the files that repository '
                  'rules read')
-    reads = set()
+    reads, whole = set(), set()
     for marker in markers:
+        vet_tags = marker.name.removesuffix('.marker').rpartition('+')[2].lstrip('@') == VET_TAGS_REPOSITORY
         for line in marker.read_text(encoding='utf-8', errors='surrogateescape').splitlines():
             if line.startswith('FILE:@@//'):
                 path = line.removeprefix('FILE:@@//').rpartition(' ')[0]
                 if path in entries:
                     reads.add(path)
-    return reads
+                    if not (vet_tags and path.endswith('.go')):
+                        whole.add(path)
+    return reads, reads - whole
 
 
-def read_digest(reads, entries):
+class GoSource:
+    """A Go file's name and content, which vet_tag_matrix.py reads as it reads a path."""
+
+    def __init__(self, name, data):
+        self.name, self.data = name, data
+
+    def read_bytes(self):
+        return self.data
+
+    def __str__(self):
+        return self.name
+
+
+def vet_tag_reader(code):
+    """bazel/go/vet_tag_matrix.py, of this content, as a module."""
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch, 'vet_tag_matrix.py')
+        path.write_bytes(code)
+        spec = importlib.util.spec_from_file_location('vet_tag_matrix', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+def go_constraint(reader, name, data):
+    """The build constraint that vet_tag_matrix.py (reader) reads in a Go file of this name and content."""
+    try:
+        return repr(reader.constraint(GoSource(name, data)))
+    except SystemExit as refused:
+        return f'refused: {refused}'
+
+
+def go_constraints(paths, entries):
+    """The build constraint of each Go file of paths, as the tree's bazel/go/vet_tag_matrix.py reads it. A tree without
+    that script gives each file's object instead."""
+    if not paths or VET_TAG_MATRIX not in entries:
+        return {path: entries[path][1] for path in paths}
+    objects = {entries[path][1]: path for path in paths}
+    contents = blob_contents([entries[VET_TAG_MATRIX][1], *objects])
+    reader = vet_tag_reader(contents[entries[VET_TAG_MATRIX][1]])
+    constraints = {oid: go_constraint(reader, path, contents[oid]) for oid, path in objects.items()}
+    return {path: constraints[entries[path][1]] for path in paths}
+
+
+def object_digest(reads, entries):
     digest = hashlib.sha256()
     for path in sorted(reads):
         digest.update(f'{entries[path][1]} {path}\0'.encode('utf-8', 'surrogateescape'))
     return digest.hexdigest()
 
 
-def pack_reads(reads, entries):
-    """The files that repository rules read, as a mask over the sorted paths of the tree, and the digest of their
-    objects. Each commit with the same key has the same paths, and the objects of the reads would be most of the
-    graph's size."""
-    mask = ''.join('1' if path in reads else '0' for path in sorted(entries, reverse=True))
-    return {'paths': format(int(mask or '0', 2), 'x'), 'digest': read_digest(reads, entries)}
+def read_digest(reads, constraints, entries):
+    """The digest of what repository rules took from the files that they read: the object of each file, and the build
+    constraint of each Go file that only VET_TAGS_REPOSITORY read (constraints)."""
+    taken = go_constraints(constraints, entries)
+    digest = hashlib.sha256()
+    for path in sorted(reads):
+        digest.update(f'{taken.get(path, entries[path][1])} {path}\0'.encode('utf-8', 'surrogateescape'))
+    return digest.hexdigest()
+
+
+def path_mask(paths, entries):
+    mask = ''.join('1' if path in paths else '0' for path in sorted(entries, reverse=True))
+    return format(int(mask or '0', 2), 'x')
+
+
+def mask_paths(mask, entries):
+    bits = bin(int(mask, 16))[:1:-1]
+    return {path for path, bit in zip(sorted(entries), bits) if bit == '1'}
+
+
+def pack_reads(reads, constraints, entries):
+    """The files that repository rules read, and the Go files of them that only VET_TAGS_REPOSITORY read, as masks over
+    the sorted paths of the tree, with the digest of their objects and the digest of what the rules took from them.
+    Each commit with the same key has the same paths, and the objects of the reads would be most of the graph's
+    size."""
+    return {'paths': path_mask(reads, entries), 'constraints': path_mask(constraints, entries),
+            'objects': object_digest(reads, entries), 'digest': read_digest(reads, constraints, entries)}
 
 
 def unpack_reads(packed, entries):
-    bits = bin(int(packed['paths'], 16))[:1:-1]
-    return {path for path, bit in zip(sorted(entries), bits) if bit == '1'}
+    return mask_paths(packed['paths'], entries), mask_paths(packed['constraints'], entries)
 
 
 def saved_dispatch_graph(entries, key):
@@ -721,11 +802,17 @@ def saved_dispatch_graph(entries, key):
     if graph.get('version') != DISPATCH_GRAPH_VERSION or graph.get('key') != key:
         print(f'The graph in {cache} has other inputs than the commit', file=sys.stderr)
         return None
-    reads = unpack_reads(graph['reads'], entries)
-    if read_digest(reads, entries) != graph['reads']['digest']:
-        print(f'The graph in {cache} was read where a file that a repository rule read had other content',
-              file=sys.stderr)
-        return None
+    reads, constraints = unpack_reads(graph['reads'], entries)
+    if (objects := object_digest(reads, entries)) != graph['reads']['objects']:
+        if read_digest(reads, constraints, entries) != graph['reads']['digest']:
+            print(f'The graph in {cache} was read where a file that a repository rule read had other content',
+                  file=sys.stderr)
+            return None
+        # Only the code of Go files that the vet tags alone read differs. The file now holds this commit's objects,
+        # so a later read of it for this commit reads no Go file.
+        graph['reads']['objects'] = objects
+        with open(cache, 'w') as file:
+            json.dump(graph, file)
     return graph, reads
 
 
@@ -768,8 +855,9 @@ def dispatch_graph(base):
     # With no loaded file, a changed .bzl file would select no test rather than each test of the graph.
     if not loads & targets:
         sys.exit('Bazel named no .bzl file that the packages of the graph load in the comparison base')
-    reads = repository_reads(workspace, entries)
-    graph = {'version': DISPATCH_GRAPH_VERSION, 'key': key, 'base': base, 'reads': pack_reads(reads, entries),
+    reads, constraints = repository_reads(workspace, entries)
+    graph = {'version': DISPATCH_GRAPH_VERSION, 'key': key, 'base': base,
+             'reads': pack_reads(reads, constraints, entries),
              'tests': sorted(tests), 'targets': sorted(targets), 'loads': sorted(loads & targets),
              'readers': {name: sorted(labels) for name, labels in sorted(readers.items()) if name in targets}}
     print(f'Read the Bazel graph of {len(tests)} tests and {len(targets)} targets in '

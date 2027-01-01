@@ -11,6 +11,7 @@ import unittest
 
 
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
+MATRIX = SCRIPT.parents[2] / 'bazel/go/vet_tag_matrix.py'
 
 
 def assigned(text, name, value):
@@ -482,6 +483,8 @@ class DispatchGraphTest(RequiredFixture):
     WEB = 'packages/dispatch'
     BUS = 'packages/envoy/internal/bus'
     LEGIOND = '//packages/daemon/cmd/legiond:legiond_test'
+    APP = 'packages/daemon/internal/app/app.go'
+    EXTRA = 'packages/daemon/internal/app/extra.go'
     PREVIOUS = tuple(f'e2e_cross_build_previous{suffix}' for suffix in (
         '', '_compatibility', '_safe_delete', '_transport', '_store', '_reload'))
     TESTS = ('bun_test_web_main_list', 'e2e_embedder', 'heavy_bodies_digests_test', 'lint', 'typecheck_app', *PREVIOUS)
@@ -506,6 +509,9 @@ class DispatchGraphTest(RequiredFixture):
                      'packages/test-fixtures/allow.json', 'bazel/runtime.lock.json'):
             self.write(path)
         self.write('MODULE.bazel', self.MODULE)
+        self.write(self.APP, 'package app\n')
+        self.write(self.EXTRA, 'package app\n')
+        self.write('bazel/go/vet_tag_matrix.py', MATRIX.read_text())
         self.write('bazel/runtime.bzl', 'runtime = module_extension(implementation = lambda ctx: ctx.read('
                                         'Label("//bazel:runtime.lock.json")))\n')
         self.base = self.commit()
@@ -529,7 +535,11 @@ class DispatchGraphTest(RequiredFixture):
             external.mkdir(parents=True)
             (external / '@+_repo_rules+dispatch_build_pins.marker').write_text(
                 f'5140dc55\n{pins}FILE:@@//packages 0\nDIRENTS:@@//packages 0\nFILE:@@//gone.txt 0\n'
-                'FILE:@@rules_go+//go:def.bzl 7d1a\nENV:HOME /root\n')
+                f'FILE:@@//{self.EXTRA} 0\nFILE:@@rules_go+//go:def.bzl 7d1a\nENV:HOME /root\n')
+            # The vet tags read each Go file, and the extra one is read by another repository rule too.
+            (external / '@+_repo_rules+legion_vet_tags.marker').write_text(
+                f'a1b2\nFILE:@@//go.work 0\nFILE:@@//bazel/go/vet_tag_matrix.py 0\nFILE:@@//{self.APP} 0\n'
+                f'FILE:@@//{self.EXTRA} 0\nDIRENTS:@@//packages/daemon 0\n')
 
         def rule(name, kind, *inputs):
             return {'type': 'RULE', 'rule': {'name': name, 'ruleClass': kind, 'ruleInput': list(inputs)}}
@@ -686,7 +696,7 @@ class DispatchGraphTest(RequiredFixture):
         self.assertEqual(readers, self.selected(head, 'packages/contracts', self.WEB))
         graph = json.loads(cache.read_text())
         for other, reason in ((dict(graph, key='0' * 64), 'has other inputs than the commit'),
-                              (dict(graph, reads={**graph['reads'], 'digest': '0' * 64}),
+                              (dict(graph, reads={**graph['reads'], 'objects': '0' * 64, 'digest': '0' * 64}),
                                'a file that a repository rule read had other content')):
             with self.subTest(reason=reason):
                 cache.write_text(json.dumps(other))
@@ -707,6 +717,75 @@ class DispatchGraphTest(RequiredFixture):
         self.assertEqual('true', self.run_graph('graph-saved').stdout.strip())
         checked = self.check()
         self.assertEqual(0, checked.returncode, checked.stderr)
+
+    def test_a_graph_serves_a_commit_whose_go_files_differ_only_in_code_and_then_holds_its_objects(self):
+        # The vet tags take a Go file only through its build constraint, so the graph serves such a commit, and the
+        # file that main keeps for that commit then holds its objects: a selection on it reads no Go file.
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        cache = Path(holder.name) / 'graph.json'
+        self.env['LEGION_DISPATCH_GRAPH'] = str(cache)
+        code, = self.heads(lambda: self.write(self.APP, 'package app\n\nfunc f() {}\n'))
+        kept = self.keep()
+        self.assertEqual(0, kept.returncode, kept.stderr)
+        before = json.loads(cache.read_text())['reads']
+        self.assertEqual('true', self.run_graph('graph-saved', code).stdout.strip())
+        after = json.loads(cache.read_text())['reads']
+        self.assertNotEqual(before['objects'], after['objects'])
+        self.assertEqual({**before, 'objects': after['objects']}, after)
+        self.assertEqual('true', self.run_graph('graph-saved', code).stdout.strip())
+        self.assertEqual(after, json.loads(cache.read_text())['reads'])
+        (self.workspace / 'graph').unlink()
+        legiond = self.LEGIOND[2:].partition(':')[0]
+        self.assertEqual({self.LEGIOND}, self.selected(code, 'packages/daemon/internal/app', legiond))
+
+    def test_the_key_takes_a_go_file_as_the_vet_tag_matrix_reads_it(self):
+        # @legion_vet_tags writes what bazel/go/vet_tag_matrix.py prints for the Go files. So where the graph holds two
+        # versions of a file the same, the matrix prints the same tag sets for them.
+        selector = runpy.run_path(str(SCRIPT))
+        reader = selector['vet_tag_reader'](MATRIX.read_bytes())
+        base = 'package app\n'
+        versions = {
+            # name: (text, the graph holds it as the base)
+            'code': ('package app\n\nfunc f() {}\n', True),
+            'a package comment': ('// Package app runs.\npackage app\n', True),
+            'a licence block': ('/* licence */\npackage app\n', True),
+            'a look-alike of the directive': ('//go:buildable e2e\n\npackage app\n', True),
+            'a directive inside a block comment': ('/*\n//go:build !e2e\n*/\npackage app\n', True),
+            'a directive after the package clause': ('package app\n\n//go:build !e2e\n', True),
+            'a byte-order mark': ('\ufeffpackage app\n', True),
+            'a directive': ('//go:build !e2e\n\npackage app\n', False),
+            'a directive after a licence block': ('/* licence */\n//go:build !e2e\n\npackage app\n', False),
+            'an old directive': ('// +build !e2e\n\npackage app\n', False),
+            'a directive that the matrix refuses': ('//go:build goexperiment.x\n\npackage app\n', False),
+            'no UTF-8': (b'// \xff\npackage app\n', False),
+        }
+
+        def tag_sets(data):
+            with tempfile.TemporaryDirectory() as temp:
+                source = Path(temp, 'app.go')
+                source.write_bytes(data)
+                Path(temp, 'request.json').write_text(json.dumps({'m': {
+                    'tags': ['e2e'], 'files': [str(source)], 'platforms': [['linux', 'amd64'], ['darwin', 'arm64']],
+                    'release': 27}}))
+                printed = subprocess.run([sys.executable, '-I', str(MATRIX), 'request.json'], cwd=temp,
+                                         capture_output=True)
+                return printed.returncode, printed.stdout
+
+        def taken(data):
+            return selector['go_constraint'](reader, 'app.go', data)
+
+        differ = set()
+        for name, (text, same) in versions.items():
+            data = text if isinstance(text, bytes) else text.encode()
+            with self.subTest(name):
+                self.assertEqual(same, taken(data) == taken(base.encode()))
+                if same:
+                    self.assertEqual(tag_sets(base.encode()), tag_sets(data))
+                elif tag_sets(base.encode()) != tag_sets(data):
+                    differ.add(name)
+        # The comparison can fail: these versions change what the matrix prints.
+        self.assertLessEqual({'a directive', 'an old directive', 'no UTF-8'}, differ)
 
     def test_the_graph_that_main_keeps_serves_each_selection_on_its_commit(self):
         head, = self.heads(['packages/contracts/src/a.ts'])
@@ -752,6 +831,14 @@ class DispatchGraphTest(RequiredFixture):
             'a deleted file': (lambda: (self.root / 'packages/contracts/README.md').unlink(), False, False),
             'a mode': (lambda: (self.root / 'packages/contracts/src/a.ts').chmod(0o755), False, False),
             'a file that a repository rule read': (edit('packages/envoy/scripts/dispatch-build-pins.txt'), True, False),
+            'the code of a Go file that the vet tags alone read': (edit(self.APP, 'package app\n\nfunc f() {}\n'),
+                                                                   True, True),
+            'the build constraint of a Go file that the vet tags alone read': (
+                edit(self.APP, '//go:build linux\n\npackage app\n'), True, False),
+            'the code of a Go file that another repository rule read too': (
+                edit(self.EXTRA, 'package app\n\nfunc f() {}\n'), True, False),
+            'the reader of the build constraints': (
+                edit('bazel/go/vet_tag_matrix.py', MATRIX.read_text() + '# changed\n'), True, False),
         }
         commits = dict(zip(cases, self.heads(*(change for change, _, _ in cases.values()))))
         holder = tempfile.TemporaryDirectory()

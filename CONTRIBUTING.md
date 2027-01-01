@@ -44,7 +44,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Where one does not, the selection prints an error and selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
   `.github/workflows/dispatch-graph.yaml` keeps the graph of each commit of `main` under the key of the commit's inputs of the graph and the commit, and then fails where a row does not hold.
   The key holds each path of the tree with its mode, and the content of the Bazel files, the Go module files, the files that the module files or a module extension name, and `ci-required.py`.
-  The graph also records the files that repository rules read, and it serves a commit with its key only where those files match.
+  The graph also records the files that repository rules read, and it serves a commit with its key only where those files match; a Go file that only `@legion_vet_tags` read matches where `bazel/go/vet_tag_matrix.py` reads the same build constraint in it.
   A push to `main` whose inputs a kept graph has starts no Bazel, and keeps that graph under its own key.
   The selection restores the graph of its comparison base, or else the newest graph of the base's inputs; when none serves the base, it asks Bazel, which takes about two minutes.
 

@@ -318,6 +318,7 @@ tool_harness_test(
         ".github/scripts/ci-required.py",
         ".github/scripts/ci_package_parts_test.py",
         ".github/scripts/ci_selector_guards_test.py",
+        "//bazel/go:vet_tag_matrix.py",
     ],
     tags = ["block-network"],
     tools = ["git"],
