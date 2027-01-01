@@ -256,3 +256,99 @@ func TestAStartRowWhoseRetryStartedNothingRetriesAgain(t *testing.T) {
 		})
 	}
 }
+
+// A by-command start row queues its start words once, also when the start it asked of the task roster fails for good
+// (INFRA-10393). A by-command worker holds no typed task, so the row's words tell it its task (queueStartWords); main
+// queues them at the row's run, whatever the start did. The row's first run records the words' entry as given to the
+// worker (startWords, EntryGiven) and may tell the workflow core that the worker has its task (owedDelivered), but it
+// keeps the words back while the start it asked for stands (TaskStartWaitOf). Here the roster's pass hands the start
+// back, and the machine's launch is refused for good (the worker's system prompt is too large), so the worker fails.
+// The row's next run asks for no start again (WaitedForTaskStart), but it must still queue its words once. The worker
+// is a reported worker that is queued, or failed, which the row's retry queues again. The control is the failed
+// worker whose start boots: the row queues its words once, after the start. The test fails while the row finishes
+// with its words never queued. The tester and the reviewer of round 5 wrote this as probes, which this test reuses.
+func TestAByCommandStartRowWhoseStartFailsForGoodQueuesItsWordsOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		failed, boots bool
+	}{
+		{name: "a queued reported worker"},
+		{name: "a failed reported worker", failed: true},
+		{name: "control: a failed reported worker whose start boots", failed: true, boots: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var byCommand atomic.Bool
+			rig, asks := newRosterAsksRig(t, false, func(deps *supervise.Deps) {
+				deps.TaskByCommand = func(supervise.Claim) bool { return byCommand.Load() }
+			})
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
+			asks.answer(rig, "after the end")
+			token := rig.token
+			asks.restored = func(deps *supervise.Deps) {
+				deps.TaskByCommand = func(c supervise.Claim) bool { return c.Token == token }
+			}
+			if tc.failed {
+				restoreFailedTester(t, rig, asks, supervise.StateFailed)
+			}
+			rig.rosterPass("a roster pass after the end")
+			byCommand.Store(true)
+			if c := rig.claim(); !rig.machine.TakesTasksByCommand() || c.Locator != nil || (c.State == supervise.StateFailed) != tc.failed {
+				t.Fatalf("the premise: the tester is %s over %+v and takes its tasks by command: %t; want it failed (%t) with no process, by command",
+					c.State, c.Locator, rig.machine.TakesTasksByCommand(), tc.failed)
+			}
+			if !tc.boots {
+				fails := fmt.Errorf("sandbox launch %s: %w", rig.token, &runtime.PromptTooLarge{Role: claim.RoleTester, Bytes: 1_100_000, Frame: 1_100_400})
+				for range 8 {
+					rig.rt.ScriptSpawn(fake.SpawnResult{Err: fails})
+					rig.rt.ScriptResume(fake.SpawnResult{Err: fails})
+				}
+			}
+			before, asked := rig.starts(), asks.count()
+			const text = "Check the release notes of LEGION-208, by command, once."
+			row := enqueueStartRow(t, rig, text)
+			runStartRow(t, rig, row)
+			if startRowState(t, rig, row.ID) == "" || startWordsOf(t, rig, text) != 0 || rig.machine.TaskStartWait() == nil || asks.count() == asked ||
+				rig.starts() != before {
+				t.Fatalf("the premise: after its first run the by-command start row %d is %q, %d messages of its start words are queued, its claim waits %v, "+
+					"the machine asked the roster %d times and %d starts were made; want the row open, no words yet, the ask standing and no start\n%s",
+					row.ID, startRowState(t, rig, row.ID), startWordsOf(t, rig, text), rig.machine.TaskStartWait(), asks.count()-asked, rig.starts()-before, asks.log())
+			}
+			booted := false
+			for runs := 1; runs < 5 && startRowState(t, rig, row.ID) != ""; runs++ {
+				ran, errs := asks.answerFailing(rig, fmt.Sprintf("after run %d of the start row", runs))
+				c := rig.claim()
+				if tc.boots && !booted && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+					rig.boot()
+					booted = true
+				}
+				t.Logf("after run %d of start row %d and a roster pass (%d passes, errors %v): %d launch attempts; the tester is %s over %+v, failure %q; "+
+					"TaskStartWait %v; words %d", runs, row.ID, ran, errs, rig.starts()-before, c.State, c.Locator, c.Failure, rig.machine.TaskStartWait(),
+					startWordsOf(t, rig, text))
+				runStartRow(t, rig, row)
+			}
+			c, left, words := rig.claim(), startRowState(t, rig, row.ID), startWordsOf(t, rig, text)
+			t.Logf("at the end: the row %q; %d messages of its start words; %d launch attempts; the tester is %s over %+v, failure %q",
+				left, words, rig.starts()-before, c.State, c.Locator, c.Failure)
+			if left != "" {
+				t.Fatalf("after its runs start row %d is %q; want it finished\n%s", row.ID, left, asks.log())
+			}
+			if tc.boots && (rig.starts()-before != 1 || c.Locator == nil) {
+				t.Fatalf("the premise (control): the tester made %d launch attempts and is %s over %+v; want one start and a process\n%s",
+					rig.starts()-before, c.State, c.Locator, asks.log())
+			}
+			if !tc.boots && (c.State != supervise.StateFailed || rig.starts() == before || c.Locator != nil) {
+				t.Fatalf("the premise: the tester is %s over %+v after %d launch attempts; want it failed for good after an attempt refused with no process\n%s",
+					c.State, c.Locator, rig.starts()-before, asks.log())
+			}
+			if words != 1 {
+				t.Fatalf("the by-command start row %d finished with %d messages of its start words queued (the tester is %s); want exactly one: the row recorded "+
+					"the words' entry as given at its first run and held the words back while its ask stood, so the worker's task is lost\n%s",
+					row.ID, words, c.State, asks.log())
+			}
+		})
+	}
+}

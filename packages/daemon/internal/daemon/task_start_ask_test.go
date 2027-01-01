@@ -1064,7 +1064,7 @@ func runOutboxRow(t *testing.T, rig *readyWorkerRig, row record.OutboxRow) error
 
 // startRowState names the attempts and the last error of start row id, or is empty when the start row is gone. A row
 // that the start row's finish queued under its id (queueStartWords: the words of a by-command start) is another row,
-// so the start row is gone then too.
+// so the start row is gone then too; startWordsOf counts such rows.
 func startRowState(t *testing.T, rig *readyWorkerRig, id int64) string {
 	t.Helper()
 	var kind string
@@ -1081,4 +1081,16 @@ func startRowState(t *testing.T, rig *readyWorkerRig, id int64) string {
 		return ""
 	}
 	return fmt.Sprintf("queued after %d attempts, last error %q", attempts, lastError)
+}
+
+// startWordsOf counts the agent message rows of the tester's issue whose payload holds text: the words of a by-command
+// start row, which its finish queues (queueStartWords).
+func startWordsOf(t *testing.T, rig *readyWorkerRig, text string) int {
+	t.Helper()
+	var n int
+	if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and position($3 in payload::text) > 0`,
+		rig.issue.Key, string(record.OutboxKindAgentMessage), text).Scan(&n); err != nil {
+		t.Fatalf("count the start words of the tester's issue: %v", err)
+	}
+	return n
 }
