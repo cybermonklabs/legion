@@ -182,7 +182,7 @@ Without members, `-log-nats-server`, or `-log-server-archive` with `-log-server-
 
 ## Slowed servers
 
-`-slow=<server>,<server> -slow-by=<time>` makes each synced write of these servers wait at least that long before it starts. The way through the kernel comes on top of it, a few tenths of a millisecond. The wait gives the disk nothing to do, and is added to the disk's own time. The program checks each slowed disk against the option's value alone. How slow a disk was in a play is the median that the record gives for it.
+`-slow=<server>,<server> -slow-by=<time>` makes each synced write of these servers wait at least that long before it starts. The way through the kernel comes on top of it, about a tenth of a millisecond. The wait gives the disk nothing to do. The disk's own time comes after it, and can be shorter than without a wait, so a write of a slowed server takes at least the wait, but not always the wait more. The program checks each slowed disk against the option's value alone. How slow a disk was in a play is the median that the record gives for it.
 
 1. Before the servers start, every disk of the mailboxes' servers has to meet `-steady-p99` and `-steady-median`, so one that will be slowed is fast.
 2. Once the stores are filled, the waits begin. The disks are timed for another `-steady-window`. Nothing is played unless half of the writes on each slowed disk took at least the given time.
