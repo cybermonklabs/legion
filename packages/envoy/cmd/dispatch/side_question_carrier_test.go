@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -931,5 +932,38 @@ func TestTheCarrierRecordsTheEventIDThatItsCopyKeepsThroughAHandover(t *testing.
 	}
 	if got := rig.copyEvent(t); got != handedEvent {
 		t.Fatalf("definition %s records copy %q, want %s: the link to the copy is its event id, which a handover keeps", rig.id, got, handedEvent)
+	}
+}
+
+func TestThisReleaseSendsASideQuestionOnlyOnTheRoutineRoute(t *testing.T) {
+	t.Parallel()
+	rig := newCarrierRig(t)
+	ctx := t.Context()
+	server := &core.Server{Deps: core.Deps{Store: rig.database, Envoy: dispatchenvoy.New(rig.url,
+		dispatchenvoy.WithAccountTokenFile(carrierTokenFile(t)))}}
+	for _, send := range []struct {
+		name string
+		run  func() error
+	}{
+		{name: "the API's first send (core.Server.ResumeSideQuestion, called at core/definition_run.go:107)", run: func() error {
+			return server.ResumeSideQuestion(ctx, ctx, rig.id)
+		}},
+		{name: "the delivery-resume worker's resend (graph.Server.SendOwedSideQuestions, graph/delivery_sweep.go:23-67)", run: func() error {
+			(&graph.Server{Server: server}).SendOwedSideQuestions(ctx, []string{rig.id})()
+			return nil
+		}},
+	} {
+		_, before := rig.listener.taken()
+		if err := send.run(); err != nil {
+			t.Fatalf("%s: %v", send.name, err)
+		}
+		sends, routine := rig.listener.taken()
+		if routine <= before || len(sends) != 0 {
+			t.Fatalf("after %s the listener of legion-envoy-v70.0.0 saw %d sends on /v1/messages/send/routine-v1 (%d before) and %d on /v1/messages/send, want more on the routine route and none on the plain route: this release sends a side question only on the routine route, with no fallback (Spec 3)",
+				send.name, routine, before, len(sends))
+		}
+		if row := rig.read(t); !row.Owed || !row.Unavailable {
+			t.Fatalf("after %s: %+v, want the question still owed and marked unavailable", send.name, row)
+		}
 	}
 }
