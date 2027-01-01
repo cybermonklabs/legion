@@ -484,10 +484,6 @@ var deletedRoutes = map[string]deletedRoute{
 	"PUT /api/v2/asks/{id}/rewrite": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrite" },
 		fixed(map[string]any{"instructions": "Make it shorter."})),
 	"POST /api/v2/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrites" }, nil),
-	"POST /api/v1/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
-		return "/api/v1/asks/" + s.ask + "/instructed-rewrites"
-	},
-		fixed(map[string]any{"instructions": "Make it shorter."})),
 	"POST /api/v2/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/asks/" + s.ask + "/instructed-rewrites"
 	},

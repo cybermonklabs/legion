@@ -90,7 +90,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	questions := apitest.UploadDocument(t, handler, owner, "questions.md", questionBlocks(
 		"answered", "declined", "resolved", "handed_on", "followed_v1", "followed_v2", "moved_v2", "snoozed")).Artifact
 	rewrites := apitest.UploadDocument(t, handler, owner, "rewrites.md",
-		questionBlocks("rewritten_v2", "instructed_v1", "instructed_v2", "put_v2")).Artifact
+		questionBlocks("rewritten_v2", "instructed_v2", "put_v2")).Artifact
 	threads := apitest.UploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
 	testserver.AwaitSettled(t, tour.Database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
 	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
@@ -102,10 +102,10 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			return apitest.DispatchRequest(t, handler, method, target, body, "alice")
 		}
 	}
-	instructedRewrite := func(method, version, id, route string) func(t *testing.T) *httptest.ResponseRecorder {
+	instructedRewrite := func(method, id, route string) func(t *testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			t.Helper()
-			response := apitest.DispatchRequest(t, handler, method, "/api/"+version+"/asks/"+id+"/"+route,
+			response := apitest.DispatchRequest(t, handler, method, "/api/v2/asks/"+id+"/"+route,
 				askroutes.AskRewriteInput{Instructions: apitest.TourContentWriteInstructions}, "alice")
 			if response.Code != http.StatusAccepted {
 				return response
@@ -115,12 +115,12 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			if err := tour.Database.Pool.QueryRow(t.Context(), `
 				select asks.question, ask_rewrites.instructions from asks
 				join ask_rewrites on ask_rewrites.ask_id = asks.id where asks.id = $1`, id).Scan(&question, &instructions); err != nil {
-				t.Fatalf("%s: read the rewritten ask and run: %v", version, err)
+				t.Fatalf("%s: read the rewritten ask and run: %v", route, err)
 			}
 			const wantQuestion = "Which store keeps these records?"
 			if question != wantQuestion || instructions != apitest.TourContentWriteInstructions {
 				t.Errorf("%s: question = %q, instructions = %q; want model wording %q and run instructions %q",
-					version, question, instructions, wantQuestion, apitest.TourContentWriteInstructions)
+					route, question, instructions, wantQuestion, apitest.TourContentWriteInstructions)
 			}
 			return response
 		}
@@ -281,12 +281,10 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed, map[string]any{"snoozed_until": nil})},
 		{"POST /api/v2/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
 			request(http.MethodPost, "/api/v2/asks/"+rewritten("rewritten_v2")+"/rewrites", nil)},
-		{"POST /api/v1/asks/{id}/instructed-rewrites", rewrites.ID, http.StatusAccepted,
-			instructedRewrite(http.MethodPost, "v1", rewritten("instructed_v1"), "instructed-rewrites")},
 		{"POST /api/v2/asks/{id}/instructed-rewrites", rewrites.ID, http.StatusAccepted,
-			instructedRewrite(http.MethodPost, "v2", rewritten("instructed_v2"), "instructed-rewrites")},
+			instructedRewrite(http.MethodPost, rewritten("instructed_v2"), "instructed-rewrites")},
 		{"PUT /api/v2/asks/{id}/rewrite", rewrites.ID, http.StatusAccepted,
-			instructedRewrite(http.MethodPut, "v2", rewritten("put_v2"), "rewrite")},
+			instructedRewrite(http.MethodPut, rewritten("put_v2"), "rewrite")},
 
 		{"POST /api/v1/comments/{id}/accept", spec, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+suggest(t, "Context", "Background")+"/accept", map[string]any{}, "alice")
