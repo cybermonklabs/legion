@@ -846,6 +846,10 @@ test("on the new page a reply with a quote is a turn of its post's thread with n
       const conversation = threadsBox(page).locator("[data-thread-conversation-link]");
       if (link === undefined) {
         await expect(conversation, `the thread on text ${id} links to Conversation`).toHaveCount(0);
+        await expect(
+          threadPane(page),
+          `the thread on text ${id} draws no words it quotes`
+        ).toContainText("merges them by last activity");
       } else {
         await expect(conversation, `the thread ${id} draws no link to Conversation`).toHaveText(
           "Open in Conversation"
