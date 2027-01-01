@@ -4,6 +4,7 @@ import { act, screen, within } from "@testing-library/react";
 import { realClock } from "../../../__tests__/fake-clock";
 import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { openGoingRun } from "../open-ask";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import type { RunContext } from "../plan-card/run-api";
 import type { RunLevel } from "../RunControls";
@@ -1177,6 +1178,28 @@ test("Continue after a Stop goes on with the question as a question, not as a ch
       { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
       { context: CONTEXT, continues: "run-1", level: "standard", line: "ask", words: ASKED },
     ]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Ctrl-K, as the shell runs it, brings the panel's conversation back over the page, with its earlier turn and its draft", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    await answered(shell, "run-2", "DEMO-10 waits longest.");
+    await shell.user.click(panelBox());
+    await shell.user.paste("and who owns it");
+    act(() => openGoingRun());
+    await flush();
+    expect(panelState().open).toBe(false);
+    const bar = screen.getByRole("dialog", { name: "Search" });
+    const view = within(bar).getByTestId("plan-run");
+    expect(view.textContent).toContain(ASKED);
+    expect(view.textContent).toContain("which waits longest");
+    expect(within(bar).getByRole<HTMLTextAreaElement>("combobox").value).toBe("and who owns it");
   } finally {
     shell.restore();
   }
