@@ -194,6 +194,37 @@ func TestARowInsertThatReadsBackOtherwiseIsRefused(t *testing.T) {
 	}
 }
 
+func TestABatchIsRefusedAtTheRowThatReadsBackOtherwiseThoughALaterOperationDeletesIt(t *testing.T) {
+	t.Parallel()
+	tree, err := parseInput("Before.\n\n- item\n\n  | h1 | h2 | h3 |\n  | --: | --: | --- |\n  | r1c1 | r1c2 | r1c3 |\n  | r2c1 | r2c2 | r2c3 |\n\nAfter.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "table" {
+			table = node.ID()
+		}
+		return table == ""
+	})
+	ops := []model.EditOp{
+		{Op: "insert", After: "r1c1", Markdown: "| good | row | here |"},
+		{Op: "insert", After: "h3", Markdown: "| `c`*__>__`a\\|b`* |"},
+		{Op: "delete_row", Block: table, Index: []byte("1")},
+	}
+	_, err = runBatch(validatedBatchTree(valid), ops, nil, blockReadBacks{}, notInTransaction)
+	var invalid *ErrInvalidOp
+	if !errors.As(err, &invalid) || invalid.operation == nil || *invalid.operation != 1 || invalid.Field != "markdown" || !strings.Contains(invalid.Reason, pmdoc.ErrMisreadRendering.Error()) {
+		t.Fatalf("the batch answered %v, want its second operation refused as reading back otherwise", err)
+	}
+	t.Logf("the base answers: %v", err)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestARowInsertIntoATableWithNoAlignmentStoresWhatMainStores(t *testing.T) {
 	t.Parallel()
