@@ -421,20 +421,24 @@ processRow(
 
       // The kill, by the order of events alone: the read arrived before the first read's worker was
       // killed, so it waited in the queue, and the pool killed its worker before both sentinels.
+      // The row reads the order only once the kill has come, so a kill that never comes fails on
+      // that wait, and a kill that comes after a sentinel fails on the order with the sentinel it
+      // missed.
       await until(
         "both sentinels to fire",
         () => order.includes("leave") && order.includes("late")
+      );
+      await until("the pool to kill the queued read's worker", () =>
+        order.includes(`kill-${queuedReader.pid}`)
       );
       const at = (event: string) => order.indexOf(event);
       const queuedKill = at(`kill-${queuedReader.pid}`);
       expect({
         arrivedWhileTheFirstRan: at("arrived") < at(`kill-${firstReader.pid}`),
-        killed: queuedKill >= 0,
-        killedBeforeLate: queuedKill >= 0 && queuedKill < at("late"),
-        killedBeforeLeave: queuedKill >= 0 && queuedKill < at("leave"),
+        killedBeforeLate: queuedKill < at("late"),
+        killedBeforeLeave: queuedKill < at("leave"),
       }).toEqual({
         arrivedWhileTheFirstRan: true,
-        killed: true,
         killedBeforeLate: true,
         killedBeforeLeave: true,
       });
