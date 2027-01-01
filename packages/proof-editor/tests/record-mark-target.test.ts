@@ -5,6 +5,7 @@ import { comment, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/m
 import { createAskMark } from "../src/dispatch-marks";
 import { markIdAt } from "../src/record-mark-target";
 import { withMarksEditor } from "./marks-editor";
+import { cellHolding, endOfText, selectCells } from "./paste";
 
 const SENTENCE = "The quick brown fox";
 const WIDE = { from: 5, to: 16 };
@@ -19,7 +20,7 @@ function mark(view: EditorView, kind: Kind, range: MarkRange): string {
   const created =
     kind === "suggestion"
       ? suggestReplace(view, quote, "alice", "", range)
-      : createAskMark(view, range, "alice");
+      : createAskMark(view, [range], "alice");
   if (created === null) throw new Error(`the ${kind} over "${quote}" was not written`);
   return created.id;
 }
@@ -61,4 +62,28 @@ test("of two marks over the same text, a click names the innermost span's", asyn
 
     expect(markIdAt(view, target)).toBe(inner ?? "");
   });
+});
+
+test("a comment over a column is as wide as its cells' text, not as all that stands between them", async () => {
+  const long = "a cell of many more words";
+  await withMarksEditor(
+    `| a1 | b1 |\n| --- | --- |\n| a2 | ${long} |\n| a3 | b3 |`,
+    ({ handle, view }) => {
+      const { doc } = view.state;
+      const row = mark(view, "comment", {
+        from: endOfText(doc, "a2") - 2,
+        to: endOfText(doc, long),
+      });
+      selectCells(view, cellHolding(doc, "a1"), cellHolding(doc, "a3"));
+      expect(handle.commentOnSelection()).toBe(true);
+      const column = clickTarget(view, endOfText(doc, "a1") - 1)
+        .closest("[data-id]")
+        ?.getAttribute("data-id");
+      expect(column).toBeString();
+      expect(column).not.toBe(row);
+
+      expect(markIdAt(view, clickTarget(view, endOfText(doc, "a2") - 1))).toBe(column ?? null);
+      expect(markIdAt(view, clickTarget(view, endOfText(doc, long) - 1))).toBe(row);
+    }
+  );
 });

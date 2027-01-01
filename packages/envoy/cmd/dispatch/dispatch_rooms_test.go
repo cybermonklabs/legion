@@ -8,12 +8,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func pprofListeningAddress(output string) (string, bool) {
+func pprofListeningAddress(lines []dispatchlog.Line) (string, bool) {
 	loopback := netip.AddrFrom4([4]byte{127, 0, 0, 1})
-	for _, line := range dispatchlog.ServerLines(output) {
+	for _, line := range lines {
 		if line.Message != "dispatch: pprof listening" {
 			continue
 		}
@@ -28,6 +30,39 @@ func pprofListeningAddress(output string) (string, bool) {
 	return "", false
 }
 
+func (p *dispatchProcess) profiled(t *testing.T, path string) []byte {
+	t.Helper()
+	address := testwait.Until(t, "Dispatch's line naming its profiler's address", func() (string, bool) {
+		return pprofListeningAddress(p.serverLines())
+	})
+	request, err := http.NewRequestWithContext(testwait.ReadingContext(t), http.MethodGet, "http://"+address+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("GET %s on Dispatch's profiler: %v", path, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s on Dispatch's profiler: %d, %v: %.200q", path, response.StatusCode, err, body)
+	}
+	return body
+}
+
+func (p *dispatchProcess) roomFigures(t *testing.T) docs.RoomFigures {
+	t.Helper()
+	body := p.profiled(t, "/debug/vars")
+	var vars struct {
+		Rooms *docs.RoomFigures `json:"dispatch_rooms"`
+	}
+	if err := json.Unmarshal(body, &vars); err != nil || vars.Rooms == nil {
+		t.Fatalf("read the rooms Dispatch holds: %v: %.200q", err, body)
+	}
+	return *vars.Rooms
+}
+
 func TestDispatchRoomsReportsTheRoomsHeld(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -35,7 +70,7 @@ func TestDispatchRoomsReportsTheRoomsHeld(t *testing.T) {
 		Env: map[string]string{"DISPATCH_PPROF_PORT": "0"},
 	})
 	process.waitHealthy(t)
-	address, listening := pprofListeningAddress(process.Output.String())
+	address, listening := pprofListeningAddress(process.serverLines())
 	if !listening {
 		t.Fatalf("Dispatch logged no line naming the profiler's address:\n%s", process.Output.String())
 	}
@@ -92,7 +127,7 @@ func TestPprofListeningAddressRequiresLoopback(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			got, ok := pprofListeningAddress(row.line)
+			got, ok := pprofListeningAddress(dispatchlog.ServerLines(row.line))
 			if got != row.want || ok != (row.want != "") {
 				t.Fatalf("pprofListeningAddress(%q) = %q, %t; want %q", row.line, got, ok, row.want)
 			}
@@ -102,7 +137,7 @@ func TestPprofListeningAddressRequiresLoopback(t *testing.T) {
 		line := `{"time":"2026-12-18T17:50:20.860Z","severity":"INFO","message":"dispatch: pprof listening","addr":"` + addr + `"}` + "\n"
 		t.Run("rejects_"+addr, func(t *testing.T) {
 			t.Parallel()
-			if got, ok := pprofListeningAddress(line); ok {
+			if got, ok := pprofListeningAddress(dispatchlog.ServerLines(line)); ok {
 				t.Fatalf("pprofListeningAddress(%q) = %q, true; want rejected", line, got)
 			}
 		})

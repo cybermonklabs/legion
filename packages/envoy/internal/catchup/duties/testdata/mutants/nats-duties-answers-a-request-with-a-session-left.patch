@@ -1,0 +1,13 @@
+# nats-duties-answers-a-request-with-a-session-left: a request goes once the last open session is compared, whatever the log has lost since the run over all lists.
+# package: ./internal/catchup/duties/
+# must fail: TestAnOpenSessionHoldsUpNoRequest
+--- a/packages/envoy/internal/catchup/duties/comparison.go
++++ b/packages/envoy/internal/catchup/duties/comparison.go
+@@ -122,7 +122,6 @@
+ 		return err
+ 	}
+ 	if left > 0 {
+-		r.request = stores.Record{}
+ 		return nil
+ 	}
+ 	r.going = false

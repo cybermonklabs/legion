@@ -12,11 +12,14 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processor"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -30,6 +33,7 @@ func prepareStartup(build buildOptions) *startupState {
 	log := &switchedLines{direct: build.holds.diagnostics(os.Stderr)}
 	setDefaultLogger(log)
 	env := processSettings()
+	slog.Info("dispatch: starting", "processor", processor.Name())
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
@@ -44,10 +48,8 @@ func prepareStartup(build buildOptions) *startupState {
 			os.Exit(1)
 		}
 	}
-	if boot.ProcessHeartbeat > 0 {
-		processes.HeartbeatInterval = boot.ProcessHeartbeat
-		processes.LiveWindow = 3 * boot.ProcessHeartbeat
-	}
+	processes.HeartbeatInterval = cmp.Or(boot.ProcessHeartbeat, processes.HeartbeatInterval)
+	processes.LiveWindow = cmp.Or(3*boot.ProcessHeartbeat, processes.LiveWindow)
 
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
@@ -72,7 +74,7 @@ func prepareStartup(build buildOptions) *startupState {
 		slog.Error("dispatch: load app credentials", "error", err)
 		os.Exit(1)
 	}
-	if err := api.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource); err != nil {
+	if err := github.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource != nil); err != nil {
 		slog.Error("dispatch: configure GitHub reads", "error", err)
 		os.Exit(1)
 	}
@@ -105,7 +107,6 @@ func prepareStartup(build buildOptions) *startupState {
 		signals:              signals,
 		stopSignals:          stopSignals,
 		grace:                build.grace,
-		marks:                build.marks,
 		holds:                build.holds,
 		ctx:                  ctx,
 		cancelWork:           cancelWork,
@@ -117,6 +118,7 @@ func prepareStartup(build buildOptions) *startupState {
 		githubRateFirstAfter: build.githubRateFirstAfter,
 		met:                  metrics.New(),
 		log:                  log,
+		stopping:             stopProgress{clock: clock.Real()},
 	}
 	state.lines.Watch(signals, state.killAfter)
 	state.cancel = func() {

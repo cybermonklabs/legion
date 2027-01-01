@@ -393,9 +393,9 @@ func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string)
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return dispatch.Issue{}, false
 	}
-	current, path, err := dispatch.ReadIssueRowWithPath(r.Context(), s.dispatch, issue)
+	current, err := s.dispatch.IssueRow(r.Context(), issue)
 	if err == nil {
-		err = registrationIssueReadError(current, path)
+		err = registrationIssueReadError(current, dispatch.IssueRowPath(issue))
 	}
 	if err != nil {
 		s.refuseFailedRead(w, r, &readFailure{what: issue, err: err})
@@ -464,14 +464,8 @@ func (s *server) cachedIssueReader(operation string) issueReader {
 		if issue, read := seen[key]; read {
 			return issue, true
 		}
-		var issue dispatch.Issue
-		var path string
-		var err error
-		if registration {
-			issue, path, err = dispatch.ReadIssueRowWithPath(r.Context(), s.dispatch, key)
-		} else {
-			issue, err = s.dispatch.IssueRow(r.Context(), key)
-		}
+		issue, err := s.dispatch.IssueRow(r.Context(), key)
+		path := dispatch.IssueRowPath(key)
 		switch {
 		case dispatch.Missing(err):
 			s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", fmt.Sprintf("%s is not a Dispatch issue", key))
@@ -839,6 +833,55 @@ func (s *server) architectOwns(w http.ResponseWriter, r *http.Request, grant cre
 	return owns
 }
 
+// planNotOwned is an issue whose plan belongs to the architect of another issue than the caller's.
+type planNotOwned struct {
+	op, issue, owner, caller string
+}
+
+// refuse answers ISSUE_NOT_OWNED, naming tasks, the tasks of the issue that op would change or
+// remove, where the daemon read them.
+func (n planNotOwned) refuse(s *server, w http.ResponseWriter, r *http.Request, tasks []string) {
+	of := n.issue
+	switch len(tasks) {
+	case 0:
+	case 1:
+		of = "task " + tasks[0] + " of " + n.issue
+	default:
+		of = "tasks " + strings.Join(tasks, ", ") + " of " + n.issue
+	}
+	s.writeFailure(w, r, http.StatusForbidden, "ISSUE_NOT_OWNED", fmt.Sprintf(
+		"%s of %s belongs to the architect of %s, not the architect of %s, so %s changed nothing: an architect changes the tasks of its own issue and of a child that runs no architect of its own.",
+		n.op, of, n.owner, n.caller, n.op))
+}
+
+// ownsPlanOf reports whether the grant is the architect that owns the plan of recorded. Where it is
+// not, it answers ISSUE_NOT_OWNED naming the issue alone and returns the refusal, which the caller
+// may answer again naming the tasks it changes.
+func (s *server) ownsPlanOf(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded record.Issue, op string) (*planNotOwned, bool) {
+	var owner string
+	var architect claim.Token
+	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		walk, err := record.ReadOwnerWalk(ctx, s.records, tx, s.project, recorded.Tree)
+		if err != nil {
+			return err
+		}
+		owner = walk.Owner(recorded, false)
+		architect, err = walk.Architect(recorded, false)
+		return err
+	})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the architect that owns the issue's plan", "issue", recorded.Key)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read the architect that owns the plan of %s", recorded.Key))
+		return nil, false
+	}
+	if architect != grant.Claim {
+		refusal := &planNotOwned{op: op, issue: recorded.Key, owner: owner, caller: grant.Issue}
+		refusal.refuse(s, w, r, nil)
+		return refusal, false
+	}
+	return nil, true
+}
+
 func (s *server) owns(ctx context.Context, grant credential.Grant, recorded record.Issue) (bool, error) {
 	if s.pool == nil || s.records == nil {
 		return false, errors.New("record dependencies are unavailable")
@@ -908,28 +951,33 @@ func (s *server) removedStatusRoute(w http.ResponseWriter, r *http.Request) {
 		"Dispatch takes that write under its own authority check, so it answers for the session making it rather than for this daemon.")
 }
 
-// These two messages name only what a released v35.2.2 session was measured to be able to do.
-// INFRA-3570's owner gave the child case a meaning gated on the released command being verified,
-// and the measurement contradicted half of it: the managing architect can NEITHER park a running
-// child NOR resume a parked one. Dispatch refuses both with "only a person or the project's
-// controller", so wording that offered park-and-resume would have sent an operator into two
-// refusals. What was driven end to end is one thing: the current managing architect, from a proven
-// session, setting a child that has NEVER started to todo.
+// These two messages name only what a managing architect can do in Dispatch itself. A released
+// v35.2.2 session was measured unable to park a running child or resume a parked one; Dispatch
+// now lets the proven session that parked a child move it back to todo while its parent is
+// unchanged and it can run (requireManagingParentPark in Dispatch's issue_managing_park.go), and
+// refuses every other restart with "only a person or the project's controller". The other move
+// an architect makes itself is setting a child that has NEVER started to todo, with its own label.
 func (s *server) removedWaveReleaseRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer starts a child. "+
 		"Read the child in Dispatch. If you are its current managing architect and the child has not started yet, "+
-		"standing at backlog or triage and never run, start it yourself with "+
-		"`dispatch issue-update --issue <child> --status todo`. "+
-		"A child that has already started, or that anyone stopped or paused, is not yours to move: "+
+		"standing at backlog or triage and never run, start it yourself: give it its own `legion` label and set it to todo with "+
+		"`dispatch issue-update --issue <child> --labels-add legion --status todo`, since admission needs the child's own label. "+
+		ownParkResumeWords+
+		"Any other child that has already started, or that anyone else stopped or paused, is not yours to move: "+
 		"ask the project controller with escalate, or a person.")
 }
 
 func (s *server) removedChildRerunRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer restarts a child. "+
-		"Read the child in Dispatch. A child that has already started, or that anyone stopped or paused, "+
+		"Read the child in Dispatch. "+ownParkResumeWords+
+		"Any other child that has already started, or that anyone else stopped or paused, "+
 		"is not yours to restart: Dispatch takes that move only from a person or the project's controller. "+
 		"Ask for it with escalate, naming the child, and say why in a Dispatch comment on the child.")
 }
+
+// ownParkResumeWords is the one restart Dispatch takes from a managing architect.
+const ownParkResumeWords = "A child you parked in backlog yourself can go back to todo from the same proven session " +
+	"while its parent is unchanged and it can run: `dispatch issue-update --issue <child> --status todo`. "
 
 func validPhase(value phase.Phase) bool {
 	return slices.Contains(phase.All, value)

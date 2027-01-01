@@ -8,6 +8,10 @@ import (
 )
 
 func (l RowSecurityList) stampSQL(name string) (string, error) {
+	return l.renderStampSQL(name, l[name].primaryKeyRead)
+}
+
+func (l RowSecurityList) renderStampSQL(name string, primaryKeyRead bool) (string, error) {
 	table := l[name]
 	cache, err := newStampSourceCache(l, name)
 	if err != nil {
@@ -31,15 +35,17 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	var body strings.Builder
 	planCache := ""
-	if table.GenericPlanStamp {
-		planCache = " set plan_cache_mode = force_generic_plan"
+	switch {
+	case table.onePlan:
+		planCache = onePlanSettings
+	case table.GenericPlanStamp:
+		planCache = " " + planOnceSetting
 	}
-	unfilled := l.unfilledRow(name, "old")
 	replaced, err := l.replacedColumns(name)
 	if err != nil {
 		return "", err
 	}
-	wasUnfilled := unfilled
+	wasUnfilled := l.unfilledRow(name, "old")
 	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
 		wasUnfilled += " or old." + table.OwnerColumn() + " is not distinct from " + deploymentOwned
 	}
@@ -152,13 +158,24 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
 		}
 	}
-	if kept := "select * into k from (" + keys + ") expected;\n"; fresh == kept && retained.Len() == 0 {
+	kept := "select * into k from (" + keys + ") expected;\n"
+	plainKeys := fresh == kept && retained.Len() == 0
+	assignment := ""
+	if primaryKeyRead && plainKeys {
+		assignment = cache.projectAssignment(guardParent)
+	}
+	switch {
+	case assignment != "":
+		body.WriteString(assignment)
+	case plainKeys:
 		body.WriteString(fresh)
-	} else {
+	default:
 		fmt.Fprintf(&body, "if tg_op = 'INSERT' or was_unfilled or replacing then\n%selse\n%s%send if;\n", fresh, retained.String(), kept)
 	}
-	for _, column := range l.KeyColumns(name) {
-		fmt.Fprintf(&body, "new.%s := k.key_%s;\n", column, column)
+	if assignment == "" {
+		for _, column := range l.KeyColumns(name) {
+			fmt.Fprintf(&body, "new.%s := k.key_%s;\n", column, column)
+		}
 	}
 	if table.Writer && !table.TargetOnly {
 		body.WriteString("new.writer_decides := k.key_writer_decides;\nnew.writer_origin := k.key_writer_origin;\n" + l.awaitedSessionStep(name, owner))
@@ -175,7 +192,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		body.WriteString(unnamedHolderStep)
 	}
 	body.WriteString("return new;\n")
-	reads, err := cache.readSQL(guardParent)
+	reads, err := cache.readSQL(guardParent, primaryKeyRead)
 	if err != nil {
 		return "", err
 	}
@@ -226,7 +243,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		}
 	}
 	fmt.Fprintf(&body, "create or replace trigger zz_row_security_stamp before insert or update of %s on public.%s for each row execute function public.%s_row_security_stamp();\n", quotedColumns(columns), name, name)
-	fmt.Fprintf(&body, "create or replace trigger zz_row_security_stamp_unfilled before update on public.%s for each row when ((%s) and (%s)) execute function public.%s_row_security_stamp();\n", name, unfilled, l.unfilledRow(name, "new"), name)
+	body.WriteString(l.unfilledTriggerSQL(name))
 	if name == "agent_sessions" {
 		fmt.Fprintf(&body, `create or replace function public.agent_sessions_first_use() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$

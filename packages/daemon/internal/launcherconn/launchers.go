@@ -25,6 +25,9 @@ const (
 	cancelBound = 30 * time.Second
 )
 
+// AgentNewTries is how many times in a row an agent run tries again after a model error.
+const AgentNewTries = 6
+
 // Launchers holds the connection that each claim's launcher has open. podReport gets what a launcher
 // reports about its pod. It and Reported run in the reader of that launcher's connection.
 type Launchers struct {
@@ -48,6 +51,7 @@ type Session struct {
 	resumesBySession bool
 	ReadsWorkspace   bool
 	CredentialWait   bool
+	NestedFiles      bool
 	agentPrograms    []string
 	orders           []string
 	sequence         uint64
@@ -73,7 +77,7 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 	s := &Session{owner: d, Token: token, Issue: issue, KeptSince: keptSince, id: hello.LauncherID, PodUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
-		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms,
+		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
 		orders: hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
@@ -242,11 +246,19 @@ func (d *Launchers) NativeScopeEnded(token claim.Token, podUID string, generatio
 	// namespace cleanup. Ordinary stop replies also update the process cache.
 	// Only the launcher's own drained state proves the native generation ended.
 	state := session.reported
-	if session.closed || session.state.Child != nil || state.Child != nil {
+	if session.closed {
 		return false
 	}
+	for _, child := range []*shimwire.LauncherChild{session.state.Child, state.Child} {
+		if child != nil && child.Generation <= generation {
+			return false
+		}
+	}
+	if state.Child != nil {
+		return true
+	}
 	if state.LastExit != nil {
-		return state.LastExit.Generation == generation
+		return state.LastExit.Generation >= generation
 	}
 	if !restarted || session.state.LastExit != nil {
 		return false

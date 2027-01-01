@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -34,7 +35,7 @@ func StopDefinition(t testing.TB, database *store.Store, id string) {
 	apitest.SeedExec(t, database, "a stopped run of definition "+id, `
 		update definitions set started_at = now() - $2::interval, heartbeat_at = now() - $2::interval,
 			finished_at = null, definitions = '[]' where id = $1::uuid`,
-		id, core.IntervalOfForTest(askrows.RewriteHeartbeatLapse+time.Second))
+		id, conversationkit.IntervalOfForTest(askrows.RewriteHeartbeatLapse+time.Second))
 }
 
 func (rig *RewriteRig) HeldDefinition(id string) pgx.Tx {

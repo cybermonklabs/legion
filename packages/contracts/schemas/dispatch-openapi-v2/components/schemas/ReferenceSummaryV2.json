@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "linked_from": {
+      "$ref": "#/components/schemas/ReferenceDirectionV2"
+    },
+    "links": {
+      "$ref": "#/components/schemas/ReferenceDirectionV2"
+    }
+  },
+  "required": [
+    "links",
+    "linked_from"
+  ],
+  "type": "object"
+}

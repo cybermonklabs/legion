@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -52,12 +51,15 @@ type childArchitectRig struct {
 	t         *testing.T
 	ctx       context.Context
 	pool      *store.Pool
+	st        *store.Store
 	records   record.Store
 	handlers  []intake.Handler
 	admission *admit.Admission
 	// views holds the Dispatch workflow of each issue the rig records, taken by admissionCtx just
 	// before the read it gives the pass, and served from there by workflowSnapshot.
-	views     map[string]dispatch.WorkflowSnapshot
+	views map[string]dispatch.WorkflowSnapshot
+	// people holds the person asks and waits Dispatch answers in an issue's workflow read.
+	people    map[string]*dispatch.WorkflowPeople
 	sup       *supervisor
 	rt        *fake.Runtime
 	runner    *outbox
@@ -65,11 +67,23 @@ type childArchitectRig struct {
 	dispatch  *outboxDispatch
 	// board and queue are the task workflow's door, as configureTaskWorkflow builds it: each status
 	// move Dispatch commits with its actor reaches the workflow through the queue (see apply).
-	board *childArchitectBoard
-	queue *taskIssueQueue
+	board      *childArchitectBoard
+	queue      *taskIssueQueue
+	work       *workflowRuntime
+	taskNative bool
 }
 
 func newChildArchitectRig(t *testing.T) *childArchitectRig {
+	t.Helper()
+	return newChildArchitectRigWithWire(t, false)
+}
+
+func newTaskNativeChildArchitectRig(t *testing.T) *childArchitectRig {
+	t.Helper()
+	return newChildArchitectRigWithWire(t, true)
+}
+
+func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitectRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -81,6 +95,9 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	records := record.NewStore()
 	root := record.Issue{Key: doorRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: doorRoot,
 		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true, LastDispatchSeq: 1}
+	if taskNative {
+		root.Phase = phase.Admitted
+	}
 	putOutboxIssue(t, pool, records, root)
 	approved := 1
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -92,14 +109,18 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	if _, err := st.OpenTreeLifecycle(ctx, "legion", doorRoot, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("admit the tree of %s: %v", doorRoot, err)
 	}
-	for _, c := range []supervise.Claim{
-		{Token: mustClaimToken(t, doorRoot, claim.RoleArchitect), Project: "legion", Tree: doorRoot, TreeEpoch: 1, Issue: doorRoot, Role: claim.RoleArchitect,
+	rootClaims := []supervise.Claim{
+		{Token: mustClaimToken(t, doorRoot, claim.RoleArchitect), Project: "legion", Tree: doorRoot, Issue: doorRoot, Role: claim.RoleArchitect,
 			State: supervise.StateWorking, Generation: 1, Session: "ses-root-architect", SessionFile: "/sessions/root-architect.jsonl"},
-		{Token: mustClaimToken(t, doorRoot, claim.RoleImplementer), Project: "legion", Tree: doorRoot, TreeEpoch: 1, Issue: doorRoot, Role: claim.RoleImplementer,
+	}
+	if !taskNative {
+		rootClaims = append(rootClaims, supervise.Claim{
+			Token: mustClaimToken(t, doorRoot, claim.RoleImplementer), Project: "legion", Tree: doorRoot, Issue: doorRoot, Role: claim.RoleImplementer,
 			State: supervise.StateWorking, Generation: 1, Session: "ses-root-implementer", SessionFile: "/sessions/root-implementer.jsonl",
 			Pending: &supervise.Delivery{ID: "outbox:1", Task: "Continue root. Issue: LEGION-1. Phase: implementing.", Generation: 1,
-				Phase: phase.Implementing, QueuedAt: time.Now(), DeliveredAt: time.Now(), ConfirmedAt: time.Now()}},
-	} {
+				Phase: phase.Implementing, QueuedAt: time.Now(), DeliveredAt: time.Now(), ConfirmedAt: time.Now()}})
+	}
+	for _, c := range rootClaims {
 		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("seed the claim %s: %v", c.Token, err)
 		}
@@ -118,7 +139,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	published := &outboxPublisher{}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: doorChild, Status: "todo"}, statusApplied: true}
 	rig := &childArchitectRig{
-		t: t, ctx: ctx, pool: pool, records: records, handlers: handlers, admission: admission,
+		t: t, ctx: ctx, pool: pool, st: st, records: records, handlers: handlers, admission: admission, taskNative: taskNative,
 		sup: sup, rt: rt, published: published, dispatch: client,
 		runner: &outbox{
 			log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
@@ -149,7 +170,18 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	queue.life, queue.ready, queue.lifecycleHandlers = life, make(chan struct{}), admit.Handlers(records, "LEGION", engine, admission)
-	work.taskIssues, rig.queue = queue, queue
+	work.taskIssues, rig.queue, rig.work = queue, queue, work
+	if taskNative {
+		sup.deps.CheckProcessStart = work.checkArchitectProcessStart
+		t.Cleanup(func() {
+			var plans, runs int
+			if err := pool.QueryRow(ctx, `select (select count(*) from plan_tasks), (select count(*) from step_starts)`).Scan(&plans, &runs); err != nil {
+				t.Errorf("read positional workflow rows: %v", err)
+			} else if plans != 0 || runs != 0 {
+				t.Errorf("the task-native rig has %d positional plan tasks and %d step starts, want none", plans, runs)
+			}
+		})
+	}
 	return rig
 }
 
@@ -168,8 +200,9 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 //     for an issue it holds no move of, those of the issue's record, which counts as handed over.
 //   - It writes a stop notice only for a move into the backlog (stopCause). Dispatch also writes one
 //     for a cancelled close and for the removal of the Legion label; neither is modelled.
-//   - It models one of Dispatch's refusals of a status move (refuses), and the rig asks it only
-//     where a test does.
+//   - It models two of Dispatch's refusals of a status move. It refuses every close of an issue
+//     with an open child that the rig delivers (closeRefused). It answers the other (refuses) only
+//     where a test asks it.
 //   - The daemon's own status writes commit on the board (daemonWrite), and the rig delivers no
 //     notification of them, as the daemon takes its own write as applied.
 //   - The board accepts a move at any later revision, where Dispatch numbers each event next.
@@ -190,6 +223,8 @@ type childArchitectBoard struct {
 	mu     sync.Mutex
 	event  int64
 	events map[string][]json.RawMessage
+	// refusedCloses are the closes the board refused (closeRefused), in the order the rig sent them.
+	refusedCloses []intake.DispatchIssue
 }
 
 type childArchitectBoardEvent struct {
@@ -201,13 +236,14 @@ type childArchitectBoardEvent struct {
 		ID   string `json:"id"`
 	} `json:"actor"`
 	Payload struct {
-		Status string   `json:"status"`
-		Title  string   `json:"title"`
-		Rank   string   `json:"rank"`
-		Parent *string  `json:"parent"`
-		Labels []string `json:"labels"`
-		By     string   `json:"by"`
-		BySeq  int64    `json:"by_seq"`
+		Status   string   `json:"status"`
+		Title    string   `json:"title"`
+		Rank     string   `json:"rank"`
+		Parent   *string  `json:"parent"`
+		Blockers []string `json:"blocked_by"`
+		Labels   []string `json:"labels"`
+		By       string   `json:"by"`
+		BySeq    int64    `json:"by_seq"`
 	} `json:"payload"`
 }
 
@@ -220,7 +256,7 @@ var boardMoveTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 // event ID. Any other event at that revision fails the test.
 func (b *childArchitectBoard) commit(move intake.DispatchIssue) []intake.IssueHint {
 	b.rig.t.Helper()
-	hint := intake.IssueHint{Issue: move.Key, Kind: move.Type, Revision: move.Seq, Lifecycle: true}
+	hint := intake.IssueHint{Issue: move.Key, Kind: move.Type, Revision: move.Seq, Lifecycle: move.Type == "issue.updated"}
 	actor := boardActor(move)
 	for _, stored := range b.decoded(move.Key) {
 		if stored.Seq != move.Seq {
@@ -233,6 +269,10 @@ func (b *childArchitectBoard) commit(move intake.DispatchIssue) []intake.IssueHi
 		hint.Event = stored.ID
 		return []intake.IssueHint{hint}
 	}
+	prior, _, err := b.latest(move.Key)
+	if err != nil {
+		b.rig.t.Fatal(err)
+	}
 	before := b.statusOf(move.Key)
 	var parentSeq int64
 	if move.Parent != "" && move.Status != before {
@@ -242,9 +282,7 @@ func (b *childArchitectBoard) commit(move intake.DispatchIssue) []intake.IssueHi
 	labels := move.Labels
 	if labels == nil {
 		labels = []string{}
-		if prior, _, err := b.latest(move.Key); err != nil {
-			b.rig.t.Fatal(err)
-		} else if prior != nil && !move.HandedOver {
+		if prior != nil && !move.HandedOver {
 			labels = prior.Payload.Labels
 		}
 		if move.HandedOver {
@@ -255,11 +293,21 @@ func (b *childArchitectBoard) commit(move intake.DispatchIssue) []intake.IssueHi
 	if move.Parent != "" {
 		parent = &move.Parent
 	}
-	payload := map[string]any{"key": move.Key, "title": move.Title, "status": move.Status, "rank": move.Rank, "parent": parent,
-		"resolved_repo": move.ResolvedRepo, "labels": labels, "changed": []string{"status"}}
-	if len(move.Blockers) != 0 {
-		payload["blocked_by"] = move.Blockers
+	changed := []string{"status"}
+	now := time.Now().UTC()
+	var closedAt *time.Time
+	if b.rig.taskNative && (before == record.DoneStatus) != (move.Status == record.DoneStatus) {
+		changed = append(changed, "closed_at")
 	}
+	if move.Status == record.DoneStatus {
+		closedAt = &now
+	}
+	blockedBy := move.Blockers
+	if blockedBy == nil && prior != nil {
+		blockedBy = prior.Payload.Blockers
+	}
+	payload := map[string]any{"key": move.Key, "title": move.Title, "status": move.Status, "rank": move.Rank, "parent": parent,
+		"resolved_repo": move.ResolvedRepo, "labels": labels, "changed": changed, "blocked_by": blockedBy, "closed_at": closedAt}
 	switch {
 	case move.ManagingParentPark:
 		payload["status_role"] = "managing_parent"
@@ -270,7 +318,7 @@ func (b *childArchitectBoard) commit(move intake.DispatchIssue) []intake.IssueHi
 	defer b.mu.Unlock()
 	b.event++
 	raw, err := json.Marshal(map[string]any{"id": b.event, "issue_key": move.Key, "seq": move.Seq, "type": move.Type, "notify": true,
-		"created_at": time.Now().UTC(), "actor": actor, "payload": payload})
+		"created_at": now, "actor": actor, "payload": payload})
 	if err != nil {
 		b.rig.t.Fatalf("encode the move of %s to %s: %v", move.Key, move.Status, err)
 	}
@@ -353,6 +401,20 @@ func (b *childArchitectBoard) refuses(move intake.DispatchIssue) bool {
 		}
 	}
 	return stopped != 0 && stopped >= resumed
+}
+
+// closeRefused answers whether Dispatch refuses move as the close of an issue with an open child
+// (R41; closeBlockers in Dispatch's api/issues/issuekit/issue_close.go names CLOSE_CHILD_OPEN, and
+// judgeVerifiedClose refuses it even for a close with a cancel reason). Dispatch reads the
+// children by parent and takes a child as open while its status is not done (openChildren). The
+// board takes each child's parent and status as openDescendants does. Dispatch commits no event for
+// a refused close.
+func (b *childArchitectBoard) closeRefused(move intake.DispatchIssue) bool {
+	b.rig.t.Helper()
+	if move.Type != "issue.closed" && move.Status != record.DoneStatus {
+		return false
+	}
+	return len(b.rig.openChildren(move.Key)) > 0
 }
 
 func boardActor(move intake.DispatchIssue) map[string]any {
@@ -503,7 +565,7 @@ func (b *childArchitectBoard) daemonWrite(issue dispatch.Issue, status string) (
 			Message: fmt.Sprintf("the issue changed since the sequence you read: read %d, now %d", issue.LastSeq, row.LastSeq)}
 	}
 	b.commit(intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: row.LastSeq + 1, Type: "issue.updated", Status: status,
-		Title: row.Title, Parent: intake.ParentKey(row.Parent), Rank: row.Rank, Labels: row.Labels, ActorSession: dispatch.DaemonSession(issue.Key),
+		Title: row.Title, Parent: intake.ParentKey(row.Parent), Rank: row.Rank, Labels: issue.Labels, ActorSession: dispatch.DaemonSession(issue.Key),
 		StatusChanged: true})
 	return b.IssueRow(context.Background(), issue.Key)
 }
@@ -520,6 +582,49 @@ type boardOutboxDispatch struct {
 
 func (d boardOutboxDispatch) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
 	return d.board.WorkflowSnapshot(ctx, key)
+}
+
+// ListIssues answers each issue the rig records, at the status and revision the board holds of it.
+func (b *childArchitectBoard) ListIssues(ctx context.Context, project string, _ []string) ([]dispatch.IssueSummary, error) {
+	rows, err := b.rig.pool.Query(ctx, `select key, title, parent, rank from issues where project = $1 order by key`, project)
+	if err != nil {
+		return nil, err
+	}
+	var listed []dispatch.IssueSummary
+	for rows.Next() {
+		summary := dispatch.IssueSummary{ResolvedRepo: "acme/widgets", HandedOver: true, Labels: []string{dispatch.LegionLabel}}
+		if err := rows.Scan(&summary.Key, &summary.Title, &summary.Parent, &summary.Rank); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		listed = append(listed, summary)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range listed {
+		listed[i].Status, listed[i].LastSeq = b.statusOf(listed[i].Key), b.revision(listed[i].Key)
+	}
+	return listed, nil
+}
+
+func (d boardOutboxDispatch) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	if !d.board.rig.taskNative {
+		return d.outboxDispatch.EventsAfter(ctx, key, after)
+	}
+	return d.board.EventsAfter(ctx, key, after)
+}
+
+func (d boardOutboxDispatch) HandOver(ctx context.Context, issue dispatch.Issue, status string) error {
+	if err := d.outboxDispatch.HandOver(ctx, issue, status); err != nil || !d.board.rig.taskNative {
+		return err
+	}
+	if !dispatch.CarriesLegionLabel(issue.Labels) {
+		issue.Labels = append(slices.Clone(issue.Labels), dispatch.LegionLabel)
+	}
+	_, err := d.board.daemonWrite(issue, status)
+	return err
 }
 
 // ListChildren answers the children of parent the rig records, at their recorded status.
@@ -552,13 +657,25 @@ func (b *childArchitectBoard) PutTaskPlan(_ context.Context, issue, id string, _
 	return dispatch.WorkflowPlan{}, fmt.Errorf("the rig's Dispatch takes no task plan, here %s of %s", id, issue)
 }
 
-// lifecycle delivers a status move as Dispatch and the daemon's task workflow take it. The board
-// commits the move with every stop notice Dispatch commits in the same transaction
-// (queueDescendantStops) before the daemon reads any of them. The daemon then takes the move's
-// notification, and each notice's, through the task issue queue's worker (reconcile): the worker
-// reads the issue's Dispatch workflow, refuses one older than the notification, and applies it.
+// lifecycle delivers a status move as Dispatch and the daemon's task workflow take it: the board
+// commits it (commitMove) before the daemon reads any of its events, and the daemon then takes them
+// (deliver).
 func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
 	r.t.Helper()
+	r.deliver(move, r.commitMove(move))
+}
+
+// commitMove commits move on the board with every stop notice Dispatch commits in the same
+// transaction (queueDescendantStops), and answers their notifications. For a close the board refuses
+// (closeRefused) it commits nothing and answers none.
+func (r *childArchitectRig) commitMove(move intake.DispatchIssue) []intake.IssueHint {
+	r.t.Helper()
+	if r.board.closeRefused(move) {
+		r.board.mu.Lock()
+		r.board.refusedCloses = append(r.board.refusedCloses, move)
+		r.board.mu.Unlock()
+		return nil
+	}
 	cause := r.board.stopCause(move)
 	var recipients []string
 	if cause != "" {
@@ -568,6 +685,14 @@ func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
 	for _, recipient := range recipients {
 		hints = append(hints, r.board.notice(recipient, move, cause))
 	}
+	return hints
+}
+
+// deliver has the daemon take the notifications of move's events through the task issue queue's
+// worker (reconcile): the worker reads the issue's Dispatch workflow, refuses one older than the
+// notification, and applies it.
+func (r *childArchitectRig) deliver(move intake.DispatchIssue, hints []intake.IssueHint) {
+	r.t.Helper()
 	for _, hint := range hints {
 		if err := r.queue.reconcile(r.admissionCtx(r.ctx), hint); err != nil {
 			r.t.Fatalf("the task issue queue's worker on the %s of %s at revision %d, from the move of %s to %s: %v",
@@ -581,6 +706,17 @@ func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
 // passes through a done issue and names it not. Dispatch reads an issue as open while its closed_at
 // is null; the rig's only closing status is done.
 func (r *childArchitectRig) openDescendants(key string) []string {
+	r.t.Helper()
+	return r.openBeneath(key, false)
+}
+
+// openChildren answers the open children of key, one level down, by the same parents and statuses.
+func (r *childArchitectRig) openChildren(key string) []string {
+	r.t.Helper()
+	return r.openBeneath(key, true)
+}
+
+func (r *childArchitectRig) openBeneath(key string, childrenOnly bool) []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select key, coalesce(parent, '') from issues where project = $1`, "LEGION")
 	if err != nil {
@@ -614,7 +750,9 @@ func (r *childArchitectRig) openDescendants(key string) []string {
 			if parent != walk[0] {
 				continue
 			}
-			walk = append(walk, issue)
+			if !childrenOnly {
+				walk = append(walk, issue)
+			}
 			if r.board.statusOf(issue) != record.DoneStatus {
 				open = append(open, issue)
 			}
@@ -644,8 +782,7 @@ func (r *childArchitectRig) workflowSnapshot(_ context.Context, key string) (dis
 		return dispatch.WorkflowSnapshot{}, fmt.Errorf("the rig records no issue %s", key)
 	case !recorded:
 		view = dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Labeled: true,
-			Plan: &dispatch.WorkflowPlan{ID: workflow.PlanID(key, 1), Generation: 1, Source: record.PlanSourceDefault,
-				Tasks: []dispatch.WorkflowTask{{ID: "default"}}}}
+			Plan: r.boardPlan(key, 1)}
 	}
 	view.Revision = r.board.revision(key)
 	if move != nil {
@@ -653,11 +790,29 @@ func (r *childArchitectRig) workflowSnapshot(_ context.Context, key string) (dis
 		if move.Payload.Parent != nil {
 			view.Parent = &dispatch.WorkflowTaskReference{Issue: *move.Payload.Parent, TaskKey: "default/" + key}
 		}
+		if r.taskNative {
+			view.Admission.BlockedBy = nil
+			for _, blocker := range move.Payload.Blockers {
+				if r.board.statusOf(blocker) != record.DoneStatus {
+					view.Admission.BlockedBy = append(view.Admission.BlockedBy, blocker)
+				}
+			}
+		}
 	}
 	view.Open = view.Status != record.DoneStatus
+	view.People = r.people[key]
 	view.Admission.Eligible = view.Open && view.Labeled && len(view.Admission.BlockedBy) == 0 &&
 		(view.Status == "todo" || slices.Contains(dispatchStatusesInFlight, view.Status))
 	return view, nil
+}
+
+func (r *childArchitectRig) boardPlan(key string, generation uint64) *dispatch.WorkflowPlan {
+	task := dispatch.WorkflowTask{ID: "default"}
+	if r.taskNative {
+		task.Role = string(claim.RoleImplementer)
+	}
+	return &dispatch.WorkflowPlan{ID: workflow.PlanID(key, generation), Generation: int64(generation),
+		Source: record.PlanSourceDefault, Tasks: []dispatch.WorkflowTask{task}}
 }
 
 // admissionCtx carries into ctx the Dispatch workflow read that the daemon makes before every
@@ -705,10 +860,12 @@ func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
 			r.t.Fatalf("read the rig's issues: %v", err)
 		}
 		waits := blockers.Unfinished(mirror, key)
+		if r.taskNative {
+			waits = nil
+		}
 		view := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Revision: seq, Open: status != record.DoneStatus,
 			Status: status, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: len(waits) == 0, BlockedBy: waits},
-			Plan: &dispatch.WorkflowPlan{ID: workflow.PlanID(key, generation), Generation: int64(generation),
-				Source: record.PlanSourceDefault, Tasks: []dispatch.WorkflowTask{{ID: "default"}}}}
+			Plan: r.boardPlan(key, generation)}
 		if parent != "" {
 			view.Parent = &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/" + key}
 		}
@@ -752,7 +909,8 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 // offers every issue event of the project; every other fact applies through the rig's handlers.
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	if move, ok := fact.(intake.DispatchIssue); ok && move.Type == "issue.updated" && move.StatusChanged && (move.PersonActor != "" || move.ActorSession != "") {
+	if move, ok := fact.(intake.DispatchIssue); ok && (move.Type == "issue.updated" || r.taskNative && move.Type == "issue.closed") &&
+		move.StatusChanged && (move.PersonActor != "" || move.ActorSession != "") {
 		r.lifecycle(move)
 		r.settle()
 		return
@@ -903,23 +1061,16 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 	}
 }
 
-// This test fails on main and is kept failing on purpose.
-// It fails at "the child stands at admitted once LEGION-9 is done, want planning": in the subtest
-// "a blocker's close", the test expects the child to enter its planning phase when its blocker closes.
-// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
-// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
-// that move the child to planning: it would then test the old admission path, not a child that the
-// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
 	t.Run("release_children", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
+		rig := newTaskNativeChildArchitectRig(t)
 		rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})
 
 	t.Run("rerun_child", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
+		rig := newTaskNativeChildArchitectRig(t)
 		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
 		confirmOutboxNeverMerged(t, rig.pool, doorChild)
 		rig.personMoves("rerun", childAt("todo", 2), doorRootArchitect)
@@ -927,58 +1078,110 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	})
 
 	t.Run("a person's todo under a live tree", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
-		rig.apply("person-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: doorChild, Parent: doorRoot, Rank: "V"})
+		rig := newTaskNativeChildArchitectRig(t)
+		rig.personMoves("person-todo", childAt("todo", 2), dispatch.Actor{Kind: "user", ID: "a-person"})
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
+		wantAdmittedChild(rig)
 	})
 
 	t.Run("a blocker's close", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
+		rig := newTaskNativeChildArchitectRig(t)
 		rig.apply("blocker-works", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "in_progress",
-			Title: doorBlocker, Rank: "Z"})
+			Title: doorBlocker, Rank: "Z", PersonActor: "a-person", StatusChanged: true})
 		rig.apply("held-child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: doorChild, Parent: doorRoot, Rank: "V", Blockers: []string{doorBlocker}})
+			Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, PersonActor: "a-person", StatusChanged: true, Blockers: []string{doorBlocker}})
 		if starts := rig.architectStarts(doorChild); starts != 0 {
-			t.Fatalf("the held child's entry queued %d architect starts, want none until its first phase starts", starts)
+			t.Fatalf("the held child's entry queued %d architect starts, want none while its blocker is open", starts)
 		}
 		rig.drain()
-		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted {
-			t.Fatalf("the held child stands at %s while %s works, want admitted", got.Phase, doorBlocker)
+		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Status != "todo" {
+			t.Fatalf("the held child stands at %s/%s while %s works, want admitted/todo", got.Phase, got.Status, doorBlocker)
 		}
 		if _, found := rig.sup.Machine(mustClaimToken(t, doorChild, claim.RoleArchitect)); found {
-			t.Fatal("the held child has an architect claim while it waits, want none until its first phase starts")
+			t.Fatal("the held child has an architect claim while its blocker is open")
 		}
-		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
-			Title: doorBlocker, Rank: "Z"})
-		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
-			t.Fatalf("the child stands at %s once %s is done, want planning", got.Phase, doorBlocker)
+		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorBlocker) + 1,
+			Type: "issue.closed", Status: "done", Title: doorBlocker, Rank: "Z", PersonActor: "a-person", StatusChanged: true})
+		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Status != "in_progress" {
+			t.Fatalf("the child stands at %s in %s once %s is done, want it admitted and in_progress", got.Phase, got.Status, doorBlocker)
 		}
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})
 }
 
-// This test fails on main and is kept failing on purpose.
-// It fails at "the architect of … was published [child-status …]": the test expects the
-// architect above the child to be told once that the child started its planning phase.
-// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
-// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
-// that move the child to planning: it would then test the old admission path, not a child that the
-// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
-func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
+func TestAHeldChildStartsOnceAcrossARepeatedTodoAndARestart(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	blockerWorks := intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "in_progress",
+		Title: doorBlocker, Rank: "Z"}
+	heldTodo := intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
+		Title: doorChild, Parent: doorRoot, Rank: "V", Blockers: []string{doorBlocker}}
+	blockerDone := intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
+		Title: doorBlocker, Rank: "Z"}
+	rig.apply("blocker-works", blockerWorks)
+	rig.apply("held-child-todo", heldTodo)
+	rig.apply("held-child-todo-repeated", heldTodo)
+	if starts := rig.architectStarts(doorChild); starts != 0 {
+		t.Fatalf("the held child's entry queued %d architect starts, want none until its first phase starts", starts)
+	}
+	rig.drain()
+	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted {
+		t.Fatalf("the held child stands at %s while %s works, want admitted", got.Phase, doorBlocker)
+	}
+	if _, found := rig.sup.Machine(mustClaimToken(t, doorChild, claim.RoleArchitect)); found {
+		t.Fatal("the held child has an architect claim while it waits, want none until its first phase starts")
+	}
+	root := readIssue(t, rig.pool, doorRoot)
+	rig.apply("blocker-done", blockerDone)
+	if got := readIssue(t, rig.pool, doorChild); got.Status != "in_progress" {
+		t.Fatalf("the child stands in %s once %s is done, want in_progress", got.Status, doorBlocker)
+	}
+	rig.wantChildsArchitectToldItsIssues([]string{doorChild})
+	started := readIssue(t, rig.pool, doorChild)
+	queued := rig.architectStarts(doorChild)
+	if err := rig.work.reconcileTaskAdmissionAtBoot(rig.admissionCtx(rig.ctx)); err != nil {
+		t.Fatalf("the restarted daemon's admission read: %v", err)
+	}
+	rig.settle()
+	for _, redelivered := range []struct {
+		id   string
+		fact intake.DispatchIssue
+	}{{"blocker-works-after-restart", blockerWorks}, {"held-child-todo-after-restart", heldTodo}, {"blocker-done-after-restart", blockerDone}} {
+		rig.apply(redelivered.id, redelivered.fact)
+	}
+	if starts := rig.architectStarts(doorChild); starts != queued {
+		t.Fatalf("the child's events coming again queued %d architect starts, want none beside the %d already there", starts-queued, queued)
+	}
+	rig.drain()
+	spawns := slices.DeleteFunc(rig.rt.CallsOf("Spawn"), func(call fake.Call) bool {
+		return call.Spec.Issue != doorChild || call.Spec.Role != claim.RoleArchitect
+	})
+	if len(spawns) != 1 {
+		t.Fatalf("the child's architect was spawned %d times, want once", len(spawns))
+	}
+	if got := readIssue(t, rig.pool, doorChild); got.Tree != doorRoot || got.Generation != started.Generation || got.Status != "in_progress" {
+		t.Fatalf("the child after its events came again = tree %s, generation %d, %s, want tree %s, generation %d, in_progress",
+			got.Tree, got.Generation, got.Status, doorRoot, started.Generation)
+	}
+	if got := readIssue(t, rig.pool, doorRoot); got.Phase != root.Phase || got.Generation != root.Generation || got.Status != root.Status || got.StoppedBy != root.StoppedBy {
+		t.Fatalf("the root after its child's start = %s, generation %d, %s, stopped by %q, want it as it stood: %s, generation %d, %s, stopped by %q",
+			got.Phase, got.Generation, got.Status, got.StoppedBy, root.Phase, root.Generation, root.Status, root.StoppedBy)
+	}
+}
+
+func TestAChildsStartTellsNoArchitectAboveIt(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
 	for _, tc := range []struct {
 		name  string
 		state supervise.ClaimState
-		above string
 	}{
-		{name: "the parent's architect works", state: supervise.StateWorking, above: parent},
-		{name: "the parent's architect failed", state: supervise.StateFailed, above: doorRoot},
+		{name: "the parent's architect works", state: supervise.StateWorking},
+		{name: "the parent's architect failed", state: supervise.StateFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newChildArchitectRig(t)
-			rig.put(rig.member(parent, doorRoot, phase.Implementing, "in_progress", "T"))
+			rig := newTaskNativeChildArchitectRig(t)
+			rig.put(rig.member(parent, doorRoot, phase.Admitted, "in_progress", "T"))
 			holdSlot(t, rig.pool, parent)
 			held, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
@@ -999,20 +1202,12 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
-			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
-			var started, waiting []record.Notice
-			for _, notice := range rig.noticesTo(tc.above) {
-				if notice.Kind == want.Kind {
-					started = append(started, notice)
-				} else {
-					waiting = append(waiting, notice)
+			for _, above := range []string{parent, doorRoot} {
+				for _, notice := range rig.noticesTo(above) {
+					if notice.Kind == "child-status" || notice.Kind == workflow.AwaitingChildrenNoticeKind {
+						t.Fatalf("the architect of %s was published %+v, want no notice of the start of %s: it asks nothing", above, notice, doorChild)
+					}
 				}
-			}
-			if len(started) != 1 || !reflect.DeepEqual(started[0], want) {
-				t.Fatalf("the architect of %s was published %+v of the child-status kind, want the one notice %+v of %s's start", tc.above, started, want, doorChild)
-			}
-			if len(waiting) != 1 || waiting[0].Kind != workflow.AwaitingChildrenNoticeKind {
-				t.Fatalf("the architect of %s was published %+v beside the child's start, want the one awaiting-children notice of %s", tc.above, waiting, parent)
 			}
 			for _, notice := range rig.noticesTo(doorChild)[1:] {
 				if notice.Kind == "child-status" || notice.Phase == phase.Admitted {

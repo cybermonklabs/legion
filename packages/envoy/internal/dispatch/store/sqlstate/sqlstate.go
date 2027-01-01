@@ -74,6 +74,10 @@ func (s State) ProgramLimitExceeded() bool {
 	return pgerrcode.IsProgramLimitExceeded(s.code) || strings.HasPrefix(s.code, pgerrcode.ProgramLimitExceeded[:2])
 }
 
+func (s State) PLpgSQLError() bool {
+	return pgerrcode.IsPLpgSQLError(s.code) || strings.HasPrefix(s.code, pgerrcode.PLpgSQLError[:2])
+}
+
 type Cancellation int
 
 const (
@@ -106,35 +110,3 @@ func ClientLeft(ctx context.Context, err error) bool {
 	return errors.Is(err, context.Canceled) || ReadCancellation(ctx, err) == CallerLeft ||
 		errors.Is(err, pgconn.ErrConnClosed) && ctx.Err() == context.Canceled
 }
-
-func InText(text string, codes ...string) bool {
-	const codeLen = 5
-	for {
-		before, after, found := strings.Cut(text, "SQLSTATE ")
-		if !found {
-			return false
-		}
-		text = after
-		if len(before) != 0 && wordByte(before[len(before)-1]) {
-			continue
-		}
-		if len(after) < codeLen || len(after) > codeLen && wordByte(after[codeLen]) {
-			continue
-		}
-		code := after[:codeLen]
-		valid := true
-		for i := range codeLen {
-			if !codeByte(code[i]) {
-				valid = false
-				break
-			}
-		}
-		if valid && Of(code).Is(codes...) {
-			return true
-		}
-	}
-}
-
-func codeByte(c byte) bool { return '0' <= c && c <= '9' || 'A' <= c && c <= 'Z' }
-
-func wordByte(c byte) bool { return codeByte(c) || 'a' <= c && c <= 'z' || c == '_' }
