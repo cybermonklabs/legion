@@ -257,8 +257,6 @@ func (r *WindowReconcile) readMergedReviewChecks(ctx context.Context, repo windo
 		  and f.github_readiness#>'{rules,required}' not in ('[]'::jsonb, 'null'::jsonb)
 		  and f.github_readiness#>>'{rules,ref}' =
 		      workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, f.stack_head, f.stack_base, f.stack_base_ref)
-		  and (f.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from
-		      (select max(recorded_at) from merge_window_readiness_policy_fences where repo = f.repo)
 		  and (f.github_readiness_invalidated_at >= (f.github_readiness->>'read_at')::timestamptz
 		       or (f.github_readiness->>'read_at')::timestamptz <= clock_timestamp() - make_interval(secs => $3))
 		  and exists (

@@ -615,7 +615,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		checkHead = o.Head
 	}
 	if o != nil {
-		if policyAt != nil && o.Rules != nil && !o.Rules.PolicyAt.Equal(*policyAt) {
+		if p.State == "OPEN" && policyAt != nil && o.Rules != nil && !o.Rules.PolicyAt.Equal(*policyAt) {
 			o.Rules, o.HeadChecks, o.MergeChecks = nil, nil, nil
 		}
 		if fence == nil && len(recent) > 0 {
