@@ -47,6 +47,8 @@ const (
 	joinedReviews joinedCases = iota
 	changedJoins
 	mergesOfMain
+	planChangesAcrossMergesOfMain
+	mergesRecordedLate
 )
 
 func TestTaskMergeGateKeepsJoinedComponentReviews(t *testing.T) {
@@ -62,6 +64,16 @@ func TestTaskMergeGateRefusesAJoinThatChanged(t *testing.T) {
 func TestTaskMergeGateKeepsAJoinAcrossMergesOfMain(t *testing.T) {
 	t.Parallel()
 	testJoinedComponentContent(t, mergesOfMain, false, false)
+}
+
+func TestTaskMergeGateEndsAJoinsKeptCarryAtAPlanChange(t *testing.T) {
+	t.Parallel()
+	testJoinedComponentContent(t, planChangesAcrossMergesOfMain, false, false)
+}
+
+func TestTaskMergeGateJudgesAMergeRecordedLateByTheApprovalThatHeldAtIt(t *testing.T) {
+	t.Parallel()
+	testJoinedComponentContent(t, mergesRecordedLate, false, false)
 }
 
 func TestNativeJoinedTaskProofWithoutMergeBot(t *testing.T) {
@@ -110,16 +122,16 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		mergeMovedBase              bool
 		mergedInTheRetractionSecond bool
 	}{
-		{name: "land_after_an_approval_at_the_first_base_alone_retracted_and_a_new_review", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
-		{name: "land_recorded_late_after_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after carry retracted", recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
-		{name: "land_recorded_late_after_approvals_at_two_bases_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
-		{name: "land_recorded_late_after_approvals_at_two_bases_retracted_merging_the_moved_base", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, mergeMovedBase: true, wantCarries: 5},
-		{name: "land_recorded_late_after_a_retraction_before_the_merge", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after carry retracted", mergedAfterRetraction: true, mergeKeepsHead: true, wantCarries: 5},
-		{name: "land_recorded_late_after_a_retraction_in_the_merge_second_merging_another_tree", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after carry retracted", mergedInTheRetractionSecond: true, mainMovesBeforeMerge: true, mergeKeepsHead: true, landHeld: "a Verification result was retracted in the merge's recorded second, so the order is not known, and the merge holds another tree than the approved one", wantCarries: 5},
+		{name: "land_after_an_approval_at_the_first_base_alone_retracted_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "after base moved and carry retracted", reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
+		{name: "land_recorded_late_after_carry_retracted", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_recorded_late_after_approvals_at_two_bases_retracted", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_recorded_late_after_approvals_at_two_bases_retracted_merging_the_moved_base", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, mergeMovedBase: true, wantCarries: 5},
+		{name: "land_recorded_late_after_a_retraction_before_the_merge", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", mergedAfterRetraction: true, mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_recorded_late_after_a_retraction_in_the_merge_second_merging_another_tree", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", mergedInTheRetractionSecond: true, mainMovesBeforeMerge: true, mergeKeepsHead: true, landHeld: "a Verification result was retracted in the merge's recorded second, so the order is not known, and the merge holds another tree than the approved one", wantCarries: 5},
 		{name: "land_after_reuse", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after reuse", wantCarries: 5},
 		{name: "land_waiting", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_squashed", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", landHeld: "a squash merge holds no commit of the joined inputs, so no read of the merge commit proves them", wantCarries: 5},
-		{name: "land_waiting_and_a_new_review", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", reviewAddedBeforeMerge: "review-while-waiting", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
+		{name: "land_waiting_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "waiting", reviewAddedBeforeMerge: "review-while-waiting", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "land_waiting_after_an_input_edit", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mergeKeepsHead: true, landHeld: "the merge of main edited the runner after its review, and the merge commit holds that edit", wantCarries: 5},
 		{name: "land_after_carry", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry", wantCarries: 5},
 		{name: "land_after_switch_on", joinRunner: true, group: mergesOfMain, headChange: "plain", reuse: true, land: "after switch on", mergeKeepsHead: true, wantCarries: 5},
@@ -127,7 +139,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "land_after_base_moved_and_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_after_main_moved", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", mainMovesBeforeMerge: true, mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_after_main_moved_merging_none_of_the_work", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mainMovesBeforeMerge: true, mergeLacksWork: true, landHeld: "the merge holds none of the joined work", wantCarries: 5},
-		{name: "land_after_approvals_at_two_bases_retracted_and_a_new_review", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, reviewAddedBeforeMerge: "review-after-the-retraction", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
+		{name: "land_after_approvals_at_two_bases_retracted_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, reviewAddedBeforeMerge: "review-after-the-retraction", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "missing_runner", wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
