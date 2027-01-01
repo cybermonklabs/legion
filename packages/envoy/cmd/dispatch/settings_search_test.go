@@ -93,6 +93,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value}, `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED="`+value+`" (expected one or kinds)`)
 		}
 	},
+	"DISPATCH_SEARCH_PAGES_WARM_BYTES": func(t *testing.T) {
+		for value, want := range map[string]int64{"": 0, " ": 0, "1": 1, " 107374182400 ": 107374182400} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_PAGES_WARM_BYTES": value}); boot.SearchPagesWarmBytes != want {
+				t.Errorf("DISPATCH_SEARCH_PAGES_WARM_BYTES=%q: SearchPagesWarmBytes = %d, want %d", value, boot.SearchPagesWarmBytes, want)
+			}
+		}
+		for _, value := range []string{"0", "-1", "1.5", "100GB"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_PAGES_WARM_BYTES": value},
+				`DISPATCH_SEARCH_PAGES_WARM_BYTES="`+value+`" (expected a positive whole number of bytes, such as 107374182400)`)
+		}
+	},
 	"DISPATCH_SEARCH_KEYWORD_MEAN": func(t *testing.T) {
 		for value, live := range map[string]bool{"": false, "index": false, "live": true} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_MEAN": value})
