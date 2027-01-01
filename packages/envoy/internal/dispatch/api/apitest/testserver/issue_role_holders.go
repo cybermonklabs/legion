@@ -60,8 +60,9 @@ func RequireStoredRoleHolders(t *testing.T, stored []apitest.StoredRoleHolder, w
 	t.Helper()
 	matches := len(stored) == len(want)
 	for _, pair := range want {
-		index := slices.IndexFunc(stored, func(holder apitest.StoredRoleHolder) bool { return holder.Role == pair.Role })
-		matches = matches && index >= 0 && stored[index].Session == pair.Session && stored[index].DaemonProven == daemonProven
+		matches = matches && slices.ContainsFunc(stored, func(holder apitest.StoredRoleHolder) bool {
+			return holder.Role == pair.Role && holder.Session == pair.Session && holder.DaemonProven == daemonProven
+		})
 	}
 	if !matches {
 		t.Errorf("the stored set is %+v, want %v with daemon_proven %t on each pair", stored, want, daemonProven)

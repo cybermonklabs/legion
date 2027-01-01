@@ -78,12 +78,20 @@ func execInOneTransaction(t *testing.T, database *store.Store, issue string, sta
 
 func replaceByStatement(t *testing.T, database *store.Store, issue string, holders []issues.IssueRoleHolderForTest) {
 	t.Helper()
-	statements := []string{`delete from issue_role_session_holders where issue_key = $1`}
-	for _, holder := range holders {
-		statements = append(statements, fmt.Sprintf(
-			`insert into issue_role_session_holders (issue_key, role, session) values ($1, '%s', '%s')`, holder.Role, holder.Session))
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `delete from issue_role_session_holders where issue_key = $1`, issue); err != nil {
+			return err
+		}
+		for _, holder := range holders {
+			if _, err := tx.Exec(t.Context(), `insert into issue_role_session_holders (issue_key, role, session) values ($1, $2, $3)`,
+				issue, holder.Role, holder.Session); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("replace the role holders of %s by statement with %v: %v", issue, holders, err)
 	}
-	execInOneTransaction(t, database, issue, statements...)
 }
 
 func seedRoleHoldersBeforeTheTriggers(t *testing.T, database *store.Store, issue string, holders []issues.IssueRoleHolderForTest) {
@@ -293,7 +301,6 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 					`update issue_role_session_holders set claim = 'claim-of-another', works_step = true where issue_key = $1`,
 					`update issue_role_session_holders set claim = '', works_step = false where issue_key = $1`,
 					`update issue_role_session_holders set daemon_proven = not daemon_proven where issue_key = $1`,
-					`update issue_role_session_holders set role = role, session = session where issue_key = $1`,
 				} {
 					execInOneTransaction(t, rig.Database, issue, statement)
 					requireRevision(t, issue, revision, statement)

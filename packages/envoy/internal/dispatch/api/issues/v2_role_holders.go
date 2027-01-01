@@ -53,5 +53,5 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *core.Server, key stri
 	}) {
 		return false, zero, nil
 	}
-	return true, shape.answer(storedSession.Issue, revision, foldRoleHolders(storedSession.Holders), storedSession.Holders), nil
+	return true, shape.answer(storedSession, revision), nil
 }

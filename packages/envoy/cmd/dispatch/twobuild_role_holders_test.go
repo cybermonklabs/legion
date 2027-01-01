@@ -5,8 +5,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,15 +25,6 @@ func roleHolderBody(t *testing.T, session string, body map[string]any) string {
 	return jsonBody(t, named)
 }
 
-func publishRoleHolders(t *testing.T, p *dispatchProcess, project, issue string, holders []map[string]string) {
-	t.Helper()
-	answer := p.send(t, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders",
-		roleHolderBody(t, "legion-daemon:"+project, map[string]any{"holders": holders}), roleHolderAgent())
-	if answer.status != http.StatusOK {
-		t.Fatalf("the daemon of %s publishes %v on %s: %s", project, holders, issue, answer)
-	}
-}
-
 func createLegionIssue(t *testing.T, p *dispatchProcess, project, title string) string {
 	t.Helper()
 	body := map[string]any{
@@ -49,18 +40,9 @@ func createLegionIssue(t *testing.T, p *dispatchProcess, project, title string) 
 	return created.Key
 }
 
-type servedRoleHolder struct {
-	Role       string `json:"role"`
-	Session    string `json:"session"`
-	RecordedAt string `json:"recorded_at"`
-}
-
-func sessionsByRole(holders []servedRoleHolder) map[string]string {
-	sessions := map[string]string{}
-	for _, holder := range holders {
-		sessions[holder.Role] = holder.Session
-	}
-	return sessions
+type roleHolderPair struct {
+	Role    string `json:"role"`
+	Session string `json:"session"`
 }
 
 type storedRoleHolderState struct {
@@ -82,7 +64,7 @@ func readRoleHolderState(t *testing.T, database *store.Store, issue string) stor
 	return state
 }
 
-func holdOutOfDateOlderRoleHolders(t *testing.T, database *store.Store, issue string, holders map[string]string) {
+func holdOutOfDateOlderRoleHolders(t *testing.T, database *store.Store, issue string, holders []roleHolderPair) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -95,9 +77,9 @@ func holdOutOfDateOlderRoleHolders(t *testing.T, database *store.Store, issue st
 	if _, err := tx.Exec(t.Context(), `delete from issue_role_holders where issue_key = $1`, issue); err != nil {
 		t.Fatalf("clear the older rows of %s: %v", issue, err)
 	}
-	for role, session := range holders {
-		if _, err := tx.Exec(t.Context(), `insert into issue_role_holders (issue_key, role, session) values ($1, $2, $3)`, issue, role, session); err != nil {
-			t.Fatalf("store the older row of %s %s on %s: %v", role, session, issue, err)
+	for _, holder := range holders {
+		if _, err := tx.Exec(t.Context(), `insert into issue_role_holders (issue_key, role, session) values ($1, $2, $3)`, issue, holder.Role, holder.Session); err != nil {
+			t.Fatalf("store the older row of %s %s on %s: %v", holder.Role, holder.Session, issue, err)
 		}
 	}
 	if err := tx.Commit(t.Context()); err != nil {
@@ -119,30 +101,11 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "RHM")
 	current.createProject(t, project, "A project the previous build publishes to")
-	root := createLegionIssue(t, current, project, "R")
-	publishRoleHolders(t, previous, project, root, []map[string]string{{"role": "architect", "session": "ses-old"}})
-	requireArchitect := func(build *dispatchProcess, name, session string) {
-		t.Helper()
-		var read struct {
-			Holders []struct {
-				Role    string `json:"role"`
-				Session string `json:"session"`
-			} `json:"holders"`
-		}
-		if err := json.Unmarshal(build.call(t, http.MethodGet, "/api/v1/issues/"+root+"/role-holders", "", http.StatusOK), &read); err != nil ||
-			len(read.Holders) != 1 || read.Holders[0].Role != "architect" || read.Holders[0].Session != session {
-			t.Fatalf("%s reads %s's role holders as %+v (%v), want architect %s", name, root, read.Holders, err, session)
-		}
-	}
-	requireArchitect(current, builds.currentName(), "ses-old")
-	publishRoleHolders(t, current, project, root, []map[string]string{{"role": "architect", "session": "ses-new"}})
-	requireArchitect(previous, builds.previousName(), "ses-new")
-
-	outOfDate := map[string]string{"architect": "ses-2", "tester": "ses-1", "reviewer": "ses-out-of-date"}
-	first := map[string]string{"architect": "ses-1", "tester": "ses-2"}
-	second := map[string]string{"architect": "ses-1", "tester": "ses-3"}
-	swapped := map[string]string{"architect": "ses-3", "tester": "ses-1"}
-	none := map[string]string{}
+	outOfDate := []roleHolderPair{{"architect", "ses-2"}, {"tester", "ses-1"}, {"reviewer", "ses-out-of-date"}}
+	first := []roleHolderPair{{"architect", "ses-1"}, {"tester", "ses-2"}}
+	second := []roleHolderPair{{"architect", "ses-1"}, {"tester", "ses-3"}}
+	swapped := []roleHolderPair{{"architect", "ses-3"}, {"tester", "ses-1"}}
+	none := []roleHolderPair{}
 	for _, route := range []string{"/api/v1/issues/%s/role-holders", "/api/v2/issues/%s/role-holder-set", "/api/v2/issues/%s/role-holder-session-set"} {
 		for _, planted := range []bool{true, false} {
 			name := route + " with the older rows the builds leave"
@@ -155,7 +118,7 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 				stored, before := none, readRoleHolderState(t, builds.database, issue)
 				for step, publication := range []struct {
 					build *dispatchProcess
-					set   map[string]string
+					set   []roleHolderPair
 				}{
 					{previous, first},
 					{current, second},
@@ -173,12 +136,8 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 					if planted {
 						holdOutOfDateOlderRoleHolders(t, builds.database, issue, outOfDate)
 					}
-					holders := []map[string]string{}
-					for role, session := range publication.set {
-						holders = append(holders, map[string]string{"role": role, "session": session})
-					}
 					answer := publication.build.send(t, http.MethodPut, path,
-						roleHolderBody(t, "legion-daemon:"+project, map[string]any{"holders": holders}), roleHolderAgent())
+						roleHolderBody(t, "legion-daemon:"+project, map[string]any{"holders": publication.set}), roleHolderAgent())
 					if answer.status != http.StatusOK {
 						t.Fatalf("%s: %s", what, answer)
 					}
@@ -188,14 +147,14 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 						"a read from the " + builds.currentName():  current.call(t, http.MethodGet, path, "", http.StatusOK),
 					} {
 						var read struct {
-							Holders []servedRoleHolder `json:"holders"`
+							Holders []roleHolderPair `json:"holders"`
 						}
-						if err := json.Unmarshal(body, &read); err != nil || !maps.Equal(sessionsByRole(read.Holders), publication.set) {
+						if err := json.Unmarshal(body, &read); err != nil || !slices.Equal(read.Holders, publication.set) {
 							t.Errorf("%s: %s names %s (%v), want %v", what, reader, body, err, publication.set)
 						}
 					}
 					after := readRoleHolderState(t, builds.database, issue)
-					if maps.Equal(publication.set, stored) {
+					if slices.Equal(publication.set, stored) {
 						if after != before {
 							t.Errorf("%s, the stored set, changed %+v to %+v", what, before, after)
 						}
@@ -205,11 +164,11 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 								what, before.revision, after.revision, before.events, after.events)
 						}
 						var event struct {
-							Holders         []servedRoleHolder `json:"holders"`
-							PreviousHolders []servedRoleHolder `json:"previous_holders"`
+							Holders         []roleHolderPair `json:"holders"`
+							PreviousHolders []roleHolderPair `json:"previous_holders"`
 						}
 						if err := json.Unmarshal([]byte(after.event), &event); err != nil ||
-							!maps.Equal(sessionsByRole(event.Holders), publication.set) || !maps.Equal(sessionsByRole(event.PreviousHolders), stored) {
+							!slices.Equal(event.Holders, publication.set) || !slices.Equal(event.PreviousHolders, stored) {
 							t.Errorf("%s appended %s (%v), want %v after %v", what, after.event, err, publication.set, stored)
 						}
 					}

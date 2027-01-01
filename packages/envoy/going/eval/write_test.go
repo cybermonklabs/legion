@@ -1,9 +1,9 @@
 package eval
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -88,17 +88,20 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		if claimedBy != wantClaim || !sameTime(claimed, wantClaimed) {
 			t.Errorf("issue %s is claimed by %q at %v, want %q at %v", want.Key, claimedBy, claimed, wantClaim, wantClaimed)
 		}
-		wantHolders, holders := map[string]string{}, map[string]string{}
-		for _, holder := range want.RoleHolders {
-			wantHolders[holder.Role] = holder.Session
-		}
+		wantHolders := slices.SortedFunc(slices.Values(want.RoleHolders), func(a, b RoleHolder) int {
+			return cmp.Or(strings.Compare(a.Role, b.Role), strings.Compare(a.Session, b.Session))
+		})
+		var holders []RoleHolder
+		var atCreation bool
 		if err := database.Pool.QueryRow(ctx, `
-			select coalesce(jsonb_object_agg(role, session), '{}') from issue_role_session_holders where issue_key = $1 and recorded_at = $2
-		`, want.Key, want.CreatedAt).Scan(&holders); err != nil {
+			select coalesce(jsonb_agg(jsonb_build_object('role', role, 'session', session) order by role collate "C", session collate "C"), '[]'),
+			       coalesce(bool_and(recorded_at = $2), true)
+			from issue_role_session_holders where issue_key = $1
+		`, want.Key, want.CreatedAt).Scan(&holders, &atCreation); err != nil {
 			t.Fatalf("read the role holders of issue %s: %v", want.Key, err)
 		}
-		if !maps.Equal(holders, wantHolders) {
-			t.Errorf("issue %s holds the role holders %v, want %v", want.Key, holders, wantHolders)
+		if !slices.Equal(holders, wantHolders) || !atCreation {
+			t.Errorf("issue %s holds the role holders %v (each recorded at its creation: %t), want %v, each recorded then", want.Key, holders, atCreation, wantHolders)
 		}
 		if specVersions != 1 || !sameTime(specAt, &want.CreatedAt) {
 			t.Errorf("the spec of issue %s holds %d versions, the first at %v; want 1 at %s", want.Key, specVersions, specAt, want.CreatedAt)

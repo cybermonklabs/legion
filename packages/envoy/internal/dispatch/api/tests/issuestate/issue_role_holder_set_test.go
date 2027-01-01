@@ -295,14 +295,20 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 
 // The role-holder routes read and write issue_role_session_holders alone: this test's database has no
 // issue_role_holders, so a route that reads that table, writes it too or writes it alone answers 500.
-// Each PUT that changes the set raises its revision by one, and a PUT of the stored set leaves it.
+// Each PUT that changes the set raises its revision by one, a PUT of the stored set leaves it, and no
+// PUT touches the role holders of another issue.
 func TestTheRoleHolderRoutesUseTheTableBySessionAlone(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	if _, err := database.Pool.Exec(t.Context(), `drop table issue_role_holders`); err != nil {
 		t.Fatalf("drop the older table: %v", err)
 	}
-	apitest.CreateAdviceProject(t, handler, "ACME")
+	another := testserver.RoleHolderIssue(t, handler)
+	testserver.PublishRoleHolders(t, handler, another, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-of-another"}})
+	ofAnother := apitest.ReadStoredRoleHolders(t, database, another)
+	if len(ofAnother) != 1 {
+		t.Fatalf("the other issue stores %+v, want the one holder published on it", ofAnother)
+	}
 	for _, route := range []string{"/api/v1/issues/%s/role-holders", "/api/v2/issues/%s/role-holder-set", "/api/v2/issues/%s/role-holder-session-set"} {
 		t.Run(route, func(t *testing.T) {
 			issue := testserver.CreateAdviceIssue(t, handler, "ACME", "Role holders", nil).Key
@@ -329,6 +335,9 @@ func TestTheRoleHolderRoutesUseTheTableBySessionAlone(t *testing.T) {
 				testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, database, issue), publication.holders, false)
 				if revision, _ := storedRevisionRow(t, database, issue); revision != publication.revision {
 					t.Errorf("after the PUT of %s the set is at revision %d, want %d", publication.what, revision, publication.revision)
+				}
+				if kept := apitest.ReadStoredRoleHolders(t, database, another); !sameStoredRoleHolders(kept, ofAnother) {
+					t.Fatalf("the PUT of %s on %s left %+v on %s, want %+v", publication.what, issue, kept, another, ofAnother)
 				}
 			}
 		})
