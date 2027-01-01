@@ -721,7 +721,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	apigoing2.RegisterGoingState(s.Server, slices.Concat(composedV1, composedV2))
 	s.RouteIndex = routeIndexEntries(composedV1)
 	s.RouteIndexV2 = requestkit.RouteIndexV2Entries(composedV2)
-	s.CapabilityRoutes = composedV2
+	s.V2Routes = composedV2
 	s.openAPI = ServedOpenAPI{
 		root: core.VersionPrefix(core.ApiV2), render: renderV2OpenAPIDocument,
 		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, routes)), invocationsDeclared: s.Deps.InvocationsDeclared,

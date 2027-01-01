@@ -15,8 +15,6 @@ import (
 
 type CliBindingForTest = CliBinding
 
-var CommandUUIDForTest = CommandUUID
-
 type DataCheckForTest = dataCheck
 
 var DecodedV2ForTest = DecodedV2
@@ -36,10 +34,6 @@ var GitHubCommitRefForTest = gitHubCommitRef
 type GoingRouteMutationForTest = GoingRouteMutation
 
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
-
-type JudgedRouteForTest = judgedRoute
-
-func JudgedRouteJudgeForTest(v *judgedRoute) CapabilityJudge { return v.Judge }
 
 var LimitToTransactionBoundForTest = limitToTransactionBound
 
@@ -115,13 +109,7 @@ var RequestSessionForTest = RequestSession
 
 var RouteRowPolicyForTest = RouteRow.policy
 
-var RuleAtCallOfForTest = RuleAtCallOf
-
 func RuleCallerViewerForTest(v *RuleCaller) model.Viewer { return v.Viewer }
-
-func RuleStepDecodedForTest(v *RuleStep) *V2Request { return v.Decoded }
-
-func RuleStepPathForTest(v *RuleStep) PathValues { return v.Path }
 
 var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
 

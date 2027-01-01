@@ -977,9 +977,6 @@ func sessionActorOfAnyLength(ctx context.Context, q Queryer, authenticated model
 }
 
 func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string, session string) error {
-	if refused, ok := q.(RefusedQueryer); ok && refused.Authority != nil {
-		q = refused.Authority
-	}
 	if person == nil {
 		return nil
 	}

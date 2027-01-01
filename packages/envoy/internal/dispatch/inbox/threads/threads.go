@@ -3,7 +3,6 @@
 package threads
 
 import (
-	"context"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -57,17 +56,6 @@ func Record(b *store.WriteBatch, write Write, people, explicit []string, result 
 		}
 		return result(reached, unknown)
 	})
-}
-
-// UnknownExplicitMention is the first login of explicit that no person has, or nil: the one that
-// Record reports for the same people. It writes nothing.
-func UnknownExplicitMention(ctx context.Context, q store.Queryer, people, explicit []string) (*string, error) {
-	if len(explicit) == 0 {
-		return nil, nil
-	}
-	var unknown *string
-	err := q.QueryRow(ctx, `with `+mentionCandidatesSQL+` select (select login from unknown)`, people, explicit).Scan(&unknown)
-	return unknown, err
 }
 
 const mentionCandidatesSQL = `
