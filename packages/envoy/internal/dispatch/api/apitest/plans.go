@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func At(n int) time.Time { return StepStart.Add(time.Duration(n) * time.Minute) }
@@ -96,6 +97,24 @@ func RecordRuns(t *testing.T, handler http.Handler, project, issue string, runs 
 		}
 	}
 	return ids
+}
+
+func SeedFinishedAttempt(t *testing.T, database *store.Store, issue, plan, run, key, role, kind, verdict, check string, start, end int, rating *int, reason *string) {
+	t.Helper()
+	SeedExec(t, database, "create native task slot", `
+		insert into workflow_task_slots (issue_key, task_key, task_id)
+		values ($1, $2, $2)`, issue, key)
+	SeedExec(t, database, "record native attempt", `
+		insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at, fix_check)
+		values ($1, $2::uuid, $3, $3, gen_random_uuid(), 'LEG', $4, 0, jsonb_build_object('id', $3::text, 'role', $5::text), $6, nullif($7, ''))`,
+		issue, run, key, plan, role, At(start), check)
+	SeedExec(t, database, "record native launch", `
+		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at)
+		values ($1, $2::uuid, 1, $3, $4, $5, 1, $6, gen_random_uuid(), $7)`,
+		issue, run, key, kind, map[string]int{"step": 1, "retro": 0}[kind], "fixture-session-"+run, At(end))
+	SeedExec(t, database, "record accepted native report", `
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, rating, rating_reason)
+		values ($1, $2::uuid, 1, 'Fixture result.', $3, '', '{}', $3, $4, $5)`, issue, run, verdict, rating, reason)
 }
 
 func HoldsPlan(t *testing.T, handler http.Handler, issue string) bool {
