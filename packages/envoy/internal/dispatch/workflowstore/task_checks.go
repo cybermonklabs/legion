@@ -208,7 +208,7 @@ func (basis protectedTestEvidence) checkRepository() string {
 }
 
 func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, pull *TaskPull, set *TaskCheckSet) bool {
-	if set == nil || set.Serial != basis.Serial {
+	if set == nil || set.Serial < basis.Serial {
 		return false
 	}
 	facts := w.checkFacts(set)
@@ -216,11 +216,12 @@ func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, pul
 		(facts.checkArtifact != w.verificationArtifact || scope.VerificationVersion != w.verificationVersion) {
 		return false
 	}
-	// The pruning wake does not replace the verdicts. The publication stamp,
-	// current Verification version and exact pull scope must still match.
-	pruning := facts
-	pruning.scopePending = false
-	ids, known := w.taskPullChecks(set, pruning, pull, basis.Delivery.Number)
+	// The pruning wake does not replace the verdicts, and a settle that stopped can
+	// have taken the set's stamp. The current Verification version and exact pull
+	// scope must still match.
+	pruning, stored := facts, *set
+	pruning.scopePending, stored.Current = false, !facts.basisOwed
+	ids, known := w.taskPullChecks(&stored, pruning, pull, basis.Delivery.Number)
 	if !known {
 		return false
 	}

@@ -665,17 +665,19 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 	decisions := []struct {
 		id                 string
 		row, link, current bool
-	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", link: true}, {id: "d4", current: true}}
+		unlinked           bool
+	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", link: true}, {id: "d4", current: true}, {id: "d5", row: true}, {id: "g5", current: true, unlinked: true}}
 	var markdown strings.Builder
-	for _, decision := range decisions {
+	for _, decision := range decisions[:4] {
 		fmt.Fprintf(&markdown, ":::decision{#%s}\nWe chose %s.\n:::\n\n", decision.id, decision.id)
 	}
+	markdown.WriteString("::::decision{#d5}\nWe chose d5.\n\n:::reading{#g5}\nThe agent reads it as d5.\n:::\n::::\n\n")
 	placed := renderTypedVersion(t, markdown.String())
 	first := document.writeVersion(t, 1, placed.markdown, alice)
 	indexWhole(t, database, document, 1, placed, first)
 	document.inTransaction(t, "take the facts that place the decisions", func(ctx context.Context, tx pgx.Tx) error {
 		for _, decision := range decisions {
-			for table, keeps := range map[string]bool{"document_blocks": decision.row, "block_refs": decision.link} {
+			for table, keeps := range map[string]bool{"document_blocks": decision.row, "block_refs": decision.link || decision.unlinked} {
 				if keeps {
 					continue
 				}
@@ -698,7 +700,7 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 		return nil
 	})
 
-	const paragraphs = "One.\n\nTwo.\n\nThree.\n\nFour.\n"
+	const paragraphs = "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.\n"
 	second := document.writeVersion(t, 2, paragraphs, alice)
 	retyped, err := pmdoc.Parse(paragraphs)
 	if err != nil {
@@ -710,10 +712,10 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 	for _, test := range []struct {
 		name    string
 		version typedVersion
-		want    string
+		want    func(supertag string) string
 	}{
-		{name: "a version without them", version: renderTypedVersion(t, paragraphs), want: graphstore.StateGone + " " + DecisionSupertag},
-		{name: "a version that holds them as paragraphs", version: renderTypedTree(t, retyped), want: graphstore.StateLive + " " + BlockSupertag},
+		{name: "a version without them", version: renderTypedVersion(t, paragraphs), want: func(supertag string) string { return graphstore.StateGone + " " + supertag }},
+		{name: "a version that holds them as paragraphs", version: renderTypedTree(t, retyped), want: func(string) string { return graphstore.StateLive + " " + BlockSupertag }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
@@ -739,9 +741,12 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 					got[node.ID] = node.State + " " + node.Supertag
 				}
 			}
-			want := map[string]string{document.address("d1"): test.want, document.address("d3"): test.want, document.address("d4"): test.want}
+			want := map[string]string{document.address("g5"): test.want(ReadingSupertag)}
+			for _, id := range []string{"d1", "d3", "d4", "d5"} {
+				want[document.address(id)] = test.want(DecisionSupertag)
+			}
 			if !reflect.DeepEqual(got, want) {
-				t.Errorf("the plan writes the nodes %v, want %v: nothing places d2, and one fact places each of the others", got, want)
+				t.Errorf("the plan writes the nodes %v, want %v: nothing places d2, the decision d5 alone places g5, and one fact places each of the others", got, want)
 			}
 		})
 	}
