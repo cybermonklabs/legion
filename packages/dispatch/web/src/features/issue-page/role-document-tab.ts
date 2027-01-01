@@ -8,4 +8,5 @@ export interface RoleDocumentTabProps {
   children?: ReactNode;
   documentHasWords?: boolean;
   issueKey: string;
+  onOpenStep?: (stepId: string) => void;
 }
