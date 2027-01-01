@@ -727,7 +727,7 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
 	grant := edge(t, id, "PRIV")
-	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>", "_INBOX_envoy._session_access_edge." + spelled + ".>", "_INBOX_envoy._waiting_edge." + spelled + ".>"}, grant.Subscribe)
+	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>", "_INBOX_envoy._session_access_edge." + spelled + ".>"}, grant.Subscribe)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.ListenerDurable(id))
 	require.Equal(t, "listener-"+spelled, bus.ListenerDurable(id))
 	for _, plain := range []string{"m", "example-hub", "edge_a-1", "EDGE"} {
@@ -1317,9 +1317,6 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.INFO.KV_envoy_session_records",
 		"$JS.API.STREAM.CREATE.KV_envoy_session_records",
 		"$JS.API.STREAM.UPDATE.KV_envoy_session_records",
-		"$JS.API.STREAM.INFO.KV_envoy_waiting_items",
-		"$JS.API.STREAM.CREATE.KV_envoy_waiting_items",
-		"$JS.API.STREAM.UPDATE.KV_envoy_waiting_items",
 		"$JS.API.STREAM.CREATE.ENVOY_CI_COPIES",
 		"$JS.API.STREAM.UPDATE.ENVOY_CI_COPIES",
 		"$JS.API.STREAM.INFO.ENVOY_CI_RECEIPTS",

@@ -387,6 +387,16 @@ exports_files(
 
 # keep
 filegroup(
+    name = "way_a",
+    srcs = [
+        "way-a/way_a.qnt",
+        "way-a/way_a_fault.qnt",
+    ],
+    visibility = ["//packages/envoy/internal/catchup/calls:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "stall_notice_envoy",
     srcs = [
         "stall-notice-envoy/namespace_replay.qnt",
