@@ -212,9 +212,9 @@ func New(options Options) (*Verifier, error) {
 	}
 	client := options.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: introspectTimeout}
+		client = &http.Client{Transport: NewTransport(), Timeout: introspectTimeout}
 		if options.WaitArm != nil {
-			client = &http.Client{}
+			client.Timeout = 0
 		}
 	}
 	now := options.Now
@@ -249,6 +249,20 @@ func New(options Options) (*Verifier, error) {
 		asksStoredPath:      options.AsksStoredPath,
 		asksCurrentProjects: options.AsksCurrentProjects,
 	}, nil
+}
+
+// keptConnections is far above Go's two, since each question past it opens a connection of its
+// own: a handshake, and a port that stays taken for a minute after the close.
+const keptConnections = 1024
+
+// goTransport is read as the process starts, since a test binary can put a transport of another type
+// in the default's place (testtransport.Install).
+var goTransport = http.DefaultTransport.(*http.Transport)
+
+func NewTransport() *http.Transport {
+	transport := goTransport.Clone()
+	transport.MaxIdleConns, transport.MaxIdleConnsPerHost = keptConnections, keptConnections
+	return transport
 }
 
 func (v *Verifier) RetryAfter() time.Duration { return v.addresses.Every() }

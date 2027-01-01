@@ -1,0 +1,14 @@
+# nats-introspection-keeps-two-connections: the questions about tokens go out on Go's default transport, which keeps two open connections, so each further question of a burst opens its own
+# package: ./internal/ciphertoken/
+# must fail: TestABurstOfQuestionsReusesTheConnectionsOfTheOneBefore
+--- a/packages/envoy/internal/ciphertoken/brokertoken.go
++++ b/packages/envoy/internal/ciphertoken/brokertoken.go
+@@ -212,7 +212,7 @@
+ 	}
+ 	client := options.HTTP
+ 	if client == nil {
+-		client = &http.Client{Transport: NewTransport(), Timeout: introspectTimeout}
++		client = &http.Client{Timeout: introspectTimeout}
+ 		if options.WaitArm != nil {
+ 			client.Timeout = 0
+ 		}
