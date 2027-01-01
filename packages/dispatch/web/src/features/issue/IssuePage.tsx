@@ -37,6 +37,7 @@ import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView
 import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
+import { FocusedNodeProvider } from "../issue-page/focused-node";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
@@ -286,6 +287,8 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
 function IssueDetail({
   Frame,
   dashboard,
+  inset,
+  root,
   route,
 }: IssuePageFrame & { readonly route: IssueRoute }): ReactNode {
   const {
@@ -346,6 +349,8 @@ function IssueDetail({
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
+  const [over, setOver] = useState<HTMLElement | null>(null);
+  const [beside, setBeside] = useState<HTMLElement | null>(null);
   const planEditor = useRef<EditorHandle | undefined>(undefined);
   const [knownPlan, setKnownPlan] = useState<string>();
   const theBoxThatScrollsIt = useCallback(
@@ -434,12 +439,20 @@ function IssueDetail({
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
-  // Every return is the same frame in the same place, so it keeps its state, and its keys their
-  // order, from the load to the page.
+  const fills = activeTab === "threads";
   const framed = (children: ReactNode, head?: IssueHead) => (
-    <Frame head={head} page={page} route={route}>
-      {children}
-    </Frame>
+    <section className={fills ? "flex min-h-0 flex-1 flex-col" : undefined} ref={page} {...root}>
+      <FocusedNodeProvider>
+        <div className="contents" ref={setOver} />
+        <Frame beside={beside} head={head} over={over} route={route} />
+        <div className={`flex min-w-0 ${fills ? "min-h-0 flex-1" : "items-start"}`}>
+          <div className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : ""}`}>
+            {children}
+          </div>
+          <div className="flex shrink-0 self-stretch empty:hidden" ref={setBeside} />
+        </div>
+      </FocusedNodeProvider>
+    </section>
   );
 
   if (hasNothingToShow(issue) || hasNothingToShow(state)) {

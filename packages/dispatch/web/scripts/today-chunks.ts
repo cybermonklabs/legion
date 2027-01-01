@@ -13,7 +13,7 @@ import {
   WEB_DIR,
 } from "./route-chunks";
 
-const NEW_PAGE_SRC = "src/features/issue-page/IssueOutlinePage.tsx";
+const NEW_PAGE_SRC = "src/features/issue-page/NewIssueFrame.tsx";
 const DASHBOARD_SRC = "src/features/dashboard/DashboardTab.tsx";
 const TREE_SRCS: readonly string[] = [
   "src/features/conversation-tree/ConversationTreeTab.tsx",

@@ -480,25 +480,26 @@ function whereTheReaderIs(): { readonly entry: string | undefined; readonly path
   return { entry: where.dataset.entry, path: where.textContent ?? "" };
 }
 
-test("a press of the count from another view pushes Dashboard's address, where only a thread and a stale approval wait", async () => {
-  const user = userEvent.setup();
-  const { count, restore, view } = await drawCountOfTwo("/issues/CORE-1/conversation");
-  try {
-    const before = whereTheReaderIs();
-    expect(before.path).toBe("/issues/CORE-1/conversation");
-    await user.click(count);
-    const after = whereTheReaderIs();
-    expect(after.path).toBe("/issues/CORE-1/dashboard");
-    expect(after.entry, "the press wrote no history entry").not.toBe(before.entry);
-    await user.click(screen.getByRole("button", { name: "back" }));
-    expect(whereTheReaderIs().path, "the press replaced the view's entry").toBe(
-      "/issues/CORE-1/conversation"
-    );
-  } finally {
-    view.unmount();
-    restore();
+test.each(["/issues/CORE-1", "/issues/CORE-1/conversation"])(
+  "a press of the count at %s pushes Dashboard's address, where only a thread and a stale approval wait",
+  async (path) => {
+    const user = userEvent.setup();
+    const { count, restore, view } = await drawCountOfTwo(path);
+    try {
+      const before = whereTheReaderIs();
+      expect(before.path).toBe(path);
+      await user.click(count);
+      const after = whereTheReaderIs();
+      expect(after.path).toBe("/issues/CORE-1/dashboard");
+      expect(after.entry, "the press wrote no history entry").not.toBe(before.entry);
+      await user.click(screen.getByRole("button", { name: "back" }));
+      expect(whereTheReaderIs().path, "the press replaced the view's entry").toBe(path);
+    } finally {
+      view.unmount();
+      restore();
+    }
   }
-});
+);
 
 test("Enter on the count from another view pushes Dashboard's address as the pointer does", async () => {
   const user = userEvent.setup();
@@ -515,20 +516,18 @@ test("Enter on the count from another view pushes Dashboard's address as the poi
   }
 });
 
-for (const path of ["/issues/CORE-1", "/issues/CORE-1/dashboard"]) {
-  test(`a press of the count at ${path} writes no history entry`, async () => {
-    const user = userEvent.setup();
-    const { count, restore, view } = await drawCountOfTwo(path);
-    try {
-      const before = whereTheReaderIs();
-      await user.click(count);
-      expect(whereTheReaderIs()).toEqual(before);
-    } finally {
-      view.unmount();
-      restore();
-    }
-  });
-}
+test("a press of the count at Dashboard writes no history entry", async () => {
+  const user = userEvent.setup();
+  const { count, restore, view } = await drawCountOfTwo("/issues/CORE-1/dashboard");
+  try {
+    const before = whereTheReaderIs();
+    await user.click(count);
+    expect(whereTheReaderIs()).toEqual(before);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
 
 test("the count draws no control where nothing waits", async () => {
   const restore = stubHeader(issue);

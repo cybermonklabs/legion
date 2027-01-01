@@ -1,5 +1,8 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
+import { clampMarginWidth, useMarginWidth } from "../margin/margin-width";
+import { useMarginDrawer } from "./margin-slot";
+
 export const DOCK_TOP_PROPERTY = "--issue-dock-top";
 
 export const DOCKED_DRAWER_HEIGHT = `max(0px, calc(100dvh - max(var(--issue-identity-height, 0px), var(${DOCK_TOP_PROPERTY}, 0px))))`;
@@ -14,11 +17,15 @@ export function DrawerDock({ onDock }: { onDock: (dock: HTMLElement | null) => v
     [onDock]
   );
   useDockTop(box);
+  const open = useMarginDrawer()?.open === true;
+  const [width] = useMarginWidth();
+  // The drawer that fills the dock is loaded after the page, so the dock takes its width first.
   return (
     <div
       className="hidden shrink-0 self-stretch min-[1280px]:block"
       data-details-dock=""
       ref={hold}
+      style={open ? { width: `${clampMarginWidth(width)}px` } : undefined}
     />
   );
 }

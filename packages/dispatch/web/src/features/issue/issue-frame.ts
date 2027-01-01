@@ -1,4 +1,4 @@
-import type { ComponentType, ReactNode, RefObject } from "react";
+import type { ComponentType } from "react";
 
 import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
 import type { DashboardPage } from "../dashboard/WaitingList";
@@ -12,16 +12,22 @@ export interface IssueHead {
 }
 
 export interface IssueFrameProps {
-  readonly children: ReactNode;
+  /** The box beside the tabs and panels; null until the page has drawn it. */
+  readonly beside: HTMLElement | null;
   /** Absent while the page draws no issue: a load, a failed read or a not-found page. */
-  readonly head?: IssueHead;
-  /** The box round the head and the panels: each tab's scroll place is kept in what scrolls it. */
-  readonly page: RefObject<HTMLElement | null>;
+  readonly head: IssueHead | undefined;
+  /** The box over the tabs; null until the page has drawn it. */
+  readonly over: HTMLElement | null;
   readonly route: IssueRoute;
 }
 
-/** What stands round the tabs and panels of the one issue page. */
+/**
+ * What the one issue page draws round its tabs and panels. `Frame` draws into the two boxes the
+ * page gives it, and holds no panel, so a change of frame leaves the panels mounted.
+ */
 export interface IssuePageFrame {
   readonly Frame: ComponentType<IssueFrameProps>;
   readonly dashboard: DashboardPage;
+  readonly inset: string;
+  readonly root?: Readonly<Record<string, string>>;
 }

@@ -248,17 +248,17 @@ test("the count of what waits on the reader opens the first thing that waits @ph
     const lone = await createIssue({ force: true, project: PROJECT, spec: "Plan.", title: "Lone" });
     await requestApproval(lone.primary_artifact_id ?? "", { summary: "Read it." });
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    await gotoIssue(page, `/issues/${lone.key}`);
+    await gotoIssue(page, `/issues/${lone.key}/dashboard`);
     await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
     const entries = await page.evaluate(() => history.length);
     await waitingCount(page).click();
     await expect
-      .poll(focused, { message: "the press at the bare address did not reach the request's item" })
+      .poll(focused, { message: "the press at Dashboard did not reach the request's item" })
       .toMatch(/^dashboard-item-approval-/);
     expect(
       await page.evaluate(() => history.length),
-      "a press at the bare address wrote a history entry"
+      "a press at Dashboard wrote a history entry"
     ).toBe(entries);
-    await expect(page).toHaveURL(new RegExp(`/issues/${lone.key}$`));
+    await expect(page).toHaveURL(new RegExp(`/issues/${lone.key}/dashboard$`));
   });
 });

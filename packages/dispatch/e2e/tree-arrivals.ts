@@ -12,7 +12,12 @@ import { expect, type Page } from "./test";
 
 const SESSION = { id: sessionIds.planner, kind: "session" as const };
 
-async function comment(key: string, under: string, body: string, agent: boolean): Promise<string> {
+export async function comment(
+  key: string,
+  under: string,
+  body: string,
+  agent: boolean
+): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
     body: JSON.stringify(agent ? { actor: SESSION, body, under } : { body, under }),
     headers: agent

@@ -77,7 +77,7 @@ import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
-import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
+import { useMarginWidth } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { LinkClickHost } from "./features/refs/link-open";
@@ -576,16 +576,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     (stored) => stored === "hidden",
     (hidden) => (hidden ? "hidden" : "shown")
   );
-  const [marginWidth, setMarginWidth] = useUserPreference(
-    "shell.margin-width",
-    (storedWidth) => {
-      const parsedWidth = Number(storedWidth);
-      return storedWidth !== null && Number.isInteger(parsedWidth)
-        ? parsedWidth
-        : DEFAULT_MARGIN_WIDTH;
-    },
-    String
-  );
+  const [marginWidth, setMarginWidth] = useMarginWidth();
   const [agentColumnHidden, setAgentColumnHidden] = useState(false);
   const [agentColumnWidth, setAgentColumnWidth] = useState<number>(DEFAULT_COLUMN_WIDTH);
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);

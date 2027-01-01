@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import type { IssuePriority } from "../../api/types";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
@@ -30,7 +31,7 @@ function outsideInputsAndAskCards(): boolean {
   return !takesPageKeys(document.activeElement) && outsideAskCard();
 }
 
-export function TodaysIssueFrame({ children, head, page, route }: IssueFrameProps): ReactNode {
+function TodaysIssueFrame({ head, over, route }: IssueFrameProps): ReactNode {
   const priorityWrite = useIssuePriority(
     route.key,
     issuePriority(head?.issue ?? { priority: null })
@@ -102,23 +103,22 @@ export function TodaysIssueFrame({ children, head, page, route }: IssueFrameProp
       },
     },
   ]);
-  if (head === undefined) return children;
-  return (
-    <section
-      className={route.kind === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
-      ref={page}
-    >
-      <IssueHeader
-        documentArtifact={head.spec}
-        documentPageVersion={head.specVersion}
-        isClosed={head.issue.closed_at !== null}
-        issue={head.issue}
-        priorityWrite={priorityWrite}
-        state={head.state}
-      />
-      {children}
-    </section>
+  if (head === undefined || over === null) return null;
+  return createPortal(
+    <IssueHeader
+      documentArtifact={head.spec}
+      documentPageVersion={head.specVersion}
+      isClosed={head.issue.closed_at !== null}
+      issue={head.issue}
+      priorityWrite={priorityWrite}
+      state={head.state}
+    />,
+    over
   );
 }
 
-export const TODAYS_FRAME: IssuePageFrame = { Frame: TodaysIssueFrame, dashboard: "today" };
+export const TODAYS_FRAME: IssuePageFrame = {
+  Frame: TodaysIssueFrame,
+  dashboard: "today",
+  inset: "",
+};
