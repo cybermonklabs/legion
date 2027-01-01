@@ -1211,8 +1211,10 @@ let pressedPath = "";
 const HOLDING_KEYS: readonly string[] = ["Enter", " "];
 const pressedOn = new Map<string, EventTarget | null>();
 
-export function keepRepeatsAway({ key, target }: KeyboardEvent): void {
-  pressedOn.set(key, target);
+const placeOf = ({ code, key }: KeyboardEvent): string => code || key;
+
+export function keepRepeatsAway(event: KeyboardEvent): void {
+  pressedOn.set(placeOf(event), event.target);
 }
 
 if (typeof window !== "undefined") {
@@ -1222,14 +1224,15 @@ if (typeof window !== "undefined") {
   window.addEventListener(
     "keydown",
     (event) => {
-      const { key, target } = event;
-      const holds = HOLDING_KEYS.includes(key);
+      const { target } = event;
+      const place = placeOf(event);
+      const holds = HOLDING_KEYS.includes(event.key);
       if (!event.repeat) {
-        if (holds) pressedOn.set(key, target);
-        else pressedOn.delete(key);
+        if (holds) pressedOn.set(place, target);
+        else pressedOn.delete(place);
       } else if (
-        (holds || pressedOn.has(key)) &&
-        pressedOn.get(key) !== target &&
+        (holds || pressedOn.has(place)) &&
+        pressedOn.get(place) !== target &&
         !inputMethodKey(event)
       ) {
         event.preventDefault();
@@ -1238,7 +1241,7 @@ if (typeof window !== "undefined") {
     },
     true
   );
-  window.addEventListener("keyup", ({ key }) => pressedOn.delete(key), true);
+  window.addEventListener("keyup", (event) => pressedOn.delete(placeOf(event)), true);
 }
 
 function armPress(

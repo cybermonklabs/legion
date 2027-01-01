@@ -40,10 +40,31 @@ import {
   ShortRowFrame,
 } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
+import { changeEndAfterKeep } from "../../components/list-pane/keep-start";
+import { PaneDivider } from "../../components/list-pane/PaneDivider";
+import { PhoneReadingView } from "../../components/list-pane/PhoneReadingView";
+import { usePaneSelection } from "../../components/list-pane/pane-selection";
+import {
+  INBOX_REPLY_BOX,
+  PANE_SCROLLER_SELECTOR,
+  type ReadingViewTarget,
+  useAnswerFocusAcrossInboxSplit,
+  useReadingViewLanding,
+} from "../../components/list-pane/ReadingView";
+import { ROW_OWNER_SELECTOR, rowPaneKeys } from "../../components/list-pane/row-pane-keys";
+import type { PlacedRow } from "../../components/list-pane/selection-place";
+import { useInboxHandOff } from "../../components/list-pane/useInboxHandOff";
+import {
+  BAR_STEPS_LIST_WIDTH,
+  columnTemplate,
+  type InboxMode,
+  useInboxLayout,
+  usePhoneItem,
+  useSearchFocusAcrossLayouts,
+} from "../../components/list-pane/useInboxLayout";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
-import { ROW_OWNER_SELECTOR, rowPaneKeys } from "../../components/row-pane-keys";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import {
@@ -184,7 +205,6 @@ import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
-import { changeEndAfterKeep } from "./keep-start";
 import {
   type AnsweredAsk,
   answeredReferenceRoute,
@@ -207,23 +227,13 @@ import {
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
 import { useInboxOwnSend } from "./own-send-landing";
-import { PaneDivider } from "./PaneDivider";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
 import { PhoneInboxBar } from "./PhoneInboxBar";
-import { PhoneReadingView } from "./PhoneReadingView";
 import { PANE_READER_MOVE } from "./pane-placement";
-import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
-import {
-  INBOX_REPLY_BOX,
-  PANE_SCROLLER_SELECTOR,
-  type ReadingViewTarget,
-  useAnswerFocusAcrossInboxSplit,
-  useReadingViewLanding,
-} from "./ReadingView";
 import {
   type InboxNarrowing,
   narrowingOf,
@@ -243,7 +253,6 @@ import {
   sectionTitles,
   UNASSIGNED_FILTER_VALUE,
 } from "./sections";
-import type { PlacedRow } from "./selection-place";
 import {
   focusEmptyList,
   InboxOwnSendContext,
@@ -265,15 +274,6 @@ import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider } from "./useAskSnooze";
 import { useInboxAsks, useInboxReads } from "./useInboxAsks";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
-import { useInboxHandOff } from "./useInboxHandOff";
-import {
-  BAR_STEPS_LIST_WIDTH,
-  columnTemplate,
-  type InboxMode,
-  useInboxLayout,
-  usePhoneItem,
-  useSearchFocusAcrossLayouts,
-} from "./useInboxLayout";
 import { useInboxSelection } from "./useInboxSelection";
 import { type RowsRead, useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
