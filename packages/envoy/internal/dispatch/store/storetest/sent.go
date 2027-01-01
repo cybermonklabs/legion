@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -96,19 +97,31 @@ func (s SentStatement) Text(index int) (string, bool) {
 	return string(s.values[index]), true
 }
 
-func (s SentStatement) Int8(index int) (int64, bool) {
+func (s SentStatement) Integer(index int) (int64, bool) {
 	if index >= len(s.values) || s.values[index] == nil {
 		return 0, false
 	}
 	value := s.values[index]
 	if s.format(index) == 1 {
-		if len(value) != 8 {
-			return 0, false
+		switch len(value) {
+		case 4:
+			return int64(int32(binary.BigEndian.Uint32(value))), true
+		case 8:
+			return int64(binary.BigEndian.Uint64(value)), true
 		}
-		return int64(binary.BigEndian.Uint64(value)), true
+		return 0, false
 	}
 	number, err := strconv.ParseInt(string(value), 10, 64)
 	return number, err == nil
+}
+
+// Analyze runs s again under explain analyze, with the values it was sent with, and answers its plan as JSON.
+func (s SentStatement) Analyze(ctx context.Context, conn *pgconn.PgConn) ([]byte, error) {
+	result := conn.ExecParams(ctx, "explain (analyze, format json) "+s.SQL, s.values, s.oids, s.formats, nil).Read()
+	if result.Err != nil {
+		return nil, result.Err
+	}
+	return result.Rows[0][0], nil
 }
 
 var sentArrayCast = regexp.MustCompile(`(?i)\$([1-9][0-9]*)\s*::\s*(?:pg_catalog\.)?(?:text|uuid)\s*\[\s*\]`)
