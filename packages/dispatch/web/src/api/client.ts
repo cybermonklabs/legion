@@ -1379,21 +1379,11 @@ export class DispatchApiClient {
       }
       return response;
     };
-    const rewriteStream =
-      (init.method ?? "GET") === "GET" &&
-      /^\/api\/v2\/asks\/[^/?]+\/rewrites\/stream\?/.test(path) &&
-      new URLSearchParams(path.slice(path.indexOf("?") + 1)).has("at");
-    return retryNoRoute(
-      attempt,
-      (error) =>
-        isNoRoute(error) ||
-        (rewriteStream &&
-          error instanceof ApiError &&
-          error.status === 400 &&
-          error.code === "QUERY_KEY_UNKNOWN" &&
-          error.body.key === "at"),
-      { exhausted: notOfferedYetError, signal: init.signal, sleep: this.wait }
-    );
+    return retryNoRoute(attempt, isNoRoute, {
+      exhausted: notOfferedYetError,
+      signal: init.signal,
+      sleep: this.wait,
+    });
   }
 
   private response(
@@ -1420,6 +1410,7 @@ export class DispatchApiClient {
     return this.response(
       path,
       {
+        cache: "no-store",
         headers: {
           Accept: "text/event-stream",
           ...(lastEventId === undefined ? {} : { "Last-Event-ID": lastEventId }),
@@ -1947,10 +1938,12 @@ export class DispatchApiClient {
   }
 
   rewriteAsk(id: string, bounds: WriteBounds, instructions?: string): Promise<AskRewriteAnswer> {
-    const { body, method, path } =
-      instructions === undefined
-        ? writeRequest("post", "/api/v2/asks/{id}/rewrites", { id })
-        : writeRequest("post", "/api/v2/asks/{id}/instructed-rewrites", { id }, { instructions });
+    const { body, method, path } = writeRequest(
+      "put",
+      "/api/v2/asks/{id}/rewrite",
+      { id },
+      instructions === undefined ? undefined : { instructions }
+    );
     return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
@@ -2651,7 +2644,7 @@ export class DispatchApiClient {
   readStream(path: string, signal: AbortSignal, lastEventId?: string): Promise<Response> {
     const headers: [string, string][] = [["Accept", "text/event-stream"]];
     if (lastEventId !== undefined) headers.push(["Last-Event-ID", lastEventId]);
-    return this.response(path, { headers, signal }, null);
+    return this.response(path, { cache: "no-store", headers, signal }, null);
   }
 
   getCredentialPending() {
