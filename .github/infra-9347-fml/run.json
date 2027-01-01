@@ -1,16 +1,15 @@
 {
-  "label": "snapshot-4cpu",
+  "label": "17758-packed",
   "brief": {
-    "artifact": "INFRA-9347 full-margin-snapshot-pairs-four-cpu-brief@1",
-    "sha256": "6667801aaef40c29ab5f878cad5adc03486235c9d1687e9b40a3f2a2057c77f2"
+    "artifact": "INFRA-9347 full-margin-17758-packed-brief@1",
+    "sha256": "16baf0c3dd253875e15b3fdd411005a6bd544412703d7e9f514505c7eb473083"
   },
-  "head": "d2580b3442bdf0b6865bd2501e5042ee3f339819",
-  "second_ref": "ed34e573a04cd4d054c51a5ad5283a12a921811c",
-  "client": {"cpus": 4, "memory_gib": 16, "shm": "1G"},
+  "head": "75fd300f83477f61173fc876b0bfd0fefbcee13c",
+  "second_ref": "4539a117b2b1b5d6b2a9deb06660cdafed42cc90",
+  "client": {"cpus": 4, "memory_gib": 16, "shm": "8G",
+             "note": "The brief asks for 16 CPUs, 32 GiB and 8 GiB /dev/shm. This route's client is GitHub's standard 4-vCPU runner; CULLLG accepted it for this run at 08:12:51Z (Envoy 477e0a85)."},
   "inputs": [
-    {"artifact": "full-margin-snapshot-pairs-py@1", "file": "full-margin-snapshot-pairs-py", "as": "measure.py",
-     "sha256": "409d0e2b4ecb2ec2f76afdacea10a40084832d1ed679a4a9106e27bc91c291ea"},
-    {"artifact": "full-margin-17758-packed-py@1", "file": "full-margin-17758-packed-py", "as": "packed-comparison.py",
+    {"artifact": "full-margin-17758-packed-py@1", "file": "full-margin-17758-packed-py", "as": "measure.py",
      "sha256": "33e9f7bd427b9bf70c3d0f613c1055182f990a8ad8404844cb713f0ed9cbcc92"},
     {"artifact": "full-margin-packed-helpers-py@1", "file": "full-margin-packed-helpers-py", "as": "packed-helpers.py",
      "sha256": "76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90"},
@@ -21,9 +20,8 @@
     {"artifact": "full-margin-15272-packed-driver@1", "file": "full-margin-15272-packed-driver", "as": "packed-reader.py",
      "sha256": "70f3e0c0a21c5d81210e3dfd197b299c1d7f583d94b9a2c11a778f821e0f7871"}
   ],
-  "argv": ["/work/in/measure.py", "d2580b3442bdf0b6865bd2501e5042ee3f339819", "--inputs", "/work/in",
-           "--out", "/work/tmp/art/full-margin-snapshot-pairs-four-cpu"],
-  "out": "/work/tmp/art/full-margin-snapshot-pairs-four-cpu",
-  "arms": ["1-parent", "1-head"],
+  "argv": ["/work/in/measure.py", "--inputs", "/work/in"],
+  "out": "/work/tmp/art/full-margin-17758-packed",
+  "arms": ["1-parent-4539a117b2b1", "1-head-75fd300f8347"],
   "deadline_seconds": 7200
 }
