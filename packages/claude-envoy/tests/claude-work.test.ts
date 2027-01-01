@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import type { AgentStreamPlanEntry, AgentStreamSubagent } from "@legion/contracts"
-import { ClaudeWork } from "../src/claude-work"
+import {
+  AGENT_STREAM_WORK_LIMITS,
+  type AgentStreamPlanEntry,
+  type AgentStreamSubagent,
+} from "@legion/contracts"
+import { ClaudeWork, type ClaudeWorkDeps } from "../src/claude-work"
 
 type Row = Record<string, unknown>
 
@@ -38,9 +42,10 @@ interface Shown {
   readonly subagents: readonly AgentStreamSubagent[]
 }
 
-function watching(startedAt: number) {
+function watching(startedAt: number, more: Pick<ClaudeWorkDeps, "transcriptCursor"> = {}) {
   const shown: Shown[] = []
   const work = new ClaudeWork({
+    ...more,
     publish: (plan, subagents) => void shown.push({ plan, subagents }),
     startedAt,
   })
@@ -1177,6 +1182,142 @@ test("a subagent's own subagent keeps the place of its launch among the session'
     }
   }
 })
+
+const MADE = Date.parse("2026-12-19T18:40:00.000Z")
+const ROWS_MAX = 256
+
+function called(id: string, seconds: number, owner?: string, name = "Agent"): Row {
+  const input = { description: id, prompt: "Go.", run_in_background: true }
+  const message = { id: `msg_${id}`, model: "claude", role: "assistant" }
+  return {
+    agentId: owner,
+    message: { ...message, content: [{ id, input, name, type: "tool_use" }] },
+    timestamp: new Date(MADE + seconds * 1000).toISOString(),
+    type: "assistant",
+  }
+}
+
+function answered(id: string, content: string, seconds: number, owner: string): Row {
+  return {
+    agentId: owner,
+    message: { content: [{ content, tool_use_id: id, type: "tool_result" }], role: "user" },
+    timestamp: new Date(MADE + seconds * 1000).toISOString(),
+    type: "user",
+  }
+}
+
+const acked = (id: string, seconds: number, owner: string): Row =>
+  answered(id, `Async agent launched successfully.\nagentId: a${id} (internal ID)`, seconds, owner)
+const spoke = (owner: string, seconds: number): Row => ({
+  ...answered("toolu_read", "Read.", seconds, owner),
+  isSidechain: true,
+})
+const ended = (id: string, seconds: number): Row => ({
+  content: `<task-notification>\n<task-id>a${id}</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n</task-notification>`,
+  operation: "enqueue",
+  timestamp: new Date(MADE + seconds * 1000).toISOString(),
+  type: "queue-operation",
+})
+
+function ownAgents(view: ReturnType<typeof watching>, ids: readonly string[]): void {
+  for (const [index, id] of ids.entries()) {
+    view.feed([called(id, index / 1000)])
+    view.work.linkChild(`a${id}`, id)
+  }
+}
+
+test("where the list is full the session's own subagents come first, and no nested one shows without its parent", () => {
+  const own = (count: number) => Array.from({ length: count }, (_, index) => `own${index}`)
+  const shown = (count: number) => {
+    const view = watching(MADE - 1)
+    ownAgents(view, [...own(count - 1), "parent"])
+    view.work.child("aparent", called("mid", 10, "aparent"))
+    view.work.child("aparent", acked("mid", 11, "aparent"))
+    view.work.child("amid", called("low", 12, "amid"))
+    view.work.child("aparent", called("late", 13, "aparent"))
+    view.feed([ended("mid", 20), ended("parent", 21)])
+    return view.last().subagents.map(({ id }) => id)
+  }
+  const limit = AGENT_STREAM_WORK_LIMITS.subagents
+  const listed = (count: number, ...nested: string[]) => [...own(count - 1), "parent", ...nested]
+  expect(shown(limit)).toEqual(listed(limit))
+  expect(shown(limit - 1)).toEqual(listed(limit - 1, "late"))
+  expect(shown(limit - 2)).toEqual(listed(limit - 2, "mid", "low"))
+  expect(shown(limit - 3)).toEqual(listed(limit - 3, "mid", "low", "late"))
+})
+
+test("the record of a nested subagent takes no transcript link from a subagent of the session", () => {
+  const view = watching(MADE - 1, { transcriptCursor: (agentId) => `cursor-${agentId}` })
+  const ids = Array.from({ length: ROWS_MAX }, (_, index) => `own${index}`)
+  ownAgents(view, ids)
+  for (const id of ids) view.work.child(`a${id}`, spoke(`a${id}`, 2))
+  view.work.child("aown0", called("mid", 10, "aown0"))
+  view.work.child("aown0", acked("mid", 11, "aown0"))
+  expect(view.work.followed()).toContain("amid")
+  view.work.child("amid", spoke("amid", 12))
+  const links = view.last().subagents.map(({ transcriptCursor }) => transcriptCursor)
+  expect(links).toEqual(ids.map((id) => `cursor-a${id}`))
+})
+
+test("past the launch limit the list holds the same nested subagents in the same states, in each order of reading", () => {
+  const record = (owner: string, count: number, offset: number): Row[] =>
+    Array.from({ length: count }, (_, index) => {
+      const id = `${owner}${index}`
+      return [called(id, 10 + index * 2 + offset, owner), acked(id, 11 + index * 2 + offset, owner)]
+    }).flat()
+  const first = record("afirst", 128, 0)
+  const second = record("asecond", 129, 1)
+  const notices = ["afirst", "asecond"].flatMap((owner) =>
+    Array.from({ length: 12 }, (_, index) => ended(`${owner}${index * 10}`, 400 + index)),
+  )
+  const from = (owner: string | undefined, read: readonly Row[]) =>
+    read.map((row) => ({ owner, row }))
+  const reads = [from("afirst", first), from("asecond", second), from(undefined, notices)]
+  const read = (order: readonly number[]) => {
+    const view = watching(MADE - 1)
+    ownAgents(view, ["first", "second"])
+    for (const { owner, row } of order.flatMap((index) => reads[index] ?? [])) {
+      if (owner === undefined) view.feed([row])
+      else view.work.child(owner, row)
+    }
+    return { follow: view.work.followed().toSorted(), rows: view.last().subagents }
+  }
+  const found = read([0, 1, 2])
+  expect(found.rows).toHaveLength(AGENT_STREAM_WORK_LIMITS.subagents)
+  expect(found.rows.every(({ state }) => state === "running")).toBe(true)
+  for (const order of [
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ])
+    expect(read(order), `read ${order}`).toEqual(found)
+})
+
+test.each([
+  ["SendMessage", "running"],
+  ["Bash", "incomplete"],
+] as const)(
+  "the JSON of a resumed agent in the result of %s leaves a stopped nested subagent %s",
+  (name, state) => {
+    const view = watching(MADE - 1)
+    ownAgents(view, ["parent"])
+    for (const row of [called("mid", 10, "aparent"), acked("mid", 11, "aparent")])
+      view.work.child("aparent", row)
+    view.feed([
+      {
+        subtype: "agents_killed",
+        timestamp: new Date(MADE + 20_000).toISOString(),
+        type: "system",
+      },
+    ])
+    const words = JSON.stringify({ resumedAgentId: "amid", success: true })
+    view.work.child("aparent", called("send", 30, "aparent", name))
+    view.work.child("aparent", answered("send", words, 31, "aparent"))
+    expect(view.last().subagents.find(({ id }) => id === "mid")?.state).toBe(state)
+  },
+)
 
 test("a queued notice that Claude Code removes counts as delivered, so its row leaves at the next turn", () => {
   const view = watching(BEFORE_ROWS)
