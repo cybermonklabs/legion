@@ -1816,20 +1816,23 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           label: ACTION_LABELS.continue,
           run: () =>
             once(ticket, () =>
-              start({
-                after: ticket.ending,
-                back: ticket.back,
-                choices: shown.choices,
-                place: shown.place,
-                continues: ticket.continues,
-                earlier: shown.earlier,
-                from: ticket,
-                line: ticket.line,
-                lostPlan: false,
-                said: ticket.said,
-                typed: ticket.typed,
-                words: ticket.words,
-              })
+              carryQueue(
+                ticket,
+                start({
+                  after: ticket.ending,
+                  back: ticket.back,
+                  choices: shown.choices,
+                  place: shown.place,
+                  continues: ticket.continues,
+                  earlier: shown.earlier,
+                  from: ticket,
+                  line: ticket.line,
+                  lostPlan: false,
+                  said: ticket.said,
+                  typed: ticket.typed,
+                  words: ticket.words,
+                })
+              )
             ),
         },
         own: true,
