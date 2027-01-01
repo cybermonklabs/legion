@@ -494,7 +494,12 @@ go_tagged_test(
     services = [],
     shards = 3,
     tag = "codex_guard_routing",
+    # A shard starts several hundred short processes in series: Codex, its bwrap sandboxes, the
+    # plugin's Bun hooks and git. When Bazel ran it beside the other local tests on a 4-CPU CI
+    # runner, each step was slower, and a shard used all of its 55 s. cpu:4 keeps other local
+    # tests off the CI runner while a shard runs.
     tags = [
+        "cpu:4",
         "requires-userns",
         "x86_64",
     ],
