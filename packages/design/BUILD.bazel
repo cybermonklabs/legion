@@ -25,6 +25,8 @@ bun_test(
         "bunfig.toml",
         "package.json",
         "tsconfig.json",
+        # The consumers' components that checks/consumers.test.ts checks with the typed rules.
+        "//packages/activity:design_consumer_srcs",
     ],
     script = None,
 )

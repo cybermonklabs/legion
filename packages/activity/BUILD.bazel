@@ -108,6 +108,24 @@ _CONFIG = [
     "//packages/test-fixtures:srcs",
 ]
 
+# The Pulls components that the design package's test checks with the typed design rules
+# (packages/design/checks/consumers.ts), with every source they import.
+filegroup(
+    name = "design_consumer_srcs",
+    srcs = glob(
+        [
+            "server/**",
+            "shared/**",
+            "web/src/**",
+        ],
+        exclude = _TEST_PATTERNS,
+    ) + [
+        "package.json",
+        "tsconfig.json",
+    ],
+    visibility = ["//packages/design:__pkg__"],
+)
+
 _TEST_DATA = glob(
     _SOURCES,
     allow_empty = True,

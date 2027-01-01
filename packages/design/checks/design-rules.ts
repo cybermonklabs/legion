@@ -263,17 +263,56 @@ function checkScript(
   visit(source);
 }
 
+/**
+ * Builtin modules have no file to resolve, and an asset or a query import (`?raw`) is no script;
+ * the checker reads each without types here.
+ */
+const UNTYPED_IMPORT =
+  /^(?:node|bun):|\?|\.(?:css|json|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|html|md|txt|wasm)$/;
+
+/**
+ * The imports of the program's own scripts that do not resolve. The checker reads each of them as
+ * `any`, so a typed rule finds nothing that depends on it.
+ */
+function unresolvedImports(program: ts.Program, checker: ts.TypeChecker): string[] {
+  const unresolved: string[] = [];
+  for (const source of program.getSourceFiles()) {
+    if (source.isDeclarationFile || source.fileName.includes("/node_modules/")) continue;
+    for (const statement of source.statements) {
+      const specifier =
+        ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)
+          ? statement.moduleSpecifier
+          : undefined;
+      if (specifier === undefined || !ts.isStringLiteral(specifier)) continue;
+      if (UNTYPED_IMPORT.test(specifier.text)) continue;
+      if (checker.getSymbolAtLocation(specifier) === undefined) {
+        unresolved.push(`${specifier.text} (from ${source.fileName})`);
+      }
+    }
+  }
+  return unresolved;
+}
+
 function checkTypedScripts(
   scripts: readonly SourceFile[],
   index: ScriptIndex,
   sourceRoot: string,
   rules: ReadonlyMap<string, DesignRule>,
-  push: Push
+  push: Push,
+  requireResolved: boolean
 ): void {
   const typed = [...rules].filter(([, rule]) => rule.typedScript !== undefined);
   if (typed.length === 0 || scripts.length === 0) return;
   const program = index.program(sourceRoot);
   const checker = program.getTypeChecker();
+  if (requireResolved) {
+    const unresolved = unresolvedImports(program, checker);
+    if (unresolved.length > 0) {
+      throw new Error(
+        `UNKNOWN: the typed design rules cannot resolve ${unresolved.join(", ")}, so the checker reads those imports as any and the rules find nothing that depends on them`
+      );
+    }
+  }
   for (const { path: file } of scripts) {
     const source = program.getSourceFile(resolve(sourceRoot, file));
     if (source === undefined || source.isDeclarationFile) continue;
@@ -288,12 +327,19 @@ function checkTypedScripts(
   }
 }
 
-export async function designViolations(
+/** Which rules a run checks: those that read the text alone, those that need the checker, or both. */
+interface Checked {
+  readonly untyped?: {
+    readonly theme: ThemeTokens;
+    readonly stylesheet: string;
+    readonly themeFiles: readonly string[];
+  };
+  readonly typed?: { readonly sourceRoot: string; readonly requireResolved: boolean };
+}
+
+async function violations(
   files: readonly SourceFile[],
-  theme: ThemeTokens,
-  stylesheet: string,
-  themeFiles: readonly string[] = [],
-  sourceRoot = dirname(resolve(stylesheet))
+  checked: Checked
 ): Promise<DesignViolation[]> {
   const loaded = await rules();
   const found = new Map<string, DesignViolation>();
@@ -305,20 +351,27 @@ export async function designViolations(
   };
   const scripts = files.filter((file) => /\.[cm]?[jt]sx?$/.test(file.path));
   const index = new ScriptIndex(scripts);
-  await checkClasses(scripts, index, stylesheet, theme, loaded, push);
-  for (const file of files.filter((each) => each.path.endsWith(".css"))) {
-    checkStylesheet(file, themeFiles.includes(file.path), theme, loaded, push);
-  }
-  for (const file of scripts) checkScript(file, index, loaded, push);
-  checkTypedScripts(scripts, index, resolve(sourceRoot), loaded, push);
-
   const marks = new Map(files.map((file) => [file.path, marksOf(file.text)]));
-  for (const [file, byLine] of marks) {
-    for (const [line, mark] of byLine) {
-      if (!mark.reasoned)
-        push({ file, line, text: `${MARK} ${mark.rule ?? ""}`.trim(), rule: MARK });
+  if (checked.untyped !== undefined) {
+    const { theme, stylesheet, themeFiles } = checked.untyped;
+    await checkClasses(scripts, index, stylesheet, theme, loaded, push);
+    for (const file of files.filter((each) => each.path.endsWith(".css"))) {
+      checkStylesheet(file, themeFiles.includes(file.path), theme, loaded, push);
+    }
+    for (const file of scripts) checkScript(file, index, loaded, push);
+    // A mark without its reason is the text's fault, so only the run of the text rules reports it.
+    for (const [file, byLine] of marks) {
+      for (const [line, mark] of byLine) {
+        if (!mark.reasoned)
+          push({ file, line, text: `${MARK} ${mark.rule ?? ""}`.trim(), rule: MARK });
+      }
     }
   }
+  if (checked.typed !== undefined) {
+    const { sourceRoot, requireResolved } = checked.typed;
+    checkTypedScripts(scripts, index, resolve(sourceRoot), loaded, push, requireResolved);
+  }
+
   const spent = new Set<string>();
   return [...found.values()].sort(byPlace).filter(({ file, line, rule }) => {
     const mark = marks.get(file)?.get(line - 1);
@@ -327,6 +380,47 @@ export async function designViolations(
     spent.add(key);
     return false;
   });
+}
+
+/** Every design rule over `files`: the rules that read the text and those that need the checker. */
+export function designViolations(
+  files: readonly SourceFile[],
+  theme: ThemeTokens,
+  stylesheet: string,
+  themeFiles: readonly string[] = [],
+  sourceRoot = dirname(resolve(stylesheet))
+): Promise<DesignViolation[]> {
+  return violations(files, {
+    untyped: { theme, stylesheet, themeFiles },
+    typed: { sourceRoot, requireResolved: false },
+  });
+}
+
+/**
+ * The design rules that read the text alone. A consumer in `consumers.ts` checks its components
+ * with these; the rules that need the checker run over every consumer's components in this
+ * package's own test (`typedDesignViolations`).
+ */
+export function untypedDesignViolations(
+  files: readonly SourceFile[],
+  theme: ThemeTokens,
+  stylesheet: string,
+  themeFiles: readonly string[] = []
+): Promise<DesignViolation[]> {
+  return violations(files, { untyped: { theme, stylesheet, themeFiles } });
+}
+
+/**
+ * The design rules that need TypeScript's checker, over `files` in one program, so the libraries
+ * they share are read once. It throws when an import of a script in the program, outside
+ * node_modules, does not resolve: the checker would read it as `any`, and the rules would find
+ * nothing that depends on it.
+ */
+export function typedDesignViolations(
+  files: readonly SourceFile[],
+  sourceRoot: string
+): Promise<DesignViolation[]> {
+  return violations(files, { typed: { sourceRoot, requireResolved: true } });
 }
 
 function byPlace(a: DesignViolation, b: DesignViolation): number {

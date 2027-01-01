@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { designViolations, type SourceFile, themeTokens } from "@legion/design/checks";
+import { type SourceFile, themeTokens, untypedDesignViolations } from "@legion/design/checks";
 
 const folder = import.meta.dir;
 const stylesheet = join(folder, "../../styles.css");
@@ -26,7 +26,7 @@ const planted: SourceFile[] = [
 
 test("the Pulls interface keeps to Legion's design rules, and the same run reports planted faults", async () => {
   expect(sources.map(({ path }) => path)).toContain(join(folder, "index.tsx"));
-  const found = (await designViolations([...sources, ...planted], theme, stylesheet)).map(
+  const found = (await untypedDesignViolations([...sources, ...planted], theme, stylesheet)).map(
     ({ file, line, rule, text }) => `${file.slice(folder.length + 1)}:${line} ${rule} ${text}`
   );
   expect(found).toEqual([

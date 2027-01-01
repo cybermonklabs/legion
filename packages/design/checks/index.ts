@@ -15,6 +15,7 @@ export {
   sourceTokenNames,
 } from "./classes-in-build-css";
 export { colorRoles, rolesReadIn } from "./color-roles";
+export { consumerScripts, typedRuleConsumers } from "./consumers";
 export {
   contrastPairKey,
   contrastRatio,
@@ -37,7 +38,13 @@ export {
   topLevelBlocks,
   withoutComments,
 } from "./css-source";
-export { type DesignViolation, designRuleNames, designViolations } from "./design-rules";
+export {
+  type DesignViolation,
+  designRuleNames,
+  designViolations,
+  typedDesignViolations,
+  untypedDesignViolations,
+} from "./design-rules";
 export { type DefinitionMark, markScan } from "./one-definition";
 export {
   COLOR_FAMILIES,
