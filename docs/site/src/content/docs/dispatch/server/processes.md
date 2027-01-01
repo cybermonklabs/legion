@@ -122,7 +122,6 @@ What several processes share, and what each keeps of its own:
   No step or plan record names the build that wrote it; a build's `announced_at`, and its latest start in `text_tree_builds`, place its window.
   Neither time identifies every writer: a process with an expired heartbeat can still serve, and a build can write during a roll before the registry agrees on its announcement.
   An announcement does not show that the roll finished, and a build that is never announced can have written too: look for it in `text_tree_builds`; a build from before that table can have no row.
-  With `DISPATCH_MIGRATE_STEP=on`, start the announcer only after readiness opens, because its agreeing pass can change `project_rank_orders`.
 
 - If NATS confirms at the start's own read that `ENVOY_NOTIFICATIONS` is missing, Dispatch logs the stream's name and exits `1` before binding a port.
   Provision the stream before starting Dispatch, normally by starting a shared listener on that bus.
@@ -443,10 +442,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **SQL.**
   The previous build must keep reading and writing the migrated schema: spread a change over releases by the [store rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases).
-
-- `envoy-dispatch keyword-versions-restore` writes the narrowed versions whole again and deletes their marks.
-  Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
-  Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
 
 - **An event's static recipients.**
   This build's outbox sends an event with a mark to the recipients recorded for it, and the build before ignores marks: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.

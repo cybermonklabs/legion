@@ -350,6 +350,10 @@ func (p *taskRunStartsPass) batch(ctx context.Context) (bool, error) {
 	}
 }
 
+func isDeadlock(err error) bool {
+	return ReadSQLState(err).Is(pgerrcode.DeadlockDetected)
+}
+
 func (p *taskRunStartsPass) readBatch(ctx context.Context, tx pgx.Tx, b *taskRunStartsBatch) (bool, error) {
 	for b.read < taskRunStartsFillBatch {
 		size := p.size

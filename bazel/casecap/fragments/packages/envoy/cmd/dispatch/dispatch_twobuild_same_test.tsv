@@ -22,7 +22,6 @@
 ["TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe"]	120
 ["TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep"]	120
 ["TestThePreviousBuildKeepsADueDateItDoesNotKnow"]	120
-["TestThePreviousBuildRanksByBoardRankAloneThroughTheCutoverAndItsRollback"]	120
 ["TestThePreviousBuildReadsAStoreHoldingReferencesPublished"]	120
 ["TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated"]	120
 ["TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild"]	120

@@ -33,7 +33,6 @@ go_library(
         "decision_entries.go",
         "decisions.go",
         "decode_v2.go",
-        "delivery_rank_cutover.go",
         "deps_issues.go",
         "document_test_hooks.go",
         "entry_json.go",

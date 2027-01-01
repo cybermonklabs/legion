@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -31,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -93,9 +91,6 @@ var subcommands = []subcommand{
 	}},
 	{name: "premortem-convert", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return premortemConvert(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
-	}},
-	{name: "keyword-versions-restore", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
 	{name: "refill-issue-list-times", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return refillIssueListTimes(ctx, args, env.get("DATABASE_URL"), stdout)
@@ -528,71 +523,6 @@ func bucketlessProcesses(ctx context.Context, database *store.Store) ([]string, 
 		named = append(named, fmt.Sprintf("%s (%s, started %s)", process.ID, build, process.StartedAt.UTC().Format(time.RFC3339)))
 	}
 	return named, nil
-}
-
-const keywordVersionsRestoreUsage = `usage: envoy-dispatch keyword-versions-restore
-Undoes the narrowing of the keyword table's spec vectors (migration 20261202072449): it writes each issue version
-that the keyword fill's pass stored with its spec's vector once (marked 'version' in
-search_text_versions_spec) whole again, ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C'),
-and deletes its mark in the same statement, in batches of at most 200 rows and 2 MB of vectors, each one
-transaction that first waits, for 1 s at most, for a batch of the keyword fill or of its pass under way;
-then it deletes every 'row' mark. A mark of a table a reset has since emptied, whose token is not the
-keyword fill's cursor row's, it deletes and writes no row.
-Every narrowed version is whole again only once it exits 0 with failed=0.
-It prints the line keyword-versions-restore: written=<n> failed=<n> stale=<n>, stale counting the marks of
-a table a reset emptied that it deleted and wrote no row for, with failed_rows= naming the first ten
-versions it could not write (whose spec version's vector is gone, or whose rebuilt whole vector's parts
-reach the 1,000,000-byte size guard): each keeps its narrowed vector and its mark, and the run exits 1.
-Where it refuses or stops, a second line says why, and the run exits 1.
-It refuses, with exit 1, while a live server process of this build serves, since that process's pass
-would narrow each version again: stop every process that serves, then run it again.
-It opens and migrates the database DATABASE_URL names, and can be run again at any time.
-`
-
-func keywordVersionsRestore(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
-	flags := flag.NewFlagSet("keyword-versions-restore", flag.ContinueOnError)
-	flags.SetOutput(out)
-	var usageErr error
-	flags.Usage = func() { _, usageErr = fmt.Fprint(out, keywordVersionsRestoreUsage) }
-	if err := flags.Parse(args); err != nil {
-		if usageErr != nil {
-			return 1
-		}
-		return 2
-	}
-	if flags.NArg() > 0 {
-		if _, err := fmt.Fprintf(out, "keyword-versions-restore: unexpected argument %q; it takes none\n", flags.Arg(0)); err != nil {
-			return 1
-		}
-		return 2
-	}
-	database, ok := openMigratedWithoutBlockSchema(ctx, "keyword-versions-restore", databaseURL, out)
-	if !ok {
-		return 1
-	}
-	defer database.Pool.Close()
-	restore, err := textversions.RestoreSpecVectors(ctx, database)
-	report := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=%d", restore.Written, restore.Failed, restore.Stale)
-	if len(restore.FailedRows) > 0 {
-		report += " failed_rows=" + strings.Join(restore.FailedRows, ",")
-	}
-	code := 0
-	var refused *textversions.RestoreRefusedError
-	switch {
-	case errors.As(err, &refused):
-		report += fmt.Sprintf("\nkeyword-versions-restore: refused: %v. Stop each of them, then run "+
-			"keyword-versions-restore again", err)
-		code = 1
-	case err != nil:
-		report += fmt.Sprintf("\nkeyword-versions-restore: stopped: %v", err)
-		code = 1
-	case restore.Failed > 0:
-		code = 1
-	}
-	if _, err := fmt.Fprintln(out, report); err != nil {
-		return 1
-	}
-	return code
 }
 
 func loadServerURL(env settingValues) string {

@@ -2933,8 +2933,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/answers_by_destination_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/changes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/startup/delivery_rank_cutover_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
-      - {linters: [depguard], path: "internal/dispatch/startup/delivery_rank_cutover_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/issues' is"}
       - {linters: [depguard], path: "internal/dispatch/startup/started_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/store/embeddings_pending_since_migration_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/embed' is"}
       - {linters: [depguard], path: "internal/dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}

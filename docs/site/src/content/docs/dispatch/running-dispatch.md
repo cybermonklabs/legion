@@ -621,8 +621,6 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass issue-last-event-fill`, `pass version-counts-fill` and `pass person-answers-fill`
-  (while this build's receipt is missing),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass parent-status-repair` (with a project in
@@ -1710,54 +1708,6 @@ The CI intake's three holds and renewals use six callers.
 The two take-over intakes use four for their holds and renewals, and the standalone CI record watch uses two for its hold and renewal when the delivery intake has no GitHub reader.
 The push sender, the embedding queue and the search upkeep each use two for their hold and renewal.
 
-### Delivery-rank cutover
-
-The release that ranks the issues of every project by one board order across projects reads no
-project's delivery-rank setting: `deliveryrank`, the merge window and
-`POST /api/v2/delivery-rank` (the [HTTP API reference](/legion/dispatch/reference/api/)) all
-follow that one order. The release before it ranks each project by its row of
-`project_rank_orders` and refuses to rank a project whose value it does not know. While the
-release rolls, a server of each release answers by its own rule until the delivery-rank cutover
-(`api.DeliveryRankCutover`); from the cutover on, a server of the earlier release answers no
-rank.
-
-The startup announcer makes the cutover in the transaction of the pass that holds the announcer's
-lock and finds every live server process serving this release's own stamped commit
-(`startup.Deps.Agreed`), whether or not that pass inserts a `server.started` row, so the cutover
-waits for the last live server of the earlier release and commits with that agreement or not at
-all. Every later pass that finds the fleet agreeing on such a build reads that the cutover is made
-and writes nothing, and a process of an unstamped build, which serves no commit, never agrees and
-never makes it.
-
-The cutover stores `one_board_order` in every row of `project_rank_orders`, inserts a row holding
-it for each project that has none, and makes it the column's default, which the row of every
-project created after it takes, whichever release creates the project. It appends one
-`project.updated` to every project, with the project row as every `project.updated` carries it,
-whether or not the project has a Legion setting (`legion_settings`), as Dispatch's system actor
-`delivery-rank-cutover`, and the outbox publishes each under the summary `project updated:
-delivery rank: one board order across projects`. It reads the projects under the table lock its
-default takes, which waits for every project create in flight and holds the next one back until
-the cutover commits, so it
-sees every project created before the cutover, and it takes their owner locks then, before its
-first append. Those events move every project's `last_seq`, the cutover's one write of `projects`,
-and each carries the project's rank revision, which the cutover's row writes advance first. So a
-Legion daemon that read a decision before the cutover marks it unread once it hears its
-project's event, and keeps its order until a new answer lands: a daemon that reads rank revisions because the decision holds an earlier revision, and one
-that reads none because the decision read an earlier sequence of the project. The cutover waits
-for two
-kinds of lock, the table lock its default takes and then the owner lock of every project, and each
-wait is bounded at 500 ms, below Postgres's one-second `deadlock_timeout`, so in a lock cycle with
-a request the cutover gives up first and the announcer's next pass, five seconds later, tries it
-again.
-
-A server of the earlier release that serves after the cutover still answers its project reads,
-whose answers list `rank_order` as `one_board_order`. It answers
-`POST /api/v1|v2/projects/{key}/delivery-rank` with no decision, since it refuses a value it does
-not know, and its merge window evaluator stands down on every pass and posts nothing, so only this
-release posts verdicts. Like every decision over the fleet, the agreement counts a process silent
-past the [registry's live window](/legion/dispatch/reference/limits/) as gone, so a server of the
-earlier release that falls silent and serves again after the cutover answers no rank either.
-
 ## HNSW heap freezing
 
 Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled.
@@ -1856,6 +1806,8 @@ Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets 
 They run in `envoy-dispatch migrate` (step 2), or, with the step off, in the first start of a server of this version.
 They drop the tables that record the fills, and after that no release can finish a fill.
 
+**Before this version first runs on a database that a release before `legion-envoy-v79.6.0` last served, run `legion-envoy-v79.6.0` on it, and go on only when the one-time work listed below is done.**
+
 To run migrations separately from serving, use the new image and the same database, dashboard
 files and configuration that its servers will use:
 
@@ -1880,8 +1832,7 @@ files and configuration that its servers will use:
    It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the `person_answers` fill, the workflow step order fill, the workflow task attempt keys fill,
+   release passes in this order: the workflow step order fill, the workflow task attempt keys fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
    are outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -1954,6 +1905,27 @@ select (select count(*) from session_titles_backfill)
 Otherwise searches, issue lists, priorities, session names and the Legion board leave out or misreport the rows a fill had not reached.
 `GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
 With `priority=` it leaves that issue out.
+
+This version also reads what the following one-time work of earlier releases wrote as complete, and does none of it.
+`legion-envoy-v79.6.0` is the last release that does it:
+
+- its `envoy-dispatch migrate`, or with the step off its start, writes the newest event of each issue, the version count of each document, and the rows of each person's answers and replies;
+- its servers queue the search words of each title, document name and slug that holds a `/`, once every running server serves that release;
+- its servers pin the content hash of each review, and send the event of each check state that no event carried.
+
+A database that `legion-envoy-v79.6.0` or a later release created needs none of it.
+Any other database first takes the steps for the ten fills above, where they apply, and then `legion-envoy-v79.6.0` on every server.
+Keep the auto-deployer's service, where one runs, stopped until the work is done, because its next pass installs the newest image.
+The work is done once each server answers `/readyz` with `200`, `/healthz` names that release's commit as `fleet_commit`, and this query answers `0`:
+
+```sql
+select (select count(*) from artifact_reviews
+         where content_sha256 is null and artifact_version_text_sha256(artifact_id, version) is not null)
+     + (select count(*) from check_states where event_seq = 0)
+     + (select count(*) from check_state_sets where event_seq = 0) as unfinished;
+```
+
+Otherwise `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 Before you restore a dump of a Dispatch database, look for the three roles that its migrations make on the target server:
@@ -2141,22 +2113,6 @@ the step off only logs a warning for that count.
 
 What most of the release passes leave, and how some of them fail:
 
-- The `issue_last_event` fill writes the row of each issue whose events were stored before the
-  table's triggers; `changed_after=` would miss such an issue without its row. It reads the event
-  log once, 20,000 events at a time, and locks at most 100 issues at a time, only to write their
-  rows. A later run finds no such issue and stops, but telling that looks at every issue, so the
-  pass records a receipt in `release_pass_receipts` for this build, as the
-  `artifact_version_counts` fill does.
-- The `artifact_version_counts` fill stores the version count of each document that has none, in
-  batches of up to 1,000 documents. A document with no stored count is counted when it is read, so
-  the fill changes no answer. No table can say when the fill is done, because a document made
-  later with no version also has no stored count, so the pass records a receipt in
-  `release_pass_receipts` for this build.
-- The `person_answers` fill writes the row of each answer and each reply stored before the table's
-  triggers. `GET /api/v1/me/answers` and `GET /api/v2/me/answers` would leave such an item out
-  without its row. It commits up to 1,000 rows at a time, and a run that stops halfway goes on from
-  what is missing. It ends with a vacuum of the table, and records a receipt in
-  `release_pass_receipts` for this build.
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.
@@ -2361,10 +2317,10 @@ Migration `20261230125920_one_process_maintenance` gives Dispatch's database the
 To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
 A release that carries it sets the default again.
 
-Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving.
+Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving.
 The decisions loop and the leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
-Three repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `fill-review-content-hashes` and `fill-task-run-starts`.
+Two repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens` and `fill-task-run-starts`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
@@ -2372,8 +2328,7 @@ lease held by another server, is tried again: the first wait is one minute, each
 doubles up to 64 minutes, and each adds up to a tenth more at random. An attempt of
 `fill-task-run-starts` that stores a value or records an unreadable version makes the next wait
 the first wait again. What a repair committed
-stays written (tokens, review hashes in batches of 500, task run starts in batches
-of 128 versions), so a server that takes over after another dies starts from what is left.
+stays written (tokens, task run starts in batches of 128 versions), so a server that takes over after another dies starts from what is left.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,
   then clears it, and logs `dispatch: retired the refresh tokens stored in plain text` with the
@@ -2390,7 +2345,6 @@ of 128 versions), so a server that takes over after another dies starts from wha
   Each `a sign-in replaced a refresh token the pool did not revoke` line names a person whose
   old token must be revoked at the issuer.
   The repair cannot revoke a token that a sign-in or logout already removed from `people`.
-- The review hash fill ends even when some reviews have no stored version text to hash.
 - The task run starts fill stores, for each stored document version that owes it, where each plan
   task's run began (`artifact_version_forms.task_run_starts`); neither `migrate` nor `/readyz`
   waits for it. A version owes it while it has a text, an empty one included, and no stored value,
@@ -2565,13 +2519,9 @@ earlier release neither reads nor writes the table, so the two roll side by side
 
 Migration `20261207062052_project_rank_orders_one_board_order` widens the check on
 `project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and
-`board_rank_alone`: the value the delivery-rank cutover stores in every row
-([Delivery-rank cutover](#delivery-rank-cutover)), and a value the earlier release does not know,
-so from the cutover on that release answers no rank. This release reads `project_rank_orders` in
-the cutover's check, at each announcer pass that finds the fleet agreeing on its build, and writes
-the table in each project create, whose row names only the key and so holds the column's default,
-and in the cutover itself, so the table's drop ships no earlier than the release after the one
-that stops reading and writing it. The migration drops the check without `cascade` and adds the
+`board_rank_alone`. This release reads and writes `project_rank_orders` only in a project create,
+whose row names only the key and so holds the column's default, so the table's drop ships no
+earlier than the release after the one that stops reading and writing it. The migration drops the check without `cascade` and adds the
 wider one back `not valid`, so neither operation scans or rewrites a stored row, each of which the
 narrower check took. It names no table but `project_rank_orders`, so it takes no lock on
 `projects`, and it holds ACCESS EXCLUSIVE on that small table for its catalog write alone, under
@@ -2579,23 +2529,6 @@ the [default migration lock timeout](/legion/dispatch/reference/limits/). The ch
 the table takes and narrows nothing, so the earlier release serves beside this one while it
 rolls: that release writes no value, since its create's row holds the column's default, null, and
 reads the two values it knows, which the check still takes.
-
-A database on which someone ran the migration's `.down.sql` holds the narrower check, so every
-announcer pass that finds the fleet agreeing on the build that served when the script ran fails to
-make the cutover and rolls back. A server restarted on that build reports `fleet_commit` as `null` on
-`/healthz` until one of its passes commits without making the cutover and reads an earlier
-announcement, as when another server holds the announcer's lock. With one server whose heartbeat is
-live that never happens.
-Deploy another build, or run the migration's `.up.sql` by hand from a checkout of the
-build that serves:
-
-```sh
-PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
-  psql '<the database URL, with no search_path or options parameter>' -v ON_ERROR_STOP=1 \
-  -f packages/envoy/internal/dispatch/store/migrations/20261207062052_project_rank_orders_one_board_order.up.sql
-```
-
-The next announcer pass then makes the cutover.
 
 ### Moving the search fills to `worker`
 

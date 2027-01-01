@@ -620,8 +620,8 @@ func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, version
 // 20261202072449), the row a reset of the log writes again included, a reset of an earlier
 // build's fill too, which knows no mark and leaves the marks of the table it emptied. Each mark of
 // the pass carries the token of the row it was written under, so a mark that carries another one
-// names a row of a table since emptied, and the relation (store.TextVersions), the pass and the
-// restore read it as no mark.
+// names a row of a table since emptied, and the relation (store.TextVersions) and the pass read it
+// as no mark.
 type lockedCursor struct {
 	event          int64
 	eventAt, reach *time.Time

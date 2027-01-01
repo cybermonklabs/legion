@@ -61,12 +61,6 @@ func (*storeHooks) readRoleFor(role string) string { return role }
 
 func (*storeHooks) beforeStepCommit(context.Context, pgx.Tx) {}
 
-type issueLastEventIDFillHooks struct{}
-
-func (issueLastEventIDFillHooks) afterWrite(int64) {}
-
-func (issueLastEventIDFillHooks) afterFullWait(int64) {}
-
 type dbSamplerHooks struct{}
 
 func (*dbSamplerHooks) afterLoad() {}

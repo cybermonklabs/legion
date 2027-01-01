@@ -132,14 +132,13 @@ func templateOf(s shadow) shadowTemplate {
 //     no version's text, which the accessor reads the same from either form, so the row as it
 //     stands reads right at the cut too.
 //
-// One writer changes a row with no record of when. The boot fill (docs.FillReviewContentHashes)
-// writes artifact_reviews.content_sha256, and its source backfill, into a review written before
-// reviews held them, appends no event, and no record gives the time it ran. So a review the fill
-// pinned reads here with its pin at every cut, though it may have held none then. The shadow
-// still gives the row as it stands, and a past-time answer leaves out the hash and the source of
-// a review whose source is backfill and names both absent (reason E, the api package's
-// approvalAtTheCut). The insert's own trigger writes every other pin, which the review held from
-// its insert.
+// One kind of value has no record of when it was written: artifact_reviews.content_sha256 of a
+// review whose content_sha256_source is backfill, which took its hash after its insert, with no
+// event and no record of the time. So such a review reads here with its pin at every cut, though
+// it may have held none then. The shadow still gives the row as it stands, and a past-time answer
+// leaves out the hash and the source of a review whose source is backfill and names both absent
+// (reason E, the api package's approvalAtTheCut). The insert's own trigger writes every other pin,
+// which the review held from its insert.
 func createdByTheCut(table string) func(cut string) string {
 	return func(cut string) string {
 		return "select * from public." + table + " where created_at <= " + cut

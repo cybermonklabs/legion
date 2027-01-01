@@ -234,10 +234,8 @@ func SocketReader(ctx context.Context) (Actor, bool) {
 	return reader, ok
 }
 
-// DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
-// delivery-rank cutover appends (api.DeliveryRankCutover): the moment from which Dispatch ranks by
-// the one rule and a process of the release before, which ranked each project by its own setting,
-// answers no decision.
+// DeliveryRankCutoverActor is the system actor of the stored project.updated events that mark when
+// Dispatch began to rank the issues of every project by one board order.
 var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"}
 
 //carry:part projects_model.go

@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  Dispatch no longer does the one-time work that earlier releases did on rows stored before them. `legion-envoy-v79.6.0` is the last release that does it. Before this release first runs on a database that an older release last served, run `legion-envoy-v79.6.0` on it until that work is done, as "Migrations" in the guide "Running Dispatch" says. `/readyz` and `envoy-dispatch migrate wait` no longer name `pass issue-last-event-fill`, `pass version-counts-fill` or `pass person-answers-fill`.
+  The command `envoy-dispatch keyword-versions-restore` is gone. A rollback to a release that reads no narrowed keyword version needs it: run it from `legion-envoy-v79.6.0`.
+time: 2027-01-01T12:00:00Z
+custom:
+  Issue: finished-one-time-work

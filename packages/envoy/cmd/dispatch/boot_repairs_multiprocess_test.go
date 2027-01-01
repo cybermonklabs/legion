@@ -279,13 +279,6 @@ var bootRepairTakeovers = []struct {
 		done:     `select count(*) from people where email in ('a@example.com', 'b@example.com') and refresh_token is null and confirmed_at is null`,
 	},
 	{
-		name: "fill-review-content-hashes", first: 500,
-		seed:     func(t *testing.T, db *store.Store) { seedLegacyBootReviews(t, db, 501) },
-		triggers: `create trigger repair_count after update of content_sha256 on artifact_reviews for each row execute function record_boot_repair_update('id');`,
-		lock:     `select pg_backend_pid() from artifact_reviews where id = '00000000-0000-0000-0000-000000000001' for no key update`,
-		done:     `select count(*) from artifact_reviews where content_sha256_source = 'backfill' and content_sha256 = artifact_version_text_sha256(artifact_id, version)`,
-	},
-	{
 		name: "fill-task-run-starts", first: 1, leaseGap: takeoverLeaseGap,
 		seed: func(t *testing.T, db *store.Store) {
 			migrateSQL(t, db, migrateProject+`

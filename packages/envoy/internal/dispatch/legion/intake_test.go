@@ -3045,67 +3045,6 @@ func TestAMessagePastTheSequenceOfTheReadItCalledForWritesNothing(t *testing.T) 
 	}
 }
 
-// TestNoStartingPointIsTakenWhileAnEarlierBuildIsInTheFleet: R3 takes a project's first starting
-// point only once no Dispatch process of an earlier build is in the fleet, since such a build's
-// sampler reads every daemon whole each minute and its rows could land after the starting point. A
-// server_processes row of the build before this one (legion_state_intake at its default, 0) keeps
-// the take-over's starting point from being taken and the next message's too: the message writes
-// nothing, makes no cursor and is finished, and the line is logged once. Once that process has
-// deregistered, the next message takes the starting point and is applied on it.
-func TestNoStartingPointIsTakenWhileAnEarlierBuildIsInTheFleet(t *testing.T) {
-	t.Parallel()
-	rig := newIntakeRig(t)
-	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
-	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-	// A process of the build before this one: it writes the owner lock protocol and no Legion
-	// state intake.
-	var earlier string
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1)
-		returning instance::text`, []string{"k0"}).Scan(&earlier); err != nil {
-		t.Fatalf("register a process of the build before this one: %v", err)
-	}
-
-	rig.start()
-	rig.awaitLogRecords(earlierBuildLine, 1)
-	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
-	rig.settled()
-	if served := daemon.served(); served != 0 {
-		t.Errorf("the daemon served %d reads while an earlier build is in the fleet, want none", served)
-	}
-	if reads := readRecords(t, rig.database, "INFRA"); len(reads) != 0 {
-		t.Errorf("legion_reads = %v, want none", reads)
-	}
-	if rows := observations(t, rig.database, "INFRA"); len(rows) != 0 {
-		t.Errorf("observations = %v, want none", rows)
-	}
-	var cursors int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from legion_event_cursors`).Scan(&cursors); err != nil {
-		t.Fatalf("count the cursors: %v", err)
-	}
-	if cursors != 0 {
-		t.Errorf("%d cursors, want none: no starting point is taken", cursors)
-	}
-	if lines := rig.logRecords(earlierBuildLine); len(lines) != 1 || lines[0]["project"] != "INFRA" {
-		t.Errorf("logged %v, want one line for INFRA per dropLogEvery", lines)
-	}
-
-	if _, err := rig.database.Pool.Exec(t.Context(), `delete from server_processes where instance = $1`, earlier); err != nil {
-		t.Fatalf("deregister the process of the earlier build: %v", err)
-	}
-	daemon.serves(daemonState("INFRA", 11, strings.Replace(planning("INFRA"), `"planning"`, `"implementing"`, 1)))
-	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "testing")))
-	rig.settled()
-	if reasons := rig.wholeReadReasons("INFRA"); !slices.Equal(reasons, []string{ReadReasonStart}) {
-		t.Errorf("whole reads %v, want the starting point the first message after the fleet cleared took", reasons)
-	}
-	if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); !slices.Equal(got, []string{`"implementing"`, `"testing"`}) {
-		t.Errorf("the phase's history is %v, want the starting read's implementing, then the message's testing", got)
-	}
-	requireLastSeq(t, rig.database, "INFRA", 12)
-}
-
 // TestASplitTransactionIsAppliedOnlyWhole: R3 applies a transaction the daemon split over several
 // messages only once every part has arrived. The parts with `more` write no observation, no
 // legion_reads row and no move of the cursor, and a part delivered again is held once. The last

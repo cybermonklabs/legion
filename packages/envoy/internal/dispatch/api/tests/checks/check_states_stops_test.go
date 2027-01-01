@@ -156,7 +156,7 @@ func (s *stopsRun) Fail(what string, details ...string) {
 
 func (s *stopsRun) nextSettler(part int) {
 	s.settlers++
-	s.settler = startedSettler(s.t, s.rig, fmt.Sprintf("settler %d", s.settlers))
+	s.settler = s.rig.NewSettler(s.t, fmt.Sprintf("settler %d", s.settlers))
 	(*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(s.settler))), (*core.CheckStatesScheduleRoundsForTest(delivery.CheckStatesSettlerScheduleForTest(s.settler))) = part, 1
 	s.evidence = (*delivery.CheckStatesSettlerEvidenceForTest(s.settler))
 	s.readCI()

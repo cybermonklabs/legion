@@ -79,10 +79,10 @@ const (
 	partsMadeReady      = 3
 	partsReadyBefore    = 4
 	partsReadyBeforeToo = 6
-	partsBacklog        = 7
+	partsUntested       = 7
 	partsLeft           = 8
 
-	partsChangedStates = 141
+	partsChangedStates = 140
 )
 
 func newChangedSetRig(t *testing.T) *testserver.CheckStatesRig {
@@ -91,15 +91,13 @@ func newChangedSetRig(t *testing.T) *testserver.CheckStatesRig {
 	for n := partsStillEmpty; n <= partsLeft; n++ {
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 100+n, partsHead(n), "open", rig.Issue)
 	}
-	for _, n := range []int{partsMadeReady, partsReadyBefore, partsReadyBeforeToo, partsBacklog, partsLeft} {
+	for _, n := range []int{partsMadeReady, partsReadyBefore, partsReadyBeforeToo, partsUntested, partsLeft} {
 		storeResults(t, rig, "a01", "pass", partsHead(n))
 	}
 	for _, n := range []int{partsReadyBefore, partsReadyBeforeToo} {
 		storeResults(t, rig, "removed", "pass", partsHead(n))
 	}
 	testserver.SettleOwed(t, rig)
-	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1 and head_sha = $2 and check_block_id = 'a01'`,
-		rig.Issue, partsHead(partsBacklog))
 	rig.Exec(t, `update check_state_sets set verification_serial = null where issue_key = $1 and head_sha = $2`,
 		rig.Issue, partsHead(partsReadyBeforeToo))
 
@@ -110,15 +108,6 @@ func newChangedSetRig(t *testing.T) *testserver.CheckStatesRig {
 	}
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 100+partsLeft, partsHead(partsLeft), "closed", rig.Issue)
 	return rig
-}
-
-func startedSettler(t *testing.T, rig *testserver.CheckStatesRig, caller string) *delivery.CheckStatesSettlerForTest {
-	t.Helper()
-	settler := rig.NewSettler(t, caller)
-	if err := delivery.CheckStatesSettlerReadBacklogForTest(settler, poolguard.WithTransactionTracking(t.Context())); err != nil {
-		t.Fatalf("read the backlog at the start: %v", err)
-	}
-	return settler
 }
 
 func partsRecord(t *testing.T, database *store.Store, issue string) []string {
@@ -230,7 +219,7 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 	t.Parallel()
 	whole := newChangedSetRig(t)
 	after := apitest.LastEventID(t, whole.Database)
-	delivery.CheckStatesSettlerPassForTest(startedSettler(t, whole, "a settler that does not stop"), poolguard.WithTransactionTracking(t.Context()))
+	delivery.CheckStatesSettlerPassForTest(whole.NewSettler(t, "a settler that does not stop"), poolguard.WithTransactionTracking(t.Context()))
 	changed := apitest.CheckStateEventsAfter(t, whole.Database, after)
 	if len(changed) != partsChangedStates {
 		t.Fatalf("the settle that did not stop published %d events, want %d", len(changed), partsChangedStates)
@@ -238,7 +227,7 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 	for _, at := range []struct {
 		head  int
 		quiet bool
-	}{{partsFailed, false}, {partsMadeReady, false}, {partsReadyBefore, true}, {partsReadyBeforeToo, true}, {partsBacklog, true}} {
+	}{{partsFailed, false}, {partsMadeReady, false}, {partsReadyBefore, true}, {partsReadyBeforeToo, true}, {partsUntested, true}} {
 		for _, event := range eventsAt(changed, apitest.CiJobRepository, partsHead(at.head)) {
 			wantQuiet(t, fmt.Sprintf("head %d", at.head), []apitest.CheckStatesEvent{event}, at.quiet)
 		}
@@ -257,7 +246,7 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 	}
 	basisAlone := newChangedSetRig(t)
 	leaveOnlyBasisOwed(t, basisAlone)
-	delivery.CheckStatesSettlerPassForTest(startedSettler(t, basisAlone, "a settler that does not stop"), poolguard.WithTransactionTracking(t.Context()))
+	delivery.CheckStatesSettlerPassForTest(basisAlone.NewSettler(t, "a settler that does not stop"), poolguard.WithTransactionTracking(t.Context()))
 
 	for _, row := range []struct {
 		name    string
@@ -285,7 +274,7 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 				return fmt.Sprintf("marks %v, basis_owed %q", markIDs(apitest.MarksHeld(t, rig.Database, rig.Issue)), basis)
 			}
 			owedBefore := owed()
-			if written := len(settleParts(t, rig, startedSettler(t, rig, "a settler that stops"), row.parts)); written != 50*row.parts {
+			if written := len(settleParts(t, rig, rig.NewSettler(t, "a settler that stops"), row.parts)); written != 50*row.parts {
 				t.Fatalf("the settle that stopped after %d parts published %d events, want %d", row.parts, written, 50*row.parts)
 			}
 			if left := owed(); left != owedBefore {
@@ -306,7 +295,7 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 				t.Error("the set of the head that left went before the last part")
 			}
 
-			delivery.CheckStatesSettlerPassForTest(startedSettler(t, rig, "a settler that starts again"), poolguard.WithTransactionTracking(t.Context()))
+			delivery.CheckStatesSettlerPassForTest(rig.NewSettler(t, "a settler that starts again"), poolguard.WithTransactionTracking(t.Context()))
 			wantSameRecord(t, "once it ran again", recordOf(rig), row.want)
 		})
 	}
@@ -321,7 +310,6 @@ func removeOwedMarks(t *testing.T, rig *testserver.CheckStatesRig) {
 func leaveNothingOwed(t *testing.T, rig *testserver.CheckStatesRig) {
 	t.Helper()
 	removeOwedMarks(t, rig)
-	rig.Exec(t, `update check_states set event_seq = 1 where issue_key = $1 and event_seq = 0`, rig.Issue)
 	rig.Exec(t, `update check_state_sets set verification_serial = 1 where issue_key = $1 and verification_serial is null`, rig.Issue)
 	rig.Exec(t, `update check_state_serials set verification_serial = null, basis_owed = null, parent_verification_owed = null where issue_key = $1`, rig.Issue)
 	wantOwed(t, rig, "with every cause removed", false)
@@ -361,7 +349,7 @@ func settleParts(t *testing.T, rig *testserver.CheckStatesRig, settler *delivery
 
 func settleOnePart(t *testing.T, rig *testserver.CheckStatesRig) {
 	t.Helper()
-	written := settleParts(t, rig, startedSettler(t, rig, "a settler that stops after one part"), 1)
+	written := settleParts(t, rig, rig.NewSettler(t, "a settler that stops after one part"), 1)
 	if len(written) != 50 || len(eventsAt(written, apitest.CiJobRepository, partsHead(partsMadeReady))) != 10 {
 		t.Fatalf("precondition: the settle that stopped published %v, want 50 events, the last 10 at head %d", apitest.EventLines(written), partsMadeReady)
 	}
@@ -373,7 +361,7 @@ func TestChecksThatChangeBackAfterASettleStoppedInsideAHeadAreSentAgain(t *testi
 	settleOnePart(t, rig)
 	stopped := apitest.LastEventID(t, rig.Database)
 	rig.Upload(t, rig.Issue, partsBlocks("a01", "removed"))
-	delivery.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
+	delivery.CheckStatesSettlerPassForTest(rig.NewSettler(t, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
 	sent := eventsAt(apitest.CheckStateEventsAfter(t, rig.Database, stopped), apitest.CiJobRepository, partsHead(partsMadeReady))
 	if len(sent) == 0 {
 		t.Fatalf("the next settle sent nothing at head %d, whose readers hold the list that changed back", partsMadeReady)
@@ -480,8 +468,8 @@ func TestASetWithNoStampThatASettleStoppedInsideOfIsStillOwed(t *testing.T) {
 	rig.Exec(t, `update check_state_sets set verification_serial = null where issue_key = $1 and head_sha = $2`, rig.Issue, partsHead(partsMadeReady))
 	settleOnePart(t, rig)
 	wantOwed(t, rig, "after a stop inside the head whose set has no stamp", true)
-	delivery.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
-	wantEachStateOnce(t, rig, after, partsChangedStates-1)
+	delivery.CheckStatesSettlerPassForTest(rig.NewSettler(t, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
+	wantEachStateOnce(t, rig, after, partsChangedStates)
 	wantOwed(t, rig, "after the next settle", false)
 }
 
@@ -492,10 +480,10 @@ func TestTheRestOfAStoppedSettleIsOwedWhereTheIssueHasNoStamp(t *testing.T) {
 	leaveNothingOwed(t, rig)
 	rig.Exec(t, `update check_state_serials set verification_serial = null where issue_key = $1`, rig.Issue)
 	rig.Exec(t, `update check_state_sets set verification_serial = null where issue_key = $1 and head_sha = $2`, rig.Issue, partsHead(partsMadeReady))
-	settleParts(t, rig, startedSettler(t, rig, "a settler that stops"), 2)
+	settleParts(t, rig, rig.NewSettler(t, "a settler that stops"), 2)
 	wantOwed(t, rig, "after a stop behind the head whose set has no stamp", true)
-	delivery.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
-	wantEachStateOnce(t, rig, after, partsChangedStates-1)
+	delivery.CheckStatesSettlerPassForTest(rig.NewSettler(t, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
+	wantEachStateOnce(t, rig, after, partsChangedStates)
 	wantOwed(t, rig, "after the next settle", false)
 }
 
@@ -547,7 +535,7 @@ func TestEachPartOfASettleWaitsForItsTurnWithoutAConnection(t *testing.T) {
 	const states = 6
 	owned := func(t *testing.T) (*testserver.CheckStatesRig, func(ctx context.Context) error, *delivery.CheckStatesSettlerForTest) {
 		rig := newManyHeadsRig(t, 2, 3)
-		settler := startedSettler(t, rig, "a settler that waits")
+		settler := rig.NewSettler(t, "a settler that waits")
 		(*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(settler))) = 2
 		return rig, func(ctx context.Context) error {
 			if ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(ctx), rig.Issue); !ran || failed || owed {
@@ -625,7 +613,7 @@ func TestASettleThatAnInstallRepeatsLetsWritesGoFirstOnce(t *testing.T) {
 
 func requireWritesGoFirstOnce(t *testing.T, rig *testserver.CheckStatesRig, another string, rounds, runs int) {
 	t.Helper()
-	settler := startedSettler(t, rig, "a settler whose issue is never free")
+	settler := rig.NewSettler(t, "a settler whose issue is never free")
 	(*core.CheckStatesScheduleRoundsForTest(delivery.CheckStatesSettlerScheduleForTest(settler))) = rounds
 	ctx := poolguard.WithTransactionTracking(t.Context())
 	computed, publish := make(chan struct{}), make(chan struct{})
@@ -719,7 +707,7 @@ func TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newChangedSetRig(t)
-			settler := startedSettler(t, rig, "a settler that is disturbed")
+			settler := rig.NewSettler(t, "a settler that is disturbed")
 			parts := 0
 			(*core.CheckStatesHooksAfterPartForTest(delivery.CheckStatesSettlerHooksForTest(settler))) = func(string) {
 				if parts++; parts == 1 {
@@ -742,7 +730,7 @@ func TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved(t *testing.T) {
 				t.Errorf("the disturbed settle left the marks %v, want %v", left, marks)
 			}
 
-			delivery.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
+			delivery.CheckStatesSettlerPassForTest(rig.NewSettler(t, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
 			wantEachStateOnce(t, rig, after, partsChangedStates)
 		})
 	}
@@ -776,7 +764,7 @@ func TestARowRefusedForGoodInALaterPartLeavesThePartsBeforeItPublished(t *testin
 		for each row when (new.check_block_id = 'n05' and new.head_sha = '%s') execute function refuse_check_state()`, partsHead(partsReadyBefore)))
 	tracked := poolguard.WithTransactionTracking(t.Context())
 	started := func(caller string) (*delivery.CheckStatesSettlerForTest, *int) {
-		settler, computed := startedSettler(t, rig, caller), new(int)
+		settler, computed := rig.NewSettler(t, caller), new(int)
 		(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(settler))) = func(string) { *computed++ }
 		return settler, computed
 	}

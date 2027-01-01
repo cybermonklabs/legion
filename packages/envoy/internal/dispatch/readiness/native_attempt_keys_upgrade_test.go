@@ -527,13 +527,12 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 		alter schema public owner to %[1]s;
 		alter table public.schema_migrations owner to %[1]s;
 		alter table public.workflow_task_attempts owner to %[1]s;
-		grant select on public.projects, public.release_pass_receipts, public.workflow_step_fill to %[1]s`, role))
+		grant select on public.projects, public.workflow_step_fill to %[1]s`, role))
 	exec(t, admin, `
 		insert into public.projects (key, name, default_assignee) values ('SYN', 'Synthetic', 'owner');
 		insert into public.issues (key, project_key, number, title, created_by, rank)
 			values ('SYN-1', 'SYN', 1, 'First issue', '{"kind":"session","id":"older"}', 'U'),
 			       ('SYN-2', 'SYN', 2, 'Second issue', '{"kind":"session","id":"older"}', 'V')`)
-	recordBuildPassReceipts(t, admin, attemptKeysRelease)
 	if err := admin.FillWorkflowStepOrder(t.Context()); err != nil {
 		t.Fatal(err)
 	}
