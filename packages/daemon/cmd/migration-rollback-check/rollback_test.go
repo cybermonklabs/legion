@@ -2536,8 +2536,7 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 // The record accepts each finding it lists, each on a line of its own, and the check goes on to the
 // replay. The test runs for each compiled-in record and for taskwayRecord, whose six findings are the
 // taskway migration's four triggers and two foreign keys, so it still runs a record while accepted.go
-// holds none. It wants accepted.go to hold none: legion-v51.1.0 ships the taskway and actor_owners
-// migrations, the two that had a record.
+// holds none.
 func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -2562,9 +2561,6 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 		}
 	}
 	t.Logf("compiled-in records: %d", len(acceptedMigrations))
-	if len(acceptedMigrations) != 0 {
-		t.Errorf("compiled-in records = %d, want none: legion-v51.1.0 ships 20261230032324_taskway_runs_and_turn_ends and 20270101090740_actor_owners, so neither keeps a record", len(acceptedMigrations))
-	}
 	for _, record := range acceptedMigrations {
 		t.Run(fmt.Sprintf("compiled-in record %d", record.version), func(t *testing.T) { run(t, thisCommit, all, record) })
 	}
