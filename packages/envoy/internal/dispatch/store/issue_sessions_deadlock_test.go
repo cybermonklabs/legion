@@ -409,6 +409,10 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("commit tx2: %v", err)
 		}
 
+		if _, err := db.Pool.Exec(ctx, `insert into issue_sessions (issue_key, session_id, first_at) values ($1, $2, $3)`, pair.issue, pair.session, t1000); err != nil {
+			t.Fatalf("restore stale issue session after both deletions: %v", err)
+		}
+
 		got := readIssueSessions(t, ctx, db)
 		want := readMainIssueSessions(t, ctx, db)
 		requireSameIssueSessions(t, "case (iv)", got, want)
