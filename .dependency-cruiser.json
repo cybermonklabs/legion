@@ -445,7 +445,6 @@
           "^packages/dispatch/web/src/features/refs/useRefPicker\\.ts$",
           "^packages/dispatch/web/src/features/refs/useRenderedMarkdown\\.tsx$",
           "^packages/dispatch/web/src/features/refs/useTextReferences\\.ts$",
-          "^packages/dispatch/web/src/features/search/AnswerCardPreference\\.tsx$",
           "^packages/dispatch/web/src/features/search/BarBox\\.tsx$",
           "^packages/dispatch/web/src/features/search/ScopeChip\\.tsx$",
           "^packages/dispatch/web/src/features/search/SearchPalette\\.tsx$",
