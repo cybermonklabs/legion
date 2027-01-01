@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -257,6 +258,96 @@ func TestArchitectPlanSelectionAndRelayRefuseUncheckedWrites(t *testing.T) {
 			checker := apitest.WithFields(check, map[string]any{"role": role, "attests": []string{"work", "follow"}})
 			apitest.WantStatus(t, "select the version with the named checker", selectVersion(3, build, checker, more), http.StatusOK)
 		})
+	}
+}
+
+func TestNativePlanSizeEditKeepsTheRunningAttempt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md",
+		":::plan_task{#work size=\"45\"}\nBuild the widget.\n:::\n\n:::plan_task{#check}\nCheck the widget.\n:::\n")
+	testserver.AwaitSettled(t, rig.Database, doc.ID)
+	team := testserver.ActivateTaskTeam(t, rig)
+	architect := rig.Worker(t, "session-architect")
+	read := func() legionkit.IssueWorkflowSnapshotForTest {
+		t.Helper()
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected plan and attempts",
+			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	}
+	custody := read().PlanCustody
+	if custody == nil || custody.Attempt == "" || custody.TeamRun != team {
+		t.Fatalf("the fixture must hold the plan task for team %s: %+v", team, custody)
+	}
+	planID := uuid.NewString()
+	register := func(version int) {
+		t.Helper()
+		apitest.WantStatus(t, fmt.Sprintf("register plan version %d", version),
+			rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
+				"source": "owner", "plan_group": "owner", "generation": 1, "artifact_id": doc.ID, "version": version,
+				"plan_attempt": custody.Attempt, "architect_session": architect.Token,
+				"tasks": []map[string]any{
+					{"id": "work", "role": "implementer", "type": "implementation", "merges": false},
+					apitest.GraphTester("check", "work"),
+				},
+			}), http.StatusOK)
+	}
+	requireSelectedSize := func(state legionkit.IssueWorkflowSnapshotForTest, version int, size string) {
+		t.Helper()
+		plan := state.Plan
+		if plan == nil || plan.ID != planID || plan.ArtifactID == nil || *plan.ArtifactID != doc.ID ||
+			plan.Version == nil || *plan.Version != version {
+			t.Fatalf("selected plan = %+v, want plan %s at version %d of %s", plan, planID, version, doc.ID)
+		}
+		saved := apitest.ReadVersionBlocks(t, rig.Handler, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d?include=blocks", doc.ID, version))
+		if saved.Number != version {
+			t.Fatalf("read stored plan version %d, want %d", saved.Number, version)
+		}
+		apitest.RequireTaskAttribute(t, fmt.Sprintf("the stored plan at version %d", version), saved, "size",
+			pmdoc.BlockAttributeMinutes, map[string]string{"work": size, "check": ""})
+	}
+	register(1)
+	slot := apitest.TaskSlotIn(t, *read().TaskWorkflow, "work")
+	attempt := testserver.TakeDispositionTask(t, rig, slot, team)
+	worker := rig.Worker(t, "session-sized-plan-implementer")
+	binding := rig.Confirm(t, attempt, team, worker)
+
+	requireRunning := func(when string, state legionkit.IssueWorkflowSnapshotForTest) {
+		t.Helper()
+		held := apitest.TaskSlotIn(t, *state.TaskWorkflow, "work")
+		running := apitest.TaskAttemptIn(t, *state.TaskWorkflow, attempt)
+		if held.Key != slot.Key || held.Attempt != attempt || held.TeamRun != team || held.ClosedAt != nil || held.Cancelled ||
+			!running.Current || running.TaskKey != slot.Key || running.TeamRun != team || running.PlanID != planID || running.PlanVersion != 1 {
+			t.Fatalf("%s: slot %+v and attempt %+v, want the original slot %s with current attempt %s from plan version 1",
+				when, held, running, slot.Key, attempt)
+		}
+		launch := running.LatestLaunch()
+		if len(running.Launches) != 1 || launch.Number != 1 || launch.Session != worker.Token || launch.Retired || launch.EndedAt != nil {
+			t.Fatalf("%s: launches = %+v, want only open launch 1 for worker %s", when, running.Launches, worker.Token)
+		}
+		saved, err := workflowstore.ReadRunLaunch(t.Context(), rig.Database.Pool, rig.Issue.Key, attempt, 1)
+		if err != nil || saved.BindingID != binding {
+			t.Fatalf("%s: stored binding = %s, error = %v, want binding %s", when, saved.BindingID, err, binding)
+		}
+	}
+	before := read()
+	requireSelectedSize(before, 1, "45")
+	requireRunning("before the size edit", before)
+
+	edit := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
+		Method: http.MethodPost, Pattern: "/api/v1/artifacts/" + doc.ID + "/edits",
+	}}), testserver.TourRequest{As: architect, Body: map[string]any{
+		"ops": []map[string]any{{"op": "retype", "block": "work", "type": "plan_task", "attributes": map[string]any{"size": 90}}},
+	}}, "")
+	apitest.WantStatus(t, "change only the running task's size", rig.Serve(edit), http.StatusOK)
+	testserver.AwaitSettled(t, rig.Database, doc.ID)
+	register(2)
+
+	after := read()
+	requireSelectedSize(after, 2, "90")
+	requireRunning("after registering the size edit", after)
+	if !reflect.DeepEqual(before.Plan.Tasks, after.Plan.Tasks) || len(after.Attempts) != len(before.Attempts) {
+		t.Fatalf("registering the size edit changed the task definitions or added an attempt: tasks %+v to %+v, attempts %d to %d",
+			before.Plan.Tasks, after.Plan.Tasks, len(before.Attempts), len(after.Attempts))
 	}
 }
 
