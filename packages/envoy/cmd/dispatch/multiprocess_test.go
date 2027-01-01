@@ -52,7 +52,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -2191,7 +2190,7 @@ func (s *outboxScene) stopInsideAWrite(t *testing.T, p *dispatchProcess, issue s
 		})
 	}
 	writer := awaitWriter("the process's write to hold the issue's lock and wait for its row",
-		`$4::integer = any(pg_blocking_pids(a.pid))`, int32(row.Conn().PgConn().PID()))
+		`$4::integer = any(pg_blocking_pids(a.pid))`, int32(store.BackendPID(row)))
 	stopped = p.signal(t, syscall.SIGSTOP)
 	waitFrozen(t, p, 10*time.Second)
 	if err := row.Rollback(ctx); err != nil {
@@ -3772,9 +3771,7 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 		return cursor != nil && !passing
 	})
 	next := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
-	if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
-		t.Fatalf("wake each process's next suggestion-outcome pass: %v", err)
-	}
+	commitUnownedEvent(testwait.Context(t), t, pair.database)
 	nextA := storetest.WaitForSessionBehind(t, pair.database, next, pairApplicationA, suggestionOutcomeCursorLock)
 	nextB := storetest.WaitForSessionBehind(t, pair.database, next, pairApplicationB, suggestionOutcomeCursorLock)
 	storetest.WaitForEachQueuedBehind(t, next, nextA, nextB)
@@ -4416,7 +4413,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 	}
 	want := refs.TupleKinds()
 	emits := []string{"step.recorded", "plan.recorded"}
-	fields := []string{"handoff.recorded:waits_for"}
+	fields := []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
@@ -4430,7 +4427,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 				i, row.commit, row.emits, emits)
 		}
 		if !slices.Equal(row.fields, fields) {
-			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, the field this build adds to an existing event",
+			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, the fields this build adds to existing events",
 				i, row.commit, row.fields, fields)
 		}
 	}

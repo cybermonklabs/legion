@@ -19,7 +19,8 @@ case ${1-} in
     ;;
   sides)
     modules=(quality_sides_test.PairedRunTest quality_sides_test.SeparateRunsTest
-             quality_sides_test.DateExclusionsTest quality_sides_test.MarkStateTest quality_sides_test.GoneTest)
+             quality_sides_test.DateExclusionsTest quality_sides_test.MarkStateTest quality_sides_test.GoneTest
+             quality_sides_test.ReadPaceTest)
     ;;
   gate_sides)
     modules=(quality_sides_test.GateSidesTest)
