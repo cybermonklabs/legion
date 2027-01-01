@@ -1,7 +1,7 @@
 {
-  "delete": {
-    "description": "Delete an email's passkeys as an administrator and clear its passkey confirmation. When either existed, end every browser session of the person in the same transaction. This does not revoke an unused enrollment link. Answers 204 even when the email holds none. Needs the person and approve scopes.",
-    "operationId": "deleteApiV2MembersByEmailPasskeySet",
+  "post": {
+    "description": "Make an invited email's single-use passkey enrollment link as an administrator. A project must name the email directly, and a Workspace address signs in through Google alone. Enrollment links are not yet available in this release. The link uses the canonical address, lasts seven days and ends the email's unused links. Its token is stored only as a hash. The answer is shown once and an Idempotency-Key never keeps it: a repeat is 409 KEY_COMMITTED, with no link. Needs the person and approve scopes; a box sign-in cannot make a credential.",
+    "operationId": "postApiV2PeopleByEmailPasskeyLinks",
     "parameters": [
       {
         "name": "email",
@@ -70,8 +70,8 @@
           }
         }
       },
-      "200": {
-        "description": "OK",
+      "201": {
+        "description": "Created",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -84,24 +84,12 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/WriteEmptyResponse"
+              "$ref": "#/components/schemas/PasskeyLinkAnswer"
             }
           },
           "application/problem+json": {
             "schema": {
               "$ref": "#/components/schemas/Problem"
-            }
-          }
-        }
-      },
-      "204": {
-        "description": "No Content",
-        "headers": {
-          "Dispatch-Caller": {
-            "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
-            "schema": {
-              "type": "string"
             }
           }
         }
@@ -149,6 +137,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "BROWSER_SIGN_IN_REQUIRED": 403,
       "DATABASE_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
@@ -171,6 +160,8 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PASSKEY_LINK_NOT_INVITED": 409,
+      "PASSKEY_LINK_WORKSPACE_EMAIL": 409,
       "PROJECT_SCOPE_DEPLOYMENT": 403,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
@@ -178,6 +169,7 @@
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESTRICTED_MEMBER": 403,
+      "RESTRICTED_MEMBER_UNAVAILABLE": 409,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
