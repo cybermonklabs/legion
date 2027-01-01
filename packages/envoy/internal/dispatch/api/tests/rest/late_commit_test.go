@@ -25,10 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -538,7 +538,7 @@ func TestAWriteThatCommitsInTimeAsksNothing(t *testing.T) {
 					if got := statements.Load(); got != row.statements {
 						t.Errorf("the write open for %s sent %d statements, want %d", row.open, got, row.statements)
 					}
-					core.WriteJSON(w, http.StatusOK, true)
+					routing.WriteJSON(w, http.StatusOK, true)
 				})(w, r)
 			})
 			if response := apitest.ServedBy(handler, request); response.Code != http.StatusOK {

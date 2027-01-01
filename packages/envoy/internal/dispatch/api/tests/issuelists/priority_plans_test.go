@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -146,7 +146,7 @@ func (s priorityPlanServer) Read(t *testing.T, projects []string, summary bool) 
 		t.Fatalf("read the priorities of %v (summary %t): %v", projects, summary, err)
 	}
 	response := httptest.NewRecorder()
-	core.WriteJSON(response, http.StatusOK, body)
+	routing.WriteJSON(response, http.StatusOK, body)
 	run := priorityPlanRun{body: response.Body.Bytes(), statements: s.plans.Take(t)}
 	for _, statement := range run.statements {
 		if statement.backend != s.backend {
