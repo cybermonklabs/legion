@@ -367,9 +367,17 @@ export function AskRecipients({
           </span>
           <span
             aria-hidden="true"
-            className="hidden whitespace-nowrap tabular-nums before:content-[attr(data-reach-count)] max-md:inline"
-            data-reach-count={counted ? reachCount : ""}
-          />
+            className="hidden tabular-nums *:col-start-1 *:row-start-1 max-md:grid"
+          >
+            <span
+              className="whitespace-nowrap before:content-[attr(data-reach-count)]"
+              data-reach-count={counted ? reachCount : ""}
+            />
+            <StripMeasure
+              className="whitespace-nowrap"
+              text={subscribersQuery.isError || followersUnread ? "" : reachCount}
+            />
+          </span>
           <span className="contents max-md:hidden">
             <ChevronIcon expanded={opened} />
           </span>
