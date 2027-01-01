@@ -211,7 +211,7 @@ func SchemaVersionOf(alias string) string {
 
 // SchemaDigestOf reads the digest of the block schema under which a stored version's text was made.
 // It is empty for a version that a release before the column stored, for a copied version, and for
-// one that has no render stamp.
+// one that has no render stamp. An empty digest names the immutable deployment baseline.
 func SchemaDigestOf(alias string) string {
 	return "coalesce((select version_form.schema_digest " + formRowOf(alias) + "), '')"
 }
