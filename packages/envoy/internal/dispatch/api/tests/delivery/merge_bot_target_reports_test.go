@@ -26,7 +26,7 @@ import (
 )
 
 // targetReportsAddress is where merge-bot-check reads the target reports of a staging commit.
-const targetReportsAddress = "/api/internal/merges?kind=target_reports&"
+const targetReportsAddress = "/api/internal/merge-bot/target-reports?"
 
 func targetReportsJSON(t *testing.T, handler http.Handler, login, query string) map[string]any {
 	t.Helper()
@@ -62,22 +62,21 @@ func TestMergeBotTargetReportsRouteAnswersAnEmptyCommit(t *testing.T) {
 }
 
 // TestTheTargetReportsAnswerOnlyAtTheirInternalAddress: merge-bot-check reads the target reports at
-// GET /api/internal/merges with kind=target_reports. Another kind, the kind in capitals, an empty
-// kind and no kind are refused 400 INVALID_QUERY, and the API serves no
-// GET /api/v2/merge-bot/target-reports. (Its 410 API_ROUTE_ENDED answer, which names the internal
-// address, is the router's: TestTheMergeBotTargetReportsAnswerThatTheyMovedToTheInternalAddress.)
+// GET /api/internal/merge-bot/target-reports, with repo and commit alone: a kind is no key of it,
+// and a read that names one is refused 400 QUERY_KEY_UNKNOWN. The API serves neither
+// GET /api/internal/merges nor GET /api/v2/merge-bot/target-reports. (The router answers the v2
+// address 410 API_ROUTE_ENDED, which names the internal address:
+// TestTheMergeBotTargetReportsAnswerThatTheyMovedToTheInternalAddress.)
 func TestTheTargetReportsAnswerOnlyAtTheirInternalAddress(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	const commit = "repo=acme/widgets&commit=0123456789abcdef0123456789abcdef01234567"
-	for _, kind := range []string{"kind=groups&", "kind=TARGET_REPORTS&", "kind=&", ""} {
-		t.Run(kind, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merges?"+kind+commit, nil, "alice")
-			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
-		})
-	}
-	if old := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+commit, nil, "alice"); old.Code != http.StatusNotFound {
-		t.Fatalf("GET /api/v2/merge-bot/target-reports answers %d %s; want 404: the API serves it no more", old.Code, old.Body.String())
+	kind := apitest.DispatchRequest(t, handler, http.MethodGet, targetReportsAddress+"kind=target_reports&"+commit, nil, "alice")
+	apitest.RequireRefused(t, kind, http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
+	for _, old := range []string{"/api/internal/merges?kind=target_reports&", "/api/v2/merge-bot/target-reports?"} {
+		if response := apitest.DispatchRequest(t, handler, http.MethodGet, old+commit, nil, "alice"); response.Code != http.StatusNotFound {
+			t.Errorf("GET %s answers %d %s; want 404: the API serves it no more", old+commit, response.Code, response.Body.String())
+		}
 	}
 }
 

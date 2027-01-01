@@ -50,8 +50,8 @@ func TestDispatchTargetReportsAskTheInternalAddress(t *testing.T) {
 	t.Parallel()
 	const commit = "2222222222222222222222222222222222222222"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if query := r.URL.Query(); r.URL.Path != "/api/internal/merges" || len(query) != 3 ||
-			query.Get("kind") != "target_reports" || query.Get("repo") != "acme/widgets" || query.Get("commit") != commit {
+		if query := r.URL.Query(); r.URL.Path != "/api/internal/merge-bot/target-reports" || len(query) != 2 ||
+			query.Get("repo") != "acme/widgets" || query.Get("commit") != commit {
 			t.Errorf("unexpected request %s", r.URL)
 		}
 		if r.Header.Get("Authorization") != "Bearer good" {
@@ -62,7 +62,7 @@ func TestDispatchTargetReportsAskTheInternalAddress(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	for _, tc := range []struct{ name, token, want string }{
-		{"an older Dispatch", "", "Dispatch /api/internal/merges: HTTP 404"},
+		{"an older Dispatch", "", "Dispatch /api/internal/merge-bot/target-reports: HTTP 404"},
 		{"answered", "good", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
