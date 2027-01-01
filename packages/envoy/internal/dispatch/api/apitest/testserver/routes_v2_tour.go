@@ -39,7 +39,7 @@ type TourStep struct {
 	Internal          bool
 	Name              string
 	Setup             func(t *testing.T, tour *RouteTour) TourRequest
-	SetupIsolated     func(t *testing.T) (*RouteTour, TourRequest)
+	SetupIsolated     func(t *testing.T, register RegisterServer) (*RouteTour, TourRequest)
 	Status            int
 	Missing           []TourMissing
 	NoCredential      apicode.Code
