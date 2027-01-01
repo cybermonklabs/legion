@@ -1,12 +1,5 @@
 import { expect, test } from "bun:test"
-import {
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"

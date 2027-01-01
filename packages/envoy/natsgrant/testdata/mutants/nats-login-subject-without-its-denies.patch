@@ -5,7 +5,7 @@
 +++ b/packages/envoy/natsgrant/role_storage.go
 @@ -73,7 +73,7 @@
  func asksAboutItsLogin(p Permissions) bool {
- 	return slices.ContainsFunc([]Permissions{RoleStorage(), RoleService()}, func(grant Permissions) bool {
+ 	return slices.ContainsFunc([]Permissions{RoleStorage(), RoleService(), CatchupAnswer()}, func(grant Permissions) bool {
  		return slices.Equal(p.Publish, grant.Publish) && slices.Equal(p.Subscribe, grant.Subscribe) &&
 -			holdsEach(p.PublishDeny, grant.PublishDeny) && holdsEach(p.SubscribeDeny, grant.SubscribeDeny)
 +			holdsEach(p.PublishDeny, nil) && holdsEach(p.SubscribeDeny, grant.SubscribeDeny)

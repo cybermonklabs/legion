@@ -26,10 +26,7 @@
       "parent": null,
       "reason": "The work and its verification are complete.",
       "status": "done",
-      "changed": [
-        "status",
-        "closed_at"
-      ],
+      "changed": ["status", "closed_at"],
       "project": "KSR1K3TBS",
       "advances": [],
       "assignee": "alice",
