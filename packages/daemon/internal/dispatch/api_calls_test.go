@@ -207,6 +207,20 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"GET /api/v2/artifacts/{id}/versions/{number}"},
 	},
+	"EachEventBetween": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.EachEventBetween(ctx, callIssue, 0, 0, func(int64, json.RawMessage) (bool, error) { return true, nil })
+		},
+		refusals: eventRefusals,
+		routes:   []string{"GET /api/v2/issues/{key}/events"},
+	},
+	"EachEventBetween up to a sequence": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.EachEventBetween(ctx, callIssue, 0, 1<<30, func(int64, json.RawMessage) (bool, error) { return true, nil })
+		},
+		refusals: eventRefusals,
+		routes:   []string{"GET /api/v2/issues/{key}/events"},
+	},
 	"EventsAfter": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.EventsAfter(ctx, callIssue, 0))
@@ -518,7 +532,7 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.EndTaskCheckoutMismatch(ctx, callLaunch, callProof))
 		},
 		answer:   map[string]any{"result": "checkout_mismatch"},
-		refusals: []string{"RUN_REPORT_NOT_FOUND"},
+		refusals: []string{"RUN_REPORT_NOT_FOUND", "RUN_REPORT_CONFLICT"},
 		routes:   []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"DeclareTaskWait": {

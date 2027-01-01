@@ -25,7 +25,7 @@ func TestARequestThatWaitsIsDroppedOnceTheSideIsKnownAgain(t *testing.T) {
 			run.missingUntil = time.Now().Add(time.Hour)
 		},
 		"a pull ended with its connection": func(t *testing.T, rig *relayRig, run *relayRun, consumer string) {
-			pull, err := rig.consumers.Pull(testwait.Context(t), session, consumer)
+			pull, err := rig.consumers.Pull(testwait.Context(t), session, consumer, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -95,7 +95,7 @@ func TestATopicAddedBesideACreateUnderWayGetsItsMail(t *testing.T) {
 			records := followMoves(t, rig.sessionConsumerRig)
 			records.look(t)
 			standIn := startSessionStandIn(t, rig.url, session, answerDone)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			held := holdCreates(t, rig.sessionConsumerRig, session, nil)
 			landed := make(chan string, 1)
 			rig.deps.consumers.afterLand = func(id string) { landed <- id }
