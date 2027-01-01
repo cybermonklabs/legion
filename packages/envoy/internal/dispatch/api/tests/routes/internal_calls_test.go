@@ -53,14 +53,24 @@ func TestTheInternalCallsAreListedAndFew(t *testing.T) {
 
 func TestTheServerRefusesAnInternalAddressThatBreaksItsRow(t *testing.T) {
 	t.Parallel()
-	const row = "GET /issues/{key}/workflow"
+	const workflow = "GET /issues/{key}/workflow"
+	programs := []core.Program{core.LegionDaemon}
 	for _, broken := range []struct {
-		why, want string
-		address   core.InternalAddress
+		why, row, want string
+		change         func(*core.RouteRow)
 	}{
-		{"an address that names no program", "GET /api/internal/issues/{key}/state names no program", core.InternalAddress{Pattern: "/issues/{key}/state"}},
-		{"an address that drops a path value of its row", "GET /api/internal/workflow holds the path values []", core.InternalAddress{Programs: []core.Program{core.LegionDaemon}, Pattern: "/workflow"}},
-		{"an address that renames a path value of its row", "GET /api/internal/issues/{issue}/workflow holds the path values [issue]", core.InternalAddress{Programs: []core.Program{core.LegionDaemon}, Pattern: "/issues/{issue}/workflow"}},
+		{"an address that names no program", workflow, "GET /api/internal/issues/{key}/state names no program", func(row *core.RouteRow) {
+			row.Internal = core.InternalAddress{Pattern: "/issues/{key}/state"}
+		}},
+		{"an address that drops a path value of its row", workflow, "GET /api/internal/workflow holds the path values []", func(row *core.RouteRow) {
+			row.Internal = core.InternalAddress{Programs: programs, Pattern: "/workflow"}
+		}},
+		{"an address that renames a path value of its row", workflow, "GET /api/internal/issues/{issue}/workflow holds the path values [issue]", func(row *core.RouteRow) {
+			row.Internal = core.InternalAddress{Programs: programs, Pattern: "/issues/{issue}/workflow"}
+		}},
+		{"a row at /api/internal itself that names no program", "GET /settings/delivery", "GET /api/internal names no program", func(row *core.RouteRow) {
+			row.Versions, row.Pattern = core.OnlyInternal, ""
+		}},
 	} {
 		t.Run(broken.why, func(t *testing.T) {
 			t.Parallel()
@@ -71,8 +81,8 @@ func TestTheServerRefusesAnInternalAddressThatBreaksItsRow(t *testing.T) {
 			for at, build := range planted {
 				planted[at] = func(s *core.Server) core.RouteRow {
 					declared := build(s)
-					if declared.Method+" "+declared.Pattern == row {
-						declared.Internal = broken.address
+					if declared.Method+" "+declared.Pattern == broken.row {
+						broken.change(&declared)
 						changed++
 					}
 					return declared

@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"bytes"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -72,11 +73,13 @@ func TestEachSecondAddressIsComparedByOnePart(t *testing.T) {
 	if len(walk) == 0 {
 		t.Fatal("no row has an internal address beside its public one")
 	}
-	compared := map[string]int{}
-	for part := range secondAddressParts() {
-		for _, address := range secondAddressesOfPart(walk, part) {
-			compared[address.Name()]++
+	listed := map[string]bool{}
+	for _, part := range secondAddressParts() {
+		name := apitest.TestName(part)
+		if listed[name] {
+			t.Errorf("secondAddressParts lists %s twice, so no test compares the addresses of its second place", name)
 		}
+		listed[name] = true
 	}
 	answered := map[string]bool{}
 	for row, answer := range readCallerAnswers(t).byRow(t) {
@@ -85,9 +88,6 @@ func TestEachSecondAddressIsComparedByOnePart(t *testing.T) {
 		}
 	}
 	for _, address := range walk {
-		if compared[address.Name()] != 1 {
-			t.Errorf("%d parts compare %s, want one", compared[address.Name()], address.Name())
-		}
 		if public := address.public.method + " " + address.public.pattern; !answered[public] {
 			t.Errorf("the recorded answers hold none below 400 for %s, so no body of %s is compared", public, address.Name())
 		}
@@ -97,6 +97,8 @@ func TestEachSecondAddressIsComparedByOnePart(t *testing.T) {
 // TestASecondAddressAnswersEachCallerAsThePublicOnePart1 and the other parts send the valid request of
 // each row that has both addresses to the internal one, as each kind of caller, and hold the answer to
 // the one that is recorded for the public address, and its body to the body that the public one gives.
+// A results-only token and a read-only token with a cut are sent to every row, recorded there or not,
+// since what these two may call is decided by the route and not by its caller rule.
 func TestASecondAddressAnswersEachCallerAsThePublicOnePart1(t *testing.T) {
 	t.Parallel()
 	compareSecondAddresses(t)
@@ -150,13 +152,14 @@ func compareSecondAddresses(t *testing.T) {
 				return send
 			}
 			var world *callerWorld
-			answered := map[string]map[string]string{}
+			answered, beside := map[string]map[string]string{}, map[string]map[string]string{}
 			for where, moved := range map[string]func(callerSend) callerSend{"the public address": nil, "the internal address": internal} {
 				if world == nil || address.public.method != http.MethodGet {
 					world = newWorld(t, address.server, service, iap, callerQuiet)
 				}
 				run := &callerRun{want: want, held: map[callerRow]bool{}, failures: map[string][]string{}, counts: map[string]map[string]int{},
-					reached: map[callerReach]bool{}, moved: moved, bodies: map[string]string{}}
+					reached: map[callerReach]bool{}, moved: moved, bodies: map[string]string{},
+					beside: map[string]string{"results": "", "read-only-cut": ""}}
 				run.Answers(t, world, address.public, requests[address.public.Name()](t, world, address.public))
 				for pass, failures := range run.failures {
 					for _, failure := range failures {
@@ -166,7 +169,10 @@ func compareSecondAddresses(t *testing.T) {
 				if len(run.held) == 0 {
 					t.Errorf("no answer at %s was compared", where)
 				}
-				answered[where] = run.bodies
+				answered[where], beside[where] = run.bodies, run.beside
+			}
+			if got, want := beside["the internal address"], beside["the public address"]; !maps.Equal(got, want) {
+				t.Errorf("the callers that no row records here get %v at the internal address, want the public one's answers: %v", got, want)
 			}
 			for caller, body := range answered["the public address"] {
 				want, got := comparedBody(body), comparedBody(answered["the internal address"][caller])

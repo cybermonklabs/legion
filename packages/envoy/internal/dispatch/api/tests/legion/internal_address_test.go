@@ -46,6 +46,10 @@ func TestTheRaiseAnswersTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
 	daemon := fenceDaemonTokenOf(fenceTestProject)
+	const unscopedToken = "a-daemon-token-without-legion-status"
+	unscoped := testserver.LiveDaemonTokenOf(rig.caller.Jkt, fenceTestProject)
+	unscoped.Scope = "dispatch.write"
+	rig.Broker.Says(unscopedToken, unscoped)
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 
 	with := func(epoch any) func(string) *http.Request {
@@ -54,6 +58,9 @@ func TestTheRaiseAnswersTheSameAtBothItsAddresses(t *testing.T) {
 	requireSameAnswers(t, rig.Serve, "/api/v2/projects/"+fenceTestProject+"/legion/fence", "/api/internal/projects/"+fenceTestProject+"/fence",
 		[]addressedRequest{
 			{"the project's daemon", http.StatusOK, "", with(2)},
+			{"the daemon without legion-status", http.StatusForbidden, apicode.FenceWriter.Name(), func(path string) *http.Request {
+				return rig.raiseAt(t, path, unscopedToken, 3, "")
+			}},
 			{"an epoch that is no number", http.StatusBadRequest, apicode.FenceInput.Name(), with("x")},
 			{"a query key that the row does not declare", http.StatusBadRequest, apicode.QueryKeyUnknown.Name(), func(path string) *http.Request {
 				return rig.raiseAt(t, path+"?epoch=3", daemon, 3, "")
