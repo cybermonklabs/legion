@@ -392,7 +392,9 @@ func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testin
 	reads := newDaemonIssueReads(t)
 	const secondAlone = "/issues?project=" + apitest.SightHidden + "&limit=1&offset=1"
 	second := listedIssueKeys(slices.Concat(
-		apitest.DecodeAnswer[[]displaymodel.IssueSummary](t, []byte(reads.read(t, "/api/v1"+secondAlone, apitest.SightControl))),
+		apitest.DecodeAnswer[struct {
+			Issues []displaymodel.IssueSummary `json:"issues"`
+		}](t, []byte(reads.read(t, "/api/v1"+secondAlone, apitest.SightControl))).Issues,
 		apitest.DecodeAnswer[issueItems](t, []byte(reads.read(t, "/api/v2"+secondAlone, apitest.SightControl))).Items))
 	if len(second) != 2 {
 		t.Fatalf("a member of HIDDEN reads %v as its second issue in the two lists, want one issue in each", second)

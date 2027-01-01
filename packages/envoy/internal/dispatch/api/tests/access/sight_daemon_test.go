@@ -28,15 +28,12 @@ const (
 	sightNobodysDaemonReader = "daemon-of-nobody"
 
 	sightPersonsScope     = "it needs the person scope, which a daemon's token does not hold"
-	sightSessionsOwn      = "a session's answers are read by that session and by people"
 	sightWholeDeployments = "its caller rule refuses every token that names a project"
 )
 
 var sightDaemonExempt = map[string]string{}
 
 var sightClosedToTheDaemon = map[string]string{
-	"GET /api/v1/agents/{session_id}/answers":        sightSessionsOwn,
-	"GET /api/v2/agents/{session_id}/answers":        sightSessionsOwn,
 	"GET /api/v1/agents/{session_id}/artifacts":      sightPersonsScope,
 	"GET /api/v2/agents/{session_id}/artifacts":      sightPersonsScope,
 	"GET /api/v1/agents/{session_id}/messages":       sightPersonsScope,
