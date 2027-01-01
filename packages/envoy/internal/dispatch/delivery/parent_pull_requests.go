@@ -61,7 +61,7 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 // time.
 //
 // A row that refuses GitHub's answer stays due, or is settled, as one of the reconcile's own pass
-// (ListStalePullRequestHeads).
+// (StalePullRequestHeads).
 //
 // It writes one INFO line where it moved or read anything.
 func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) error {
@@ -408,9 +408,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	if err := tx.Commit(ctx); err != nil {
 		return false, failed(err)
 	}
-	for _, event := range moves {
-		r.events.Publish(event)
-	}
+	r.events.Publish(moves...)
 	attributes := []any{"from", row.repo, "to", row.urlRepo, "number", row.number}
 	if survivor != "" {
 		attributes = append(attributes, "merged_into", survivor)
