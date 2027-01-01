@@ -2115,11 +2115,15 @@ func gitRepositoryOf(t *testing.T, commits ...map[string]fixtureFile) string {
 		}
 		run("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("commit %d", i))
 		for name, file := range files {
-			if !file.executable {
+			if file.removed {
 				continue
 			}
-			if entry := run("ls-tree", "HEAD", "--", name); !strings.HasPrefix(entry, "100755 blob ") {
-				t.Fatalf("commit %d lists %s as %q, want mode 100755", i, name, entry)
+			mode := "100644"
+			if file.executable {
+				mode = "100755"
+			}
+			if entry := run("ls-tree", "HEAD", "--", name); !strings.HasPrefix(entry, mode+" blob ") {
+				t.Fatalf("commit %d lists %s as %q, want mode %s", i, name, entry, mode)
 			}
 		}
 	}
@@ -2445,6 +2449,10 @@ func TestTheRecordsCheckFailsOnlyWhenAReleaseOfMainHasAStaleRecord(t *testing.T)
 			recorded(fixtureFile{content: edited}), []string{differs, stale}},
 		{"the candidate deletes the recorded file that the previous release has", recorded(fixtureFile{content: probeSQL}),
 			recorded(fixtureFile{removed: true}), []string{lacks, stale}},
+		{"the candidate deletes the recorded file that the previous release has with mode 100755", recorded(fixtureFile{content: probeSQL, executable: true}),
+			recorded(fixtureFile{content: probeSQL, executable: true, removed: true}), []string{lacks, stale}},
+		{"the candidate gives mode 100644 to the recorded file that the previous release has with mode 100755", recorded(fixtureFile{content: probeSQL, executable: true}),
+			recorded(fixtureFile{content: probeSQL}), []string{stale}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepositoryOf(t, tc.previous, tc.candidate)
