@@ -49,6 +49,9 @@ import (
 var _ runtime.Runtime = (*Runtime)(nil)
 var _ runtime.RepositoryCacheSweeper = (*Runtime)(nil)
 
+// SupportsTaskWorktrees reports that this runtime can ask its launchers to open task working copies.
+func (*Runtime) SupportsTaskWorktrees() bool { return true }
+
 const apiTimeout = 30 * time.Second
 
 const recheckInterval = 500 * time.Millisecond
