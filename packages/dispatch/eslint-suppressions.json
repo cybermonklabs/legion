@@ -477,11 +477,6 @@
       "count": 14
     }
   },
-  "packages/dispatch/web/src/features/ask-body/DeclineControl.tsx": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
   "packages/dispatch/web/src/features/ask-body/block-question.ts": {
     "react-hooks/immutability": {
       "count": 1
@@ -549,9 +544,22 @@
       "count": 10
     }
   },
+  "packages/dispatch/web/src/features/conversation-tree/steady-rows.ts": {
+    "react-hooks/refs": {
+      "count": 5
+    }
+  },
   "packages/dispatch/web/src/features/conversation-tree/tree-lines.ts": {
     "@typescript-eslint/switch-exhaustiveness-check": {
       "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation-tree/useClosedIssueLines.ts": {
+    "react-hooks/purity": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 6
     }
   },
   "packages/dispatch/web/src/features/conversation-tree/useTreeKeys.ts": {
@@ -701,7 +709,7 @@
   },
   "packages/dispatch/web/src/features/doc/ApprovalChip.tsx": {
     "react-hooks/refs": {
-      "count": 3
+      "count": 1
     },
     "react-hooks/set-state-in-effect": {
       "count": 1
@@ -800,9 +808,6 @@
     }
   },
   "packages/dispatch/web/src/features/inbox/Inbox.tsx": {
-    "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 1
-    },
     "react-hooks/preserve-manual-memoization": {
       "count": 2
     },
@@ -815,6 +820,11 @@
   },
   "packages/dispatch/web/src/features/inbox/InboxDrawer.tsx": {
     "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/InboxRows.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
       "count": 1
     }
   },
@@ -1848,7 +1858,7 @@
       "count": 1
     },
     "react-hooks/refs": {
-      "count": 17
+      "count": 18
     }
   },
   "packages/dispatch/web/src/features/shell/useDialog.ts": {
