@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"testing"
 	"time"
@@ -343,6 +344,123 @@ func TestOwnerPlanGroupSurvivesTheMountedWorkflowRead(t *testing.T) {
 		f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if snapshot.Issue != f.Issue.Key || snapshot.Plan == nil || snapshot.Plan.ID != id || snapshot.Plan.Group != "owner" {
 		t.Fatalf("workflow did not return the selected owner-group plan %s of %s: %+v", id, f.Issue.Key, snapshot.Plan)
+	}
+}
+
+func TestTheDaemonsDefaultPlanPassesOverAnOwnerPlanThatStartedNoWork(t *testing.T) {
+	t.Parallel()
+	type planFields struct {
+		Source  string `json:"source"`
+		Group   string `json:"plan_group"`
+		Version *int   `json:"version"`
+		Tasks   []struct {
+			ID      string `json:"id"`
+			BlockID string `json:"block_id"`
+		} `json:"tasks"`
+	}
+	for _, arm := range []struct {
+		name, group, source string
+		named               int
+		started, stepped    bool
+		laterOwner          bool
+	}{
+		{name: "default", group: "default", source: "default", named: 1},
+		{name: "owner", group: "owner", source: "owner", named: 1},
+		{name: "started", group: "default", source: "owner", named: 1, started: true},
+		{name: "stepped", group: "default", source: "owner", named: 1, stepped: true},
+		{name: "another version", group: "default", source: "owner", named: 2},
+		{name: "no version", group: "default", source: "owner"},
+		{name: "another generation", group: "default", source: "owner", named: 1, laterOwner: true},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskWorkflowRig(t)
+			doc := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md", ":::plan_task{#build}\nBuild the change.\n:::\n")
+			path := "/plans/" + uuid.NewString()
+			ownerGeneration, defaultPath := 1, path
+			if arm.laterOwner {
+				ownerGeneration, defaultPath = 2, "/plans/"+uuid.NewString()
+			}
+			owner := apitest.DecodeBody[planFields](t, apitest.WantStatus(t, "select the owner's plan before the default steps",
+				f.Call(t, http.MethodPut, path, f.Daemon, map[string]any{
+					"source": "owner", "generation": ownerGeneration, "artifact_id": doc.ID, "version": 1,
+					"plan_group": "owner", "tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false}},
+				}), http.StatusOK))
+			if arm.started {
+				if len(owner.Tasks) != 1 || owner.Tasks[0].BlockID == "" {
+					t.Fatalf("the owner's plan holds the tasks %+v, want build with its block", owner.Tasks)
+				}
+				apitest.WantStatus(t, "take the owner's task", f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(owner.Tasks[0].BlockID)+"/take", f.Daemon,
+					apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), f.Revision(t, "build"))), http.StatusOK)
+			}
+			if arm.stepped {
+				f.WriteStep(t, f.Issue, uuid.NewString(), apitest.TourStepStart())
+			}
+			body := map[string]any{"source": "default", "generation": 1, "plan_group": arm.group, "tasks": []map[string]any{apitest.JoinedTask()}}
+			if arm.named != 0 {
+				body["passes_over_version"] = arm.named
+			}
+			written := apitest.DecodeBody[planFields](t, apitest.WantStatus(t, "write the default steps of the group "+arm.group,
+				f.Call(t, http.MethodPut, defaultPath, f.Daemon, body), http.StatusOK))
+			read := apitest.DecodeBody[struct {
+				Plan *planFields `json:"plan"`
+			}](t, apitest.WantStatus(t, "read the selected plan as a person",
+				f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+			wantGroup, wantVersion := arm.group, 0
+			if arm.source == "owner" {
+				wantGroup, wantVersion = "owner", 1
+			}
+			for _, plan := range []*planFields{&written, read.Plan} {
+				if plan == nil || plan.Source != arm.source || plan.Group != wantGroup || (plan.Version == nil) != (wantVersion == 0) ||
+					plan.Version != nil && *plan.Version != wantVersion {
+					t.Fatalf("after the default steps of the group %s, the plan is %+v; want the source %s, the group %s and the version %d",
+						arm.group, plan, arm.source, wantGroup, wantVersion)
+				}
+			}
+		})
+	}
+}
+
+func TestAnOwnerAloneIssueOpenedFromAPullRequestRecordsItsOwnersAcceptanceOfIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo, number = "acme/widgets", 73
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, project, repo)
+	rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`))
+	})
+	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+	ownerAlone := func(task map[string]any) map[string]any {
+		return map[string]any{"source": "default", "generation": 1, "plan_group": "owner-alone", "tasks": []map[string]any{task}}
+	}
+	acceptance := func() map[string]any {
+		return map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "repository": repo, "pull_request": number, "merges": true}
+	}
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, ownerAlone(acceptance())), http.StatusBadRequest, "PLAN_INPUT")
+	imported := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "external": "acme/widgets#73"}, "alice")
+	rig.Issue.Key = apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "import the issue opened from the pull request", imported, http.StatusCreated)).Key
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, ownerAlone(map[string]any{
+		"id": "acceptance", "role": "acceptance", "agent": "owner",
+	})), http.StatusBadRequest, "PLAN_INPUT")
+	apitest.WantStatus(t, "record the owner's acceptance that merges the opening pull request", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
+		ownerAlone(acceptance())), http.StatusOK)
+	read := apitest.DecodeBody[struct {
+		Plan *struct {
+			Group string `json:"plan_group"`
+			Tasks []struct {
+				ID          string `json:"id"`
+				Agent       string `json:"agent"`
+				PullRequest int    `json:"pull_request"`
+				Merges      *bool  `json:"merges"`
+			} `json:"tasks"`
+		} `json:"plan"`
+	}](t, apitest.WantStatus(t, "read the selected plan as a person", rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	if read.Plan == nil || read.Plan.Group != "owner-alone" || len(read.Plan.Tasks) != 1 || read.Plan.Tasks[0].ID != "acceptance" ||
+		read.Plan.Tasks[0].Agent != "owner" || read.Plan.Tasks[0].PullRequest != number || read.Plan.Tasks[0].Merges == nil || !*read.Plan.Tasks[0].Merges {
+		t.Fatalf("the selected plan is %+v; want the owner-alone group with the owner's acceptance alone, which merges #%d", read.Plan, number)
 	}
 }
 

@@ -232,7 +232,7 @@ func TestConcurrentResultsReadsShareTheProcessBound(t *testing.T) {
 		queued = append(queued, start(issue, t.Context(), responses))
 	}
 	for _, id := range queued {
-		apitest.AwaitParked(t, "a results read past the eight that hold the slots", id, "select", "(*Server).TakeResultsRead", func() string {
+		apitest.AwaitParked(t, "a results read past the eight that hold the slots", id, "select", "(*resultsReadLimit).take", func() string {
 			if most := calls.maximum(); most > 8 {
 				return fmt.Sprintf("%d results fetches ran at once, want exactly 8", most)
 			}
@@ -333,7 +333,7 @@ func TestConcurrentWriterResultsReadsShareCommitPullFetch(t *testing.T) {
 				waiting := testwait.Context(t)
 				select {
 				case <-followerQueued:
-					if got := len(served.ResultsReads); got != 1 {
+					if got := served.ResultsReadSlotsUsedForTest(); got != 1 {
 						t.Errorf("the queued writer occupies a Results slot: %d in use, want only the first writer's slot", got)
 					}
 				case <-followerCheckedHolds:

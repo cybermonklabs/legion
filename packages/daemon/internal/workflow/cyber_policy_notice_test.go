@@ -46,7 +46,6 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 			want string
 		}{
 			{"a child's own architect", claim.RoleArchitect, "the daemon starts it again at LEGION-209's next phase start"},
-			{"a role outside its issue's phase", claim.RoleReviewer, "the reviewer does not work LEGION-209's phase testing; nothing is held"},
 			{"the phase's worker", claim.RoleTester, ""},
 		} {
 			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {

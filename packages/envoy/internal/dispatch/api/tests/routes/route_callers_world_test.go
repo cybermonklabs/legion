@@ -350,7 +350,8 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	options.Logger, options.DocumentLogger = logs, logs
 	options.Metrics = metrics.New()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
-	drive.Rig = &testserver.BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker, Served: served}
+	daemon := &testserver.DaemonStepHandler{Handler: handler, Broker: broker, Caller: testserver.NewBrokerCaller(t)}
+	drive.Rig = &testserver.BrokerTokenRig{Handler: handler, Daemon: daemon, Deps: deps, Database: database, Broker: broker, Served: served}
 	if server.hooks {
 		callerHookedDocuments(t, drive.Rig.Served, &drive.Rig.Deps, raw)
 	}
@@ -563,7 +564,6 @@ func callerReadsGitHub(t *testing.T, drive string) string {
 func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub) string {
 	t.Helper()
 	results := &apitest.SpecGitHub{
-		CheckRuns: map[int64]apitest.SpecCheckRunAnswer{apitest.SpecResultsCheckRun: {Name: "go-checks", HeadSHA: apitest.SpecResultsCommit}},
 		Files:     map[string]map[string]string{apitest.SpecResultsCommit: apitest.SpecResultsFiles},
 		Workflows: map[string]map[string]string{apitest.SpecResultsCommit: {apitest.SpecResultsWorkflowPath: apitest.SpecResultsWorkflow}},
 	}
