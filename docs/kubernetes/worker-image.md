@@ -84,14 +84,15 @@ It carries:
 - pinned Bun, `jj` (a fork of jj, the version the dogfood daemon runs) and `gh` at `/usr/local/bin`, and `git` at `/usr/bin/git` from the `debian:trixie-slim` base
   — jj's git backend requires git >= 2.42, so the build also proves the image's jj accepts its git with a network-free `jj git clone` of a scratch bare repository before the probes run, and the step that runs the probes runs `/usr/bin/git --version`, the real git behind the wrapper below;
 
-- Legion's wrappers of those two:
-  `/opt/legion/bin/git` and `/opt/legion/bin/jj`, root-owned wrappers that lead every pod's `PATH` (`packages/daemon/docker/git` and `docker/jj`).
+- Legion's wrappers of those two: `/opt/legion/bin/git` and `/opt/legion/bin/jj`, root-owned wrappers that lead every pod's `PATH` (`packages/daemon/docker/git` and `docker/jj`).
   The git wrapper changes two commands, a commit and a push, and runs every other one unchanged.
   A commit goes to `legion git --real /usr/bin/git`, which adds the commit's `Omp-Session` and `Legion-Role` trailers and then runs the real git.
   It adds each line only when its value is valid, and only when git alone would accept the commit's message and the two lines change nothing else.
-  It adds none when the caller asks git for an isolated configuration, as hermetic tests do: `GIT_CONFIG_NOSYSTEM` set to a value git reads as true, or `GIT_CONFIG_GLOBAL=/dev/null`.
+  It adds none when the caller asks git for an isolated configuration, as hermetic tests do:
+  `GIT_CONFIG_NOSYSTEM` set to a value git reads as true, or `GIT_CONFIG_GLOBAL=/dev/null`.
   The two lines record which session and which role made the commit, and they guard nothing.
-  When a Kubernetes container supplies numbered Git includes (`LEGION_POD_GIT_INCLUDES`), the wrapper hands a push to `legion git --real /usr/bin/git`, which runs the real git without those includes, so the push goes to the destination the repository names and not where an include routes it; fetches keep the role's configuration. Every other push runs the real git unchanged, and no hook runs on it: the runtime pins `core.hooksPath=/dev/null` for every command.
+  When a Kubernetes container supplies numbered Git includes (`LEGION_POD_GIT_INCLUDES`), the wrapper hands a push to `legion git --real /usr/bin/git`, which runs the real git without those includes, so the push goes to the destination the repository names and not where an include routes it; fetches keep the role's configuration.
+  Every other push runs the real git unchanged, and no hook runs on it: the runtime pins `core.hooksPath=/dev/null` for every command.
   The jj wrapper gives jj that wrapper as `git.executable-path` on every command line, and once more as the line's last layer after a push, which outranks every configuration file and a `[[--scope]]` for one command alike.
   It reads a command as jj does, aliases and `ui.default-command` expanded, runs the expansion it read, and before a `jj git push` or a `jj gerrit upload` checks that the git jj would run is that wrapper, by `PATH` and by jj's own `git.executable-path`, refusing the push with exit 2 and a `legion jj wrapper: refusing the push:` line where it is not, or where it cannot read the command, since jj's push would then run without the git wrapper and the includes would stay on it.
   Then it hands a `jj git push` to `legion jj --real /usr/local/bin/jj`, which runs the push step and then the real jj with the line it read, but for a revision argument whose meaning the rewrite changed, which then names the commits it named before the step, as the step left them, and with `--ignore-working-copy` where the step took its one snapshot of the working copy, so the push takes no second one (`docs/deployment.md`, "What a pane's `gh`, `git` and `jj` are").
