@@ -441,8 +441,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The listener refuses a hand-back whose number is lower than that of the claim that stands, so a late one leaves a newer claim of the same session and process.
   A claim over a standing one keeps its number, so a hand-back without an answer could still end the claim that the host makes next.
   Before a host asks for a role again, `settle` therefore waits for an open hand-back of that role and session, and sends each one without an answer once more, under the same number.
-  Any answer below 500 lets the claim go, also a refusal.
-  Without one the claim is not sent and fails as one that reached nothing, and the next try begins with the repeat.
+  A success lets the claim go, and so does a refusal for good, such as a 400.
+  After any other end the hand-back may still land: a try of the repeat got no answer, or the answer says nothing of the hand-back, as a 503, a 408, a 401 and a 429 do.
+  Then the claim is not sent and fails as one that reached nothing, and the next try begins with the repeat.
   A hand-back that never left needs no repeat.
   The calls for one role and session go one after another, and each has the bounds of an unsubscribe, so a waiting one begins once each call ahead of it has been answered or given up.
   Once the stop has begun, a waiting one is refused without a call, and the stop itself sends each hand-back that is still on its way once more, without a wait.

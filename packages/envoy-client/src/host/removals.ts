@@ -423,7 +423,7 @@ export function createRoleHandBacks(
       await send(handBack);
     } catch (error) {
       if (error instanceof EnvoyStoppingError) throw error;
-      if (!(error instanceof EnvoyApiError) || error.details.status >= 500) {
+      if (unfollowRefusal(error) === "unanswered" || roleClaimMayLand(error)) {
         throw new EnvoyUnreachedError(
           `role ${handBack.role} was not asked for: session ${handBack.sessionID} gave it back before, and the listener has not answered that: ${messageFor(error)}`
         );

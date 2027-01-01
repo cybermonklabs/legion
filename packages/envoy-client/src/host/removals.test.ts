@@ -1238,8 +1238,11 @@ describe("a role's hand-back", () => {
     clientInstanceID: "process-1",
     holderEpochs: { "CORE.reviewer": 7 },
   };
-  const answered = (status: number) =>
-    new EnvoyApiError({ method: "POST", url: "http://listener/v1", status, responseBody: "" });
+  const answered = (status: number, afterUnanswered = false) =>
+    new EnvoyApiError(
+      { method: "POST", url: "http://listener/v1", status, responseBody: "" },
+      { afterUnanswered }
+    );
   const timedOut = () => new EnvoyUnansweredError("the listener did not answer");
 
   function listener(...answers: (Error | undefined)[]) {
@@ -1277,6 +1280,11 @@ describe("a role's hand-back", () => {
   test.each([
     ["no answer", timedOut()],
     ["a 503", answered(503)],
+    ["a 408", answered(408)],
+    ["a 401", answered(401)],
+    ["a 429", answered(429)],
+    ["a 429 after a try without an answer", answered(429, true)],
+    ["a refusal after a try without an answer", answered(400, true)],
     ["a call that was not sent", new EnvoyNoAnswerError("it waited past its deadline")],
   ])(
     "whose repeat meets %s stays owed, and the claim that waits for it did not land",
