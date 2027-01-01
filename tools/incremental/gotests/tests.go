@@ -200,6 +200,9 @@ func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) er
 		return incomplete(why)
 	}
 	ran, err := b.tables.Read(flagged)
+	if w.kind == aStart && errors.Is(err, flags.ErrNothing) {
+		err = nil // the program has no function of its own that runs before the first test
+	}
 	if err != nil {
 		return incomplete(err.Error())
 	}

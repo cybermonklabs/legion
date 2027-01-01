@@ -8,6 +8,9 @@ import (
 	"slices"
 )
 
+// ErrNothing says that no declaration of a package with flags ran, or that nothing could be written.
+var ErrNothing = errors.New("no process left a record")
+
 // Read gives the declarations that ran in the processes of the program that wrote into dir, which are one process and those that its
 // tests started from the same program. Those without a flag are always among them, because nothing says that they did not run.
 //
@@ -19,7 +22,7 @@ func (t *Tables) Read(dir string) ([]string, error) {
 		return nil, err
 	}
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("no process left a record in %s", dir)
+		return nil, ErrNothing
 	}
 	ran := slices.Clone(t.Unmarked)
 	for _, e := range entries {
