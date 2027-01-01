@@ -188,7 +188,7 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	var run ReplicaRun
 	urls := strings.Join(cfg.URLs, ",")
 	settings := func(role string) []nats.Option {
-		return []nats.Option{nats.Name("fanout-pace " + cfg.Process + " " + role), nats.MaxReconnects(-1)}
+		return []nats.Option{nats.Name("fanout-pace " + cfg.Process + " " + role), nats.MaxReconnects(-1), nats.SkipHostLookup()}
 	}
 	connect := func(role string) (*nats.Conn, error) {
 		return natsconn.Connect(urls, settings(role)...)

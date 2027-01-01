@@ -746,6 +746,12 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 	var got *answer
 	var after *flush
 	publishRefused := false
+	noAnswer := func(err error) (T, error) {
+		if refusal := refusals.ofAsked(); refusal != nil {
+			return none, refusal
+		}
+		return none, err
+	}
 	for {
 		select {
 		case a := <-answered:
@@ -779,17 +785,14 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 				}
 			default:
 			}
-			if refusal := refusals.ofAsked(); refusal != nil {
-				return none, refusal
-			}
-			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
+			return noAnswer(fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx)))
 		}
 		switch {
 		case got == nil || after == nil:
 		case publishRefused:
-			return none, fmt.Errorf("%w: the server refused the publish, and neither the call nor a flush after it gave a verdict within the caller's budget", errNoDefiniteAnswer)
+			return noAnswer(fmt.Errorf("%w: the server refused the publish, and neither the call nor a flush after it gave a verdict within the caller's budget", errNoDefiniteAnswer))
 		case ctx.Err() != nil || endedUnanswered(got.err) || !after.connected:
-			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
+			return noAnswer(fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err))
 		default:
 			return got.value, got.err
 		}

@@ -430,8 +430,8 @@ func (d *refusalCutDialer) cut() bool {
 
 type refusalCutConn struct {
 	net.Conn
-	refusing bool
-	cut      atomic.Bool
+	line []byte
+	cut  atomic.Bool
 }
 
 func (c *refusalCutConn) Read(p []byte) (int, error) {
@@ -439,20 +439,18 @@ func (c *refusalCutConn) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	n, err := c.Conn.Read(p)
-	from := 0
-	if !c.refusing {
-		at := bytes.Index(p[:n], []byte("Permissions Violation for Subscription to "))
-		if at < 0 {
-			return n, err
+	for i, b := range p[:n] {
+		c.line = append(c.line, b)
+		if b != '\n' {
+			continue
 		}
-		c.refusing, from = true, at
+		if bytes.Contains(c.line, []byte("Permissions Violation for Subscription to ")) {
+			c.cut.Store(true)
+			return i + 1, nil
+		}
+		c.line = c.line[:0]
 	}
-	end := bytes.Index(p[from:n], []byte("\r\n"))
-	if end < 0 {
-		return n, err
-	}
-	c.cut.Store(true)
-	return from + end + 2, nil
+	return n, err
 }
 
 // TestARefusedReplySubscriptionIsTheAnswerWhereTheConnectionIsLostBeforeTheFlushsAnswer asks on a
@@ -474,6 +472,23 @@ func TestARefusedReplySubscriptionIsTheAnswerWhereTheConnectionIsLostBeforeTheFl
 	}
 }
 
+func askPastItsReplyRefusal(ctx context.Context, nc *nats.Conn, subject string, then func() error) (*nats.Msg, error) {
+	refusals := replyRefusalsOf(nc)
+	return askAdmitted(ctx, nc, &nats.Msg{Subject: subject}, nil, func() (func(), error) {
+		if err := nc.FlushWithContext(ctx); err != nil {
+			return nil, err
+		}
+		for refusals.ofAsked() == nil {
+			select {
+			case <-ctx.Done():
+				return nil, context.Cause(ctx)
+			case <-time.After(time.Millisecond):
+			}
+		}
+		return nil, then()
+	})
+}
+
 // TestADefiniteCallEndedByItsContextGivesTheRefusalOfItsAsksReplySubject asks on a connection whose user may
 // not subscribe to its inbox, and holds the ask after the server's refusal of its reply subscription came in
 // and before it publishes, as a flush held by the connection's lock would. DefiniteOn must give that refusal
@@ -485,32 +500,39 @@ func TestADefiniteCallEndedByItsContextGivesTheRefusalOfItsAsksReplySubject(t *t
 	_, url := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: user, Permissions: `{ subscribe: { deny: ["_INBOX.>"] } }`})
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	held := make(chan error, 1)
+	held := make(chan struct{}, 1)
 	got := definiteWithin(t, connectBudget, DialWith(url, testnats.SeedOption(t, seed)), func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
-		refusals := replyRefusalsOf(nc)
-		return askAdmitted(ctx, nc, &nats.Msg{Subject: "definite.heldask"}, nil, func() (func(), error) {
-			if err := nc.FlushWithContext(ctx); err != nil {
-				held <- err
-				return nil, err
-			}
-			for refusals.ofAsked() == nil {
-				select {
-				case <-ctx.Done():
-					held <- context.Cause(ctx)
-					return nil, context.Cause(ctx)
-				case <-time.After(time.Millisecond):
-				}
-			}
-			held <- nil
+		return askPastItsReplyRefusal(ctx, nc, "definite.heldask", func() error {
+			held <- struct{}{}
 			<-release
-			return nil, errors.New("the held ask was let go")
+			return errors.New("the held ask was let go")
 		})
 	})
-	if err := testwait.Receive(t, "the ask to hold after the refusal came in", held); err != nil {
-		t.Fatalf("the refusal of the reply subscription did not come in before the ask was held: %v", err)
+	select {
+	case <-held:
+	default:
+		t.Fatalf("the ask was not held after the refusal of its reply subscription came in; DefiniteOn answered %v", got.err)
 	}
 	if !errors.Is(got.err, nats.ErrPermissionViolation) || errors.Is(got.err, ErrNoDefiniteAnswer) || !strings.Contains(got.err.Error(), `Subscription to "_INBOX.`) {
 		t.Fatalf("the definite call held past its context answered %v, %v, want the refusal of its ask's reply subscription", got.reply, got.err)
+	}
+}
+
+// TestADefiniteAskThatEndsUnansweredAfterItsReplySubscriptionWasRefusedGivesThatRefusal asks on a
+// connection whose user may not subscribe to its inbox, and ends the ask before it publishes, once the
+// server's refusal of its reply subscription came in, with the error of an ended caller, as an ask whose
+// deadline passed there does. DefiniteOn must give that refusal. It catches a DefiniteOn that reads the
+// refusals its connection holds only when its own context ends, and answers nothing where the call's
+// outcome and the flush after it gave no verdict first.
+func TestADefiniteAskThatEndsUnansweredAfterItsReplySubscriptionWasRefusedGivesThatRefusal(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	_, url := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: user, Permissions: `{ subscribe: { deny: ["_INBOX.>"] } }`})
+	got := definiteWithin(t, connectBudget, DialWith(url, testnats.SeedOption(t, seed)), func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		return askPastItsReplyRefusal(ctx, nc, "definite.endedask", func() error { return context.Canceled })
+	})
+	if !errors.Is(got.err, nats.ErrPermissionViolation) || errors.Is(got.err, ErrNoDefiniteAnswer) || !strings.Contains(got.err.Error(), `Subscription to "_INBOX.`) {
+		t.Fatalf("the ask ended unanswered after the refusal of its reply subscription answered %v, %v, want that refusal", got.reply, got.err)
 	}
 }
 
