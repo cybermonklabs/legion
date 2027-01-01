@@ -28,8 +28,9 @@ var ErrAdmissionClosed = errors.New("turn admission is closed")
 // Codex, loses that text, and the agent then gets one turn that names the job. The end of a command that such
 // a subagent left running is an ordinary result, and counts until it goes in. WorkOwed says that the runner
 // owes a turn: a new try or the rest of the work after a turn that failed or was interrupted, or a turn for a
-// message that went in and that the model has not read (Journal.Unread), which Envoy has already settled, so
-// that nothing else wakes the agent for it.
+// message that went in and that the model has not read (Journal.Unread) once no turn runs, which Envoy has
+// already settled, so that nothing else wakes the agent for it. While a turn runs, that turn may still read it,
+// and TurnOpen holds the actor.
 // InputSinceClose says that since the close something asked for a turn: a client's new message, a request
 // on the agent's socket, the end of a job that goes in as its result, the death of the program behind the
 // adapter, a new try, interrupted work, a compaction, or a turn of the program's own.
@@ -104,7 +105,7 @@ func (r *runner) admission(change func()) Admission {
 		TurnOpen:        !r.free(),
 		JobsRunning:     len(r.running) > 0 || r.dead,
 		ResultWaiting:   slices.ContainsFunc(r.items, func(it *item) bool { return !it.quiet && !(it.told && it.read) }),
-		WorkOwed:        r.owes() || r.triesAgain() || unread,
+		WorkOwed:        r.owes() || r.triesAgain() || unread && r.free(),
 		InputSinceClose: r.gate.input,
 		EndsUnsent:      len(r.journal.Unconfirmed()) > 0,
 		WaitsUnsent:     waits,

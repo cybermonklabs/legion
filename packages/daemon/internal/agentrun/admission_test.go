@@ -625,7 +625,9 @@ func TestTheGateCountsATurnOfTheProgramBeforeTheJournalHasIt(t *testing.T) {
 		release := holdEnds(t, r)
 		close(first)
 		pass(time.Second)
-		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, TurnOpen: true, InputSinceClose: true})
+		// holdEnds makes the saved requests unreadable, so the gate says that a wait and a report may still wait.
+		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, TurnOpen: true, InputSinceClose: true,
+			WaitsUnsent: true, ReportsUnsent: true})
 		release()
 		close(second)
 		pass(time.Minute)
