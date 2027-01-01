@@ -56,9 +56,9 @@ func TestEveryRouteThatPicksRelatedTermsDeclaresTheirRule(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	declared := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
 		if slices.Contains(route.OwnerRules, store.OwnerWeighsRelatedTerms) {
-			declared[route.Method+" "+route.Pattern] = true
+			declared[route.TableName()] = true
 		}
 	}
 	for _, name := range termsOwnerRoutes {

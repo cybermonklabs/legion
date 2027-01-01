@@ -434,7 +434,7 @@ func madeUpReadingOfLimitedTokens(s *core.Server) core.RouteRow {
 	mine, issue := row.Cases["mine"], row.Cases["issue"]
 	mine.Entry.Read.RefuseReadOnly = true
 	issue.Entry.ResultsScope, issue.Entry.DeploysScope, issue.Entry.ApproveOnly, issue.Entry.PublisherReads = true, true, true, true
-	row.Cases = core.Cases{"mine": mine, "issue": issue}
+	row.Cases["mine"], row.Cases["issue"] = mine, issue
 	return row
 }
 

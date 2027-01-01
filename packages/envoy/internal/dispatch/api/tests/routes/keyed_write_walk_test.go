@@ -840,7 +840,7 @@ func keyedCallerInput(route core.ApiRouteForTest, write callerfixture.CallerRequ
 			case "session-none":
 			default:
 				if caller.Credential == core.AuthBrokerTokenForTest {
-					t.Fatalf("the walk sends %s as the caller %s: name that caller's session here", route.Method+" "+route.Pattern, caller.Id)
+					t.Fatalf("the walk sends %s as the caller %s: name that caller's session here", route.TableName(), caller.Id)
 				}
 			}
 			return keyedCall{
