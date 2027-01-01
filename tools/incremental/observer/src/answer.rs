@@ -632,7 +632,13 @@ pub fn link(path: &[u8], there: &Result<stat64, i32>) -> Got {
 
 /// Where the link at a path leads, or `EINVAL` where no link is there.
 pub fn read_link(path: &[u8]) -> Result<Vec<u8>, i32> {
-    target(path, &stat(path, false)?)
+    // What a link of `/proc` says is of who asks and when, so nothing of it is kept and nobody needs its stamp.
+    if is_made_up(path) { read_link_now(path) } else { target(path, &stat(path, false)?) }
+}
+
+fn read_link_now(path: &[u8]) -> Result<Vec<u8>, i32> {
+    let to = look(looks::TARGET, path, || std::fs::read_link(self::path(path)));
+    to.map(|to| to.into_os_string().into_encoded_bytes())
 }
 
 /// The same, for who has just found this there.
@@ -655,10 +661,8 @@ fn target(path: &[u8], there: &stat64) -> Result<Vec<u8>, i32> {
     if there.st_mode & S_IFMT != S_IFLNK {
         return Err(EINVAL);
     }
-    // What a link of `/proc` says is of who asks and when.
     if !path.starts_with(b"/") || is_made_up(path) || is_on_made_up(path, there) {
-        let to = look(looks::TARGET, path, || std::fs::read_link(self::path(path)));
-        return to.map(|to| to.into_os_string().into_encoded_bytes());
+        return read_link_now(path);
     }
     if let Some((was, to)) = known().get(path)
         && *was == stamp(there)

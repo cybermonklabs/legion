@@ -249,6 +249,8 @@ pub struct World {
     moving: AtomicUsize,
     /// How many such calls ever came.
     moved: AtomicUsize,
+    /// Whether the work ever gave a directory another name.
+    moved_dirs: AtomicBool,
     ways: Mutex<Ways>,
     /// Which call of a unit comes first where two of them meet at one name.
     order: Order,
@@ -363,6 +365,7 @@ impl World {
             moves: Mutex::default(),
             moving: AtomicUsize::new(0),
             moved: AtomicUsize::new(0),
+            moved_dirs: AtomicBool::new(false),
             ways: Mutex::default(),
             order: Order::default(),
             met: Mutex::default(),
@@ -972,12 +975,16 @@ impl World {
             one.can_be_of(|span| is_ours(&state, span)).then_some((one, is_told))
         };
         let earlier: Vec<(Arc<Heard>, bool)> = earlier.into_iter().filter_map(can_be_ours).collect();
+        if earlier.is_empty() {
+            return false;
+        }
+        // Once for all of them. Where one of them turns this way later, it changes a name on it, so the two meet.
+        let own = [false, true].map(|follow| Arc::new(state.owned.place(path, follow)));
         drop(state);
         let is_late = |what: &str| {
             self.gap_at(tid, "process", path, what);
             self.state().late.insert(target);
         };
-        let mut own = None;
         for (one, is_told) in earlier {
             if !is_told {
                 let Some(span) = one.span() else {
@@ -989,17 +996,13 @@ impl World {
                     continue;
                 }
             }
-            let own = own.get_or_insert_with(|| {
-                let mut state = self.state();
-                [false, true].map(|follow| Arc::new(state.owned.place(path, follow)))
-            });
             let Some(goes_by) = one.path() else {
                 is_late(
                     "an earlier call of the unit was read for too long, and it can have changed what this one finds here",
                 );
                 return false;
             };
-            if goes_by.is_some_and(|path| !self.can_meet(own, path, [changes, one.changes()])) {
+            if goes_by.is_some_and(|path| !self.can_meet(&own, path, [changes, one.changes()])) {
                 continue;
             }
             let Some(places) = one.places() else {
@@ -1016,7 +1019,7 @@ impl World {
             // Whether the kernel is through with it costs several looks into `/proc`, and of a hundred processes that wait for a processor each
             // name that one of them makes would ask that. So only one that meets this call is asked. If it is over by now, this call can lead
             // elsewhere since, and begins anew too.
-            if places.meets(own, [changes, one.changes()]).is_some_and(is_file) {
+            if places.meets(&own, [changes, one.changes()]).is_some_and(is_file) {
                 if !one.ends() {
                     is_late(
                         "an earlier call of the unit that meets this one here took too long, so nobody knows which one came first",
@@ -1822,6 +1825,7 @@ impl World {
         if is_dir {
             let since = state.answers.len();
             state.moved.insert(to.to_vec(), (target, since));
+            self.moved_dirs.store(true, SeqCst);
         }
         state.owned.rename(from, to, who, is_new, is_link, is_dir);
         order::does(Done::Moves(from.to_vec(), to.to_vec(), (there.st_dev, there.st_ino)));
@@ -2236,10 +2240,11 @@ impl World {
 
     /// Whether another unit moved this directory, and the unit of this thread has not asked for it under its new name.
     fn is_moved(&self, tid: i32, dir: &[u8]) -> bool {
-        let mut state = self.state();
-        if state.moved.is_empty() {
+        // Each call with a path by the working directory comes here.
+        if !self.moved_dirs.load(SeqCst) {
             return false;
         }
+        let mut state = self.state();
         let target = state.spans.target(tid);
         let is_other = |(by, _): &&(usize, usize)| !state.spans.is_own(*by, target);
         let Some(since) = ups(dir).filter_map(|at| state.moved.get(at)).filter(is_other).map(|(_, since)| *since).max()
