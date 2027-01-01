@@ -1230,3 +1230,22 @@ func scaleReadinessStored(t *testing.T, r *WindowReconcile, number int) bool {
 	}
 	return stored
 }
+
+func TestMergedReviewChecksRetryAPeriodTheBackstopHeld(t *testing.T) {
+	t.Parallel()
+	r, _ := newReadinessTestReconcile(t)
+	var buffer lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
+	release := holdWindowLeaseElsewhere(t, r, windowReadinessSweepLease)
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		go r.runMergedReviewChecks(ctx, leases, windowTestStart)
+	})
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass skipped", windowReadinessSweepLease)
+	release()
+	retry := clock.AwaitArmed(t, "the retry after the skipped lease", 1)[0]
+	if !retry.Before(windowTestStart.Add(windowReadinessSweepInterval)) {
+		t.Fatalf("after a held lease the merged-review pass waits until %v, the next period", retry)
+	}
+	clock.Set(retry)
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessSweepLease)
+}

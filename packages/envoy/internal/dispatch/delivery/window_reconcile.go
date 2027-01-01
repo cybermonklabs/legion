@@ -68,6 +68,7 @@ type WindowReconcile struct {
 	approvalCheck       mergewindow.ApprovalCheck
 	readinessWaitMu     sync.Mutex
 	readinessWaitWarned map[string]time.Time
+	readinessSweepTurn  sync.Mutex
 	selection           string
 	mergeableReadSince  time.Time
 	mergeableLiveWindow time.Duration

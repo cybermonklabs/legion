@@ -123,6 +123,8 @@ const windowReadinessDue = `with open_pulls as (
 				then coalesce(pending_merge_at, read_at) + $3::interval
 				when evidence->>'non_candidate' is distinct from 'true' or mergeability_retried is not true
 				then read_at + $2::interval end end,
+		case when evidence->>'non_candidate' = 'true' and evidence->>'review' = 'REVIEW_REQUIRED'
+			and evidence->'rules'->'required' not in ('[]'::jsonb, 'null'::jsonb) then read_at + $2::interval end,
 		case when not listing_owed and empty_at > coalesce(read_at, '-infinity') then empty_at + $2::interval end,
 		case when read_at < invalidated_at + $2::interval then invalidated_at + $2::interval end
 	) as due_at from observations o
@@ -447,6 +449,12 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 	scope, err := r.readinessRepo(ctx, repo, due[0].trunk, numbers[:n])
 	if err != nil {
 		return false, false, err
+	}
+	for number := range scope.taskSubjects {
+		if held, ok := repairs[number]; ok && held.light {
+			held.light = false
+			repairs[number] = held
+		}
 	}
 	ctx = cost.requests.Observe(ctx, repo.full)
 	var errs []error

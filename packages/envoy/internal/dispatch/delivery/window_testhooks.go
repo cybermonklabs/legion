@@ -76,10 +76,6 @@ func (r *WindowReconcile) CaughtUp() *WindowReconcile {
 
 // SweepGitHubReadinessForTest runs one GitHub readiness sweep.
 func (r *WindowReconcile) SweepGitHubReadinessForTest(ctx context.Context) error {
-	return r.sweepGitHubReadiness(ctx)
-}
-
-func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 	if err := r.sweepMergedReviewChecks(ctx); err != nil {
 		return err
 	}

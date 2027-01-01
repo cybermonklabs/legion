@@ -1502,3 +1502,71 @@ func TestReadinessWaitAfterAFailedReadArmsItsMinute(t *testing.T) {
 		t.Fatalf("the repair sent %d GitHub requests while it waited for the window's first read, want none", got)
 	}
 }
+
+func primeNativeReviewPolicyPull(t *testing.T, mergeable string) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
+	r, fake := newReadinessTestReconcile(t)
+	seedWindowRepository(t, t.Context(), r.pool)
+	seedNativeConflictReadinessSubject(t, r, "acme/widgets")
+	p := readinessTestPull(mergeable, "base")
+	p["reviewDecision"], p["fullDatabaseId"] = "REVIEW_REQUIRED", "700"
+	p["repository"] = map[string]any{"fullDatabaseId": "300"}
+	p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "QUEUED", "", 9511)
+	fake.pulls, fake.direct[7] = []map[string]any{p}, p
+	primeReadiness(t, r)
+	held := readGitHubReadinessTest(t, r)
+	if rules, _ := held["rules"].(map[string]any); held["non_candidate"] != true || held["review"] != "REVIEW_REQUIRED" ||
+		rules == nil || held["head_checks"] == nil {
+		t.Fatalf("control: expected a native review-policy pull with its rules and head checks, got %v", held)
+	}
+	return r, fake
+}
+
+func ageReadinessRead(t *testing.T, r *WindowReconcile, age time.Duration) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts
+		set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() - $1::interval))
+		where repo = 'acme/widgets' and number = 7`, age); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadinessRepairReadsTheRollupOfAPendingNativeReviewPolicyPull(t *testing.T) {
+	t.Parallel()
+	r, fake := primeNativeReviewPolicyPull(t, "UNKNOWN")
+	if held := readGitHubReadinessTest(t, r); held["mergeability_pending"] != true {
+		t.Fatalf("control: expected pending mergeability, got %v", held)
+	}
+	ageReadinessRead(t, r, 5*time.Minute+time.Second)
+	before := fake.initialReads[7]
+	if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.initialReads[7] - before; got != 1 {
+		t.Fatalf("the repair read #7 %d times, want 1", got)
+	}
+	if held := readGitHubReadinessTest(t, r); held["head_checks"] == nil {
+		t.Fatalf("the repair of a native review-policy pull dropped its head checks: %v", held)
+	}
+}
+
+func TestReadinessRereadsANativeReviewPolicyPullEveryFiveMinutes(t *testing.T) {
+	t.Parallel()
+	r, fake := primeNativeReviewPolicyPull(t, "MERGEABLE")
+	if held := readGitHubReadinessTest(t, r); held["mergeability_pending"] == true {
+		t.Fatalf("control: expected settled mergeability, got %v", held)
+	}
+	for _, step := range []struct {
+		age  time.Duration
+		want int
+	}{{time.Minute, 0}, {5*time.Minute + time.Second, 1}} {
+		ageReadinessRead(t, r, step.age)
+		before := fake.initialReads[7]
+		if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := fake.initialReads[7] - before; got != step.want {
+			t.Fatalf("after %s, got %d by-number reads, want %d", step.age, got, step.want)
+		}
+	}
+}

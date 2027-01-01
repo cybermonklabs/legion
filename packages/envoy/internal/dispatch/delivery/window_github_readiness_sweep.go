@@ -58,6 +58,7 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 		Clock: r.clock, Wake: wake, MinGap: windowWakeGap,
 		Pass: func(ctx context.Context) time.Time {
 			var next time.Time
+			r.readinessSweepTurn.Lock()
 			served := duty.ExclusiveFenced(ctx, r.logger, leases, windowReadinessSweepLease, time.Time{}, 0, func(leased context.Context) {
 				var err error
 				next, err = r.readOwedGitHubReadiness(leased)
@@ -68,6 +69,7 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 					}
 				}
 			})
+			r.readinessSweepTurn.Unlock()
 			if !served {
 				return r.clock.Now().Add(duty.Jittered(windowWakeGap))
 			}
@@ -80,17 +82,25 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 }
 
 func (r *WindowReconcile) runMergedReviewChecks(ctx context.Context, leases duty.Leases, first time.Time) {
-	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock, MinGap: windowReadinessSweepInterval,
+	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock, MinGap: windowWakeGap,
 		Pass: func(ctx context.Context) time.Time {
-			if now := r.clock.Now(); now.Before(first) {
+			now := r.clock.Now()
+			if now.Before(first) {
 				return first
 			}
-			next := r.clock.Now().Add(windowReadinessSweepInterval)
-			duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, r.clock.Now(), windowReadinessSweepInterval, func(ctx context.Context) {
+			next := now.Add(windowReadinessSweepInterval)
+			r.readinessSweepTurn.Lock()
+			ran := duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, now, windowReadinessSweepInterval, func(ctx context.Context) {
 				if err := r.sweepMergedReviewChecks(ctx); err != nil && ctx.Err() == nil {
 					r.logger.Warn("dispatch: merge window merged review checks", "error", err)
 				}
 			})
+			r.readinessSweepTurn.Unlock()
+			if !ran && ctx.Err() == nil {
+				if served, err := duty.PeriodServed(ctx, r.pool, windowReadinessSweepLease, now, windowReadinessSweepInterval); err != nil || !served {
+					return r.clock.Now().Add(duty.Jittered(windowWakeGap))
+				}
+			}
 			return next
 		},
 	})

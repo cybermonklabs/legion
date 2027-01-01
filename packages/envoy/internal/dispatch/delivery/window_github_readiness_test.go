@@ -37,6 +37,18 @@ func newReadinessTestReconcileWithClock(t *testing.T, clock clock.Clock, repos .
 	return r, fake
 }
 
+func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
+	if err := r.sweepMergedReviewChecks(ctx); err != nil {
+		return err
+	}
+	for _, repo := range r.readiness {
+		if _, err := r.readGitHubReadinessScope(ctx, windowReadinessScope{repo: repo}, "test census"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func primeReadiness(t *testing.T, r *WindowReconcile) {
 	t.Helper()
 	waiting := r.clock
