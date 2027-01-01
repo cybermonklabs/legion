@@ -50,6 +50,7 @@ export function useDocumentDefine(
     const block = selectedBlock(root.current);
     const ask = block === undefined ? undefined : current.find((one) => one.block_id === block);
     const { version } = where;
+    performance.mark("define-press:queued");
     setShown({
       place:
         ask === undefined

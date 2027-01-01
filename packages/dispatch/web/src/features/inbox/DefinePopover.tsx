@@ -1,6 +1,6 @@
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -205,6 +205,10 @@ export function DefinePopover({
   retryKey: string;
   words: string;
 }): ReactNode {
+  performance.mark("define-press:render");
+  useLayoutEffect(() => {
+    performance.mark("define-press:commit", { detail: rect.width });
+  }, [rect]);
   const panelRef = useRef<HTMLDivElement>(null);
   const client = useQueryClient();
   const latest = useRef({ place, words });
@@ -331,6 +335,7 @@ export function DefinePopover({
         : "words"
   );
   const defining = `Defining “${words}”…`;
+  performance.mark("define-press:panel");
   const popup = (
     <PanelCard
       aria-label={`What “${words}” means`}
