@@ -1,5 +1,6 @@
 import type { SessionRefuseReason } from "@legion/contracts/envoy-native";
-import { isOfAnother, type Mailbox, shownAt, type Unfinished } from "./mailbox";
+import { isOfAnother, shownAt, type Unfinished } from "./mailbox";
+import { type Mailboxes, mailboxOf, storeOf } from "./other-mailboxes";
 import type { SessionCopyReading } from "./read-session-copy";
 import { opened, type Pace, reconnect as reconnectPace } from "./session-waits";
 
@@ -51,14 +52,15 @@ export function seen(state: Refusals, id: string, store: string, now: number): R
 
 export function numbered(
   { pending }: Refusals,
-  mailbox: Mailbox
-): ReadonlyMap<string, Refusal & Unfinished> {
+  state: Mailboxes
+): ReadonlyMap<string, Refusal & Unfinished & { readonly session: string }> {
   return new Map(
     [...pending].flatMap(([id, refusal]) => {
-      const spot = shownAt(mailbox, id);
+      const mailbox = mailboxOf(state, refusal.store);
+      const spot = mailbox && shownAt(mailbox, id);
       return spot === undefined || isOfAnother(mailbox, id, spot.seq)
         ? []
-        : [[id, { ...refusal, spot }]];
+        : [[id, { ...refusal, spot, session: mailbox.session }]];
     })
   );
 }
@@ -74,7 +76,7 @@ export function restore(state: Refusals, store: string, now: number): Refusals {
   const pending = new Map(state.pending);
   const closed = new Map([...state.closed].filter(([, until]) => now < until));
   for (const [id, refusal] of pending) {
-    if (refusal.store === store) continue;
+    if (storeOf(refusal.store) === store) continue;
     pending.delete(id);
     if (refusal.closedUntil !== undefined) closed.set(id, refusal.closedUntil);
   }

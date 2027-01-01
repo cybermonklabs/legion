@@ -28,11 +28,19 @@ import {
   place,
   type ReadCall,
   readSent,
-  readWanted,
   reread,
   sendPlace,
-  standingPlace,
 } from "./mailbox";
+import {
+  allOf,
+  inEach,
+  isAnyRead,
+  isCovered,
+  readOfAll,
+  standingPlaces,
+  storeOf,
+} from "./other-mailboxes";
+import { nextNameAt } from "./replaced-names";
 import { hostIsDone } from "./row";
 import { forgetMail, free, hasWaiting } from "./session-delivery";
 import { elsewhereUntil, named } from "./session-elsewhere";
@@ -83,6 +91,7 @@ export function callList(turn: Turn): void {
   const due = startList(follows, turn.now);
   if (due === undefined) {
     for (const word of follows.changes.values()) later(turn, word.until);
+    later(turn, nextNameAt(follows.names));
     later(turn, passiveListAt(follows, turn.now));
     return;
   }
@@ -106,7 +115,7 @@ export function callList(turn: Turn): void {
 function readNow(turn: Turn, read: ReadCall): ReadCall | undefined {
   const { mailbox_id: store, reach, ...unnamed } = read;
   if (store === undefined || !isHeldElsewhere(turn, { kind: "mail", store })) return read;
-  return turn.state.mailbox.reading === "none" ? unnamed : undefined;
+  return isAnyRead(turn.state) ? undefined : unnamed;
 }
 
 /** @internal Once the host has ended the session no sign-in for another log goes any more, so it holds no page that a receipt waits for. */
@@ -115,14 +124,14 @@ const isReadHeld = ({ end, follows }: Session): boolean =>
   (!end?.forever || follows.firstList === undefined || follows.lostList !== undefined);
 
 export function callRead(turn: Turn): void {
-  const { end, mailbox } = turn.state;
+  const { end } = turn.state;
   if (
     end !== undefined &&
-    ((mailbox.reading !== "none" && !isPageOwed(turn.state)) || !owed(turn.state))
+    ((isAnyRead(turn.state) && !isPageOwed(turn.state)) || !owed(turn.state))
   )
     return;
   if (!can(turn, turn.state.lanes.mail)) return;
-  const demand = readWanted(turn.state.mailbox, {
+  const demand = readOfAll(turn.state, {
     now: turn.now,
     isFree: free(turn.state),
     hasWaiting: end === undefined && hasWaiting(turn.state),
@@ -150,14 +159,16 @@ const confirmable = ({ follows, mailbox }: Session): readonly SessionGapId[] =>
   mailbox.savedGaps.filter((gap) => !isGapBeingSaved(follows, gap));
 
 function receiptOf(state: Session) {
-  const spot = place(state.mailbox);
+  const isPlaceOwed = allOf(state).some((one) => place(one) !== undefined);
   const host = handled(state.mailbox, state.follows.base?.log_id);
   const newest = newestHandled(state.handledAnswered, host, state.follows.base?.log_id ?? "");
   const fresh = newest !== state.handledAnswered ? newest : null;
   const gaps = confirmable(state);
-  if (spot === undefined && fresh === null && gaps.length === 0) return undefined;
-  return { spot: standingPlace(state.mailbox), handled: fresh, gaps };
+  if (!isPlaceOwed && fresh === null && gaps.length === 0) return undefined;
+  return { places: standingPlaces(state), handled: fresh, gaps };
 }
+
+const isAnyPlaceNew = (state: Session): boolean => allOf(state).some(isPlaceNew);
 
 function hasNews(state: Session): boolean {
   const receipt = receiptOf(state);
@@ -165,26 +176,25 @@ function hasNews(state: Session): boolean {
     receipt !== undefined &&
     (receipt.handled !== null ||
       receipt.gaps.some((gap) => isGapNew(state.mailbox, gap)) ||
-      isPlaceNew(state.mailbox))
+      isAnyPlaceNew(state))
   );
 }
 
 function hasReceipt(state: Session): boolean {
-  const { answered, identities, reading, store } = state.mailbox;
-  if (reading !== "none") return receiptOf(state) !== undefined;
+  if (isAnyRead(state)) return receiptOf(state) !== undefined;
   if (confirmable(state).length > 0) return true;
-  return [...identities.values()].some(
-    ({ completed, numbers }) =>
-      completed !== undefined &&
-      [...numbers].some(([name, seq]) => name !== store || seq > (answered?.seq ?? -1n))
+  return [...state.mailbox.identities.values()].some(
+    ({ completed, numbers }) => completed !== undefined && !isCovered(state, numbers)
   );
 }
 
 const opensAt = (pace: Pace): number => regular(pace, -Infinity).wait?.until ?? -Infinity;
 
 const isRefusalInTime = ({ elsewhere, end }: Session, refusal: Refusal): boolean =>
-  Math.max(opensAt(refusal), elsewhereUntil(elsewhere, { kind: "refuse", store: refusal.store })) <=
-  (end?.sendAt ?? Infinity);
+  Math.max(
+    opensAt(refusal),
+    elsewhereUntil(elsewhere, { kind: "refuse", store: storeOf(refusal.store) })
+  ) <= (end?.sendAt ?? Infinity);
 
 const isReceiptInTime = ({ elsewhere, end, lanes, mailbox: { store = "" } }: Session): boolean =>
   Math.max(opensAt(lanes.receipt), elsewhereUntil(elsewhere, { kind: "receipt", store })) <=
@@ -192,19 +202,21 @@ const isReceiptInTime = ({ elsewhere, end, lanes, mailbox: { store = "" } }: Ses
 
 /** @internal A session that ends reads on for a receipt or a refusal that only a further page lets go. */
 function isPageOwed(state: Session): boolean {
-  const { mailbox, refusals } = state;
-  const shown = numbered(refusals, mailbox);
+  const { refusals } = state;
+  const shown = numbered(refusals, state);
+  const behind = allOf(state).filter((one) => one.reading === "none" || isReadingBehind(one));
   return (
-    mailbox.reading !== "none" &&
-    isReadingBehind(mailbox) &&
+    isAnyRead(state) &&
+    behind.length > 0 &&
     free(state) &&
-    ((isFinishedAhead(mailbox) && isReceiptInTime(state)) ||
+    ((behind.some(isFinishedAhead) && isReceiptInTime(state)) ||
       [...refusals.pending].some(([id, one]) => !shown.has(id) && isRefusalInTime(state, one)))
   );
 }
 
 function owed(state: Session): boolean {
-  const { attempts, elsewhere, end, lanes, mailbox, name, refusals } = state;
+  const { attempts, elsewhere, end, lanes, mailbox, refusals } = state;
+  const isRead = isAnyRead(state);
   const { sendAt = Infinity } = end ?? {};
   const isHeld =
     elsewhereUntil(elsewhere, { kind: "receipt", store: mailbox.store ?? "" }) > sendAt;
@@ -217,15 +229,18 @@ function owed(state: Session): boolean {
   const canRead =
     (!isReadHeld(state) || opensAt(lanes.list) < sendAt || isOut("list")) &&
     (Math.max(opensAt(lanes.mail), pageWait(mailbox) ?? 0) < sendAt || isReadOut);
-  if (mailbox.reading === "none" && !canRead) return false;
+  if (!isRead && !canRead) return false;
   if (canRead && isPageOwed(state)) return true;
   const isPlaceOut = attempts.some(
     (open) =>
       open.kind === "receipt" &&
-      (open.request.places.get(name)?.seq ?? -1n) > (mailbox.answered?.seq ?? -1n)
+      allOf(state).some(
+        ({ answered, session }) =>
+          (open.request.places.get(session)?.seq ?? -1n) > (answered?.seq ?? -1n)
+      )
   );
-  const shown = numbered(refusals, mailbox);
-  const canShow = (id: string): boolean => mailbox.reading === "none" || shown.has(id);
+  const shown = numbered(refusals, state);
+  const canShow = (id: string): boolean => !isRead || shown.has(id);
   return (
     [...refusals.pending].some(
       ([id, refusal]) =>
@@ -239,8 +254,9 @@ function owed(state: Session): boolean {
   );
 }
 
-export const isReadOwed = ({ mailbox, gapDemand }: Session): boolean =>
-  readWanted(mailbox, { now: Infinity, isFree: true, gaps: gapDemand !== undefined }) !== undefined;
+export const isReadOwed = (state: Session): boolean =>
+  readOfAll(state, { now: Infinity, isFree: true, gaps: state.gapDemand !== undefined }) !==
+  undefined;
 
 const isMoreWaiting = ({ mailbox, gapDemand }: Session): boolean =>
   gapDemand !== undefined || hasMoreToRead(mailbox);
@@ -287,11 +303,11 @@ export function restLanes(turn: Turn): void {
 }
 
 export function callReceipt(turn: Turn): void {
-  const { reading, store } = turn.state.mailbox;
-  if (reading === "none" || store === undefined) return;
+  const { store } = turn.state.mailbox;
+  if (!isAnyRead(turn.state) || store === undefined) return;
   const receipt = receiptOf(turn.state);
   if (receipt === undefined || isHeldElsewhere(turn, { kind: "receipt", store })) return;
-  if (turn.state.lanes.receipt.hold === "repair" && isPlaceNew(turn.state.mailbox))
+  if (turn.state.lanes.receipt.hold === "repair" && isAnyPlaceNew(turn.state))
     lane(turn, "receipt", {});
   if (
     !(turn.state.lanes.receipt.hold === "repair" && hasNews(turn.state)) &&
@@ -301,15 +317,19 @@ export function callReceipt(turn: Turn): void {
   const row = turn.state.row.entries.flatMap(({ item }) =>
     "mail" in item ? [{ id: item.mail.message_id, store: item.store, spot: item.mail }] : []
   );
-  const refusals = numbered(turn.state.refusals, turn.state.mailbox);
-  if (!isSafe(turn.state.mailbox, row, refusals, receipt.spot)) {
+  const refusals = numbered(turn.state.refusals, turn.state);
+  const unsafe = allOf(turn.state).filter((one) => {
+    const spot = receipt.places.get(one.session);
+    return spot !== undefined && !isSafe(one, row, refusals, spot);
+  });
+  if (unsafe.length > 0) {
     const pace = sent(turn.state.lanes.receipt, 0, turn.now, turn.random);
     lane(turn, "receipt", pace);
     turn.acts.push({ kind: "line", what: "unsafe-receipt", since: turn.now });
     later(turn, pace.wait?.until);
-    if (turn.state.mailbox.reading === "again") return;
+    if (unsafe.every(({ reading }) => reading === "again")) return;
     update(turn, {
-      mailbox: reread(turn.state.mailbox),
+      ...inEach(turn.state, reread),
       row: forgetMail(turn.state.row),
       hostPause: pace.wait?.until,
     });
@@ -318,40 +338,40 @@ export function callReceipt(turn: Turn): void {
   const request = {
     mailbox_id: store,
     log_id: turn.state.follows.base?.log_id ?? turn.state.mailbox.number.log_id,
-    places: new Map(receipt.spot === undefined ? [] : [[turn.state.name, receipt.spot]]),
+    places: receipt.places,
     handled: receipt.handled,
     gaps: receipt.gaps,
     given_again: [],
   };
-  update(turn, { mailbox: nameGaps(sendPlace(turn.state.mailbox, receipt.spot), receipt.gaps) });
+  const sentPlaces = inEach(turn.state, (one) => sendPlace(one, receipt.places.get(one.session)));
+  update(turn, { ...sentPlaces, mailbox: nameGaps(sentPlaces.mailbox, receipt.gaps) });
   const call = send(turn, { verb: "receipt", request }, { kind: "receipt", request });
   update(turn, { elsewhere: named(turn.state.elsewhere, { kind: "receipt", store }) });
   waiting(turn, "receipt", call);
 }
 
 export function callRefusals(turn: Turn): void {
-  if (turn.state.mailbox.reading === "none") return;
-  const shown = numbered(turn.state.refusals, turn.state.mailbox);
+  if (!isAnyRead(turn.state)) return;
+  const shown = numbered(turn.state.refusals, turn.state);
   const refusals = paced(turn.state.refusals, (value, messageId) => {
-    const spot = shown.get(messageId)?.spot;
-    const isHeld = isHeldElsewhere(turn, { kind: "refuse", store: value.store });
-    if (spot === undefined || isHeld || !can(turn, value)) return value;
+    const at = shown.get(messageId);
+    const naming = { kind: "refuse", store: storeOf(value.store) } as const;
+    const isHeld = isHeldElsewhere(turn, naming);
+    if (at === undefined || isHeld || !can(turn, value)) return value;
     const call = send(
       turn,
       {
         verb: "refuse",
         request: {
-          mailbox_id: value.store,
-          session: turn.state.name,
-          seq: spot.seq,
+          mailbox_id: naming.store,
+          session: at.session,
+          seq: at.spot.seq,
           reason: value.reason,
         },
       },
       { kind: "refuse", messageId, store: value.store }
     );
-    update(turn, {
-      elsewhere: named(turn.state.elsewhere, { kind: "refuse", store: value.store }),
-    });
+    update(turn, { elsewhere: named(turn.state.elsewhere, naming) });
     const pace = sent(value, call, turn.now, turn.random);
     later(turn, pace.wait?.until);
     return pace;
@@ -389,7 +409,7 @@ export function callEnds(turn: Turn): void {
       end.forever &&
       turn.state.attempts.some((attempt) => attempt.kind === "list" && attempt.list.start);
     const canSend =
-      turn.state.mailbox.reading !== "none" ||
+      isAnyRead(turn.state) ||
       !end.forever ||
       !isMailHeld(turn.state.follows) ||
       isListForRightsOut(turn.state);
@@ -397,7 +417,7 @@ export function callEnds(turn: Turn): void {
       turn.now < end.sendAt &&
       (end.awaitsRoles ||
         isSigningIn ||
-        !hostIsDone(turn.state.row) ||
+        (end.awaitsHost && !hostIsDone(turn.state.row)) ||
         (canSend && owed(turn.state)))
     ) {
       later(turn, end.sendAt);

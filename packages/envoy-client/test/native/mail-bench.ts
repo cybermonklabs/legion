@@ -52,7 +52,7 @@ export class Bench {
   #rights = rightsTo("ACME");
   #changed = () => {};
   #connection: (MemoryConnection & NatsConnection) | undefined;
-  #serviceConnection: string | undefined;
+  readonly #serviceConnections = new Map<string, string>();
   readonly #connections = new Map<string, string>();
 
   constructor() {
@@ -86,7 +86,7 @@ export class Bench {
     }
   }
 
-  opening(): SessionMailOpening {
+  opening(session = SESSION): SessionMailOpening {
     const host: SessionMailHost = {
       give: (item) => {
         const isRole = "role" in item;
@@ -109,19 +109,19 @@ export class Bench {
       wholeList: async () => [],
     };
     return {
-      session: SESSION,
+      session,
       process: "p1",
       host,
       start: { changes: [], listConfirmedAt: this.startedAt, isNew: true, ...this.saved },
       clock: this.clock,
       random: () => 0,
       log: (_level, text) => this.logs.push(text),
-      presence: () => this.#presence(),
+      presence: () => this.#presence(session),
       signIn: async () => {
         await this.beforeSignIn();
         const connection = this.hub.connect();
         this.#connection = connection;
-        this.#listen(this.#rights);
+        this.#listen(this.#rights, session);
         const rights = this.#rights;
         return {
           connection,
@@ -166,7 +166,7 @@ export class Bench {
   }
 
   planLive(...faults: readonly LiveFault[]): void {
-    this.service.planLive(this.#serviceConnection ?? "", ...faults);
+    this.service.planLive(this.#serviceConnections.get(SESSION) ?? "", ...faults);
   }
 
   calls(verb: Verb) {
@@ -219,24 +219,26 @@ export class Bench {
     this.#changed();
   }
 
-  #listen(rights: CanonicalScope): void {
-    const context = tokenAnswerContextId(rights, SESSION);
-    if (this.#serviceConnection !== undefined) this.service.disconnect(this.#serviceConnection);
-    this.#serviceConnection = this.service.connect(
-      { session: SESSION, program: "p1", rights },
+  #listen(rights: CanonicalScope, session = SESSION): void {
+    const context = tokenAnswerContextId(rights, session);
+    const before = this.#serviceConnections.get(session);
+    if (before !== undefined) this.service.disconnect(before);
+    const connection = this.service.connect(
+      { session, program: "p1", rights },
       (frame) => {
         const made = headers();
         for (const [key, value] of frame.headers) made.append(key, value);
         this.server.publish(frame.subject, frame.body, { headers: made });
       }
     );
-    this.#connections.set(context, this.#serviceConnection);
+    this.#serviceConnections.set(session, connection);
+    this.#connections.set(context, connection);
   }
 
-  #presence(): EnvoyPresence {
+  #presence(session: string): EnvoyPresence {
     return {
       protocol: 1,
-      session_id: SESSION,
+      session_id: session,
       client_instance_id: "p1",
       instance_missing: false,
       plugin: "test",
