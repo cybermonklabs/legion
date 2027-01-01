@@ -4343,6 +4343,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So `NewRights` hands the difference on, and an empty list alone says nothing.
   A word can be older than a right that came back since, so it takes the project only where its log number is above the first list under the present rights.
   Each word leads to rights that were asked for after the host has saved it, and only a list that is stored under them settles it: a crash before that leaves it open, and the next start settles it.
+  An answer that only names the list which the service has can name one from before the word, so the list then goes once more.
   A word is known by its id alone, since its time and the host's come from two clocks, and its number is confirmed once a saved record has the id.
   What an answer to a list says of projects is taken in with the save of that list, and a loss that comes meanwhile after it, so each record fits the list beside it.
 

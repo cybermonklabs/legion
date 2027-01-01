@@ -105,6 +105,25 @@ func TestSessionMail_CI1_ASilentStoreHoldsTheMailForThirtySecondsOnce(t *testing
 	})
 }
 
+func TestSessionMail_CI1_ManyEventsHoldTheMailBehindThemNoLonger(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "150 wait at the start, and their store is well", func(t *testing.T, r *mailRig) {
+		for range 150 {
+			r.svc.storesEvent(became(native.SessionReadOneStatusMessage))
+		}
+		r.svc.stores("plain")
+		r.hasList(topicOne)
+		r.start()
+		after(30 * time.Second)
+		if got := r.host.texts(); len(got) != 151 || got[150] != "plain" {
+			t.Errorf("after half a minute the host has %d messages, want the 150 events and the plain one behind them", len(got))
+		}
+		if reasons := r.host.events(); len(reasons) != 0 {
+			t.Errorf("the host hears %q, want each event with its text", reasons)
+		}
+	})
+}
+
 func TestSessionMail_CI2_WhatBecameOfAnEventReachesTheHost(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "each status once, and the program starts anew", func(t *testing.T, r *mailRig) {
