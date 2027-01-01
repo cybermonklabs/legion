@@ -257,6 +257,9 @@ export type {
   AskRewriteAnswer,
   CreatedAgentToken,
   CreatePriorityInput,
+  DefineInput,
+  Definition,
+  DefinitionAgent,
   IssueTimeline,
   LauncherCredentialResp,
   Member,
@@ -285,28 +288,14 @@ export type {
   TimelineTask,
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
+export type {
+  DispatchUser,
+  IssueCollaboratorLegionAgent,
+  ProjectDefaultAssignee,
+  ShownArtifact,
+} from "./read-shapes";
 
-import type { Artifact, IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type {
-  ArtifactV2,
-  SignedInUserV2,
-  TimelineOutput,
-  TimelineRun,
-} from "@legion/contracts/dispatch-api-v2";
-
-export type DispatchUser = Pick<SignedInUserV2, "login">;
-export type ShownArtifact = Artifact | ArtifactV2;
-
-export interface ProjectDefaultAssignee {
-  readonly assignee: string;
-  readonly project: string;
-}
-
-export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
-  readonly legion: IssueCollaboratorLegion;
-};
-
-export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";
+import type { TimelineOutput, TimelineRun } from "@legion/contracts/dispatch-api-v2";
 
 export type TimelineRole = TimelineRun["role"];
 
