@@ -1,0 +1,24 @@
+zig_repository returns no repo_metadata, so Bazel does not keep it in the repo contents cache and
+each CI job downloads and extracts the Zig SDK and builds zig-wrapper again: 30 to 56 s, while the
+analysis of each Go target waits for this C++ toolchain. Its contents depend only on its attributes,
+its declared environment (HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX) and the host's OS and CPU, and Bazel
+8.9 puts all of these in the key of a repo contents cache entry, so it may mark it reproducible.
+
+MODULE.bazel applies this patch after hermetic_cc_toolchain-one-sdk-extraction.patch.
+
+diff --git a/toolchain/defs.bzl b/toolchain/defs.bzl
+--- a/toolchain/defs.bzl
++++ b/toolchain/defs.bzl
+@@ -283,6 +283,12 @@
+         )
+         repository_ctx.symlink("tools/zig-wrapper{}".format(exe), tool_path)
+ 
++    # The contents depend only on the attributes and on the host's OS and CPU, which Bazel puts in
++    # the key of each repo contents cache entry, so Bazel may cache this repository.
++    if hasattr(repository_ctx, "repo_metadata"):
++        return repository_ctx.repo_metadata(reproducible = True)
++    return None
++
+ zig_repository = repository_rule(
+     attrs = {
+         "version": attr.string(),

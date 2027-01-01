@@ -714,6 +714,15 @@ jobs:
           printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           case $PART in runner-bound-*) printf 'LEGION_TEST_SIZES=small,medium,large,enormous\n' >> "$GITHUB_ENV" ;; esac
 
+      # As in ci.yaml: main's newest repo contents cache entries of the Go modules, gazelle's tools and
+      # the Zig C++ toolchain (repository-cache.yaml).
+      - name: Restore the Go repository contents
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/repository-cache/contents
+          key: bazel-go-repo-contents-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: bazel-go-repo-contents-${{ runner.os }}-${{ runner.arch }}-
+
       - uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: 'true'
