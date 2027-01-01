@@ -675,7 +675,8 @@ function startAppServer(
     }
   })
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-    stderr = (stderr + chunk).slice(-2000)
+    const combined = stderr + chunk
+    stderr = combined.slice(tailStart(combined, Math.max(0, combined.length - 2000)))
   })
   child.stdin.on("error", () => undefined)
   child.on("error", (error) =>
