@@ -1,4 +1,4 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import {
   focusManager,
@@ -15,6 +15,7 @@ import { createElement, type ReactNode } from "react";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
 import {
+  APP_QUERY_DEFAULTS,
   askSignInAgain,
   DispatchQueryClient,
   hearLiveEvent,
@@ -403,6 +404,56 @@ test("a hold keeps back the queries it names exactly, and no query under their k
     expect(issue.requests()).toBe(2);
   } finally {
     for (const stop of unsubscribe) stop();
+  }
+});
+
+test.each([
+  ["the coverage", { index_owed: { documents: [], more: 1 } }, {}],
+  ["the references", { targets: [{ index_owed: true }] }, { targets: [{}] }],
+  ["the priorities", { items: [{ description_references: [{ index_owed: true }] }] }, { items: [] }],
+])("%s is read again, after growing waits, until no index is owed", async (_name, owed, whole) => {
+  jest.useFakeTimers();
+  const start = Date.now();
+  let passed = 0;
+  const pass = async (ms: number) => {
+    passed += ms;
+    jest.advanceTimersByTime(ms);
+    setSystemTime(start + passed);
+    await settle();
+  };
+  let answer: unknown = owed;
+  let requests = 0;
+  const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const unsubscribe = new QueryObserver(client, {
+    queryFn: async () => {
+      requests += 1;
+      return answer;
+    },
+    queryKey: ["issue", "CORE-1", "coverage"],
+  }).subscribe(() => {});
+  try {
+    await settle();
+    expect(requests).toBe(1);
+    for (const [wait, asked] of [
+      [2_000, 2],
+      [2_000, 3],
+      [4_000, 4],
+    ] as const) {
+      await pass(wait - 1);
+      expect(requests).toBe(asked - 1);
+      await pass(1);
+      expect(requests).toBe(asked);
+    }
+    answer = whole;
+    await pass(8_000);
+    expect(requests).toBe(5);
+    await pass(600_000);
+    expect(requests).toBe(5);
+  } finally {
+    unsubscribe();
+    client.clear();
+    setSystemTime();
+    jest.useRealTimers();
   }
 });
 
