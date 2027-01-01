@@ -1442,6 +1442,12 @@ _RUN_BOUNDS_MEMORY = [
 ]
 
 # keep
+_AGENT_PROCESS_MEMORY = [
+    "TestAPanicInTheAgentStopsNoRequestOfTheServer",
+    "TestAStuckStepGivesUpItsLeaseAndTheAgentStartsAgain",
+]
+
+# keep
 go_tagged_test(
     name = "dispatch_memory_test",
     size = "medium",
@@ -1449,7 +1455,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored([case for cases in _MEMORY_PARTS.values() for case in cases] + [case for _, cases in _MEMORY_SMALL_PARTS.values() for case in cases] + _RUN_BOUNDS_MEMORY),
+        anchored([case for cases in _MEMORY_PARTS.values() for case in cases] + [case for _, cases in _MEMORY_SMALL_PARTS.values() for case in cases] + _RUN_BOUNDS_MEMORY + _AGENT_PROCESS_MEMORY),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
@@ -1513,6 +1519,16 @@ go_tagged_test(
         (
             "dispatch_run_bounds_heap_test",
             _RUN_BOUNDS_MEMORY[2],
+            540,
+        ),
+        (
+            "dispatch_agent_panic_test",
+            _AGENT_PROCESS_MEMORY[0],
+            300,
+        ),
+        (
+            "dispatch_agent_stuck_test",
+            _AGENT_PROCESS_MEMORY[1],
             540,
         ),
     ]

@@ -64,6 +64,9 @@ func runAgent(ctx context.Context, _ []string, env settingValues, _, _ io.Writer
 		wire = wrapAgentWireForTest(wire)
 	}
 	agent := &goingagent.Agent{Wire: wire, Writer: writer, Proser: proser, Catalogue: &catalogue, Now: testHookAgentNow(env)}
+	if shapeAgentForTest != nil {
+		shapeAgentForTest(agent)
+	}
 	if err := agent.Run(ctx); err != nil {
 		slog.Error("dispatch: the agent stopped", "error", err)
 		return 1
