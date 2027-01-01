@@ -493,7 +493,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	})
 	family("QuestionMapCopies", func(recorder *recordingQueryer, record recordCall) {
 		record("QuestionMapCopies", "QuestionMapCopies of a map holding one copy", func() error {
-			_, err := QuestionMapCopies(ctx, recorder, who, QuestionMapMeta{
+			_, err := QuestionMapCopies(ctx, recorder, *model.ServerViewer, who, QuestionMapMeta{
 				Questions:     map[string]text.Ref{},
 				document:      "00000000-0000-4000-8000-000000000001",
 				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
@@ -507,7 +507,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 				document:      "00000000-0000-4000-8000-000000000001",
 				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
 			}
-			QueueQuestionMapCopies(batch, who, &meta)
+			QueueQuestionMapCopies(batch, *model.ServerViewer, who, &meta)
 			if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
 				return err
 			}

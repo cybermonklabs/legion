@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,10 +37,8 @@ import (
 const (
 	batchSize = 100
 	// dispatchTopicPrefix is the prefix of every owner's topic family: an issue's, a document's
-	// and a project's events are published under it. It is Dispatch's lane, which only Dispatch's
-	// own NATS user may publish on directly. A session on a host user it shares with the host's
-	// listener can still have a message stored there by a stream update, until the host's
-	// sessions connect through the auth service (dispatch://INFRA-840; bus.DispatchTopicPrefix).
+	// and a project's events are published under it. bus.DispatchTopicPrefix says who may publish
+	// there.
 	dispatchTopicPrefix = bus.DispatchTopicPrefix
 	// mentionPendingDelay is how long an event waits when a copy of it was held back for a
 	// mention still being sent to that session (sendState waiting): long enough for the relay that
@@ -545,7 +544,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			event.outcome.accountedIntents = event.accountedIntents
 			event.outcome.recipients = deps.lookupPathRecipients(event)
-			event.outcome.unrecorded = unrecordedRoles(event)
+			event.outcome.unrecorded = unrecordedCopies(event)
 			event.outcome.unmarked = !event.marked
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
@@ -838,8 +837,8 @@ type outcome struct {
 	reached []string
 	refused []refusedDestination
 	// unrecorded are those of reached that the record leaves out of published_destinations
-	// (unrecordedRoles).
-	unrecorded []unrecordedRole
+	// (unrecordedCopies).
+	unrecorded []unrecordedCopy
 	// batched are those of reached that a fast batch's answer covered; recordBatch decides which
 	// evidence needs the live take.
 	batched []string
@@ -1211,7 +1210,7 @@ type recordedEvents struct {
 // after holder has taken the hold again: a turn that has ended schedules nothing for a later one,
 // and leaves its events as they were read. What is true whoever holds the hold is written
 // regardless: the destinations an event reached by a send of its own are added to its
-// published_destinations, except a role's subject too long for that column's index (unrecordedRoles),
+// published_destinations, except a subject too long for that column's index (unrecordedCopies),
 // and destinations NATS refused for good are merged into its refused_destinations
 // with their errors and kept out of published_destinations, and an event that reached or was
 // refused at every destination is marked published, its publish_error cleared, unless its
@@ -1319,7 +1318,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		delays = append(delays, delay)
 		until = append(until, result.until)
 		for _, topic := range result.reached {
-			if slices.ContainsFunc(result.unrecorded, func(role unrecordedRole) bool { return role.subject == topic }) {
+			if slices.ContainsFunc(result.unrecorded, func(left unrecordedCopy) bool { return left.subject == topic }) {
 				continue
 			}
 			reachedIDs = append(reachedIDs, result.id)
@@ -1367,6 +1366,10 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	args = append(args, stored...)
 	var recordedWarnings, leftOpen []int64
 	batch := &pgx.Batch{}
+	if deadline, ok := ctx.Deadline(); ok {
+		left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
+		batch.Queue(`select set_config('transaction_timeout', $1, true)`, strconv.FormatInt(left, 10))
+	}
 	batch.Queue(`select from events where id = any($1::bigint[]) order by id for no key update`, ids)
 	batch.Queue(`
 		with event_record_hold as (
@@ -1451,14 +1454,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
 			returning e.id as event_id, o.marked as closed, d.id as warning_id
 		), recipients as (
-			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
-			select e.id, r.kind, r.addressee, r.reason, r.place,
-			       `+model.PersonWordsSQL("e")+`, false, e.created_at, r.follows_thread
-			from recipient r
+			`+insertRecipientRows(`recipient r
 			join recorded c on c.event_id = r.id
-			join events e on e.id = r.id
-			order by r.id, r.kind, r.addressee
-			on conflict (event_id, addressee_kind, md5(addressee)) do nothing
+			join events e on e.id = r.id`)+`
 		)`+arms+`
 		select mine, (select array_agg(event_id) from recorded where closed),
 			(select array_agg(recorded.event_id) from recorded where recorded.closed and exists (
@@ -1484,10 +1482,10 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
 	}
 	for _, result := range outcomes {
-		// Logged whatever the event's state: the batch that publishes it may send the role nothing.
-		for _, role := range result.unrecorded {
-			deps.log().Warn("dispatch outbox: a role's subject is too long for published_destinations, so the event's record leaves it out; the role was sent its copy",
-				"event_id", result.id, "reason", role.reason, "bytes", len(role.subject))
+		// Logged whatever the event's state: the batch that publishes it may send that subject nothing.
+		for _, left := range result.unrecorded {
+			deps.log().Warn("dispatch outbox: a subject is too long for published_destinations, so the event's record leaves it out",
+				"event_id", result.id, "kind", left.kind, "reason", left.reason, "bytes", len(left.subject), "copy", left.copied)
 		}
 	}
 	return holds, events, nil

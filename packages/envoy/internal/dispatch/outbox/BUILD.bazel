@@ -209,6 +209,7 @@ go_test(
         "payload_decode_test.go",
         "prior_sends_hooks_test.go",
         "prior_sends_test.go",
+        "protected_projects_test.go",
         "publisher_claimant_credits_test.go",
         "publisher_claimant_test.go",
         "publisher_comment_recipients_test.go",

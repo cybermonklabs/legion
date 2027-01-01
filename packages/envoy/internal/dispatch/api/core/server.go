@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -50,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -1562,31 +1564,69 @@ func ReadJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 }
 
 func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]byte, error) {
-	var read bytes.Buffer
-	decoder := json.NewDecoder(io.TeeReader(body, &read))
+	read, decoder, err := ReadWholeJSON(body)
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
+		return nil, tooLarge
+	}
+	if err != nil {
+		return nil, InvalidJSONBody(err)
+	}
 	if err := decoder.Decode(value); err != nil {
-		var maxBytes *http.MaxBytesError
-		if errors.As(err, &maxBytes) {
-			return nil, tooLarge
-		}
 		if naming, ok := value.(routing.JSONFaultNamer); ok {
-			err = naming.FirstJSONFault(read.Bytes(), err)
+			err = naming.FirstJSONFault(read, err)
 		}
 		return nil, InvalidJSONBody(err)
 	}
 	if checked, ok := value.(routing.JSONBodyValidator); ok {
-		if err := checked.ValidateJSONBody(read.Bytes()); err != nil {
+		if err := checked.ValidateJSONBody(read); err != nil {
 			return nil, err
 		}
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		var maxBytes *http.MaxBytesError
-		if errors.As(err, &maxBytes) {
-			return nil, tooLarge
-		}
 		return nil, Errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
-	return read.Bytes(), nil
+	return read, nil
+}
+
+// ReadWholeJSON reads body to its end before any of it is decoded, since a request waits for room
+// for a large body at the body's end (LargeBodies). A body past its limit, or one the server refused,
+// is not decoded. The decoder of a body that another error cut meets that error where the bytes end.
+func ReadWholeJSON(body io.Reader) (read []byte, decoder *json.Decoder, err error) {
+	read, err = io.ReadAll(body)
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong || BodyRefused(err) {
+		return nil, nil, err
+	}
+	return read, json.NewDecoder(io.MultiReader(bytes.NewReader(read), endsWith{err})), nil
+}
+
+type endsWith struct{ err error }
+
+func (e endsWith) Read([]byte) (int, error) { return 0, cmp.Or(e.err, io.EOF) }
+
+// RefusedBodyError is the end of a body whose request the server refused while it read that body.
+type RefusedBodyError struct{ Refusal error }
+
+func (e RefusedBodyError) Error() string { return e.Refusal.Error() }
+
+func (e RefusedBodyError) Unwrap() error { return e.Refusal }
+
+func BodyRefused(err error) bool {
+	_, refused := errors.AsType[RefusedBodyError](err)
+	return refused
+}
+
+// ReadPastForm reads what follows a form's last boundary, as ReadWholeJSON reads a body to its end.
+// A connection that breaks there doesn't fail it, since the form is whole. A body past its limit
+// does, and so does a refused one.
+func ReadPastForm(body io.Reader) error {
+	_, err := io.Copy(io.Discard, body)
+	if tooLong, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return tooLong
+	}
+	if BodyRefused(err) {
+		return err
+	}
+	return nil
 }
 
 func InvalidJSONBody(err error) error {
@@ -1604,6 +1644,38 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		slog.Warn("dispatch: write json failed", "error", err)
 	}
+}
+
+// WriteTreesJSON answers r with body, a list whose texts carry display trees where r asked for them.
+// With trees the body goes out as it is encoded, since one text can repeat its tree in every row and
+// the whole answer is then many times the size of what the server read. It goes out under a 200 that
+// is already sent, so a body that fails on the way ends the connection instead of passing for whole.
+func WriteTreesJSON(w http.ResponseWriter, r *http.Request, body any) {
+	if !texttrees.Wanted(r) {
+		WriteJSON(w, http.StatusOK, body)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	err := encodeJSONLine(w, body)
+	if err == nil {
+		return
+	}
+	if r.Context().Err() == nil || !accesslog.MarkClosedByClient(w) {
+		accesslog.NoteStreamEnd(r.Context(), accesslog.StreamEndWrite)
+		slog.Warn("dispatch: an answer with trees ended before its last byte", "error", err)
+	}
+	panic(http.ErrAbortHandler)
+}
+
+func encodeJSONLine(out io.Writer, body any) error {
+	if err := jsonv2.MarshalWrite(out, body, json.DefaultOptionsV1()); err != nil {
+		return fmt.Errorf("encode JSON: %w", err)
+	}
+	if _, err := io.WriteString(out, "\n"); err != nil {
+		return fmt.Errorf("end the JSON line: %w", err)
+	}
+	return nil
 }
 
 type ErrorBody = apirefusal.ErrorBody
@@ -1818,6 +1890,13 @@ func (s *Server) Database() Queryer {
 		return RefusedQueryer{Err: err}
 	}
 	return pool
+}
+
+// BeginProjectWrite opens the transaction of a write on project key once the write has its turn.
+func (s *Server) BeginProjectWrite(ctx context.Context, key string) (pgx.Tx, error) {
+	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.ProjectOwner(key))
+	})
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

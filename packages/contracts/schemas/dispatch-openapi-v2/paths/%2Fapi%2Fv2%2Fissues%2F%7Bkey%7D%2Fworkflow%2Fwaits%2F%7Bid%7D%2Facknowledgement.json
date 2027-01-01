@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "The current proven architect acknowledges the first matching answer or deadline. For an answer, send answer_event_id. For a deadline, send the declaration event ID in deadline_event_id. Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch.",
+    "description": "The current proven architect acknowledges the first matching answer or deadline. For an answer, send answer_event_id. For a deadline, send the declaration event ID in deadline_event_id. Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch, and say with end_reason how it ended. The first end of a task wait stands with its reason.",
     "operationId": "putApiV2IssuesByKeyWorkflowWaitsByIdAcknowledgement",
     "parameters": [
       {
@@ -179,6 +179,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
