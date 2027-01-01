@@ -1,6 +1,6 @@
 import { issueFieldWrite } from "../issue/issue-field-writes";
+import { ofKind } from "../writes/write-kind";
 import { isLive, type Write } from "../writes/write-rows";
-import { ofKind } from "../writes/write-store";
 import type { InboxGroup } from "./grouping";
 
 /** `bands` with an empty band for each key of `kept` that none of them has, headed as the reader

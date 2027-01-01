@@ -186,26 +186,25 @@ describe("envoy OMP extension", () => {
         issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
         token_type: "DPoP",
         expires_in: 900,
-        envoy_path: "native",
+        envoy_path: "legacy",
       });
     });
     return { minted, asked, trades: () => trades };
   }
 
   test(
-    "a session names no path in its trades, and stays on the relay whatever the broker says",
+    "the released program without a server for the native path names the relay in its one trade for the listener and for NATS",
     inRow(async () => {
       const { asked } = brokerPod(() => "grant");
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?broker-no-paths");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?broker-names");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
-      const { context } = noticeContext("ses_no_paths");
+      const { context } = noticeContext("ses_names");
       const stop = rowSessionShutdown(fixture, context);
       await fixture.handlers.get("session_start")?.({}, context);
       await settle();
-      expect(asked.length).toBeGreaterThan(0);
-      expect(asked.filter((body) => body.has("envoy_paths"))).toEqual([]);
-      expect(natsState.controls.has("notifications.agent.ses_no_paths")).toBe(true);
+      expect(natsState.controls.has("notifications.agent.ses_names")).toBe(true);
+      expect(asked.map((body) => body.get("envoy_paths"))).toEqual(["legacy"]);
       await stop();
     })
   );

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -1158,9 +1160,8 @@ type requiredGraphIndex struct {
 	unique                       bool
 }
 
-// requiredGraphIndexes is the whole index set of the node and tuple store: the four read indexes
-// of graph_tuples, its two partial repeat keys, and the primary key and the one index of
-// graph_nodes. The primary key is checked apart (requireIndexSetInTheCatalog).
+// requiredGraphIndexes are the four read indexes of graph_tuples, its two partial repeat keys, and
+// graph_nodes_supertag. The primary key of graph_nodes is checked apart (requireIndexSetInTheCatalog).
 var requiredGraphIndexes = []requiredGraphIndex{
 	{
 		name: "graph_tuples_current", table: "graph_tuples",
@@ -1305,18 +1306,7 @@ func requireNewIndexesBuiltConcurrently(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the migrations: %v", err)
 	}
-	covered := map[int]bool{}
-	for _, migration := range migrations {
-		if migration.Baseline != nil {
-			for _, file := range migration.Baseline.Covers {
-				covered[file.Version] = true
-			}
-		}
-	}
-	for _, migration := range migrations {
-		if migration.Baseline != nil || covered[migration.Version] {
-			continue
-		}
+	for _, migration := range pgmigrate.PlanRun(migrations, nil, pgmigrate.Through(math.MaxInt)).Steps {
 		for _, match := range indexDeclaration.FindAllStringSubmatch(lineComment.ReplaceAllString(migration.SQL, ""), -1) {
 			table := sqlName(match[2])
 			if (table == "graph_tuples" || table == "graph_nodes") && (!migration.NonTransactional || match[1] == "") {

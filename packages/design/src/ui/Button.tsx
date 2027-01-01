@@ -80,7 +80,7 @@ function pressLook(
   return OWN_LOOK[variant];
 }
 
-export { buttonLook, COMPACT_SECONDARY };
+export { buttonLook };
 
 interface ShownReason {
   readonly id: string;
