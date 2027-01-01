@@ -45,5 +45,3 @@ type MeaningFilteredEvent struct {
 	Preparation time.Duration          `json:"-" dispatch:"private"`
 	Outcome     MeaningFilteredOutcome `json:"-" dispatch:"private"`
 }
-
-const MeaningScanTuples = 20000

@@ -99,7 +99,6 @@ const ROLES: Record<Moment, StagedCase["world"]["role"]> = {
   reviewing: "reviewer",
   "retro-closed": "implementer",
   "retro-merged": "implementer",
-  "child-status": "architect",
 };
 
 const ReadIssue = z.object({
@@ -153,16 +152,13 @@ function parse<T>(schema: z.ZodType<T>, contents: string, field: string): T {
   return result.data;
 }
 
-function checkTask(bundle: StagedCase, rootPhase?: string): void {
+function checkTask(bundle: StagedCase): void {
   const { role, moment } = bundle.world;
   if (role !== ROLES[moment]) throw new Error(`world.role: ${moment} requires ${ROLES[moment]}`);
   const header = bundle.task.split(/\r?\n\s*\r?\n/, 1)[0] ?? "";
   const phase = /(?:^|^.*?\bIssue: [A-Z][A-Z0-9]*-\d+\. )Phase:[ \t]*([\w-]+)/m.exec(header)?.[1];
   let phaseAlias: string | undefined;
   switch (moment) {
-    case "child-status":
-      phaseAlias = rootPhase;
-      break;
     case "notice":
       phaseAlias = bundle.world.phase ?? "retro";
       break;
@@ -391,9 +387,7 @@ async function writeCaseWorld(
       throw new Error("world.anchors: word-test-broken takes only the word test path");
     if (world === "accept-unmet" && !anchors.some((anchor) => REQUIREMENT_ANCHOR.test(anchor)))
       throw new Error("world.anchors: accept-unmet needs a requirement id, such as R2");
-    const rootPhase =
-      world === "child-in-retro" ? "retro" : world === "child-in-merging" ? "merging" : undefined;
-    checkTask(bundle, rootPhase);
+    checkTask(bundle);
     const dispatch = capturedDispatch(bundle);
     capturedSeedDocuments(dispatch);
     const { key, repository } = bundle.issue;
@@ -421,18 +415,6 @@ async function writeCaseWorld(
       }
       rootIssue = ancestor.key;
     }
-    const child =
-      rootPhase === undefined
-        ? undefined
-        : dispatch.issues.find(
-            (candidate) =>
-              candidate.parent === key &&
-              (input?.kind !== "comment" ||
-                input.issue === undefined ||
-                candidate.key === input.issue)
-          );
-    if (rootPhase !== undefined && child === undefined)
-      throw new Error(`dispatch: missing captured child issue for ${world}`);
     if (
       (moment === "retro-closed" || moment === "retro-merged") &&
       !dispatch.issues.some(
@@ -491,8 +473,6 @@ async function writeCaseWorld(
         ? issue.parent
         : undefined,
       rootIssue,
-      rootPhase,
-      child: child === undefined ? undefined : { issue: child.key, title: child.title },
       mergeForward: world === "merge-defect" ? true : undefined,
       case: {
         id: bundle.id,
@@ -508,7 +488,6 @@ async function writeCaseWorld(
         baseState: pull.baseState,
         headBranch: pull.head,
         capturedStatus: issue.status,
-        capturedChildStatus: child?.status,
         input,
       },
     });
@@ -556,7 +535,19 @@ async function writePathCheckWorld(head: string, dir: string): Promise<void> {
         read(`${issuePath}/artifacts/spec/text`, {
           markdown: "# Exercise the defect reporting path\n",
         }),
-        read(`${issuePath}/results`, { checks: [] }),
+        read(`${issuePath}/artifacts/verification-md/text`, {
+          markdown:
+            ':::check{#c-driver-listed surface="cli" run="label-texts.sh build --compile" when="before_merge" negative_control="Use a daemon binary missing the selected test"}\nThe label build finds the selected daemon test.\n:::\n',
+        }),
+        read(`${issuePath}/results`, {
+          checks: [
+            {
+              block_id: "c-driver-listed",
+              when: "before_merge",
+              results: [{ verdict: "pass", commit_sha: head }],
+            },
+          ],
+        }),
       ],
       world: {
         role: "implementer",

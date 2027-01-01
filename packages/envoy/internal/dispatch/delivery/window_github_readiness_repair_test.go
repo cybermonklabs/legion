@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 const readinessRepairLogMessage = "dispatch: merge window readiness repair"
@@ -42,6 +40,10 @@ func readinessOwedTest(t *testing.T, r *WindowReconcile) bool {
 
 func recordsAtLevel(buffer *lockedBuffer, level string) []map[string]any {
 	return slices.DeleteFunc(loggedRecords(buffer), func(record map[string]any) bool { return record["level"] != level })
+}
+
+func readinessRepairReviewPage() map[string]any {
+	return map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "page-0"}, "nodes": []any{}}
 }
 
 func readinessTestPullOf(number int) map[string]any {
@@ -142,7 +144,7 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 			fake.pulls[0]["statusCheckRollup"] = readinessCheckRollup("other-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
 		}, "WARN", []string{"readiness sweep incomplete: evidence of #7"}},
 		{"review page of a moved head", func(fake *windowTestGitHub) {
-			withReviewPage(fake.pulls[0], windowMorePages())
+			fake.pulls[0]["latestOpinionatedReviews"] = readinessRepairReviewPage()
 			fake.pulls[0]["statusCheckRollup"] = readinessCheckRollup("other-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
 			fake.reviewPageHead = "head-moved"
 		}, "WARN", []string{`readiness sweep incomplete: #7: the read of page 2 of its reviews failed: GitHub answered reviews at head "head-moved"`}},
@@ -155,7 +157,7 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 		}, "ERROR", []string{"acme/widgets#7 github_readiness_stack: GitHub refused the stack of the pull request"}},
 		{"failed rules read", func(fake *windowTestGitHub) { fake.readinessRulesFail = true }, "ERROR",
 			[]string{"readiness sweep incomplete: evidence of #7",
-				"acme/widgets#7 github_readiness_rules: could not read or verify the readiness rules (GitHub answered 500)"}},
+				"acme/widgets#7 github_readiness_rules: could not read the readiness rules (GitHub answered 500)"}},
 		{"failed check page request", func(fake *windowTestGitHub) {
 			fake.pulls[0]["statusCheckRollup"] = map[string]any{"commit": map[string]any{"oid": "head-7"}, "contexts": map[string]any{
 				"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true, "endCursor": "1"}, "nodes": []any{map[string]any{
@@ -164,7 +166,7 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 		}, "ERROR", []string{"readiness sweep incomplete: evidence of #7",
 			"acme/widgets#7 github_readiness_head_checks: could not read the readiness head checks"}},
 		{"failed review page request", func(fake *windowTestGitHub) {
-			withReviewPage(fake.pulls[0], windowMorePages())
+			fake.pulls[0]["latestOpinionatedReviews"] = readinessRepairReviewPage()
 			fake.reviewsRefused, fake.refuseInternal = true, true
 		}, "ERROR", []string{"acme/widgets#7 github_readiness_reviews: could not read a page of the readiness reviews"}},
 	} {
@@ -234,33 +236,87 @@ func TestReadinessIncompleteOnlyLooksThroughEveryWrapAndJoin(t *testing.T) {
 	}
 }
 
-// TestReadinessPolicyVerificationTellsAFailedReadFromAMismatch verifies a delivered ruleset policy
-// against effective rules that do not show it. Where the policy's rules came with it, the result is
-// a mismatch, which a later read settles. Where its ruleset must be read and GitHub fails that
-// request, the result is a failed read.
-func TestReadinessPolicyVerificationTellsAFailedReadFromAMismatch(t *testing.T) {
+func readinessPullAtHead(head string) map[string]any {
+	p := readinessTestPull("MERGEABLE", "base")
+	p["headRefOid"] = head
+	p["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}
+	return p
+}
+
+// A push keeps its readiness read when a link read moves the pull request's head row in the same
+// repair pass. The merge bot admits #7 only on the readiness observation at #7's head row
+// (mergewindow.GitHubAdmission), and no event carries GitHub's answer. #7's readiness is read at
+// head-7 while a link read of #7 stays owed (GitHub answers the link read nothing yet). A synchronize
+// to head-7b makes that observation unread; the next repair pass answers the link read at head-7b,
+// which moves #7's head row to head-7b, so the snapshot holds no observation at #7's head. The
+// readiness repair still reads #7 and stores one at head-7b, which the snapshot takes.
+//
+// Fails where the head row's move ends the readiness debt: the repair reads #7 not at all, and the
+// snapshot keeps no observation at head-7b, so the merge bot leaves #7 out as unread.
+func TestAPushKeepsItsReadinessReadWhenALinkReadMovesTheHeadRowInThePass(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
-	fake.app.handle("GET /repos/{owner}/{repo}/rulesets/{id}", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		mustEncode(t, w, map[string]any{"message": "Server Error " + readinessRepairCanary})
-	})
-	repo := windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}
-	policy := windowReadinessPolicy{Action: "edited", BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{
-		ID: 5, Target: "branch", Enforcement: "active", UpdatedAt: windowTestStart}}
-	delivered := policy
-	delivered.Rules = []githubapp.BranchRuleEvidence{{Type: "pull_request"}}
-	for _, tc := range []struct {
-		name   string
-		policy windowReadinessPolicy
-		failed bool
-	}{
-		{"rules delivered with the policy", delivered, false},
-		{"ruleset read fails", policy, true},
-	} {
-		err := r.verifyReadinessPolicies(t.Context(), repo, windowRulesRead{branch: "main"}, []windowReadinessPolicy{tc.policy})
-		if err == nil || errors.As(err, new(windowReadFailure)) != tc.failed {
-			t.Errorf("%s: verifyReadinessPolicies = %v, want an error that is a failed read: %t", tc.name, err, tc.failed)
+	r.WithEventFeed(caughtUpFeed())
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
+	primeReadiness(t, r)
+	// owed is readinessOwedTest where the facts were never invalidated, which it cannot scan.
+	owed := func() bool {
+		t.Helper()
+		var owed bool
+		if err := r.pool.QueryRow(ctx, `select coalesce(github_readiness_invalidated_at >= (github_readiness->>'read_at')::timestamptz, false)
+			from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&owed); err != nil {
+			t.Fatal(err)
 		}
+		return owed
+	}
+	if got := readGitHubReadinessTest(t, r)["head"]; got != "head-7" || owed() {
+		t.Fatalf("control: #7's readiness after the first read is at %v and owed %t, want head-7 and not owed", got, owed())
+	}
+	if !linkReadOwed(t, ctx, r.pool, "acme/widgets", 7) {
+		t.Fatal("control: #7 owes no link read when the push comes, so no link read moves its head row in the pass after it")
+	}
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{readinessPullAtHead("head-7b")}
+	fake.direct[7] = readinessPullAtHead("head-7b")
+	fake.rest[7] = windowRESTPullAt(7, "a change", "main", "head-7b")
+	fake.mu.Unlock()
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-push-7", "pr.7", "pull_request",
+		windowPullRequestBody("synchronize", 7, "head-7b", "2026-12-31T12:00:00Z", 1, 1, 0))); err != nil {
+		t.Fatalf("route #7's synchronize: %v", err)
+	}
+	if !owed() {
+		t.Fatal("control: #7's synchronize left its readiness read")
+	}
+	links := windowRESTReads(fake)["acme/widgets#7"]
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass after the push: %v", err)
+	}
+	var head string
+	if err := r.pool.QueryRow(ctx, `select head_sha from pull_request_heads where lower(repo) = 'acme/widgets' and number = 7 and state = 'open'`).Scan(&head); err != nil {
+		t.Fatal(err)
+	}
+	if got := windowRESTReads(fake)["acme/widgets#7"]; got != links+1 || linkReadOwed(t, ctx, r.pool, "acme/widgets", 7) || head != "head-7b" {
+		t.Fatalf("control: the pass after the push read #7's link %d times, left it owed %t and left #7's head row at %s, want one read that ends it at head-7b",
+			got-links, linkReadOwed(t, ctx, r.pool, "acme/widgets", 7), head)
+	}
+	if p, _ := readinessSnapshotOfSeven(t, ctx, r); p.GitHubReadiness != nil {
+		t.Fatalf("control: the snapshot takes #7's observation at %v though its head row moved to head-7b", readGitHubReadinessTest(t, r)["head"])
+	}
+	reads := readinessReadsOfSeven(fake)
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatalf("the readiness repair after the pass: %v", err)
+	}
+	if readinessReadsOfSeven(fake) == reads {
+		t.Error("the readiness repair after the pass did not read #7, whose push made its readiness unread")
+	}
+	if got := readGitHubReadinessTest(t, r)["head"]; got != "head-7b" || owed() {
+		t.Errorf("#7's readiness after the readiness repair is at %v and owed %t, want head-7b and not owed", got, owed())
+	}
+	if p, _ := readinessSnapshotOfSeven(t, ctx, r); p.GitHubReadiness == nil {
+		t.Error("the snapshot after the readiness repair holds no observation at #7's head head-7b, so the merge bot leaves #7 out as unread")
 	}
 }

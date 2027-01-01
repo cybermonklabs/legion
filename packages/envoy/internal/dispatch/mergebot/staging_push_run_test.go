@@ -92,6 +92,52 @@ func TestStagingPushRunACancelledJobRunsTheGroupAgain(t *testing.T) {
 	requireDeparturesName(t, r, map[int][]int{1: nil, 2: nil, 3: nil, 4: nil})
 }
 
+// A job that two runs cancelled beside an unrelated failure ran the group again twice. When the
+// third run's own end is cancelled, that job is still counted a third time: the group ends there
+// and blames no member, with no fourth push.
+func TestStagingPushRunACancelledJobCountsInACancelledRun(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.ended = map[int64]string{100: "failure", 200: "failure", 300: "cancelled"}
+	file := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
+	for _, run := range []int64{100, 200, 300} {
+		r.g.jobs[run] = append(pushRedJobs(), mergebot.RunJob{Name: "stopped sibling", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"})
+		r.g.failures[run] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
+	}
+	r.step(t)
+	for i := 0; i < 8 && r.first(t).Verdict == ""; i++ {
+		r.step(t)
+	}
+	s := r.first(t)
+	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || len(d.calls) != 3 || s.Cancels["stopped sibling"] != 3 || s.Cancels["workflow (cancelled)"] != 1 {
+		t.Fatalf("a cancelled job of a cancelled third run was not counted a third time: %+v; %s", s, r.logs.String())
+	}
+	for _, l := range recoveryLeft(t, r) {
+		if l.Reason != mergebot.LeftCancelledThrice {
+			t.Fatalf("a member was blamed for lost runs: %+v", l)
+		}
+	}
+}
+
+// A run whose failed targets name a cancelled job runs the group again even when the jobs read
+// shows no job cancelled, and it is still counted as lost work, under a name of its own.
+func TestStagingPushRunACancelOnlyTheFailedTargetsNameIsCounted(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.ended = map[int64]string{100: "failure"}
+	r.g.jobs[100] = pushRedJobs()
+	file := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
+	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.step(t)
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushRunsAgain || s.Verdict != "" ||
+		!reflect.DeepEqual(s.Cancels, map[string]int{mergebot.CancelledInFailedTargetsWork: 1}) || !reflect.DeepEqual(s.Pushes[0].Cancelled, []string{mergebot.CancelledInFailedTargetsWork}) {
+		t.Fatalf("a cancel only the failed targets name was not counted: %+v; %s", s, r.logs.String())
+	}
+}
+
 func TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
@@ -210,15 +256,40 @@ func TestStagingPushRunACancelledWorkflowNamesNoPullRequest(t *testing.T) {
 	}
 	s := r.first(t)
 	left := recoveryLeft(t, r)
-	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels["workflow"] != 3 || len(left) != 4 {
+	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels["workflow (cancelled)"] != 3 || len(left) != 4 {
 		t.Fatalf("the third cancelled workflow did not stop the staging: staging=%+v left=%+v; %s", s, left, r.logs.String())
 	}
 	for _, row := range left {
-		if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 || row.Test != "workflow" {
+		if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 || row.Test != "workflow (cancelled)" {
 			t.Fatalf("departure has the wrong cause: %+v", row)
 		}
 	}
 	requireDeparturesName(t, r, map[int][]int{1: {}, 2: {}, 3: {}, 4: {}})
+}
+
+// A run whose only cancelled job is the run's private-names is a run with no result like any other:
+// the third such run ends the staging cancelled_three_times, so no such staging holds the repository.
+func TestStagingPushRunThreeCancelledPrivateNamesRunsEndTheStaging(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.everyRun([]mergebot.RunJob{
+		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: "private-names", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"},
+	})
+	for range 3 {
+		r.step(t)
+	}
+	s := r.first(t)
+	left := recoveryLeft(t, r)
+	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels["private-names"] != 3 || len(left) != 4 {
+		t.Fatalf("the third cancelled private-names run did not end the staging: staging=%+v left=%+v calls=%+v; %s", s, left, d.calls, r.logs.String())
+	}
+	for _, row := range left {
+		if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 {
+			t.Fatalf("departure has the wrong cause: %+v", row)
+		}
+	}
 }
 
 func TestStagingPushRunMissingRunUsesStartTimeoutRecovery(t *testing.T) {
@@ -314,6 +385,38 @@ func TestStagingPushRunCancelledRunWithTimedOutJobSplits(t *testing.T) {
 		{Name: "slow test", Status: "completed", Conclusion: "timed_out"},
 		{Name: "cancelled sibling", Status: "completed", Conclusion: "cancelled"},
 	}
+	r.step(t)
+	requirePushRunUnknownSplit(t, r)
+}
+
+type timeoutReadOnce struct {
+	mergebot.StagingReads
+	read bool
+}
+
+func (g *timeoutReadOnce) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
+	jobs, err := g.StagingReads.RunJobs(ctx, repo, run)
+	for i := range jobs {
+		if g.read && jobs[i].Conclusion == "timed_out" {
+			jobs[i].Conclusion = "cancelled"
+		}
+	}
+	g.read = true
+	return jobs, err
+}
+
+// The bot stores the jobs that a read confirmed timed out with a cancelled run's end, so a later
+// read that cannot confirm the timeout does not turn the failed test work into a restart.
+func TestStagingPushRunKeepsATimeoutItConfirmedOnce(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.jobs[100] = []mergebot.RunJob{
+		{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: "slow test", Status: "completed", Conclusion: "timed_out"},
+		{Name: "cancelled sibling", Status: "completed", Conclusion: "cancelled"},
+	}
+	r.b.StagingGitHub = &timeoutReadOnce{StagingReads: r.g}
 	r.step(t)
 	requirePushRunUnknownSplit(t, r)
 }

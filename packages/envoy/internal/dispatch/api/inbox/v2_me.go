@@ -92,8 +92,8 @@ const markWriteText = "issue: each field replaces the stored " +
 	"an issue mark's actor naming a session other than the one the credential proved, or, where it proved none, one that now acts for another person, 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
 
-func v2MarkIDs() *core.IdRoute {
-	return &core.IdRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
+func v2MarkIDs() *routing.IDRoute {
+	return &routing.IDRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
 }
 
 type markStaleV2 struct {
@@ -284,7 +284,7 @@ func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 		}
 		marks, total = append(marks, page...), total+held
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(marks, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(marks, total, query.PageQuery))
 }
 
 func (s *Server) getMarkV2(w http.ResponseWriter, r *http.Request) {
@@ -301,7 +301,7 @@ func (s *Server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mark)
+	routing.WriteJSON(w, http.StatusOK, mark)
 }
 
 func (s *Server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
@@ -317,7 +317,7 @@ func (s *Server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mark)
+	routing.WriteJSON(w, http.StatusOK, mark)
 }
 
 func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
@@ -340,7 +340,7 @@ func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, markUpdatesV2{Updated: updated})
+	routing.WriteJSON(w, http.StatusOK, markUpdatesV2{Updated: updated})
 }
 
 type markWrite struct {
