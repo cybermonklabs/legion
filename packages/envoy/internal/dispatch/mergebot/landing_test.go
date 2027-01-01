@@ -481,29 +481,35 @@ func landingRigOn(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *lan
 
 func startLandingRig(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
-	var stacks [][]int
-	if len(layers) > 1 {
-		for i := range r.group.Members {
-			if i > 0 && slices.Contains(layers, r.group.Members[i].Number) && slices.Contains(layers, r.group.Members[i-1].Number) {
-				r.group.Members[i].Lower = r.group.Members[i-1].Number
-			}
-		}
-		base := r.group.BaseSHA
-		for i, n := range layers {
-			pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })]
-			pr.Stack, pr.StackKnown = &mergewindow.StackPlace{Number: layers[0], Trunk: botBranch}, true
-			if i > 0 {
-				pr.BaseRef = fmt.Sprintf("branch-%d", layers[i-1])
-			}
-			setStagingGitHubInputs(pr, base)
-			pr.GitHubReadiness.Rules.Ref = botBranch
-			base = pr.Head
-		}
-		stacks = append(stacks, layers)
-		r.b.Stacks = mergebot.Stacks{stagingRepo: true}
-		r.recordGroup(t)
+	return passedLanding(t, r, stackLayers(t, r, layers...)...)
+}
+
+// stackLayers makes layers, members of r's group in group order, one stack on the bot branch and
+// returns it in the form wireLandingGitHub takes. Fewer than two layers make no stack.
+func stackLayers(t *testing.T, r *stagingRig, layers ...int) [][]int {
+	t.Helper()
+	if len(layers) < 2 {
+		return nil
 	}
-	return passedLanding(t, r, stacks...)
+	for i := range r.group.Members {
+		if i > 0 && slices.Contains(layers, r.group.Members[i].Number) && slices.Contains(layers, r.group.Members[i-1].Number) {
+			r.group.Members[i].Lower = r.group.Members[i-1].Number
+		}
+	}
+	base := r.group.BaseSHA
+	for i, n := range layers {
+		pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })]
+		pr.Stack, pr.StackKnown = &mergewindow.StackPlace{Number: layers[0], Trunk: botBranch}, true
+		if i > 0 {
+			pr.BaseRef = fmt.Sprintf("branch-%d", layers[i-1])
+		}
+		setStagingGitHubInputs(pr, base)
+		pr.GitHubReadiness.Rules.Ref = botBranch
+		base = pr.Head
+	}
+	r.b.Stacks = mergebot.Stacks{stagingRepo: true}
+	r.recordGroup(t)
+	return [][]int{layers}
 }
 
 func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *landingGitHub) {
@@ -539,7 +545,6 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 	for range n {
 		s := &r.readiness.Snapshot
 		if s.BaseSHA != g.main {
-			before := s.BaseSHA
 			s.BaseSHA = g.main
 			stamp := time.Now().UTC()
 			for i := range s.PullRequests {
@@ -560,20 +565,24 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 			}
 			// The window's repository row follows the push of main as the window applies a push
 			// that is no force push (delivery's recordWindowPush): base_sha moves from the main the
-			// landing left to the new one only where the row still holds the old. The bot reads a
-			// member's stored facts only at the main that row holds (LandingObservations).
-			moved, err := r.p.Exec(t.Context(), `update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
-				where repo = $1 and default_branch = $2 and base_sha = $4 and $4 <> ''`, r.group.Repo, s.DefaultBranch, g.main, before)
-			if err != nil {
-				t.Fatal(err)
+			// row holds to the new one. The bot reads a member's stored facts only at the main that
+			// row holds (LandingObservations). A second process of the same database (sweptProcess)
+			// may hold an older snapshot, or see the push after the window applied it, so the row's
+			// own main is the one the push moves it from.
+			var before string
+			if err := r.p.QueryRow(t.Context(), `select base_sha from merge_window_repositories where repo = $1 and default_branch = $2`,
+				r.group.Repo, s.DefaultBranch).Scan(&before); err != nil {
+				t.Fatalf("the window's row of %s on %s: %v", r.group.Repo, s.DefaultBranch, err)
 			}
-			if moved.RowsAffected() != 1 {
-				// A second process of the same database (sweptProcess) sees the push after the window
-				// applied it: the row then already holds the new main.
-				var held string
-				if err := r.p.QueryRow(t.Context(), `select base_sha from merge_window_repositories where repo = $1`, r.group.Repo).Scan(&held); err != nil || held != g.main {
-					t.Fatalf("the window's row of %s moved %d rows from %s to %s and holds %q (%v); want it moved, as the window applies the push",
-						r.group.Repo, moved.RowsAffected(), before, g.main, held, err)
+			if before != g.main {
+				moved, err := r.p.Exec(t.Context(), `update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
+					where repo = $1 and default_branch = $2 and base_sha = $4 and $4 <> ''`, r.group.Repo, s.DefaultBranch, g.main, before)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if moved.RowsAffected() != 1 {
+					t.Fatalf("the window's row of %s moved %d rows from %q to %s; want one, as the window applies the push",
+						r.group.Repo, moved.RowsAffected(), before, g.main)
 				}
 			}
 			if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&e.PassAt); err != nil {
@@ -1246,6 +1255,7 @@ func TestMergeBotReadsOnlyTheAcceptedRunAndTestedMember(t *testing.T) {
 		want               bool
 	}{
 		{"legacy run", prefix + "41\nTrain-Member: #3 head-3", "41", stack[1:], true},
+		{"empty_message", "", "41", stack[1:], false},
 		{"dash_title", "--- Fix things (#3)\n\nTrain-Run: 41\nTrain-Member: #3 head-3", "41", stack[1:], true},
 		{"extra_member_after_divider", "Fix things (#3)\n\nTrain-Run: 41\nTrain-Member: #3 head-3\n---\nTrain-Member: #9 head-9\nSigned-off-by: Fixture Coworker <coworker@example.invalid>", "41", stack[1:], false},
 		{"unknown_train_trailer", prefix + "41\nTrain-Member: #3 head-3\nTrain-Extra: not part of this train", "41", stack[1:], false},

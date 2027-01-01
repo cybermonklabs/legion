@@ -42,7 +42,7 @@ const windowReadinessSubjectSelection = windowReadinessIdentity +
 	` baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
 func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases duty.Leases) {
-	wait := windowReadinessStartRetry
+	backoff := duty.Backoff{First: windowReadinessStartRetry, Max: windowReadinessStartRetryMax}
 	for {
 		err := errReadinessNotRun
 		duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, time.Time{}, 0, func(ctx context.Context) {
@@ -55,15 +55,11 @@ func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases
 			r.logger.Warn("dispatch: merge window readiness read at start; every repository holds coverage, so the sweep's schedule reads again", "error", err)
 			return
 		}
+		wait := backoff.Next()
 		r.logger.Warn("dispatch: merge window readiness read at start", "error", err, "retry_in", wait)
-		timer := r.clock.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if r.clock.Sleep(ctx, wait) != nil {
 			return
-		case <-timer.C():
 		}
-		wait = min(2*wait, windowReadinessStartRetryMax)
 	}
 }
 
@@ -660,7 +656,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// can answer the old rules for a while after it sends the delivery, and a pull request whose
 	// facts row did not exist at the wake has no invalidation of its own. A review event, a
 	// dismissal, an approval or a change request, invalidates the review fact the same way: a read
-	// that started after the event's receipt proves it, and the read asks for no review.
+	// that started after the event's receipt proves it, and the read asks for no review. A change
+	// request stands beyond that (windowReadinessFence.ChangeRequests): below, while one stands, a
+	// read's review decision other than CHANGES_REQUESTED, as one that lags the event, stays unread.
 	read := started
 	if previous == nil && o != nil && o.Rules != nil && !o.Rules.ReadAt.IsZero() && o.Rules.ReadAt.Before(read) {
 		read = o.Rules.ReadAt
@@ -707,21 +705,37 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			o.HeadChecks = nil
 		}
 	}
+	if o != nil && p.State == "OPEN" && fence != nil && len(fence.ChangeRequests) != 0 && o.Review != "CHANGES_REQUESTED" {
+		o.Review, o.NonCandidate = "", false
+	}
 	covered := repo.covered(p, o)
 	// A read after an invalidation that left the pull request uncovered owes another read, whether
 	// it kept no rules, as where the rules read failed, or kept them and not all else, as where the
 	// check rollup answered another commit: the repair reads it again (Retry) with no event to come,
 	// each time in a row later than the time before (windowReadinessRetry), until a read covers it.
-	// GitHub's own conflict result owes no read: the git worker answers the conflict with main.
+	// GitHub's own conflict result owes no read of a window subject: the git worker answers the
+	// conflict with main. A Legion task subject's evidence still takes it (workflowstore's forPull
+	// answers YES only on MERGEABLE), and GitHub computes it only once asked, answering UNKNOWN until
+	// then, so a task subject that could land (not NonCandidate) and got UNKNOWN is read again soon
+	// (pending, windowConflictRetry), later each time in a row at the same base.
 	owed := invalidated != nil || settled != nil
-	if o != nil && !covered && owed && fence == nil {
+	_, native := repo.taskSubjects[p.Number]
+	pending := native && covered && p.State == "OPEN" && o != nil && o.Conflict == "UNKNOWN" && !o.NonCandidate
+	if o != nil && (!covered && owed || pending) && fence == nil {
 		fence = &windowReadinessFence{Head: o.Head}
 	}
 	if fence != nil {
-		fence.Retry = !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
+		wait := windowReadinessRetry
+		if pending {
+			wait = windowConflictRetry
+			if held == nil || held.Base != o.Base || held.Conflict != "UNKNOWN" {
+				fence.Retries = 0
+			}
+		}
+		fence.Retry = pending || !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 		if fence.Retry {
 			fence.Retries++
-			fence.RetryAt = r.clock.Now().Add(windowReadinessRetry.Ceiling(fence.Retries)).Truncate(time.Microsecond)
+			fence.RetryAt = r.clock.Now().Add(wait.Ceiling(fence.Retries)).Truncate(time.Microsecond)
 		} else {
 			fence.Retries, fence.RetryAt = 0, time.Time{}
 		}

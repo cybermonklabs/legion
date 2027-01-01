@@ -133,7 +133,7 @@ class Live:
         paths = {key: (f'/api/v2/{path}?{query}', field) for key, (path, field) in ROUTES.items()}
         if route == 'native':
             paths = {'decisions': paths['decisions'],
-                     'tail': (f'/api/v1/merge-window/repos/{self.repo.lower()}/tail', None)}
+                     'tail': (f'/api/v2/merge-window/tail?{parse.urlencode({"repo": self.repo})}', None)}
         opener = request.build_opener(NoRedirect)
         answer = {}
         for key, (path, field) in paths.items():

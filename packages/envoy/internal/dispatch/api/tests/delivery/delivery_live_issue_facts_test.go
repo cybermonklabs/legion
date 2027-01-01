@@ -12,84 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
-
-func issueFactsChange(project, issue string, closedBefore, closedAfter time.Time) delivery.Change {
-	return delivery.Change{Seq: 1, Kind: delivery.ChangeKindIssueFacts, Repo: project, Ref: issue, TOld: &closedBefore, TNew: &closedAfter}
-}
-
-func boardViewShowing(project string, issues ...string) *core.DeliveryViewForTest {
-	return viewShowingIssues(*core.NewDeliveryLiveSpecForTest(core.DeliveryLiveSpecFieldsForTest{Kind: core.LegionBoardViewForTest, Project: project}), issues)
-}
-
-func viewShowingIssues(spec core.DeliveryLiveSpecForTest, issues []string) *core.DeliveryViewForTest {
-	view := core.NewDeliveryViewForTest(core.DeliveryViewFieldsForTest{Spec: spec, Issues: map[string]struct{}{}})
-	for _, issue := range issues {
-		core.DeliveryViewIssuesForTest(view)[issue] = struct{}{}
-	}
-	return view
-}
-
-// TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject: a write of one issue's stored Legion
-// facts marks the Legion board of that issue's project and no other view at all. A process of an
-// earlier release can still write such a row while it serves beside this one. The board's answer
-// reads no stored facts row, so its recompute sends nothing where nothing it shows moved; the mark
-// is how a change that waits in the change log's outbox wakes a view
-// (TestTheHubDrainsBeforeItReadsTheLog). The view of an issue is not woken, whichever issue it names,
-// since its answer reads no stored facts either.
-func TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
-	change := issueFactsChange("INFRA", "INFRA-7", now.Add(-26*time.Hour), now.Add(-2*time.Hour))
-
-	type viewCase struct {
-		what string
-		view *core.DeliveryViewForTest
-		want bool
-	}
-	tests := []viewCase{
-		{"a Legion board of the project that shows the issue", boardViewShowing("INFRA", "INFRA-7", "INFRA-8"), true},
-		{"a Legion board of the project that shows other issues", boardViewShowing("INFRA", "INFRA-8"), true},
-		{"a Legion board of the project that shows none", boardViewShowing("INFRA"), true},
-		{"a Legion board of another project", boardViewShowing("OPS", "OPS-7"), false},
-	}
-	for _, kind := range slices.Sorted(maps.Keys(core.DeliveryLiveKindsForTest)) {
-		if kind == core.LegionBoardViewForTest {
-			continue
-		}
-		for _, key := range []string{change.Ref, "INFRA-8"} {
-			spec := *core.NewDeliveryLiveSpecForTest(core.DeliveryLiveSpecFieldsForTest{Kind: kind, Project: change.Repo, Issue: key})
-			tests = append(tests, viewCase{kind + " showing " + key, viewShowingIssues(spec, []string{key}), false})
-		}
-	}
-	woken, left := 0, 0
-	for _, test := range tests {
-		got := core.DeliveryViewTouchedByForTest(test.view, change)
-		if got != test.want {
-			t.Errorf("%s: touchedBy = %t, want %t", test.what, got, test.want)
-		}
-		if got {
-			woken++
-		} else {
-			left++
-		}
-	}
-	t.Logf("a change of %s in %s: %d of %d views woken, %d left", change.Ref, change.Repo, woken, len(tests), left)
-}
-
-func TestAnIssueFilingsChangeRecomputesNoView(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
-	change := delivery.Change{Seq: 1, Kind: delivery.ChangeKindIssueFilings, Repo: "INFRA", Ref: "INFRA-7", TNew: &now}
-	for kind := range core.DeliveryLiveKindsForTest {
-		view := viewShowingIssues(*core.NewDeliveryLiveSpecForTest(core.DeliveryLiveSpecFieldsForTest{Kind: kind, Project: change.Repo, Issue: change.Ref}), []string{change.Ref})
-		if core.DeliveryViewTouchedByForTest(view, change) {
-			t.Errorf("an issue_filings change touched the %s view", kind)
-		}
-	}
-}
 
 // TestWhatTheLegionViewSendsForEachChange: the board is sent field by field, each whole, and a
 // recompute that moved only the clock sends nothing: the body's computed_at is left out of every
@@ -138,26 +62,6 @@ func TestWhatTheLegionViewSendsForEachChange(t *testing.T) {
 				t.Fatalf("the delta sets %v, want %v and nothing else", set, row.set)
 			}
 		})
-	}
-}
-
-func writeIssueFacts(t *testing.T, database *store.Store, project, issue, root string, first, last time.Time, closed *time.Time) {
-	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into issue_facts (project_key, issue_key, root_key, opened_at, work_first_at, work_last_at, closed_at)
-		values ($1, $2, $3, $4, $4, $5, $6)
-		on conflict (project_key, issue_key) do update set root_key = excluded.root_key, opened_at = excluded.opened_at,
-			work_first_at = excluded.work_first_at, work_last_at = excluded.work_last_at, closed_at = excluded.closed_at`,
-		project, issue, root, first, last, closed); err != nil {
-		t.Fatalf("write the stored facts of %s: %v", issue, err)
-	}
-}
-
-func recomputeOfView(t *testing.T, frame core.DeliveryLiveView, othersSeen ...string) func(core.DeliveryHubNoteForTest) bool {
-	t.Helper()
-	key := keyOfView(t, frame, othersSeen...)
-	return func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && core.DeliveryHubNoteViewForTest(&note) == key && core.DeliveryHubNoteCauseForTest(&note) == core.DeliveryCauseChangeForTest
 	}
 }
 

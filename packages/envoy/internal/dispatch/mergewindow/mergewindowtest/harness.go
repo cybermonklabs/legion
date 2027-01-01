@@ -165,6 +165,7 @@ type GitHub struct {
 	codeOwnerReview   bool
 	counter           *githubtest.Counter
 	graphQLQueries    []string
+	restRequests      []string
 
 	rulesReads, rulesNotModified   int
 	rulesFailures, rulesFailStatus int
@@ -207,6 +208,14 @@ func (g *GitHub) GraphQLQueries() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.graphQLQueries)
+}
+
+// RESTRequests is the method and path of each request the fake GitHub served other than GraphQL, in
+// the order it served them.
+func (g *GitHub) RESTRequests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.restRequests)
 }
 
 // CheckMints counts every Checks write mint requested for repo, including refused mints.
@@ -571,8 +580,9 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 }
 
 // CIRecords is the harness's fake of Dispatch's CI record (cievents.HeadsReader). A head has no
-// record until Failed, Running, Lacks or Add gives it one; Absent and Refuse can override that
-// record. Each run Failed, Running and Lacks give is GitHub Actions', in one check suite.
+// record until Failed, Running, Queued, Lacks or Add gives it one; Absent and Refuse can override
+// that record. Each run Failed, Running, Queued and Lacks give is GitHub Actions', in one check
+// suite.
 type CIRecords struct {
 	mu       sync.Mutex
 	heads    map[string]cievents.Head
@@ -604,6 +614,12 @@ func (c *CIRecords) Failed(head string, names ...string) {
 // a record present again. Every other check the record holds passed, as Failed leaves them.
 func (c *CIRecords) Running(head string, names ...string) {
 	c.give(head, "ci-ok", names, func(run *cievidence.CheckRun) { run.Status, run.Conclusion = cievidence.RunInProgress, "" })
+}
+
+// Queued gives head's record the checks names queued, each a run that has not started, a record
+// present again. Every other check the record holds passed, as Failed leaves them.
+func (c *CIRecords) Queued(head string, names ...string) {
+	c.give(head, "ci-ok", names, func(run *cievidence.CheckRun) { run.Status, run.Conclusion = cievidence.RunQueued, "" })
 }
 
 // Lacks gives head's record no run of the checks names, a record present again that holds a
@@ -1142,6 +1158,14 @@ func (h *Harness) PushUnread(n int, head string) bool {
 	return queued
 }
 
+// JournalPush writes the journal's row of a push of pull request n to head at at, and delivers
+// nothing.
+func (h *Harness) JournalPush(n int, head string, at time.Time) {
+	h.t.Helper()
+	h.Exec(`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ($1, $2, $3, 'push', 'github', $3, $4, clock_timestamp())`, Repo, n, head, at)
+}
+
 // Enqueue and Dequeue change the authoritative fake first, deliver the queue invalidation,
 // then drive the same queue refresh the reconcile runner drives on its dedicated wake (refresh).
 // Enqueue answers the head of the merge group the fake's queue reports for n (queueGroupHead).
@@ -1468,7 +1492,7 @@ func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	if _, err := h.reconcile().Sweep(h.t.Context(), false); err != nil {
+	if _, err := h.reconcile().Sweep(h.t.Context()); err != nil {
 		return err
 	}
 	h.ReadGitHubSweep()
@@ -1568,6 +1592,9 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if path != "/graphql" {
+		g.restRequests = append(g.restRequests, r.Method+" "+path)
+	}
 	if strings.Contains(path, "/check-runs") && (r.Method == http.MethodPost || r.Method == http.MethodPatch) {
 		g.attempts++
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")

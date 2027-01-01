@@ -236,8 +236,24 @@ func TestWindowReadinessFingerprintIgnoresReadTimes(t *testing.T) {
 		t.Fatal("fingerprinting mutated the observation")
 	}
 	o.Review = "CHANGES_REQUESTED"
-	if latest := mergewindow.FingerprintOf("test", s); latest == first {
+	reviewed := mergewindow.FingerprintOf("test", s)
+	if reviewed == first {
 		t.Fatal("a same-head review change did not change the fingerprint")
+	}
+	// GitHub's own conflict result decides no admission, but the decision journal records it with
+	// each decision, and a pass whose input did not change fills new events from those decisions.
+	was := o.Conflict
+	o.Conflict = mergewindow.MergeableUnknown
+	if was == mergewindow.MergeableUnknown {
+		o.Conflict = mergewindow.MergeableYes
+	}
+	if mergewindow.FingerprintOf("test", s) == reviewed {
+		t.Fatalf("GitHub's conflict result moved from %q to %q and the fingerprint stayed, so the journal keeps the old result", was, o.Conflict)
+	}
+	if !mergewindow.SameGitHubEvidence(o, &mergewindow.GitHubReadiness{Head: o.Head, BaseRef: o.BaseRef, Base: o.Base, Review: o.Review,
+		Conflict: mergewindow.MergeableConflicting, RepositoryID: o.RepositoryID, PullID: o.PullID, NonCandidate: o.NonCandidate,
+		Rules: o.Rules, OpenReviewRequests: o.OpenReviewRequests, HeadChecks: o.HeadChecks, ReadAt: o.ReadAt}) {
+		t.Fatal("GitHub's conflict result alone changed a landing's evidence")
 	}
 }
 

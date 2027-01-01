@@ -1596,12 +1596,13 @@ func TestGitHubReadinessTargetPushForgetsGitHubsConflictResult(t *testing.T) {
 }
 
 // TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial delivers Bob's change
-// request and then Alice's approval. Each leaves the review fact unread, and the
-// read after both stores GitHub's decision then, CHANGES_REQUESTED, as Bob's request
-// stands: Dispatch reads no review, so Alice's approval does not stand for it.
+// request and then Alice's approval, and GitHub's review decision lags the events:
+// the read after both still answers APPROVED. Bob's request stands until an event of
+// Bob's lifts it (windowReadinessFence.ChangeRequests), so the read leaves the review
+// fact unread and #7 uncovered, and Alice's approval does not stand for Bob's.
 //
-// Fails where the approval event makes the review APPROVED, or where the read
-// after the events does not store GitHub's decision.
+// Fails where a read after a change request stores a review decision other than
+// CHANGES_REQUESTED, or where another reviewer's approval lifts the request.
 func TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1618,18 +1619,12 @@ func TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial(t *testing.T) {
 		if _, err := in.route(ctx, nil, e); err != nil {
 			t.Fatal(err)
 		}
-		if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
-			t.Fatalf("a review event left the review fact %v, want it unread until the next read", got)
-		}
 	}
-	fake.mu.Lock()
-	fake.pulls[0]["reviewDecision"] = "CHANGES_REQUESTED"
-	fake.mu.Unlock()
-	if err := r.sweepGitHubReadiness(ctx); err != nil {
-		t.Fatalf("the read after the review events: %v", err)
+	if err := r.sweepGitHubReadiness(ctx); err == nil {
+		t.Error("the sweep accepted a stale approval after the changes request")
 	}
-	if got := readGitHubReadinessTest(t, r)["review"]; got != "CHANGES_REQUESTED" {
-		t.Fatalf("the read after the review events stored the review %v, want GitHub's CHANGES_REQUESTED", got)
+	if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
+		t.Fatalf("a different reviewer's approval cleared the denial fence: %v", got)
 	}
 }
 

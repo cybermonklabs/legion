@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -21,8 +22,8 @@ import (
 // #1 and #6 are at rank 20; #4 and #7 at rank 40, below #1, or 20, tied with it. #9, at rank 5,
 // conflicts with nothing; every layer asks about it, so its answer carries a member's conflict
 // with main. Peer #3 can conflict with #6's change (so with #1's landing), peer #10 with #7's
-// change, or with #4's own where #4 is alone. #11 is a queue entry with no recorded head. #20
-// takes one place of a queue cap of three (room) or of one (full).
+// change, or with #4's own where #4 is alone. #11, at rank 15, above both members, is a queue entry
+// with no recorded head. #20 takes one place of a queue cap of three (room) or of one (full).
 
 type sharedLanding int
 
@@ -375,11 +376,11 @@ func (c sharedHeadCase) build(apart bool) (mergewindow.PassWindow, mergewindow.S
 	prs = append(prs, pull(9, issueAt("ACME", 5)))
 	switch c.noHead {
 	case noHeadQueued:
-		prs = append(prs, pull(11, issueAt("ACME", 45), queued, func(p *mergewindow.PullRequest) {
+		prs = append(prs, pull(11, issueAt("ACME", 15), queued, func(p *mergewindow.PullRequest) {
 			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 		}))
 	case noHeadQueueUnread:
-		prs = append(prs, pull(11, issueAt("ACME", 45), func(p *mergewindow.PullRequest) {
+		prs = append(prs, pull(11, issueAt("ACME", 15), func(p *mergewindow.PullRequest) {
 			if p.GitHubReadiness != nil {
 				p.GitHubReadiness.Review = "REVIEW_REQUIRED"
 			}
@@ -857,6 +858,55 @@ func TestStaleStackMembersAskTheMergeBotNothingAtASharedHead(t *testing.T) {
 	}
 	if !slices.ContainsFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 2 && adm.Kind == mergewindow.Free }) {
 		t.Fatalf("admissions %+v drop #2, whose stack is up to date and whose git answer is clean", e.Admissions)
+	}
+}
+
+// recordingBot is a merge bot view that takes each pull request it is asked about and records the
+// numbers it was asked about.
+type recordingBot struct {
+	mu    sync.Mutex
+	asked []int
+}
+
+func (b *recordingBot) Facts(context.Context, mergewindow.Snapshot) (*mergewindow.BotFacts, error) {
+	return &mergewindow.BotFacts{}, nil
+}
+
+func (b *recordingBot) WouldTake(_ context.Context, _ mergewindow.Snapshot, pr mergewindow.PullRequest, _ string) mergewindow.BotTake {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.asked = append(b.asked, pr.Number)
+	return mergewindow.BotTake{Take: true}
+}
+
+// TestAPassAsksTheMergeBotNothingOfAStaleStackMember: #5, the upper layer of stack 8 on #4, has a
+// stack that is not up to date at its head, and #7, the upper layer of stack 9 on #6, has no answer
+// from the git worker for a reason a later read may change. A pass asks the merge bot whether it
+// takes #7, whose answer may yet come, and asks nothing of #5, which cannot land until its stack or
+// its head moves.
+// Fails where the pass asks the bot of every member whose git answer is unread: #5 is then asked,
+// and the bot reads the issue of a member that cannot land.
+func TestAPassAsksTheMergeBotNothingOfAStaleStackMember(t *testing.T) {
+	t.Parallel()
+	s := window(
+		pull(4, issueAt("ACME", 40), layerOf(8, "main")),
+		pull(5, issueAt("ACME", 10), layerOf(8, "b4")),
+		pull(6, issueAt("ACME", 60), layerOf(9, "main")),
+		pull(7, issueAt("ACME", 20), layerOf(9, "b6")),
+	)
+	s.Bot = &mergewindow.BotFacts{}
+	staleUpperLayer(&s, mergewindow.Answers{}, 5, 4)
+	k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
+	upper := &s.PullRequests[k]
+	upper.GitConflict = &mergewindow.GitConflict{Head: upper.Head, Below: headOf(6), Base: s.BaseSHA, Branch: "main", Cause: "the conflict worker did not answer"}
+	bot := &recordingBot{}
+	takes := (&mergewindow.Evaluator{Bot: bot}).BotTakesOf(t.Context(), s)
+	slices.Sort(bot.asked)
+	if !slices.Contains(bot.asked, 7) {
+		t.Fatalf("control: the pass asked the merge bot of %v and not of #7, whose git answer may yet come; takes %+v", bot.asked, takes)
+	}
+	if slices.Contains(bot.asked, 5) {
+		t.Fatalf("the pass asked the merge bot of %v, #5 among them, whose stack is not up to date at its head", bot.asked)
 	}
 }
 

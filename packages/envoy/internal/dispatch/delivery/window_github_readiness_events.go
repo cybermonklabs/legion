@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -165,21 +166,191 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 	return true
 }
 
-// windowReadinessFence holds what status events said about a pull request's head until a GitHub
-// read proves it. A review event holds nothing here: it makes the review fact unread
-// (github_readiness_invalidated_at), and a read that started after it proves it
-// (storeReadinessSubject). Retry marks facts that a read left uncovered after an invalidation,
-// which the readiness repair reads again with no event to come: Retries counts such reads in a row,
-// and RetryAt, on the repair's clock, is the earliest time the repair reads them again
-// (windowReadinessRetry).
+// windowReadinessFence holds what status and review events said about a pull request until a GitHub
+// read proves it. A review event makes the review fact unread (github_readiness_invalidated_at), and
+// a read that started after it proves it (storeReadinessSubject), with one exception, as the reader
+// reads no review (spec v190): a change request stands in ChangeRequests until an event of its
+// reviewer lifts it (recordChangeRequest), and while any stands, a read that answers a review
+// decision other than CHANGES_REQUESTED leaves the review fact unread, as a decision that lags the
+// events does. No time and no read lifts one: it fails closed. Lifts keeps each reviewer's latest
+// approval or dismissal, so a change request that GitHub took no later than it, delivered after it,
+// holds nothing. GitHub keeps a change request across pushes, so ChangeRequests and Lifts outlive
+// the head (atHead). The fences of the release before this one keep change requests and dismissals
+// in another form (change_requests, dismissals): decoding such a fence seeds the change requests
+// that stand there (UnmarshalJSON), and the fence is written without those keys, so the seed runs
+// once. Retry marks facts that a read left uncovered after an invalidation, or where a Legion task
+// subject waits for GitHub's conflict result, which the readiness repair reads again with no event
+// to come: Retries counts such reads in a row, and RetryAt, on the repair's clock, is the earliest
+// time the repair reads them again (windowReadinessRetry, windowConflictRetry).
 type windowReadinessFence struct {
-	Head     string                  `json:"head,omitempty"`
-	Statuses []windowReadinessStatus `json:"statuses,omitempty"`
-	Retry    bool                    `json:"retry,omitempty"`
-	Retries  int                     `json:"retries,omitempty"`
-	RetryAt  time.Time               `json:"retry_at,omitzero"`
+	Head           string                      `json:"head,omitempty"`
+	Statuses       []windowReadinessStatus     `json:"statuses,omitempty"`
+	ChangeRequests []windowReadinessReviewMark `json:"review_holds,omitempty"`
+	Lifts          []windowReadinessReviewMark `json:"review_lifts,omitempty"`
+	Retry          bool                        `json:"retry,omitempty"`
+	Retries        int                         `json:"retries,omitempty"`
+	RetryAt        time.Time                   `json:"retry_at,omitzero"`
 }
 
+// windowReadinessReviewMark is a review the fence keeps: a change request that stands, or a
+// reviewer's latest approval or dismissal. Its reviewer is their lowercased login and GitHub node
+// ID, and the review its ID and the time GitHub took it.
+type windowReadinessReviewMark struct {
+	Reviewer   string    `json:"reviewer"`
+	ReviewerID string    `json:"reviewer_id,omitempty"`
+	Review     int64     `json:"review,omitempty"`
+	At         time.Time `json:"at,omitzero"`
+}
+
+// by is whether m and o are of the same reviewer: by GitHub node ID where both have one, which a
+// rename keeps, and by login otherwise.
+func (m windowReadinessReviewMark) by(o windowReadinessReviewMark) bool {
+	if m.ReviewerID != "" && o.ReviewerID != "" {
+		return m.ReviewerID == o.ReviewerID
+	}
+	return m.Reviewer != "" && m.Reviewer == o.Reviewer
+}
+
+func (m windowReadinessReviewMark) same(o windowReadinessReviewMark) bool {
+	return m.Reviewer == o.Reviewer && m.ReviewerID == o.ReviewerID && m.Review == o.Review && m.At.Equal(o.At)
+}
+
+// notAfter is whether GitHub took m no later than l, by time and then by review ID, so l, an
+// approval or dismissal, lifts m: a review taken before a change request, such as an earlier
+// approval that a late delivery or a dismissal names, lifts nothing. A review with no time lifts
+// only a change request with none.
+func (m windowReadinessReviewMark) notAfter(l windowReadinessReviewMark) bool {
+	if m.At.IsZero() {
+		return true
+	}
+	return !l.At.IsZero() && (l.At.After(m.At) || l.At.Equal(m.At) && l.Review >= m.Review)
+}
+
+// recordChangeRequest keeps the review event p in f: a change request stands for its reviewer, and
+// only that reviewer's approval, or the dismissal of their review, at or after it lifts it. It
+// answers whether the event changed f.ChangeRequests (holds), and whether it changed f at all
+// (kept). An event that names no reviewer keeps nothing.
+func (f *windowReadinessFence) recordChangeRequest(p map[string]string) (holds, kept bool) {
+	e := windowReadinessReviewMark{Reviewer: strings.ToLower(p["author"]), ReviewerID: p["review_author_node_id"]}
+	if e.Reviewer == "" && e.ReviewerID == "" {
+		return false, false
+	}
+	e.Review, _ = strconv.ParseInt(p["review_id"], 10, 64)
+	if at := envelopeTime(p["submitted_at"]); at != nil {
+		e.At = at.UTC()
+	}
+	switch {
+	case p["action"] == "dismissed" || strings.EqualFold(p["state"], "approved"):
+		return f.lift(e)
+	case strings.EqualFold(p["state"], "changes_requested"):
+		holds = f.hold(e)
+		return holds, holds
+	}
+	return false, false
+}
+
+// lift keeps the approval or dismissal e: it lifts each change request of its reviewer that GitHub
+// took no later than it, and stays as the reviewer's latest, so such a change request delivered
+// after it holds nothing.
+func (f *windowReadinessFence) lift(e windowReadinessReviewMark) (holds, kept bool) {
+	n := len(f.ChangeRequests)
+	f.ChangeRequests = slices.DeleteFunc(f.ChangeRequests, func(m windowReadinessReviewMark) bool { return e.by(m) && m.notAfter(e) })
+	holds = len(f.ChangeRequests) != n
+	found := false
+	for i, l := range f.Lifts {
+		if !e.by(l) {
+			continue
+		}
+		found = true
+		if l.notAfter(e) && !l.same(e) {
+			f.Lifts[i], kept = e, true
+		}
+	}
+	if !found {
+		f.Lifts, kept = append(f.Lifts, e), true
+	}
+	return holds, holds || kept
+}
+
+// hold keeps the change request e, unless its reviewer's approval or dismissal at or after it came
+// first. It replaces an earlier change request of the same reviewer. It answers whether it changed
+// f.ChangeRequests.
+func (f *windowReadinessFence) hold(e windowReadinessReviewMark) bool {
+	if slices.ContainsFunc(f.Lifts, func(l windowReadinessReviewMark) bool { return e.by(l) && e.notAfter(l) }) {
+		return false
+	}
+	i := slices.IndexFunc(f.ChangeRequests, e.by)
+	if i < 0 {
+		f.ChangeRequests = append(f.ChangeRequests, e)
+		return true
+	}
+	if old := f.ChangeRequests[i]; old.same(e) || !old.notAfter(e) {
+		return false
+	}
+	f.ChangeRequests[i] = e
+	return true
+}
+
+// windowReadinessEarlierReviewRef and windowReadinessEarlierChangeRequest are the forms in which
+// the fences of the release before this one keep dismissals (dismissals) and change requests
+// (change_requests). Of a change request's replacement, its reviewer's later approval, only
+// whether it has one counts.
+type windowReadinessEarlierReviewRef struct {
+	Node   string `json:"node"`
+	Commit string `json:"commit"`
+}
+
+type windowReadinessEarlierChangeRequest struct {
+	windowReadinessEarlierReviewRef
+	ID          int64     `json:"id"`
+	Reviewer    string    `json:"reviewer"`
+	ReviewerID  string    `json:"reviewer_id,omitempty"`
+	At          time.Time `json:"at"`
+	Replacement *struct{} `json:"replacement,omitempty"`
+}
+
+func (r windowReadinessEarlierChangeRequest) mark() windowReadinessReviewMark {
+	return windowReadinessReviewMark{Reviewer: strings.ToLower(r.Reviewer), ReviewerID: r.ReviewerID, Review: r.ID, At: r.At.UTC()}
+}
+
+// UnmarshalJSON decodes a fence, and where it is one of the release before this one, keeps the
+// change requests that stand there: each reviewer's latest, unless its reviewer's later approval
+// replaced it or the fence holds its dismissal. This release writes neither of those keys, so a
+// change request that an event lifts here is not seeded again.
+func (f *windowReadinessFence) UnmarshalJSON(data []byte) error {
+	type fence windowReadinessFence
+	var v struct {
+		fence
+		Requests   []windowReadinessEarlierChangeRequest `json:"change_requests"`
+		Dismissals []windowReadinessEarlierReviewRef     `json:"dismissals"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*f = windowReadinessFence(v.fence)
+	var latest []windowReadinessEarlierChangeRequest
+	for _, r := range v.Requests {
+		m := r.mark()
+		if m.Reviewer == "" && m.ReviewerID == "" {
+			continue
+		}
+		switch i := slices.IndexFunc(latest, func(o windowReadinessEarlierChangeRequest) bool { return o.mark().by(m) }); {
+		case i < 0:
+			latest = append(latest, r)
+		case latest[i].mark().notAfter(m):
+			latest[i] = r
+		}
+	}
+	for _, r := range latest {
+		if r.Replacement == nil && !slices.Contains(v.Dismissals, r.windowReadinessEarlierReviewRef) {
+			f.hold(r.mark())
+		}
+	}
+	return nil
+}
+
+// atHead moves f to head: what status events said of another head asks nothing of it. The change
+// requests and the reviewers' lifts stay, as GitHub keeps change requests across pushes.
 func (f *windowReadinessFence) atHead(head string) {
 	if f.Head != head {
 		f.Head, f.Statuses, f.Retries, f.RetryAt = head, nil, 0, time.Time{}
@@ -337,6 +508,14 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if number == 0 && kind != "push" && kind != "status" {
 		return nil
 	}
+	// GitHub keeps a change request across pushes (windowReadinessFence.ChangeRequests), so a review
+	// event reaches the pull request's facts whichever head it names, to keep or lift its reviewer's
+	// change request there, and to keep the reviewer's approval or dismissal, which lifts a change
+	// request delivered after it. Otherwise it makes the review fact unread only at the head it names.
+	rowsHead := sha
+	if kind == "review" {
+		rowsHead = ""
+	}
 	// Before a pull request's first observation (bootstrap) the rules recorded on the repository's
 	// row say which statuses can make a read due, while they are read: a ruleset wake makes them
 	// unread (reviews_read) until the window records the rules GitHub applies now, and until then
@@ -365,7 +544,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			case when proof.verified then v.observation->'rules'->'required' ? $5
 				when proof.bootstrap then not w.reviews_read or $5 = any(w.required_checks)
 				else true end))
-		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
+		order by f.number for update of f`, source.repo, number, branch, rowsHead, contextName)
 	if err != nil {
 		return err
 	}
@@ -399,13 +578,18 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	for _, h := range found {
 		invalidate := true
 		if kind == "review" {
-			if sha != "" && h.head != sha {
-				continue
-			}
 			if h.f == nil {
 				h.f = &windowReadinessFence{Head: h.head}
 			}
-			h.f.atHead(h.head)
+			holds, kept := h.f.recordChangeRequest(p)
+			switch {
+			case sha == "" || h.head == sha || holds:
+				h.f.atHead(h.head)
+			case !kept:
+				continue
+			default:
+				invalidate = false
+			}
 		} else {
 			if h.o != nil {
 				h.head = h.o.Head
@@ -419,7 +603,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		switch kind {
 		case "review":
-			if h.o != nil {
+			if h.o != nil && invalidate {
 				h.o.Review = ""
 				h.o.NonCandidate = false
 			}
