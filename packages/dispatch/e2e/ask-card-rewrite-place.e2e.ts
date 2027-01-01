@@ -1789,8 +1789,9 @@ test("a mounted decision holds saved geometry through question DOM batches", asy
   }
 });
 
-// SLOW(>=2s): two real Rewrites with the second Ask read and room delivery separated.
-test("a mounted decision draws the later settled Rewrite while its room update is held", async ({
+for (const round of Array.from({ length: 3 }, (_, at) => at + 1))
+  // SLOW(>=2s): two real Rewrites with the second Ask read and room delivery separated.
+  test(`a mounted decision draws the later settled Rewrite while its room update is held, round ${round}`, async ({
   browser,
 }) => {
   await seedProject();
@@ -1825,7 +1826,7 @@ test("a mounted decision draws the later settled Rewrite while its room update i
     // slot can learn it from neither.
     const askPath = new RegExp(`^/api/v[12]/asks/${seeded.askId}$`);
     const reads = await holdRequests(page, "GET", asksUrl);
-    const askReads = await holdReads(page, (read) => askPath.test(read.pathname));
+    const askReads = await holdReads(page, (read) => read.pathname === "/planted/never-read");
     let askRead = false;
     void askReads.requested.then(() => {
       askRead = true;
