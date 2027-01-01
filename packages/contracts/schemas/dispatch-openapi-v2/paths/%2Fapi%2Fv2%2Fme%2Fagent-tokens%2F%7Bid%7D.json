@@ -180,7 +180,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "session"
   },
@@ -369,7 +370,8 @@
       "TOKEN_REVOKED": 401,
       "TOKEN_SCOPES_INPUT": 400,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "session"
   }

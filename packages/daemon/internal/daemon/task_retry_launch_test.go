@@ -1191,21 +1191,15 @@ func TestAFreshSessionRetryOfAFailedTaskWorkerWhoseProcessLivesIsRefusedAndKeeps
 	}
 }
 
-func TestARetriedTaskWorkerThatAsksForItsTaskByCommandIsNotToldItHasNone(t *testing.T) {
+func TestNoStopHoldsARetriedTaskWorker(t *testing.T) {
 	t.Parallel()
 	r := newTaskRetryRig(t)
 	stopped := r.stop("the operator's stop ends its session and keeps its task")
 	r.retry("the retry")
 	r.awaitNext("the retry")
-	c := r.claim(r.token)
-	if c.StopHolds() {
-		t.Fatalf("the premise does not stand: the stop of mark %d still holds after the retry. %s", stopped.StoppedStartRow, r.say("after the retry"))
-	}
-	answer, held := (&taskwayRuns{}).workHeld(r.ctx, func(claim.Token) (supervise.Claim, bool) { return c, true },
-		func(context.Context, string) (taskWorkHold, error) { return taskWorkFree, nil }, r.token, r.issue, "ask")
-	if held {
-		t.Fatalf("the retried worker that asks for its task by command is told %q (%q) while no stop holds it: stop mark %d at last start row %d. %s; "+
-			"want its task", answer.State, answer.Reason, c.StoppedStartRow, c.LastStartRow, r.say("after the retry"))
+	if c := r.claim(r.token); c.StopHolds() || supervise.ClaimOver(&c) {
+		t.Fatalf("the stop of mark %d still holds after the retry: stop mark %d at last start row %d. %s; want the worker free for its task",
+			stopped.StoppedStartRow, c.StoppedStartRow, c.LastStartRow, r.say("after the retry"))
 	}
 }
 

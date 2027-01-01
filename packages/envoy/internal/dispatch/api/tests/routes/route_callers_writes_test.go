@@ -23,18 +23,29 @@ type callerWrite func(t *testing.T, tour *testserver.RouteTour) callerSend
 
 func callerWrites() map[string]callerRequest {
 	requests := map[string]callerRequest{}
-	add := func(mount string, write callerWrite) {
-		method, _, _ := strings.Cut(mount, " ")
-		if _, twice := requests[mount]; twice {
-			panic("callerWrites names " + mount + " twice")
-		}
+	for mount, write := range callerWriteSends() {
 		requests[mount] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			return w.writesBuild(m, func(t *testing.T) callerSend {
 				t.Helper()
-				send := write(t, w.tour)
-				send.method = method
-				return send
+				return write(t, w.tour)
 			})
+		}
+	}
+	return requests
+}
+
+func callerWriteSends() map[string]callerWrite {
+	writes := map[string]callerWrite{}
+	add := func(mount string, write callerWrite) {
+		method, _, _ := strings.Cut(mount, " ")
+		if _, twice := writes[mount]; twice {
+			panic("callerWriteSends names " + mount + " twice")
+		}
+		writes[mount] = func(t *testing.T, tour *testserver.RouteTour) callerSend {
+			t.Helper()
+			send := write(t, tour)
+			send.method = method
+			return send
 		}
 	}
 	issue := func(path string, body func(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue) any) callerWrite {
@@ -339,7 +350,7 @@ func callerWrites() map[string]callerRequest {
 	for mount, write := range callerWriteRows.All() {
 		add(mount, write)
 	}
-	return requests
+	return writes
 }
 
 func callerAsk(t *testing.T, tour *testserver.RouteTour) string { return tour.Ask(t, tour.Issue(t)) }
