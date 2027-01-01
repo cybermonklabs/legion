@@ -2192,7 +2192,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		} else if counted {
 			// The start counts as a failed launch of the hour once it passes the launch hold (launchGated), so it
 			// counts toward the hold of the next start, not its own: a limit of n lets n such starts launch in the hour.
-			m.countRestartAtLaunch = true
+			m.recordLaunchFailure()
 			m.log.Info("supervise: the start of a root architect whose claim failed for a cause no failure budget counts is a failed launch of the hour once it launches",
 				"launchFailuresOfTheHour", len(m.claim.LaunchFailureTimes), "limit", m.deps.Limits.LaunchFailures, "failure", m.claim.Failure)
 		}
