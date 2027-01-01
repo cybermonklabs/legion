@@ -270,6 +270,7 @@ go_test(
         "relaunch_test.go",
         "release_settle_test.go",
         "released_kept_fixture_test.go",
+        "repocache_notice_test.go",
         "repocache_test.go",
         "restage_test.go",
         "resume_by_id_test.go",
