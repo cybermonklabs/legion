@@ -752,7 +752,7 @@ pg_textsearch 1.5.1 scores a row in an index's memory by its exact length, and a
 So a scan of the index can pass over a row that was saved last, although its text scores high enough.
 Statement triggers on `search_items` note each saved row in `search_items_unwritten`, in the transaction of the save, and the one keyword list scores every noted row by its text.
 The triggers note the saves of a server of an earlier release too.
-A row saved before the migration that made them has no note, so that migration moves the sequence `search_items_moved` on, and the first pass of each later worker process writes the indexes out.
+A row saved before the migration that made them has no note, so that migration moves the sequence `search_items_moved` on, and the first pass of each later worker process with `DISPATCH_SEARCH_KEYWORD_LIST=one` writes the indexes out.
 Until the first of these passes has ended, the one keyword list can score such a row too low, as below after a key fill.
 The migration writes no index out itself, because a write-out waits for the searches that read the index, no `lock_timeout` ends that wait, and every write of `search_items` would wait with it.
 Only the job below clears the notes, so while no server of this release or a later one runs, the table keeps a note for each item saved since, of deleted items too.
@@ -765,6 +765,9 @@ A write-out writes the rows of an open transaction too, so the pass need not wai
 
 The job `search index compaction` writes every bm25 index of `search_items` out and then clears the notes (`store.WriteOutSearchIndexes`).
 It does so once 200 notes can be cleared, or ten minutes after it first saw one, or at once where `search_items_moved` has moved on, also between two steps of its joins.
+Without `DISPATCH_SEARCH_KEYWORD_LIST=one` no search reads the notes, and a write-out that waits for a long search makes each new search of that index wait behind it.
+So the job then writes out only at 5,000 notes, whatever the sequence says, which keeps the table small (`store.SearchItemsUnwrittenKept`).
+Turn `one` on for the `worker` role no later than for the others: the first pass of a worker with `one` writes out at once what has gathered, and until then each search of the one keyword list scores up to 5,000 rows by their text.
 A note can be cleared once every transaction as old as its save has ended, so one transaction that stays open keeps the notes of all later saves, and searches score more rows by their text.
 A write-out that fails on one index goes on with the others.
 Where an index of the texts fails, every note stays, and the job logs `dispatch: writing the search indexes out failed; a later poll tries again`.

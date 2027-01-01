@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, the default, a worker writes the keyword indexes out only
+  once 5,000 saved items are noted in `search_items_unwritten`. Before, it did so at 200 items, after
+  ten minutes and at its start, whatever the setting was. A write-out waits for the searches that read
+  the index, and each new search of that index waits behind it, while no search reads the notes with
+  `kinds`. With `one` nothing changes. Set `one` for the role `worker` no later than for the others:
+  the first pass of a worker with `one` writes out at once what has gathered, and until then a search
+  scores up to 5,000 items by their text.
+time: 2027-01-01T01:31:47Z
+custom:
+  Issue: INFRA-7302
