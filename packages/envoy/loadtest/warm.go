@@ -52,7 +52,7 @@ var warmMigrateReads = []warmRead{
 
 func warmNodes(kind, table, key string) warmRead {
 	return warmRead{"the nodes of " + table, []string{table, "graph_nodes"}, `
-		select count(*), count(*) filter (where n.state <> 'gone')
+		select count(*), count(*) filter (where n.id is not null)
 		from public.` + table + ` r left join public.graph_nodes n on n.kind = '` + kind + `' and n.id = r.` + key + `::text
 		where mod(abs(hashtext(r.` + key + `::text)::bigint), $1::bigint) = $2::bigint`}
 }
