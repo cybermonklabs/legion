@@ -35,9 +35,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -152,17 +161,17 @@ type AppContextOptions struct {
 	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
 	// answer.
 	GitHubFacts githubapi.Facts
-	api.ChecksDepsInput
-	api.IssuesDepsInput
-	api.DeploysDepsInput
-	api.DocumentsDepsInput
-	api.SearchDepsInput
-	api.GoingDepsInput
-	api.DeliveryDepsInput
-	api.IdentityDepsInput
-	api.AgentsDepsInput
-	api.PostsDepsInput
-	api.ProjectsDepsInput
+	checks.ChecksDepsInput
+	issues.IssuesDepsInput
+	delivery.DeploysDepsInput
+	documents.DocumentsDepsInput
+	search.SearchDepsInput
+	going.GoingDepsInput
+	delivery.DeliveryDepsInput
+	access.IdentityDepsInput
+	access.AgentsDepsInput
+	conversations.PostsDepsInput
+	access.ProjectsDepsInput
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.
@@ -253,13 +262,13 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DocumentsDepsInput: opts.DocumentsDepsInput,
 		SearchDepsInput:    opts.SearchDepsInput,
 		GoingDepsInput:     opts.GoingDepsInput,
-		GitHubDepsInput:    api.GitHubDepsInput{App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource, GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate, GitHubConditional: opts.GitHubConditional},
+		GitHubDepsInput:    github.GitHubDepsInput{App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource, GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate, GitHubConditional: opts.GitHubConditional},
 		DeliveryDepsInput:  opts.DeliveryDepsInput,
 		IdentityDepsInput:  opts.IdentityDepsInput,
 		AgentsDepsInput:    opts.AgentsDepsInput,
 		PostsDepsInput:     opts.PostsDepsInput,
 		ProjectsDepsInput:  opts.ProjectsDepsInput,
-		GraphDepsInput:     api.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(graph.QuestionMapETagKeyInfo)},
+		GraphDepsInput:     graph.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(graph.QuestionMapETagKeyInfo)},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
@@ -445,15 +454,15 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	r.askAtCommit = background.AskAtCommit
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
-	authLogoutPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
-	githubLinkStartRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares))))
+	authLogoutPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
+	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares))))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares))))
-	authWhoamiPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
+	githubLinkCompleteRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares))))
+	authWhoamiPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
-	rumForwardRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
-	githubRESTPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
+	rumForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
+	githubRESTPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))

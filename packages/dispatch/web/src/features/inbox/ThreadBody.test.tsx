@@ -21,6 +21,7 @@ import {
   inboxThreadsQuery,
   issueQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   Ask,
@@ -174,8 +175,10 @@ function comment(id: string, body: string, overrides: Partial<Comment> = {}): Co
   };
 }
 
-function renderCard(thread: MyReplyRow): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderCard(
+  thread: MyReplyRow,
+  client: QueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+): QueryClient {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const tree: ReactNode = (
     <MemoryRouter>
@@ -1697,6 +1700,188 @@ test("a comment thread whose root is deleted draws no box, and keeps the reply t
   });
 });
 
+interface HeldCommentRead {
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (read: CommentRead) => void;
+}
+
+function commentReadHeld(): HeldCommentRead {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const held = Promise.withResolvers<CommentRead>();
+  restores.push(spyOn(api, "getComment").mockReturnValueOnce(held.promise));
+  renderCard(
+    commentRow({ root_author: { id: "alice", kind: "user" } }),
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  return held;
+}
+
+test("a comment thread whose read is out draws its reply box from its row, holds Send with the reason, and keeps the box, its words and the caret when the read lands", async () => {
+  const user = userEvent.setup();
+  const held = commentReadHeld();
+  const thread = await screen.findByTestId("inbox-thread-comment");
+  const box = within(thread).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+  act(() => box.focus());
+  await user.keyboard("half a reply");
+  expect(within(thread).getByText("Send waits until the thread loads.")).toBeVisible();
+  expect(within(thread).getByRole("button", { name: "Send" })).toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+  await act(async () =>
+    held.resolve({
+      comment: comment("comment-1", "The retry budget is too small."),
+      replies: [comment("comment-2", "Agreed.", { reply_to: "comment-1" })],
+    } as unknown as CommentRead)
+  );
+  expect(await within(thread).findByText("Agreed.")).toBeVisible();
+  expect(within(thread).getByRole("textbox", { name: "Reply" })).toBe(box);
+  expect(document.activeElement).toBe(box);
+  expect(box.value).toBe("half a reply");
+  expect(within(thread).queryByText("Send waits until the thread loads.")).toBeNull();
+});
+
+for (const status of [403, 404]) {
+  test(`a reply box drawn before its comment thread's read goes when the read is refused with ${status}, and gives the focus to the thread's first turn`, async () => {
+    const user = userEvent.setup();
+    const refused = commentReadHeld();
+    const thread = await screen.findByTestId("inbox-thread-comment");
+    const box = within(thread).getByRole("textbox", { name: "Reply" });
+    act(() => box.focus());
+    await user.keyboard("half a reply");
+    await act(async () => refused.reject(new ApiError(status, {})));
+    await within(thread).findByRole("alert");
+    expect(within(thread).queryByRole("textbox", { name: "Reply" })).toBeNull();
+    expect(document.activeElement).toBe(thread.querySelector("[data-inbox-thread-turn]"));
+  });
+}
+
+test("a reader who left the reply box before its comment thread's read is refused keeps the focus where they went", async () => {
+  const user = userEvent.setup();
+  const refused = commentReadHeld();
+  const thread = await screen.findByTestId("inbox-thread-comment");
+  act(() => within(thread).getByRole("textbox", { name: "Reply" }).focus());
+  await user.keyboard("half a reply");
+  await user.tab({ shift: true });
+  const went = document.activeElement;
+  expect(went).not.toBe(document.body);
+  expect(within(thread).getByRole("textbox", { name: "Reply" })).not.toBe(went);
+  await act(async () => refused.reject(new ApiError(404, {})));
+  await within(thread).findByRole("alert");
+  expect(within(thread).queryByRole("textbox", { name: "Reply" })).toBeNull();
+  expect(document.activeElement).toBe(went);
+});
+
+test("a reply box drawn before its comment thread's read stays with its words and the caret when the read fails otherwise, under the failure and its Retry", async () => {
+  const user = userEvent.setup();
+  const failed = commentReadHeld();
+  const thread = await screen.findByTestId("inbox-thread-comment");
+  const box = within(thread).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+  act(() => box.focus());
+  await user.keyboard("half a reply");
+  await act(async () => failed.reject(new ApiError(503, {})));
+  const failure = await within(thread).findByRole("alert");
+  expect(within(failure).getByRole("button", { name: "Retry" })).toBeVisible();
+  expect(within(thread).getByRole("textbox", { name: "Reply" })).toBe(box);
+  expect(document.activeElement).toBe(box);
+  expect(box.value).toBe("half a reply");
+  expect(within(thread).getByText("Send waits until the thread loads.")).toBeVisible();
+  expect(failure.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+const SEND_WAITS = "Send waits until the thread loads.";
+
+const EARLIER_READ: MessageRead = {
+  message: message("message-0", "An earlier word to the planner"),
+  replies: [
+    message("reply-0", "Noted.", {
+      author: { id: "planner", kind: "session" },
+      in_reply_to: "message-0",
+    }),
+  ],
+};
+
+const NEWER_READ: MessageRead = {
+  message: message("message-1", "Have a look at the build"),
+  replies: [
+    message("reply-1", "Looked at it.", {
+      author: { id: "planner", kind: "session" },
+      created_at: "2026-10-12T01:00:00Z",
+      in_reply_to: "message-1",
+    }),
+  ],
+};
+
+interface HeldAgentList {
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (reads: MessageRead[]) => void;
+}
+
+async function lettersOnWarmList(): Promise<{
+  readonly body: HTMLElement;
+  readonly box: HTMLTextAreaElement;
+  readonly list: HeldAgentList;
+}> {
+  listed([session]);
+  const list = Promise.withResolvers<MessageRead[]>();
+  restores.push(spyOn(api, "listAgentMessages").mockReturnValue(list.promise));
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(agentMessagesQuery("planner").queryKey, [EARLIER_READ], { updatedAt: 1 });
+  renderCard(plannerAgentRow(), client);
+  const body = await screen.findByTestId("inbox-thread-agent");
+  const box = await waitFor(() => {
+    const found = body.querySelector<HTMLTextAreaElement>("[data-inbox-agent-composer] textarea");
+    if (found === null) throw new Error("the conversation draws no reply box");
+    return found;
+  });
+  act(() => box.focus());
+  await userEvent.setup().keyboard("half a reply");
+  return { body, box, list };
+}
+
+test("an agent conversation whose session's list is cached without it draws its reply box while the list is read again, and the box keeps its element, words and caret when the list brings it", async () => {
+  const { body, box, list } = await lettersOnWarmList();
+  expect(within(body).getByText(SEND_WAITS)).toBeVisible();
+  await act(async () => list.resolve([EARLIER_READ, NEWER_READ]));
+  await waitFor(() => expect(within(body).queryByText(SEND_WAITS)).toBeNull());
+  expect(body.querySelector("[data-inbox-agent-composer] textarea")).toBe(box);
+  expect(document.activeElement).toBe(box);
+  expect(box.value).toBe("half a reply");
+  expect(within(body).getByRole("button", { name: "Send" })).not.toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+});
+
+test("an agent conversation's reply box drawn on a cached list goes when the list comes back without the conversation, and gives the focus to the first turn", async () => {
+  const { body, list } = await lettersOnWarmList();
+  await act(async () => list.resolve([EARLIER_READ]));
+  await waitFor(() =>
+    expect(body.querySelector("[data-inbox-agent-composer] textarea")).toBeNull()
+  );
+  expect(document.activeElement).toBe(body.querySelector("[data-inbox-thread-turn]"));
+});
+
+test("an agent conversation's reply box drawn on a cached list goes when the list is refused with 403, and gives the focus to the first turn", async () => {
+  const { body, list } = await lettersOnWarmList();
+  await act(async () => list.reject(new ApiError(403, {})));
+  await waitFor(() =>
+    expect(body.querySelector("[data-inbox-agent-composer] textarea")).toBeNull()
+  );
+  expect(document.activeElement).toBe(body.querySelector("[data-inbox-thread-turn]"));
+});
+
+test("an agent conversation's reply box drawn on a cached list stays with its words and caret when the list read fails with 500, under the failure and its Retry", async () => {
+  const { body, box, list } = await lettersOnWarmList();
+  await act(async () => list.reject(new ApiError(500, {})));
+  const failure = await within(body).findByRole("alert");
+  expect(within(failure).getByRole("button", { name: "Retry" })).toBeVisible();
+  expect(body.querySelector("[data-inbox-agent-composer] textarea")).toBe(box);
+  expect(document.activeElement).toBe(box);
+  expect(box.value).toBe("half a reply");
+  expect(within(body).getByText(SEND_WAITS)).toBeVisible();
+});
+
 function renderCards(threads: readonly MyReplyRow[]): (threads: readonly MyReplyRow[]) => void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -2083,10 +2268,17 @@ test.each([
     const mark = answerThreadReads().mockResolvedValue(undefined);
     restores.push(reads, mark);
     const sight = installIntersectionObserver();
-    const newest = () => {
+    const newest = (late = false) => {
       const turn = [...document.querySelectorAll("[data-inbox-thread-turn]")].at(-1);
-      const drawn = turn?.parentElement ?? document.querySelector(`[data-inbox-thread="${id}"]`);
-      if (drawn === null) throw new Error("the thread is not on the page");
+      const reply = [...document.querySelectorAll("[data-reply]")].at(-1);
+      const record = document.querySelector(`[data-ask-record="${id}"]`);
+      const drawn =
+        kind !== "ask"
+          ? (turn?.parentElement ?? document.querySelector(`[data-inbox-thread="${id}"]`))
+          : late && write === "answer"
+            ? record
+            : (reply ?? record);
+      if (drawn == null) throw new Error("the thread is not on the page");
       return drawn;
     };
     answer(false);
@@ -2105,7 +2297,7 @@ test.each([
       answer(true);
       await act(async () => client.invalidateQueries({ queryKey }));
       await screen.findByText(LATE_REPLY.body);
-      await onFakeClock(() => dwellOn(sight, newest()));
+      await onFakeClock(() => dwellOn(sight, newest(true)));
       await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
       expect(mark.mock.calls[0]?.slice(0, 2)).toEqual([
         id,

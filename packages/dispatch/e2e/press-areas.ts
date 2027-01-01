@@ -1,4 +1,16 @@
-import type { Locator } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
+
+export async function expectClearPresses(controls: Locator, where: string): Promise<void> {
+  const read = await readPresses(controls);
+  expect(read, `the controls read ${where}`).not.toHaveLength(0);
+  for (const { face, faults, name, press } of read) {
+    const size = `"${name}", ${face.width}x${face.height} px, ${where}`;
+    expect
+      .soft(Math.min(press.height, press.width), `the press of ${size}`)
+      .toBeGreaterThanOrEqual(44);
+    expect.soft(faults, `what the press of ${size} lies over`).toEqual([]);
+  }
+}
 
 export interface PressRead {
   readonly face: { readonly height: number; readonly width: number };

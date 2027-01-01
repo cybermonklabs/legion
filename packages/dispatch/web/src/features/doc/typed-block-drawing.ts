@@ -358,6 +358,12 @@ export interface AskBlockHost {
   readonly node: ProseMirrorNode;
   readonly header: HTMLElement;
   readonly footer: HTMLElement;
+  readonly witness?: DocumentWitness | undefined;
+}
+
+export interface DocumentWitness {
+  contains(snapshot: string): boolean;
+  subscribe(listener: () => void): () => void;
 }
 
 type AskBlockStamps = UrgencyMarks & {

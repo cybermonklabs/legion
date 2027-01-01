@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -223,7 +223,7 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 			var envelope string
 			reads := 0
 			seam := testserver.AcceptReceiptSeam{
-				AgentPublisher: api.NewAgentPublishRecorder(),
+				AgentPublisher: conversations.NewAgentPublishRecorder(),
 				Read: func(ctx context.Context, sessionID, messageID string, attempt int, gotKey, gotToken string) (time.Time, string, error) {
 					reads++
 					if sessionID != "s1" || messageID != root.ID || attempt != 1 || gotKey != key || gotToken != token {
@@ -331,7 +331,7 @@ func TestAnOlderAcceptWaitsForItsRecordUntilASecondBeforeItsSessionGivesUp(t *te
 			var arrived, readAt time.Time
 			var envelope string
 			handler, database, root, _, _ := testserver.DirectConversationOn(t, "alice", testserver.TestServerOptions{Clock: fake, AgentPublisher: testserver.AcceptReceiptSeam{
-				AgentPublisher: api.NewAgentPublishRecorder(),
+				AgentPublisher: conversations.NewAgentPublishRecorder(),
 				Read: func(ctx context.Context, _, _ string, _ int, _, _ string) (time.Time, string, error) {
 					fake.Set(arrived.Add(row.end - time.Nanosecond))
 					if ctx.Err() != nil {
@@ -388,7 +388,7 @@ func TestAnOlderAcceptWhoseConnectionIsLostAnswersItsRepeatWhatItDecided(t *test
 	var readAt time.Time
 	var envelope string
 	handler, database, root, _, _ := testserver.DirectConversationOn(t, "alice", testserver.TestServerOptions{AgentPublisher: testserver.AcceptReceiptSeam{
-		AgentPublisher: api.NewAgentPublishRecorder(),
+		AgentPublisher: conversations.NewAgentPublishRecorder(),
 		Read: func(ctx context.Context, _, _ string, _ int, _, _ string) (time.Time, string, error) {
 			close(reading)
 			testwait.Receive(t, "the listener to store the record", stored)
